@@ -555,13 +555,6 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
                 .is_empty()
         );
 
-        invoke_action(&ui, &ctx, "workflow-settings", "").await;
-        assert_eq!(app.get_modal(), "workflow-settings");
-        assert_eq!(app.get_workflow_finish(), 2);
-        app.set_workflow_finish(1);
-        app.set_workflow_use_existing_text(true);
-        invoke_action(&ui, &ctx, "confirm", "workflow-settings").await;
-        assert_eq!(app.get_modal(), "");
         let directory = ctx.app().await.project_directory(&project.id).unwrap();
         write_json(
             &directory.join("rust-task.json"),
@@ -574,13 +567,11 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         invoke_action(&ui, &ctx, "adapt-dialog", "").await;
         assert_eq!(app.get_modal().as_str(), "adapt");
         assert_eq!(app.get_adaptation_objective(), 1);
-        assert_eq!(app.get_workflow_finish(), 1);
-        assert!(app.get_workflow_use_existing_text());
         app.invoke_select_adaptation_objective(1);
         app.set_instruction("人物名换行异常".into());
         app.invoke_select_adaptation_objective(1);
         assert_eq!(app.get_instruction(), "人物名换行异常");
-        app.invoke_select_adaptation_objective(3);
+        app.invoke_select_adaptation_objective(2);
         assert!(app.get_instruction().is_empty());
         app.set_instruction("先处理当前项目的序章".into());
         app.set_modal("".into());
@@ -605,9 +596,7 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         );
         invoke_action(&ui, &ctx, "adapt-dialog", "").await;
         assert_eq!(app.get_modal().as_str(), "adapt");
-        assert_ne!(app.get_adaptation_objective(), 3);
-        assert_eq!(app.get_workflow_finish(), 2);
-        assert!(!app.get_workflow_use_existing_text());
+        assert_eq!(app.get_adaptation_objective(), 0);
         app.set_modal("".into());
         assert_eq!(app.get_texts().row_count(), 0);
         assert_eq!(app.get_selected_texts(), 0);
@@ -922,14 +911,29 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         invoke_action(&ui, &ctx, "launch-reset", "").await;
         assert_eq!(app.get_launch_arguments(), "");
 
-        invoke_action(&ui, &ctx, "workflow-repair", "").await;
-        assert_eq!(app.get_modal(), "adapt");
-        assert_eq!(app.get_adaptation_objective(), 1);
+        // Confirming a partial/trial patch prompts to start full translation and install.
+        let patch_dir = host.project_directory(&project.id).unwrap().join("patches/trial-1");
+        std::fs::create_dir_all(&patch_dir).unwrap();
+        write_json(
+            &host.project_directory(&project.id).unwrap().join("latest-result.json"),
+            &serde_json::json!({
+                "patchDirectory": "patches/trial-1",
+                "totalUnits": 150,
+                "translatedUnits": 1,
+                "isTrial": true,
+                "validation": {"passed": true},
+                "warnings": [],
+                "sourceFingerprint": "fp"
+            }),
+        )
+        .unwrap();
+        invoke_action(&ui, &ctx, "refresh-project", "").await;
+        assert!(!app.get_patch_path().is_empty());
+        invoke_action(&ui, &ctx, "runtime", "passed").await;
+        assert_eq!(app.get_modal().as_str(), "full-translate-prompt");
+        assert!(app.get_modal_message().contains("尚未翻译"));
         app.set_modal("".into());
-        invoke_action(&ui, &ctx, "workflow-dismiss", "").await;
-        assert_eq!(app.get_workflow_pause_stage(), "");
         invoke_action(&ui, &ctx, "project", &other_project.id).await;
-        assert_eq!(app.get_workflow_pause_stage(), "");
 
         invoke_action(&ui, &ctx, "project-selection", "start").await;
         invoke_action(&ui, &ctx, "toggle-project", &project.id).await;

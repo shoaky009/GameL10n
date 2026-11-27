@@ -2,92 +2,6 @@ import { LineEdit, TextEdit, ScrollView } from "std-widgets.slint";
 import { Icon } from "icons.slint";
 import { App, Theme, Card, StatusDot, Label, Caption, TokenCaption, TokenDisplay, Heading, SectionHeading, Divider, ReportText, Link, IconButton, ActionButton } from "state.slint";
 
-export component WorkflowGateBanner inherits Rectangle {
-    height: gate-content.preferred-height + 20px;
-    background: Theme.tint;
-    border-width: 1px;
-    border-color: Theme.accent.with-alpha(0.35);
-    border-radius: 6px;
-    Rectangle {
-        x: 0px; y: 0px; width: 3px; height: parent.height;
-        border-radius: 2px;
-        background: Theme.accent;
-    }
-    gate-content := VerticalLayout {
-        x: 14px; y: 10px; width: parent.width - 26px; height: self.preferred-height;
-        spacing: 8px;
-        HorizontalLayout { spacing: 8px;
-            VerticalLayout { alignment: center; horizontal-stretch: 0;
-                Icon {
-                    name: App.workflow-pause-stage == "select" ? "languages" : "check-square";
-                    size: 16px;
-                    tint: Theme.accent;
-                }
-            }
-            Label {
-                text: App.workflow-pause-title;
-                color: Theme.title;
-                font-weight: 600;
-                horizontal-stretch: 1;
-                min-width: 0px;
-                overflow: elide;
-                wrap: no-wrap;
-                vertical-alignment: center;
-            }
-            IconButton {
-                icon: "close";
-                button-size: 26px;
-                icon-size: 14px;
-                tooltip: "结束本次自动流程";
-                clicked => { App.action("workflow-dismiss", ""); }
-            }
-        }
-        Label {
-            text: App.workflow-pause-message;
-            color: Theme.ink;
-            font-size: 13px;
-            wrap: word-wrap;
-        }
-        HorizontalLayout { spacing: 8px;
-            if App.workflow-pause-stage == "select" && App.tab != 1: ActionButton {
-                text: "前往选择文本"; icon: "languages"; compact: true;
-                clicked => { App.action("tab", "1"); }
-            }
-            if App.workflow-pause-stage == "select": ActionButton {
-                text: App.selected-texts > 0 ? "继续试译（已选 " + App.selected-texts + " 条）" : "请先勾选试译文本";
-                icon: "play"; primary: true; compact: true;
-                enabled: App.selected-texts > 0 && !App.selection-busy;
-                clicked => { App.action("workflow-resume-selection", ""); }
-            }
-            if App.workflow-pause-stage == "review": ActionButton {
-                text: "启动游戏"; icon: "play"; compact: true;
-                enabled: App.launch-can-run;
-                tooltip: App.launch-can-run ? "启动游戏检查试译效果" : "请先配置游戏启动入口";
-                clicked => { App.action("launch-game", ""); }
-            }
-            if App.workflow-pause-stage == "review" && !App.launch-can-run: ActionButton {
-                text: "启动设置…"; icon: "settings"; compact: true;
-                clicked => { App.action("launch-settings", ""); }
-            }
-            if App.workflow-pause-stage == "review": ActionButton {
-                text: "查看试译文本"; icon: "list"; compact: true;
-                enabled: App.patch-path != "";
-                clicked => { App.action("patch-texts", ""); }
-            }
-            if App.workflow-pause-stage == "review": ActionButton {
-                text: App.workflow-pause-confirm-label == "" ? "确认正常，继续后续流程" : App.workflow-pause-confirm-label;
-                icon: "check"; primary: true; compact: true;
-                clicked => { App.action("workflow-confirm-trial", ""); }
-            }
-            if App.workflow-pause-stage == "review": ActionButton {
-                text: "有问题，去修复"; icon: "wrench"; danger: true; compact: true;
-                clicked => { App.action("workflow-repair", ""); }
-            }
-            Rectangle { horizontal-stretch: 1; }
-        }
-    }
-}
-
 component RunningProgressBar inherits Rectangle {
     in property <float> progress: 0;
     in property <bool> determinate: false;
@@ -191,7 +105,7 @@ export component TaskFeedback inherits Rectangle {
     feedback-content := VerticalLayout { x: 12px; y: 9px; width: parent.width - 24px; height: self.preferred-height; spacing: 6px;
         if root.show-task: RunningTask {
             title: App.status; message: App.task-message; api: App.task-api; usage: App.task-usage; progress: App.progress;
-            determinate: root.task-is-translation || App.task-api-operation == "translate" || App.progress > 0;
+            determinate: root.task-is-translation || App.progress > 0;
             stop-label: root.task-is-translation ? "暂停翻译" : "停止任务";
             stop-icon: root.task-is-translation ? "pause" : "stop";
             stop => { App.action("cancel", ""); }
@@ -202,6 +116,17 @@ export component TaskFeedback inherits Rectangle {
             usage: App.preview-translation-usage; progress: App.preview-translation-progress;
             determinate: true;
             stop-label: "暂停翻译"; stop-icon: "pause"; stop => { App.action("cancel-preview-translation", ""); }
+        }
+        if root.show-task && App.auto-install-after-adapt: HorizontalLayout { spacing: 8px;
+            Caption {
+                text: "已预约：适配成功后自动生成并安装补丁（安装前请关闭游戏）";
+                color: Theme.accent;
+                horizontal-stretch: 1; min-width: 0px; vertical-alignment: center;
+            }
+            ActionButton {
+                text: "取消自动安装"; icon: "close"; subtle: true; compact: true;
+                clicked => { App.action("toggle-auto-install", ""); }
+            }
         }
         if root.show-task && root.show-review: Divider {}
         if root.show-review: RunningTask {
@@ -389,7 +314,7 @@ export component Recognition inherits VerticalLayout {
                 text: "总结经验"; icon: "book";
                 enabled: App.can-review-engine;
                 tooltip: App.review-running ? "正在总结经验"
-                    : App.recognition-running || (App.busy && App.task-operation == "workflow") ? "请等待当前适配或自动流程完成后总结经验"
+                    : App.recognition-running ? "请等待当前适配完成后总结经验"
                     : !App.recognition-ready || App.can-resume-adaptation ? "适配完成后可总结同类引擎经验"
                     : !App.has-review-evidence ? "此项目没有可用于总结的智能适配记录，或相关工作文件已清理"
                     : "从本次智能适配记录中总结可供同类引擎复用的经验";

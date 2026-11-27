@@ -122,12 +122,23 @@ mod tests {
         let options = scope.options();
         assert_eq!(options.unit_ids, Some(vec!["original-id".into()]));
         assert!(options.build_patch_after);
+        assert!(!options.install_patch_after);
         assert_eq!(options.retranslation_id, Some("a".repeat(32)));
         let persisted =
             serde_json::to_value(TranslationScope::from_options(&options, false)).unwrap();
         assert_eq!(persisted["unitIds"][0], "original-id");
         assert_eq!(persisted["buildPatchAfter"], true);
+        assert_eq!(persisted["installPatchAfter"], false);
         assert_eq!(persisted["completed"], false);
+
+        let mut install_options = options;
+        install_options.install_patch_after = true;
+        let roundtrip: TranslationScope = serde_json::from_value(
+            serde_json::to_value(TranslationScope::from_options(&install_options, false)).unwrap(),
+        )
+        .unwrap();
+        assert!(roundtrip.options().install_patch_after);
+        assert!(roundtrip.options().build_patch_after);
     }
 
     #[tokio::test]
@@ -407,49 +418,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workflow_can_browse_early_text_and_owns_its_translation_steps() {
+    async fn auto_install_after_adaptation_requires_preview_translation_and_tracks_toggle_and_wait() {
         let (_root, app, id, _) = trial_fixture().await;
-        let _task = app.begin(&id, "workflow", "自动汉化").await.unwrap();
-        let mut early = app
+        let analysis = app
             .cached_analysis(&id)
             .await
             .unwrap()
             .unwrap()
             .extraction()
             .clone();
-        early.units.truncate(1);
-        app.publish_translation_preview(&id, Arc::new(early)).await;
+        let _task = app.begin(&id, "adapt", "正在适配").await.unwrap();
+        app.publish_translation_preview(&id, Arc::new(analysis))
+            .await;
+
+        // Before translating any preview text, arming auto-install is rejected.
+        let snapshot = app.project_snapshot(&id).await.unwrap();
+        assert!(!snapshot.has_preview_translated);
+        assert!(!snapshot.auto_install_after_adapt);
+        assert!(app.set_auto_install_after_adaptation(&id, true).await.is_err());
+
+        // Translating selected preview text enables arming and toggling.
+        let run = app
+            .translate_project(
+                &id,
+                TranslationOptions {
+                    unit_ids: Some(vec!["line-1".into()]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(run.completed, 1);
+        let snapshot = app.project_snapshot(&id).await.unwrap();
+        assert!(snapshot.has_preview_translated);
+        assert!(!snapshot.auto_install_after_adapt);
+
+        assert!(app.set_auto_install_after_adaptation(&id, true).await.unwrap());
+        assert!(app.project_snapshot(&id).await.unwrap().auto_install_after_adapt);
+        assert!(!app.set_auto_install_after_adaptation(&id, false).await.unwrap());
+        assert!(!app.project_snapshot(&id).await.unwrap().auto_install_after_adapt);
+        assert!(app.set_auto_install_after_adaptation(&id, true).await.unwrap());
+
+        let plan = app.take_auto_install_plan(&id).await.unwrap();
         assert_eq!(
-            app.workbench_page(&id, &Default::default(), 0, 10)
-                .await
-                .unwrap()
-                .total,
-            1
+            plan,
+            crate::application::PreviewTranslationTarget::Selected(
+                std::collections::BTreeSet::from(["line-1".to_owned()])
+            )
         );
-        assert!(matches!(
-            app.translate_project(&id, Default::default()).await,
-            Err(CoreError::ProjectBusy)
-        ));
-        assert!(app.translation_scope(&id).await.unwrap().is_none());
-        app.set_workflow_progress(
-            &id,
-            crate::workflow::WorkflowProgress {
-                step_id: "select".into(),
-                action: crate::workflow::WorkflowAction::SelectTrial,
-                status: crate::workflow::WorkflowStatus::Running,
-                target_unit_id: None,
-                pause_kind: None,
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            app.workbench_page(&id, &Default::default(), 0, 10)
-                .await
-                .unwrap()
-                .total,
-            2
-        );
+        assert!(!app.is_auto_install_armed(&id).await);
     }
 
     #[tokio::test]
@@ -594,6 +611,7 @@ struct Permit(Arc<TranslationScheduler>);
 pub struct TranslationScope {
     pub unit_ids: Option<Vec<String>>,
     pub build_patch_after: bool,
+    pub install_patch_after: bool,
     pub completed: bool,
     pub retranslation_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -606,13 +624,15 @@ impl TranslationScope {
         let mut options = self.options.clone().unwrap_or_default();
         options.unit_ids = self.unit_ids.clone();
         options.retranslation_id = self.retranslation_id.clone();
-        options.build_patch_after = self.build_patch_after;
+        options.build_patch_after = self.build_patch_after || self.install_patch_after;
+        options.install_patch_after = self.install_patch_after;
         options
     }
     fn from_options(options: &TranslationOptions, completed: bool) -> Self {
         Self {
             unit_ids: options.unit_ids.clone(),
-            build_patch_after: options.build_patch_after,
+            build_patch_after: options.build_patch_after || options.install_patch_after,
+            install_patch_after: options.install_patch_after,
             completed,
             retranslation_id: options.retranslation_id.clone(),
             options: Some(options.clone()),
@@ -855,8 +875,11 @@ impl Application {
         } else {
             task_op::TRANSLATE
         };
-        let side_task = if operation == task_op::TRANSLATE && !options.build_patch_after {
-            self.begin_preview_translation(id, resume_slot.is_some())
+        let side_task = if operation == task_op::TRANSLATE
+            && !options.build_patch_after
+            && !options.install_patch_after
+        {
+            self.begin_preview_translation(id, resume_slot.is_some(), options.unit_ids.as_deref())
                 .await?
         } else {
             None
@@ -878,6 +901,7 @@ impl Application {
         };
         let mut final_operation = operation;
         let mut patch = None;
+        let mut installed = false;
         let result = async {
             let options = if let Some(slot) = resume_slot {
                 let current = self
@@ -899,8 +923,8 @@ impl Application {
             if options.candidate_only || result.failed != 0 {
                 return Ok(result);
             }
-            // A failed trial build must remain resumable even when every translation is already saved.
-            if options.build_patch_after {
+            // A failed build/install must remain resumable even when every translation is already saved.
+            if options.build_patch_after || options.install_patch_after {
                 final_operation = task_op::BUILD;
                 self.progress(
                     id,
@@ -908,15 +932,23 @@ impl Application {
                     "翻译已保存，正在检查原始资源并生成补丁。",
                 )
                 .await;
-                patch = Some(
-                    self.generate_patch_in_task(
+                let built = self
+                    .generate_patch_in_task(
                         id,
                         options.unit_ids.as_deref(),
                         false,
                         &cancellation,
                     )
-                    .await?,
-                );
+                    .await?;
+                patch = Some(built.clone());
+                if options.install_patch_after {
+                    final_operation = task_op::INSTALL;
+                    self.progress(id, task_op::INSTALL, "补丁已生成，正在自动安装到游戏目录。")
+                        .await;
+                    self.install_patch_in_task(id, Some(&built), &cancellation)
+                        .await?;
+                    installed = true;
+                }
             }
             if cancellation.is_cancelled() {
                 return Err(gamel10n_engines::EngineError::Cancelled.into());
@@ -930,7 +962,9 @@ impl Application {
                 "翻译未全部完成。成功 {} 条，失败 {} 条。",
                 result.completed, result.failed
             )),
-            Ok(result) => Ok(if let Some(path) = &patch {
+            Ok(result) => Ok(if installed {
+                "翻译完成，已自动生成并安装补丁。请启动游戏检查中文显示、字体和换行。".into()
+            } else if let Some(path) = &patch {
                 format!("补丁已生成：{}。尚未验证游戏内显示。", path.display())
             } else {
                 format!(

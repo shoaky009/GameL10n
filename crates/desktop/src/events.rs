@@ -66,7 +66,7 @@ fn dispatch(ctx: &Context, event: AppEvent) {
             let catalog_changed = !state.running
                 && matches!(
                     state.operation.as_str(),
-                    task_op::ADAPT | task_op::RECOGNIZE | task_op::WORKFLOW
+                    task_op::ADAPT | task_op::RECOGNIZE
                 );
             if catalog_changed {
                 *ctx.catalog
@@ -171,17 +171,10 @@ fn update_project_row(app: &App, state: &TaskState) -> bool {
 }
 
 fn update_current_task(app: &App, state: TaskState) {
-    let workflow_recognition = recognition_ui::workflow_recognition_state(&state);
-    let recognition = recognition_ui::recognition_task(&state.operation) || workflow_recognition;
+    let recognition = recognition_ui::recognition_task(&state.operation);
     let was_busy = app.get_busy();
     let was_recognition = app.get_recognition_running();
-    let was_operation = app.get_task_operation();
-    let was_api_operation = app.get_task_api_operation();
-    let next_api_operation = recognition_ui::task_api_operation(Some(&state));
-    let workflow_phase_changed = state.operation == task_op::WORKFLOW
-        && was_operation == task_op::WORKFLOW
-        && was_api_operation.as_str() != next_api_operation;
-    if state.running && (!was_busy || (recognition && !was_recognition) || workflow_phase_changed) {
+    if state.running && (!was_busy || (recognition && !was_recognition)) {
         if !was_busy {
             app.set_error("".into());
             app.set_activity("".into());
@@ -196,21 +189,16 @@ fn update_current_task(app: &App, state: TaskState) {
     }
     app.set_busy(state.running);
     app.set_task_operation(state.operation.clone().into());
-    app.set_task_api_operation(next_api_operation.into());
     app.set_editor_editable(!state.running || !locks_editor(&state.operation));
     app.set_status(recognition_ui::task_state_status(&state, None, false).into());
     app.set_task_message(state.message.clone().into());
-    app.set_adaptation_running(
-        state.running
-            && (state.operation == task_op::ADAPT
-                || (workflow_recognition && app.get_adaptation_running())),
-    );
+    app.set_adaptation_running(state.running && state.operation == task_op::ADAPT);
     app.set_recognition_running(state.running && recognition);
     if app.get_recognition_running() {
         app.set_adaptation_progress(state.message.clone().into());
     }
     if state.running
-        && (state.operation == task_op::ADAPT || workflow_recognition)
+        && state.operation == task_op::ADAPT
         && !app.get_adaptation_summary().is_empty()
     {
         app.set_adaptation_result_title(PREVIOUS_ADAPTATION_RESULT_TITLE.into());
@@ -223,6 +211,8 @@ fn update_current_task(app: &App, state: TaskState) {
     }
     app.set_activity("".into());
     app.set_adaptation_progress("".into());
+    app.set_has_preview_translated(false);
+    app.set_auto_install_after_adapt(false);
     if state.succeeded == Some(false) {
         if recognition_ui::recognition_task(&state.operation) {
             recognition_ui::show_task_failure(app, &state);
@@ -326,7 +316,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parallel_translation_keeps_the_recognition_status_and_respects_workflow_control() {
+    fn parallel_translation_keeps_the_recognition_status_and_blocks_during_build() {
         i_slint_backend_testing::init_no_event_loop();
         let ui = crate::view::MainWindow::new().unwrap();
         let app = ui.global::<App>();
@@ -356,7 +346,7 @@ mod tests {
         assert_eq!(app.get_preview_translation_progress(), 0.5);
         assert_eq!(app.get_task_message(), "正在验证回填");
         app.set_preview_translation_running(false);
-        app.set_task_operation("workflow".into());
+        app.set_task_operation("build".into());
         assert!(app.get_has_workbench_text());
         assert!(!app.get_can_start_translation());
     }
@@ -394,12 +384,10 @@ mod tests {
         app.set_task_operation("adapt".into());
         assert!(!app.get_can_extract_terminology());
 
-        // Once preview text is extracted during adaptation/recognize/workflow: enabled.
+        // Once preview text is extracted during adaptation/recognize: enabled.
         app.set_translation_preview(true);
         assert!(app.get_can_extract_terminology());
         app.set_task_operation("recognize".into());
-        assert!(app.get_can_extract_terminology());
-        app.set_task_operation("workflow".into());
         assert!(app.get_can_extract_terminology());
 
         // Disabled during translation or while terminology extraction is already running, or without JsonBatch API.
@@ -431,115 +419,6 @@ mod tests {
     }
 
     #[test]
-    fn workflow_recognition_shows_live_api_and_token_usage_like_smart_adaptation() {
-        use gamel10n_core::workflow::{WorkflowAction, WorkflowProgress, WorkflowStatus};
-        use gamel10n_translation::TokenUsage;
-        use serde_json::json;
-
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = crate::view::MainWindow::new().unwrap();
-        let app = ui.global::<App>();
-        app.on_task_api_for(|operation, summary| {
-            recognition_ui::task_api(&operation, &summary).into()
-        });
-        app.set_task_api_summary("分析 API：主分析接口\n翻译 API 链：主翻译接口".into());
-
-        // Workflow starts and enters Recognize step.
-        update_current_task(
-            &app,
-            TaskState {
-                project_id: "one".into(),
-                operation: task_op::WORKFLOW.into(),
-                running: true,
-                succeeded: None,
-                message: "全自动汉化 · 识别与适配（recognize）".into(),
-                workflow: Some(WorkflowProgress {
-                    step_id: "recognize".into(),
-                    action: WorkflowAction::Recognize,
-                    status: WorkflowStatus::Running,
-                    target_unit_id: None,
-                    pause_kind: None,
-                }),
-            },
-        );
-        assert!(app.get_recognition_running());
-        assert_eq!(app.get_task_api(), "主分析接口");
-        assert!(app.get_task_usage().text.is_empty());
-
-        // Intelligent adaptation emits EngineProgress during workflow Recognize.
-        update_engine_progress(
-            &app,
-            &EngineProgress {
-                stage: "执行适配工具".into(),
-                message: "正在试探封包结构".into(),
-                tool_name: Some("inspect_file".into()),
-                usage: TokenUsage {
-                    input_tokens: 12_400,
-                    output_tokens: 2_100,
-                    cached_tokens: Some(8_200),
-                    ..TokenUsage::default()
-                },
-                api_requests: Some(3),
-                api_requests_estimated: false,
-                progress_note: json!({"kind": "exploring", "message": "分析文件头"}),
-                ..EngineProgress::default()
-            },
-        );
-        assert!(app.get_adaptation_running());
-        assert!(app.get_task_usage().text.contains("第 3 轮"));
-        assert!(app.get_task_usage().text.contains("12.40K"));
-        assert_eq!(app.get_adaptation_usage().text, app.get_task_usage().text);
-        assert!(app.get_adaptation_progress().contains("inspect_file"));
-        assert!(app.get_adaptation_notes().contains("分析文件头"));
-
-        // Subsequent TaskChanged during the same Recognize step preserves adaptation_running and task_usage.
-        update_current_task(
-            &app,
-            TaskState {
-                project_id: "one".into(),
-                operation: task_op::WORKFLOW.into(),
-                running: true,
-                succeeded: None,
-                message: "正在验证回填".into(),
-                workflow: Some(WorkflowProgress {
-                    step_id: "recognize".into(),
-                    action: WorkflowAction::Recognize,
-                    status: WorkflowStatus::Running,
-                    target_unit_id: None,
-                    pause_kind: None,
-                }),
-            },
-        );
-        assert!(app.get_recognition_running());
-        assert!(app.get_adaptation_running());
-        assert!(app.get_task_usage().text.contains("第 3 轮"));
-
-        // Moving to workflow Translate switches API display to translation chain and resets live task usage.
-        update_current_task(
-            &app,
-            TaskState {
-                project_id: "one".into(),
-                operation: task_op::WORKFLOW.into(),
-                running: true,
-                succeeded: None,
-                message: "全自动汉化 · 翻译文本（trialTranslate）".into(),
-                workflow: Some(WorkflowProgress {
-                    step_id: "trialTranslate".into(),
-                    action: WorkflowAction::Translate,
-                    status: WorkflowStatus::Running,
-                    target_unit_id: None,
-                    pause_kind: None,
-                }),
-            },
-        );
-        assert!(!app.get_recognition_running());
-        assert!(!app.get_adaptation_running());
-        assert_eq!(app.get_task_api(), "主翻译接口");
-        assert!(app.get_task_usage().text.is_empty());
-        assert!(app.get_adaptation_usage().text.contains("第 3 轮"));
-    }
-
-    #[test]
     fn review_button_is_disabled_until_adaptation_completes() {
         i_slint_backend_testing::init_no_event_loop();
         let ui = crate::view::MainWindow::new().unwrap();
@@ -562,9 +441,9 @@ mod tests {
         app.set_can_resume_adaptation(false);
         assert!(app.get_can_review_engine());
 
-        // Disabled while adapting, recognizing, or running workflow; enabled during parallel translation.
+        // Disabled while adapting or recognizing; enabled during parallel translation.
         app.set_busy(true);
-        for op in ["adapt", "recognize", "workflow"] {
+        for op in ["adapt", "recognize"] {
             app.set_task_operation(op.into());
             assert!(!app.get_can_review_engine(), "should disable for {op}");
         }
@@ -581,5 +460,31 @@ mod tests {
         // Disabled if coverage is pending / recognition not ready.
         app.set_recognition_ready(false);
         assert!(!app.get_can_review_engine());
+    }
+
+    #[test]
+    fn auto_install_button_appears_only_after_translating_preview_text_during_adaptation() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = crate::view::MainWindow::new().unwrap();
+        let app = ui.global::<App>();
+
+        // During adaptation: before translating preview text, auto-install button stays hidden.
+        app.set_busy(true);
+        app.set_task_operation("adapt".into());
+        app.set_recognition_running(true);
+        app.set_translation_preview(true);
+        assert!(app.get_can_start_translation());
+        assert!(!app.get_can_auto_install_after_adapt());
+
+        // Once preview translation runs or finishes during adaptation, auto-install button appears.
+        app.set_preview_translation_running(true);
+        assert!(app.get_can_auto_install_after_adapt());
+        app.set_preview_translation_running(false);
+        app.set_has_preview_translated(true);
+        assert!(app.get_can_auto_install_after_adapt());
+
+        // Once recognition finishes, auto-install button hides.
+        app.set_recognition_running(false);
+        assert!(!app.get_can_auto_install_after_adapt());
     }
 }

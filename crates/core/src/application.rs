@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs,
     path::{Component, Path, PathBuf},
     sync::{
@@ -18,7 +18,7 @@ use gamel10n_translation::{
     validate_units,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, Notify, broadcast};
 
 use crate::{
     CancellationToken, CoreError, GameProject, MAX_PAGE_SIZE, ProjectSummary, ToolPaths,
@@ -49,8 +49,6 @@ pub struct TaskState {
     pub running: bool,
     pub message: String,
     pub succeeded: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow: Option<crate::workflow::WorkflowProgress>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -339,16 +337,48 @@ impl Drop for TaskGuard<'_> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PreviewTranslationTarget {
+    Selected(BTreeSet<String>),
+    All,
+}
+
+impl PreviewTranslationTarget {
+    fn from_unit_ids(unit_ids: Option<&[String]>) -> Self {
+        match unit_ids {
+            Some(ids) => Self::Selected(ids.iter().cloned().collect()),
+            None => Self::All,
+        }
+    }
+
+    fn record(&mut self, unit_ids: Option<&[String]>) {
+        match (self, unit_ids) {
+            (Self::All, _) => {}
+            (target, None) => *target = Self::All,
+            (Self::Selected(existing), Some(ids)) => existing.extend(ids.iter().cloned()),
+        }
+    }
+}
+
 struct PreviewTranslation {
     _active: Arc<()>,
     cancellation: CancellationToken,
+    done: Arc<Notify>,
     status: PreviewTranslationStatus,
+}
+
+impl Drop for PreviewTranslation {
+    fn drop(&mut self) {
+        self.done.notify_waiters();
+    }
 }
 
 struct TaskEntry {
     active: Option<Arc<()>>,
     preview: Option<Arc<CachedAnalysis>>,
     translation: Option<PreviewTranslation>,
+    preview_translation_target: Option<PreviewTranslationTarget>,
+    auto_install_after_adaptation: bool,
     translation_progress: Option<LiveTranslationProgress>,
     engine_progress: Option<serde_json::Value>,
     state: TaskState,
@@ -554,15 +584,7 @@ impl Application {
                 if saved.state.running {
                     saved.state.running = false;
                     saved.state.succeeded = None;
-                    saved.state.message = if let Some(workflow) = &mut saved.state.workflow {
-                        workflow.status = crate::workflow::WorkflowStatus::Interrupted;
-                        format!(
-                            "自动流程在步骤“{}”中断。已保存的译文和补丁保留，请确认游戏状态后重新开始。",
-                            workflow.step_id
-                        )
-                    } else {
-                        "上次任务已中断，已保存结果可继续使用。".into()
-                    };
+                    saved.state.message = "上次任务已中断，已保存结果可继续使用。".into();
                     saved.task_summary = Some(task_summary(&saved.state));
                     let recovered = saved.clone();
                     tokio::task::spawn_blocking(move || write_json(&path, &recovered)).await??;
@@ -573,6 +595,8 @@ impl Application {
                 TaskEntry {
                     preview: None,
                     translation: None,
+                    preview_translation_target: None,
+                    auto_install_after_adaptation: false,
                     translation_progress: None,
                     engine_progress: None,
                     state: saved.state.clone(),
@@ -861,6 +885,7 @@ impl Application {
         &self,
         id: &str,
         resuming: bool,
+        unit_ids: Option<&[String]>,
     ) -> Result<Option<(TaskGuard<'_>, Option<Arc<CachedAnalysis>>)>, CoreError> {
         let _project = self.lock_project(id).await?;
         if resuming {
@@ -887,20 +912,27 @@ impl Application {
         } else if !resuming {
             return Ok(None);
         }
+        if entry.state.running {
+            match &mut entry.preview_translation_target {
+                Some(existing) => existing.record(unit_ids),
+                slot @ None => *slot = Some(PreviewTranslationTarget::from_unit_ids(unit_ids)),
+            }
+        }
         let state = TaskState {
             project_id: id.into(),
             operation: task_op::TRANSLATE.into(),
             running: true,
             message: "翻译任务等待执行。".into(),
             succeeded: None,
-            workflow: None,
         };
         let cancellation = CancellationToken::new();
         let active = Arc::new(());
+        let done = Arc::new(Notify::new());
         let guard = TaskGuard::new(self, id, TaskKind::Preview, &active, cancellation.clone());
         entry.translation = Some(PreviewTranslation {
             _active: active,
             cancellation: cancellation.clone(),
+            done,
             status: PreviewTranslationStatus {
                 task: state,
                 completed: 0,
@@ -912,6 +944,141 @@ impl Application {
             project_id: id.into(),
         });
         Ok(Some((guard, entry.preview.clone())))
+    }
+
+    pub async fn set_auto_install_after_adaptation(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<bool, CoreError> {
+        let updated = {
+            let mut tasks = self.tasks.lock().await;
+            let Some(entry) = tasks.get_mut(id) else {
+                return Err(CoreError::InvalidData("当前没有正在进行的智能适配任务。".into()));
+            };
+            if !entry.state.running
+                || !matches!(
+                    entry.state.operation.as_str(),
+                    task_op::ADAPT | task_op::RECOGNIZE
+                )
+            {
+                return Err(CoreError::InvalidData("仅可在识别与适配运行期间设置自动生成并安装补丁。".into()));
+            }
+            if enabled
+                && entry.preview_translation_target.is_none()
+                && entry.translation.is_none()
+            {
+                return Err(CoreError::InvalidData(
+                    "请先在「翻译与校对」选择并翻译部分文本，再开启自动生成并安装。".into(),
+                ));
+            }
+            entry.auto_install_after_adaptation = enabled;
+            enabled
+        };
+        let _ = self.events.send(AppEvent::PreviewChanged {
+            project_id: id.into(),
+        });
+        self.log_task_message(
+            id,
+            if updated {
+                "已预约：适配完成后将自动使用已译文本生成并安装补丁。"
+            } else {
+                "已取消适配完成后自动生成并安装补丁。"
+            },
+        )
+        .await;
+        Ok(updated)
+    }
+
+    pub(crate) async fn preview_auto_install_state(&self, id: &str) -> (bool, bool) {
+        self.tasks.lock().await.get(id).map_or((false, false), |entry| {
+            let active_adapt = entry.state.running
+                && matches!(
+                    entry.state.operation.as_str(),
+                    task_op::ADAPT | task_op::RECOGNIZE
+                );
+            if !active_adapt {
+                return (false, false);
+            }
+            (
+                entry.preview_translation_target.is_some() || entry.translation.is_some(),
+                entry.auto_install_after_adaptation,
+            )
+        })
+    }
+
+    pub(crate) async fn is_auto_install_armed(&self, id: &str) -> bool {
+        self.tasks
+            .lock()
+            .await
+            .get(id)
+            .is_some_and(|entry| entry.auto_install_after_adaptation)
+    }
+
+    pub(crate) async fn take_auto_install_plan(&self, id: &str) -> Option<PreviewTranslationTarget> {
+        let mut tasks = self.tasks.lock().await;
+        let entry = tasks.get_mut(id)?;
+        let armed = entry.auto_install_after_adaptation;
+        entry.auto_install_after_adaptation = false;
+        let target = entry.preview_translation_target.take();
+        armed.then(|| target.unwrap_or(PreviewTranslationTarget::All))
+    }
+
+    pub(crate) async fn clear_auto_install_state(&self, id: &str) {
+        if let Some(entry) = self.tasks.lock().await.get_mut(id) {
+            entry.auto_install_after_adaptation = false;
+            entry.preview_translation_target = None;
+        }
+    }
+
+    pub(crate) async fn await_preview_translation(
+        &self,
+        id: &str,
+        cancellation: &CancellationToken,
+        wait_message: &str,
+    ) -> Result<(), CoreError> {
+        let mut notified_user = false;
+        loop {
+            if cancellation.is_cancelled() {
+                return Err(gamel10n_engines::EngineError::Cancelled.into());
+            }
+            let wait = {
+                let tasks = self.tasks.lock().await;
+                let Some(done) = tasks
+                    .get(id)
+                    .and_then(|entry| entry.translation.as_ref().map(|run| Arc::clone(&run.done)))
+                else {
+                    return Ok(());
+                };
+                let operation = tasks
+                    .get(id)
+                    .map(|entry| entry.state.operation.clone())
+                    .unwrap_or_else(|| task_op::ADAPT.into());
+                (done, operation)
+            };
+            let notified = wait.0.notified();
+            // Re-check after registering the notification so a concurrent finish cannot be missed.
+            let still_running = self
+                .tasks
+                .lock()
+                .await
+                .get(id)
+                .is_some_and(|entry| entry.translation.is_some());
+            if !still_running {
+                return Ok(());
+            }
+            if !notified_user {
+                self.progress(id, &wait.1, wait_message).await;
+                notified_user = true;
+            }
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => {
+                    return Err(gamel10n_engines::EngineError::Cancelled.into());
+                }
+                _ = notified => {}
+            }
+        }
     }
 
     pub(crate) async fn preview_translation_progress(
@@ -1331,25 +1498,35 @@ impl Application {
             running: true,
             message: message.into(),
             succeeded: None,
-            workflow: None,
         };
         let project_directory = self.project_directory(id)?;
-        if matches!(
-            operation,
-            task_op::RECOGNIZE
-                | task_op::ADAPT
-                | task_op::EXTRACT
-                | task_op::INSTALL
-                | task_op::RESTORE
-        ) {
-            let _ = crate::workflow::clear_session(&project_directory);
-        }
         let path = project_directory.join(TASK_STATE_FILENAME);
         let saved = state.clone();
         tokio::task::spawn_blocking(move || write_json(&path, &saved)).await??;
         let order = self.next_task_order.fetch_add(1, Ordering::Relaxed);
         let mut tasks = self.tasks.lock().await;
-        let translation = tasks.get_mut(id).and_then(|entry| entry.translation.take());
+        let (translation, preview_translation_target, auto_install_after_adaptation) =
+            if let Some(previous) = tasks.get_mut(id) {
+                let translation = previous.translation.take();
+                let preserve_preview_auto = matches!(operation, task_op::ADAPT | task_op::RECOGNIZE)
+                    && matches!(
+                        previous.state.operation.as_str(),
+                        task_op::ADAPT | task_op::RECOGNIZE
+                    )
+                    && (previous.preview_translation_target.is_some()
+                        || previous.auto_install_after_adaptation);
+                if preserve_preview_auto {
+                    (
+                        translation,
+                        previous.preview_translation_target.take(),
+                        previous.auto_install_after_adaptation,
+                    )
+                } else {
+                    (translation, None, false)
+                }
+            } else {
+                (None, None, false)
+            };
         let active = Arc::new(());
         let guard = TaskGuard::new(
             self,
@@ -1364,6 +1541,8 @@ impl Application {
                 active: Some(active),
                 preview: None,
                 translation,
+                preview_translation_target,
+                auto_install_after_adaptation,
                 translation_progress: None,
                 engine_progress: None,
                 state: state.clone(),
@@ -1399,106 +1578,19 @@ impl Application {
         let Some(entry) = tasks.get_mut(id) else {
             return false;
         };
-        if !entry.state.running
-            || ((entry.state.operation == operation || entry.state.workflow.is_some())
-                && entry.state.message == message)
-        {
+        if !entry.state.running || (entry.state.operation == operation && entry.state.message == message) {
             return false;
         }
         let state = TaskState {
             project_id: id.into(),
-            operation: if entry.state.workflow.is_some() {
-                task_op::WORKFLOW.into()
-            } else {
-                operation.into()
-            },
+            operation: operation.into(),
             running: true,
             message: message.into(),
             succeeded: None,
-            workflow: entry.state.workflow.clone(),
         };
         entry.state = state.clone();
         let _ = self.events.send(AppEvent::TaskChanged(state));
         true
-    }
-
-    pub(crate) async fn set_workflow_progress(
-        &self,
-        id: &str,
-        workflow: crate::workflow::WorkflowProgress,
-    ) -> Result<(), CoreError> {
-        let state = {
-            let mut tasks = self.tasks.lock().await;
-            let entry = tasks
-                .get_mut(id)
-                .ok_or_else(|| CoreError::InvalidData("自动流程任务不存在。".into()))?;
-            // A custom failure branch may continue with the last committed extraction.
-            entry.clear_preview(&self.events);
-            entry.translation_progress = None;
-            entry.engine_progress = None;
-            entry.state.operation = task_op::WORKFLOW.into();
-            entry.state.message = format!(
-                "全自动汉化 · {}（{}）",
-                workflow.action.title(),
-                workflow.step_id
-            );
-            entry.state.workflow = Some(workflow);
-            entry.state.clone()
-        };
-        let path = self.project_directory(id)?.join(TASK_STATE_FILENAME);
-        let saved = state.clone();
-        tokio::task::spawn_blocking(move || write_json(&path, &saved)).await??;
-        let _ = self.events.send(AppEvent::TaskChanged(state.clone()));
-        self.log_task_message(id, &state.message).await;
-        Ok(())
-    }
-
-    pub(crate) async fn mark_workflow_waiting(
-        &self,
-        id: &str,
-        pause_kind: Option<crate::workflow::WorkflowPauseKind>,
-    ) {
-        if let Some(workflow) = self
-            .tasks
-            .lock()
-            .await
-            .get_mut(id)
-            .and_then(|entry| entry.state.workflow.as_mut())
-        {
-            workflow.status = crate::workflow::WorkflowStatus::WaitingForInput;
-            workflow.pause_kind = pause_kind;
-        }
-    }
-
-    pub(crate) async fn finish_dismissed_workflow(&self, id: &str) -> Result<(), CoreError> {
-        let state = {
-            let mut tasks = self.tasks.lock().await;
-            let Some(entry) = tasks.get_mut(id) else {
-                return Ok(());
-            };
-            if entry.state.running
-                || entry.state.workflow.as_ref().is_none_or(|workflow| {
-                    workflow.status != crate::workflow::WorkflowStatus::WaitingForInput
-                })
-            {
-                return Ok(());
-            }
-            if let Some(workflow) = entry.state.workflow.as_mut() {
-                workflow.status = crate::workflow::WorkflowStatus::Interrupted;
-                workflow.pause_kind = None;
-            }
-            entry.state.message = "已结束自动汉化流程，已保存的译文和补丁保留。".into();
-            entry.state.succeeded = None;
-            entry.state.clone()
-        };
-        let path = self.project_directory(id)?.join(TASK_STATE_FILENAME);
-        let saved = StoredTaskState {
-            state: state.clone(),
-            task_summary: Some(task_summary(&state)),
-        };
-        tokio::task::spawn_blocking(move || write_json(&path, &saved)).await??;
-        let _ = self.events.send(AppEvent::TaskChanged(state));
-        Ok(())
     }
 
     pub(crate) async fn finish(
@@ -1527,26 +1619,6 @@ impl Application {
             .get(id)
             .is_some_and(|entry| entry.cancellation.is_cancelled());
         let succeeded = result.is_ok();
-        let mut workflow = self
-            .tasks
-            .lock()
-            .await
-            .get(id)
-            .and_then(|entry| entry.state.workflow.clone());
-        let waiting = workflow
-            .as_ref()
-            .is_some_and(|w| w.status == crate::workflow::WorkflowStatus::WaitingForInput);
-        if let Some(workflow) = &mut workflow {
-            workflow.status = if cancelled {
-                crate::workflow::WorkflowStatus::Interrupted
-            } else if waiting {
-                crate::workflow::WorkflowStatus::WaitingForInput
-            } else if succeeded {
-                crate::workflow::WorkflowStatus::Completed
-            } else {
-                crate::workflow::WorkflowStatus::Failed
-            };
-        }
         let mut state = TaskState {
             project_id: id.into(),
             operation: operation.into(),
@@ -1556,12 +1628,7 @@ impl Application {
             } else {
                 result.unwrap_or_else(|error| error)
             },
-            succeeded: if cancelled || waiting {
-                None
-            } else {
-                Some(succeeded)
-            },
-            workflow,
+            succeeded: if cancelled { None } else { Some(succeeded) },
         };
         let (summary, detail_error) = match self.completed_task_summary(&state) {
             Ok(summary) => (summary, None),
@@ -1682,7 +1749,7 @@ impl Application {
 }
 
 fn task_summary(state: &TaskState) -> serde_json::Value {
-    let mut summary = serde_json::json!({
+    serde_json::json!({
         "stage": match state.succeeded {
             Some(true) => "任务已完成",
             Some(false) => "任务失败",
@@ -1691,11 +1758,7 @@ fn task_summary(state: &TaskState) -> serde_json::Value {
         "operation": state.operation,
         "succeeded": state.succeeded,
         "running": false,
-    });
-    if let Some(workflow) = &state.workflow {
-        summary["workflow"] = serde_json::json!(workflow);
-    }
-    summary
+    })
 }
 
 pub(crate) fn resolve_relative(root: &Path, relative: &str) -> Result<PathBuf, CoreError> {

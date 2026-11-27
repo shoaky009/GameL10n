@@ -1,10 +1,8 @@
 import { LineEdit, TextEdit, ComboBox, CheckBox, SpinBox, ScrollView, ProgressIndicator, StandardListView } from "std-widgets.slint";
 import { App, Theme, Label, Caption, TokenCaption, Heading, ReportText, Link, IconButton, ActionButton } from "state.slint";
-import { ApiTestControls, WorkflowControls } from "settings.slint";
+import { ApiTestControls } from "settings.slint";
 
 export component DialogLayer inherits FocusScope {
-    private property <bool> workflow-active: App.modal == "adapt" && App.adaptation-objective == 3;
-    private property <bool> reuse-extracted-text: root.workflow-active && App.workflow-finish != 3 && App.workflow-use-existing-text;
     private property <bool> destructive-confirm: App.modal == "remove" || App.modal == "cleanup" || App.modal == "engine-delete" || App.modal == "version-delete" || App.modal == "api-delete" || App.modal == "restore" || App.modal == "restore-overwrite";
     private property <bool> readonly-modal: App.modal == "engine-review" || App.modal == "feedback" || App.modal == "patch-texts";
     function dismiss() {
@@ -58,7 +56,6 @@ export component DialogLayer inherits FocusScope {
                         install-warnings := ReportText { text: App.warnings; color: Theme.pending; }
                     }
                 }
-                if App.modal == "workflow-settings": WorkflowControls {}
                 if App.modal == "project-adapter": VerticalLayout { spacing: 8px;
                     Label { text: App.project-name; font-weight: 600; }
                     search := LineEdit { placeholder-text: "搜索适配器名称、标识或版本"; edited(value) => { App.search-adapters(value); } init => { self.focus(); } }
@@ -158,7 +155,7 @@ export component DialogLayer inherits FocusScope {
                   adapt-fields := VerticalLayout { spacing: 8px; padding-right: 12px; alignment: start;
                     Caption { text: "本次目标"; }
                     ComboBox {
-                        model: ["识别游戏", "修复现有问题", "补全遗漏文字", "自动汉化"];
+                        model: ["识别游戏", "修复现有问题", "补全遗漏文字"];
                         current-index: App.adaptation-objective;
                         selected => { App.select-adaptation-objective(self.current-index); }
                     }
@@ -167,19 +164,15 @@ export component DialogLayer inherits FocusScope {
                         Caption { text: "问题类型"; vertical-alignment: center; }
                         ComboBox { model: ["游戏崩溃", "字体显示异常", "补丁没效果", "其他"]; current-index <=> App.repair-issue; horizontal-stretch: 1; }
                     }
-                    if root.workflow-active: WorkflowControls {}
-                    if root.workflow-active: Caption { text: "运行期间会安装试译补丁；未提前勾选试译文本会在识别后暂停，装好试译补丁后等待你实机把关。开始前请关闭游戏。"; }
-                    if !root.reuse-extracted-text: VerticalLayout { spacing: 8px;
-                        if App.adaptation-objective == 0 || root.workflow-active: CheckBox { text: "强制智能识别（跳过常规匹配）"; checked <=> App.force-intelligent; }
-                        if App.adaptation-objective != 1: Caption { text: App.adaptation-objective == 2 ? "使用智能适配调查并补齐对白、菜单、界面等遗漏文字。请在下方说明未汉化的位置或原文。" : App.force-intelligent ? "直接调用分析 API 检查游戏资源，复用已有源码和引擎经验；不会因常规解析器匹配成功而提前结束。" : "先进行常规适配；未找到可用适配器或提取不足 1,000 条文本时，自动继续智能检查。已有结果保留，缺少分析 API 配置时会提示错误。"; }
-                        Caption { text: App.adaptation-objective == 1 ? "补充现象或出错位置（可留空）" : "补充目标或遗漏文字的位置（可留空）"; } TextEdit { text <=> App.instruction; height: 140px; }
-                        Caption { text: "本次智能适配 Token 预算（1,000–20,000,000）"; }
-                        HorizontalLayout { spacing: 10px;
-                            LineEdit { text <=> App.budget; input-type: number; horizontal-stretch: 1; }
-                            TokenCaption { value: App.budget-preview; min-width: 100px; vertical-alignment: center; }
-                        }
-                        Caption { text: "Token 预算不足时暂停并保存进度。未单独配置时使用全局预算，修改后保存为当前项目预算。"; }
+                    if App.adaptation-objective == 0: CheckBox { text: "强制智能识别（跳过常规匹配）"; checked <=> App.force-intelligent; }
+                    if App.adaptation-objective != 1: Caption { text: App.adaptation-objective == 2 ? "使用智能适配调查并补齐对白、菜单、界面等遗漏文字。请在下方说明未汉化的位置或原文。" : App.force-intelligent ? "直接调用分析 API 检查游戏资源，复用已有源码和引擎经验；不会因常规解析器匹配成功而提前结束。" : "先进行常规适配；未找到可用适配器或提取不足 1,000 条文本时，自动继续智能检查。已有结果保留，缺少分析 API 配置时会提示错误。"; }
+                    Caption { text: App.adaptation-objective == 1 ? "补充现象或出错位置（可留空）" : "补充目标或遗漏文字的位置（可留空）"; } TextEdit { text <=> App.instruction; height: 140px; }
+                    Caption { text: "本次智能适配 Token 预算（1,000–20,000,000）"; }
+                    HorizontalLayout { spacing: 10px;
+                        LineEdit { text <=> App.budget; input-type: number; horizontal-stretch: 1; }
+                        TokenCaption { value: App.budget-preview; min-width: 100px; vertical-alignment: center; }
                     }
+                    Caption { text: "Token 预算不足时暂停并保存进度。未单独配置时使用全局预算，修改后保存为当前项目预算。"; }
                   }
                 }
                 if App.modal == "remove": CheckBox { text: "同时删除对应项目数据文件夹（不删除游戏）"; checked <=> App.delete-files; }
@@ -279,7 +272,9 @@ export component DialogLayer inherits FocusScope {
                     spacing: 8px;
                     Rectangle { horizontal-stretch: 1; }
                     ActionButton {
-                        text: root.readonly-modal ? "关闭" : "取消";
+                        text: root.readonly-modal ? "关闭"
+                            : App.modal == "full-translate-prompt" ? "暂不需要"
+                            : "取消";
                         clicked => { root.dismiss(); }
                     }
                     if App.modal == "resume-translation": ActionButton {
@@ -290,6 +285,7 @@ export component DialogLayer inherits FocusScope {
                     if !root.readonly-modal: ActionButton {
                         text: App.modal == "launch" && App.launch-conflict-revision != "" ? "确认覆盖"
                             : App.modal == "resume-translation" ? "继续上次翻译"
+                            : App.modal == "full-translate-prompt" ? "开始全量翻译并安装补丁"
                             : App.modal == "install" ? "安装补丁"
                             : App.modal == "install-overwrite" ? "覆盖并安装补丁"
                             : App.modal == "project-adapter" ? "执行并提取文本"
@@ -303,15 +299,13 @@ export component DialogLayer inherits FocusScope {
                             : App.modal == "api" ? "保存配置"
                             : App.modal == "add-term" ? "保存术语"
                             : App.modal == "terminology-extract" ? "合并到术语表（" + App.terminology-selected-count + " 条）"
-                            : App.modal == "workflow-settings" ? "保存"
-                            : root.workflow-active ? "开始自动汉化" : "确认";
+                            : "确认";
                         enabled: (App.modal != "api" || !App.api-testing)
                             && (App.modal != "add-term" || (App.term-draft-source != "" && App.term-draft-target != ""))
                             && (App.modal != "terminology-extract" || (!App.terminology-extracting && App.terminology-selected-count > 0))
                             && ((App.modal != "install" && App.modal != "install-overwrite") || App.can-install-patch)
                             && (App.modal != "project-adapter" || (App.adapter-index >= 0 && App.adapter-index < App.adapter-keys.length && !App.busy && !App.review-running))
-                            && (App.modal != "cleanup" || (!App.cleanup-loading && App.cleanup-selected))
-                            && (!root.reuse-extracted-text || App.workflow-can-use-existing-text);
+                            && (App.modal != "cleanup" || (!App.cleanup-loading && App.cleanup-selected));
                         primary: !root.destructive-confirm;
                         danger-solid: root.destructive-confirm;
                         clicked => {

@@ -72,6 +72,16 @@ export component Workbench inherits FocusScope {
             tooltip: "安装本项目最近生成的补丁。";
             clicked => { App.modal = "install"; }
         }
+        if App.can-auto-install-after-adapt: ActionButton {
+            text: App.auto-install-after-adapt ? "已开启：适配后自动生成并安装" : "适配后自动生成并安装";
+            icon: App.auto-install-after-adapt ? "check" : "download";
+            checked: App.auto-install-after-adapt;
+            primary: !App.auto-install-after-adapt;
+            tooltip: App.auto-install-after-adapt
+                ? "点击取消。适配完成后将自动使用已译文本生成并安装补丁（安装前请关闭游戏）。"
+                : "适配成功后，自动使用当前已译文本生成并安装补丁（安装前请关闭游戏）。";
+            clicked => { App.action("toggle-auto-install", ""); }
+        }
         ActionButton {
             text: "提取术语"; icon: "sparkles";
             enabled: App.can-extract-terminology;
@@ -81,7 +91,7 @@ export component Workbench inherits FocusScope {
             clicked => { App.action("terminology-extract", ""); }
         }
         Caption {
-            text: (App.translation-preview ? (App.task-operation == "workflow" ? "识别中 · 自动汉化将在确定试译文本后试译 · " : "识别中 · ") : "") + App.counts;
+            text: (App.translation-preview ? "识别中 · " : "") + App.counts;
             horizontal-stretch: 1; min-width: 0px; vertical-alignment: center; overflow: elide; wrap: no-wrap;
         }
     }
@@ -227,7 +237,7 @@ export component Workbench inherits FocusScope {
                     text: App.loading ? "正在加载文本…"
                         : !App.has-workbench-text ? (App.preview-translation-resumable ? "可继续上次翻译。识别完成后可查看正式文本。"
                             : App.preview-translation-running ? "正在翻译上次提取的文本。识别完成后可查看正式文本。"
-                            : App.recognition-running || (App.busy && App.task-operation == "workflow") ? "正在识别游戏。原文通过重复提取检查后会显示在这里。"
+                            : App.recognition-running ? "正在识别游戏。原文通过重复提取检查后会显示在这里。"
                             : "尚未提取文本，请先进行识别与适配。")
                         : "没有符合条件的文本。";
                 }

@@ -180,8 +180,6 @@ impl Context {
                     | "translate"
                     | "candidate"
                     | "generate-patch"
-                    | "workflow-resume-selection"
-                    | "workflow-confirm-trial"
                     | "close"
             ) {
             self.edit_generation.fetch_add(1, Ordering::SeqCst) + 1
@@ -226,8 +224,7 @@ impl Context {
 
 #[derive(Clone, Default)]
 pub struct UiInput {
-    pub workflow_finish: i32,
-    pub workflow_use_existing_text: bool,
+    pub auto_install_after_adapt: bool,
     pub metrics: metrics_ui::MetricsInput,
     pub view_revision: u64,
     pub editor_revision: u64,
@@ -316,6 +313,7 @@ impl UiInput {
             metrics: metrics_ui::MetricsInput::capture(&a),
             view_revision: 0,
             editor_revision: 0,
+            auto_install_after_adapt: a.get_auto_install_after_adapt(),
             visible_text_ids: Vec::new(),
             text_scroll_y: a.get_text_scroll_y(),
             editor_scroll_y: a.get_editor_scroll_y(),
@@ -425,8 +423,6 @@ impl UiInput {
             launch_executable: a.get_launch_executable().into(),
             launch_arguments: a.get_launch_arguments().into(),
             launch_directory: a.get_launch_directory().into(),
-            workflow_finish: a.get_workflow_finish(),
-            workflow_use_existing_text: a.get_workflow_use_existing_text(),
             launch_revision: a.get_launch_revision().into(),
             launch_conflict_revision: a.get_launch_conflict_revision().into(),
             launch_conflict_action: a.get_launch_conflict_action().into(),
@@ -730,7 +726,10 @@ async fn dispatch(ctx: &Context, action: &str, input: &UiInput) -> Result<(), Co
                 }
             }
             modal::ADAPT => "adapt",
-            modal::WORKFLOW_SETTINGS => "workflow-save",
+            modal::FULL_TRANSLATE_PROMPT => {
+                confirmed.argument = "full-install".into();
+                "translate"
+            }
             modal::ADD_TERM => "add-term-save",
             modal::TERMINOLOGY_EXTRACT => "terminology-apply",
             modal::REMOVE => "remove",
@@ -757,10 +756,7 @@ async fn dispatch(ctx: &Context, action: &str, input: &UiInput) -> Result<(), Co
         };
         if !matches!(
             input.argument.as_str(),
-            modal::LAUNCH
-                | modal::WORKFLOW_SETTINGS
-                | modal::ADD_TERM
-                | modal::TERMINOLOGY_EXTRACT
+            modal::LAUNCH | modal::ADD_TERM | modal::TERMINOLOGY_EXTRACT
         ) {
             ctx.update(|ui| ui.global::<App>().set_modal("".into()));
         }

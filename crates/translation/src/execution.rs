@@ -51,6 +51,9 @@ pub struct TranslationOptions {
     pub retry_uncertain_requests: bool,
     /// Host requests a patch after successful translation; resource building remains in core.
     pub build_patch_after: bool,
+    /// Host requests installing the built patch after successful translation.
+    #[serde(default)]
+    pub install_patch_after: bool,
     /// Materialize the returned text map only when the caller needs it. Never persisted.
     #[serde(skip)]
     pub collect_translations: bool,
@@ -68,6 +71,7 @@ impl Default for TranslationOptions {
             retranslation_id: None,
             retry_uncertain_requests: true,
             build_patch_after: false,
+            install_patch_after: false,
             collect_translations: true,
         }
     }

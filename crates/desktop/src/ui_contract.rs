@@ -32,7 +32,7 @@ pub mod modal {
     pub const LAUNCH: &str = "launch";
     pub const ADAPT: &str = "adapt";
     pub const PROJECT_ADAPTER: &str = "project-adapter";
-    pub const WORKFLOW_SETTINGS: &str = "workflow-settings";
+    pub const FULL_TRANSLATE_PROMPT: &str = "full-translate-prompt";
     pub const ADD_TERM: &str = "add-term";
     pub const TERMINOLOGY_EXTRACT: &str = "terminology-extract";
     pub const REMOVE: &str = "remove";

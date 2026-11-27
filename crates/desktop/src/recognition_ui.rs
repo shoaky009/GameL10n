@@ -112,17 +112,6 @@ pub fn task_state_status(
     adaptation_status: Option<&str>,
     partial: bool,
 ) -> String {
-    if !state.running
-        && state.operation == task_op::WORKFLOW
-        && let Some(workflow) = &state.workflow
-        && workflow.status == gamel10n_core::workflow::WorkflowStatus::WaitingForInput
-    {
-        return match workflow.pause_kind {
-            Some(gamel10n_core::workflow::WorkflowPauseKind::SelectTrial) => "待选试译文本".into(),
-            Some(gamel10n_core::workflow::WorkflowPauseKind::ReviewTrial) => "待实机确认".into(),
-            None => "自动汉化待处理".into(),
-        };
-    }
     task_status(
         &state.operation,
         state.running,
@@ -152,7 +141,6 @@ pub fn task_status(
         task_op::RESTORE => "恢复原版",
         task_op::VERIFY => "验证适配器",
         task_op::CLEANUP => "清理项目文件",
-        task_op::WORKFLOW => "全自动汉化",
         _ => "任务",
     };
     if running {
@@ -173,39 +161,6 @@ pub fn recognition_task(operation: &str) -> bool {
         operation,
         task_op::RECOGNIZE | task_op::ADAPT | task_op::EXTRACT
     )
-}
-
-pub fn workflow_recognition_state(state: &TaskState) -> bool {
-    state.operation == task_op::WORKFLOW
-        && state
-            .workflow
-            .as_ref()
-            .is_some_and(|w| w.action == gamel10n_core::workflow::WorkflowAction::Recognize)
-}
-
-pub fn is_recognition_state(state: &TaskState) -> bool {
-    recognition_task(&state.operation) || workflow_recognition_state(state)
-}
-
-pub fn is_adaptation_running_state(state: &TaskState, progress: &Value) -> bool {
-    state.running
-        && (state.operation == task_op::ADAPT
-            || (workflow_recognition_state(state)
-                && progress.get("operation").and_then(Value::as_str) == Some(task_op::ADAPT)))
-}
-
-pub fn task_api_operation(state: Option<&TaskState>) -> &'static str {
-    let Some(state) = state else {
-        return "";
-    };
-    if state.operation != task_op::WORKFLOW {
-        return "";
-    }
-    match state.workflow.as_ref().map(|w| w.action) {
-        Some(gamel10n_core::workflow::WorkflowAction::Recognize) => task_op::ADAPT,
-        Some(gamel10n_core::workflow::WorkflowAction::Translate) => task_op::TRANSLATE,
-        _ => task_op::WORKFLOW,
-    }
 }
 
 pub fn task_api<'a>(operation: &str, summary: &'a str) -> &'a str {
@@ -460,18 +415,16 @@ impl RecognitionView {
         let count = analysis["unitCount"].as_u64().unwrap_or(0);
         let coverage_pending = gamel10n_core::projects::extraction_coverage_pending(extra);
         let ready = count > 0 && !coverage_pending;
-        let running = state.is_some_and(|s| is_adaptation_running_state(s, progress));
+        let running = state.is_some_and(|s| s.running && s.operation == task_op::ADAPT);
         let recognition_running =
-            state.is_some_and(|s| s.running && is_recognition_state(s));
+            state.is_some_and(|s| s.running && recognition_task(&s.operation));
         let same_operation = state.is_some_and(|s| {
-            let saved = progress.get("operation").and_then(Value::as_str);
-            if workflow_recognition_state(s) {
-                saved.is_none_or(|op| matches!(op, task_op::ADAPT | task_op::RECOGNIZE))
-            } else {
-                saved.map_or(s.operation == task_op::ADAPT, |operation| {
+            progress
+                .get("operation")
+                .and_then(Value::as_str)
+                .map_or(s.operation == task_op::ADAPT, |operation| {
                     operation == s.operation
                 })
-            }
         });
         let current_progress = same_operation
             && state.is_some_and(|s| s.running && s.message == text(progress, "message"));
@@ -531,10 +484,9 @@ impl RecognitionView {
                 result_status,
                 Some(adaptation_status::ACTIVATED | adaptation_status::REUSED)
             ))
-            || (state.is_some_and(|s| {
-                (s.operation == task_op::ADAPT || workflow_recognition_state(s))
-                    && (s.running || s.succeeded != Some(true))
-            }) && !failure.from_result
+            || (state
+                .is_some_and(|s| s.operation == task_op::ADAPT && (s.running || s.succeeded != Some(true)))
+                && !failure.from_result
                 && !text(result, "summary").is_empty())
         {
             PREVIOUS_ADAPTATION_RESULT_TITLE.into()
@@ -689,7 +641,6 @@ pub fn show_task_failure(app: &App, state: &TaskState) {
 
 pub fn clear(app: &App) {
     RecognitionView::new(&BTreeMap::new(), None, &Value::Null, &Value::Null).apply(app);
-    app.set_task_api_operation("".into());
     app.set_adaptation_usage(Default::default());
     app.set_has_review_evidence(false);
     app.set_review_summary("".into());
@@ -763,7 +714,6 @@ mod tests {
                 operation: "adapt".into(),
                 running: false,
                 succeeded: Some(false),
-                workflow: None,
                 message: "请先选择分析 API。".into(),
             }),
             Some(TaskState {
@@ -771,7 +721,6 @@ mod tests {
                 operation: "adapt".into(),
                 running: true,
                 succeeded: None,
-                workflow: None,
                 message: "正在检查覆盖".into(),
             }),
         ] {
@@ -821,7 +770,6 @@ mod tests {
                 operation: "adapt".into(),
                 running: false,
                 succeeded: Some(false),
-                workflow: None,
                 message: "修复失败".into(),
             };
             let view = RecognitionView::new(&extra, Some(&state), &Value::Null, &Value::Null);
@@ -841,7 +789,6 @@ mod tests {
             running: false,
             message: summary.into(),
             succeeded: Some(true),
-            workflow: None,
         };
         let result = json!({"status":"Activated","summary":summary,"nextAction":"先试译少量文本", "pendingCoverage":["窗口标题"], "pendingRuntimeChecks":["字体和布局"], "blocker":{"reason":"需要新样本"},"verification":{"passed":true,"runtimeTested":false}});
         let view = RecognitionView::new(
@@ -934,7 +881,6 @@ mod tests {
                 running,
                 succeeded,
                 message: "总结任务详情".into(),
-                workflow: None,
             };
             let view = RecognitionView::new(&extra, Some(&state), &progress, &result);
             assert!(view.ready);
@@ -961,7 +907,6 @@ mod tests {
                 operation: "review".into(),
                 running,
                 succeeded: (!running).then_some(false),
-                workflow: None,
                 message: "总结 API 请求失败".into(),
             };
             let view = RecognitionView::new(&BTreeMap::new(), Some(&state), &Value::Null, &result);
@@ -979,7 +924,6 @@ mod tests {
             running: true,
             message: "正在检查资源".into(),
             succeeded: None,
-            workflow: None,
         };
         let progress = json!({"stage":"执行适配工具", "message":"正在检查资源", "toolName":"test_adapter", "progressNote":{"kind":"exploring", "message":"调查新格式"}, "lastBreakthrough":{"kind":"verified", "message":"原文回填通过"}});
         let view = RecognitionView::new(
@@ -1025,7 +969,6 @@ mod tests {
                 running: false,
                 message: "本次任务需要处理".into(),
                 succeeded,
-                workflow: None,
             };
             let view = RecognitionView::new(
                 &BTreeMap::new(),
@@ -1064,7 +1007,6 @@ mod tests {
             running: false,
             message: "分析 API 请求失败：服务商异常（HTTP 502）。\n确认服务恢复后重试".into(),
             succeeded: Some(false),
-            workflow: None,
         };
         let result = json!({
             "status":"Failed", "summary":"本次智能适配失败", "nextAction":"请稍后重试",
@@ -1106,7 +1048,6 @@ mod tests {
             running: false,
             message: "适配结束".into(),
             succeeded: Some(true),
-            workflow: None,
         };
         let result = json!({"status":"Failed", "summary":"智能适配失败",
             "diagnostics":["模型调用失败：API 请求失败（HTTP 502）。"],
@@ -1146,7 +1087,6 @@ mod tests {
                 running,
                 message: "当前任务".into(),
                 succeeded,
-                workflow: None,
             };
             let view = RecognitionView::new(&BTreeMap::new(), Some(&state), &Value::Null, &result);
             assert!(view.failure.message.is_empty(), "{operation}: {running}");
@@ -1163,7 +1103,6 @@ mod tests {
             running: false,
             message: "读取项目配置失败：文件被占用。".into(),
             succeeded: Some(false),
-            workflow: None,
         };
         let result = json!({"status":"Failed", "summary":"上次适配失败",
             "failure":{"category":"api", "message":"旧 API 错误", "nextAction":"旧提示"}});
@@ -1216,7 +1155,6 @@ mod tests {
             running: true,
             message: "正在翻译".into(),
             succeeded: None,
-            workflow: None,
         };
         let failed = TaskState {
             running: false,
@@ -1236,59 +1174,5 @@ mod tests {
         assert!(!project_failed(None, &paused_summary));
         assert!(project_failed(None, &failed_adapt));
         assert!(!project_failed(None, &paused_adapt));
-    }
-
-    #[test]
-    fn workflow_recognition_view_preserves_live_adaptation_progress_and_notes() {
-        use gamel10n_core::workflow::{WorkflowAction, WorkflowProgress, WorkflowStatus};
-
-        let state = TaskState {
-            project_id: "one".into(),
-            operation: task_op::WORKFLOW.into(),
-            running: true,
-            succeeded: None,
-            message: "正在检查封包".into(),
-            workflow: Some(WorkflowProgress {
-                step_id: "recognize".into(),
-                action: WorkflowAction::Recognize,
-                status: WorkflowStatus::Running,
-                target_unit_id: None,
-                pause_kind: None,
-            }),
-        };
-        let progress = json!({
-            "operation": "adapt",
-            "stage": "执行适配工具",
-            "message": "正在检查封包",
-            "toolName": "inspect_file",
-            "progressNote": {"kind": "exploring", "message": "确认索引格式"},
-            "usage": {"inputTokens": 4000, "outputTokens": 500, "cachedTokens": 2000},
-            "apiRequests": 2
-        });
-        let view = RecognitionView::new(
-            &BTreeMap::new(),
-            Some(&state),
-            &progress,
-            &json!({"status": "Activated", "summary": "上次完整结果"}),
-        );
-        assert!(view.recognition_running);
-        assert!(view.running);
-        assert_eq!(view.result_title, PREVIOUS_ADAPTATION_RESULT_TITLE);
-        assert!(view.progress.contains("inspect_file"));
-        assert!(view.notes.contains("确认索引格式"));
-        assert_eq!(task_api_operation(Some(&state)), task_op::ADAPT);
-
-        let translate_state = TaskState {
-            workflow: Some(WorkflowProgress {
-                step_id: "trialTranslate".into(),
-                action: WorkflowAction::Translate,
-                status: WorkflowStatus::Running,
-                target_unit_id: None,
-                pause_kind: None,
-            }),
-            ..state
-        };
-        assert!(!workflow_recognition_state(&translate_state));
-        assert_eq!(task_api_operation(Some(&translate_state)), task_op::TRANSLATE);
     }
 }

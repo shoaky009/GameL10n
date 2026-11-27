@@ -187,28 +187,22 @@ export global App {
     out property <bool> has-workbench-text: translation-preview || has-saved-text;
     in-out property <bool> preview-translation-running;
     in-out property <bool> preview-translation-resumable;
+    in-out property <bool> has-preview-translated;
+    in-out property <bool> auto-install-after-adapt;
     in-out property <string> preview-translation-message;
     in-out property <float> preview-translation-progress;
     in-out property <TokenDisplay> preview-translation-usage;
     out property <bool> can-start-translation: !preview-translation-running && (!busy || ((task-operation == "adapt" || task-operation == "recognize") && (translation-preview || preview-translation-resumable)));
-    out property <bool> can-extract-terminology: has-workbench-text && has-json-batch-api && !terminology-extracting && (!busy || task-operation == "adapt" || task-operation == "recognize" || task-operation == "workflow");
-    in-out property <int> workflow-finish: 2;
-    in-out property <bool> workflow-use-existing-text;
-    in-out property <bool> workflow-has-custom;
-    out property <bool> workflow-can-use-existing-text: recognition-ready && !source-materials-cleared;
-    in-out property <string> workflow-pause-stage;
-    in-out property <string> workflow-pause-title;
-    in-out property <string> workflow-pause-message;
-    in-out property <string> workflow-pause-confirm-label;
+    out property <bool> can-auto-install-after-adapt: recognition-running && (has-preview-translated || preview-translation-running || auto-install-after-adapt);
+    out property <bool> can-extract-terminology: has-workbench-text && has-json-batch-api && !terminology-extracting && (!busy || task-operation == "adapt" || task-operation == "recognize");
     in-out property <string> activity;
     in-out property <string> status: "选择或添加游戏";
     in-out property <string> counts;
     in-out property <string> task-message;
     in-out property <string> task-operation;
-    in-out property <string> task-api-operation;
     in-out property <TokenDisplay> task-usage;
     in-out property <string> task-api-summary;
-    out property <string> task-api: task-api-for(task-api-operation != "" ? task-api-operation : task-operation, task-api-summary);
+    out property <string> task-api: task-api-for(task-operation, task-api-summary);
     in-out property <string> error;
     in-out property <float> progress;
     in-out property <string> log-text;
@@ -256,7 +250,7 @@ export global App {
         && !recognition-running
         && !can-resume-adaptation
         && has-review-evidence
-        && !(busy && (task-operation == "adapt" || task-operation == "recognize" || task-operation == "workflow"));
+        && !(busy && (task-operation == "adapt" || task-operation == "recognize"));
     in-out property <string> text-query;
     in-out property <int> resource-filter;
     in-out property <int> kind-filter;

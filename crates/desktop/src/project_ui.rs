@@ -11,21 +11,15 @@ use gamel10n_core::{
     patching::{PAYLOAD_DIRECTORY, PatchInstaller, TEST_STATUS_FAILED, TEST_STATUS_PASSED},
     settings::project_settings_keys,
     task_op::{self, locks_editor},
-    workflow::{WorkflowChoice, WorkflowFinish, WorkflowPauseKind, WorkflowPreset},
 };
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::atomic::Ordering};
 
 const BYTES_PER_KIB: f64 = 1024.0;
-const WORKFLOW_FINISH_TRIAL: i32 = 0;
-const WORKFLOW_FINISH_BUILD: i32 = 1;
-const WORKFLOW_FINISH_INSTALL: i32 = 2;
-const WORKFLOW_FINISH_CUSTOM: i32 = 3;
 const OBJECTIVE_RECOGNIZE: i32 = 0;
 const OBJECTIVE_REPAIR: i32 = 1;
 const OBJECTIVE_EXPAND: i32 = 2;
-const OBJECTIVE_WORKFLOW: i32 = 3;
 const REPAIR_ISSUE_CRASH: i32 = 0;
 const REPAIR_ISSUE_FONT: i32 = 1;
 const REPAIR_ISSUE_PATCH_NOT_APPLIED: i32 = 2;
@@ -35,9 +29,6 @@ const PATCH_SCOPE_REVIEWED: i32 = 2;
 const GOAL_RECOGNIZE: &str = task_op::RECOGNIZE;
 const GOAL_REPAIR: &str = task_op::REPAIR;
 const GOAL_EXPAND_COVERAGE: &str = "expandCoverage";
-const GOAL_WORKFLOW: &str = task_op::WORKFLOW;
-const WORKFLOW_STAGE_SELECT: &str = "select";
-const WORKFLOW_STAGE_REVIEW: &str = "review";
 
 fn file_size(bytes: u64) -> String {
     let units = ["B", "KB", "MB", "GB", "TB"];
@@ -80,37 +71,6 @@ async fn confirm_game_directory(directory: PathBuf) -> Result<bool, CoreError> {
     .await?
 }
 
-fn workflow_choice(input: &UiInput) -> Result<WorkflowChoice, CoreError> {
-    let finish = match input.workflow_finish {
-        WORKFLOW_FINISH_TRIAL => WorkflowFinish::Trial,
-        WORKFLOW_FINISH_BUILD => WorkflowFinish::Build,
-        WORKFLOW_FINISH_INSTALL => WorkflowFinish::Install,
-        WORKFLOW_FINISH_CUSTOM => return Ok(WorkflowChoice::Custom),
-        _ => return Err(CoreError::InvalidData("请选择自动汉化的完成目标。".into())),
-    };
-    Ok(WorkflowChoice::Preset(WorkflowPreset {
-        use_existing_text: input.workflow_use_existing_text,
-        finish,
-    }))
-}
-
-fn load_workflow_preferences(app: &App<'_>, choice: WorkflowChoice, has_custom: bool) {
-    let (finish, use_existing_text) = match choice {
-        WorkflowChoice::Preset(preset) => {
-            let finish = match preset.finish {
-                WorkflowFinish::Trial => WORKFLOW_FINISH_TRIAL,
-                WorkflowFinish::Build => WORKFLOW_FINISH_BUILD,
-                WorkflowFinish::Install => WORKFLOW_FINISH_INSTALL,
-            };
-            (finish, preset.use_existing_text)
-        }
-        WorkflowChoice::Custom => (WORKFLOW_FINISH_CUSTOM, false),
-    };
-    app.set_workflow_has_custom(has_custom);
-    app.set_workflow_finish(finish);
-    app.set_workflow_use_existing_text(use_existing_text);
-}
-
 // Choose the future before polling so adaptation skips the other project action frames.
 pub fn handle<'a>(
     ctx: &'a Context,
@@ -142,34 +102,9 @@ pub fn handle<'a>(
         })
     } else if action == "adapt" {
         Box::pin(adapt(ctx, input))
-    } else if action == "workflow-resume-selection" {
-        Box::pin(resume_workflow_selection(ctx, input))
-    } else if action == "workflow-confirm-trial" {
-        Box::pin(confirm_workflow_trial(ctx, input))
     } else {
         Box::pin(handle_project_action(ctx, action, input))
     }
-}
-
-async fn resume_workflow_selection(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
-    ctx.app()
-        .await
-        .resume_workflow_selection(&input.project_id)
-        .await?;
-    refresh_project(ctx, &input.project_id, false).await?;
-    Ok(true)
-}
-
-async fn confirm_workflow_trial(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
-    ctx.app()
-        .await
-        .confirm_workflow_trial(&input.project_id)
-        .await?;
-    *ctx.catalog
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = None;
-    refresh_project(ctx, &input.project_id, false).await?;
-    Ok(true)
 }
 
 async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
@@ -193,20 +128,10 @@ async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
         OBJECTIVE_RECOGNIZE => (GOAL_RECOGNIZE, AdaptationObjective::Develop),
         OBJECTIVE_REPAIR => (GOAL_REPAIR, AdaptationObjective::Repair),
         OBJECTIVE_EXPAND => (GOAL_EXPAND_COVERAGE, AdaptationObjective::ExpandCoverage),
-        OBJECTIVE_WORKFLOW => (GOAL_WORKFLOW, AdaptationObjective::Develop),
         _ => return Err(CoreError::InvalidData("请选择本次适配目标。".into())),
     };
-    let workflow = (input.adaptation_objective == OBJECTIVE_WORKFLOW)
-        .then(|| workflow_choice(input))
-        .transpose()?;
     let saved = async {
-        let mut updates = match workflow {
-            Some(WorkflowChoice::Preset(WorkflowPreset {
-                use_existing_text: true,
-                ..
-            })) => serde_json::json!({}),
-            _ => settings_ui::adaptation_budget_updates(input)?,
-        };
+        let mut updates = settings_ui::adaptation_budget_updates(input)?;
         updates[project_settings_keys::RECOGNITION_GOAL] = goal.into();
         app.save_project_settings(&input.project_id, updates).await
     }
@@ -221,18 +146,8 @@ async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
         } else {
             RecognitionMode::Automatic
         };
-        if let Some(choice) = workflow {
-            app.run_workflow_with_choice(
-                &input.project_id,
-                input.instruction.clone(),
-                mode,
-                choice,
-            )
+        app.recognize_with_mode(&input.project_id, input.instruction.clone(), mode)
             .await?;
-        } else {
-            app.recognize_with_mode(&input.project_id, input.instruction.clone(), mode)
-                .await?;
-        }
     } else {
         let repair_issue =
             (objective == AdaptationObjective::Repair).then_some(match input.repair_issue {
@@ -289,40 +204,29 @@ async fn handle_project_action(
         "remove" => remove_projects(ctx, input).await?,
         "adapt-dialog" => show_adaptation_dialog(ctx, input).await?,
         "adapt-cancel" => {
-            let reuse_text = input.adaptation_objective == OBJECTIVE_WORKFLOW
-                && input.workflow_finish != WORKFLOW_FINISH_CUSTOM
-                && input.workflow_use_existing_text;
-            if !reuse_text && let Ok(updates) = settings_ui::adaptation_budget_updates(input) {
+            if let Ok(updates) = settings_ui::adaptation_budget_updates(input) {
                 ctx.app()
                     .await
                     .save_project_settings(&input.project_id, updates)
                     .await?;
             }
         }
-        "workflow-settings" => show_workflow_settings(ctx, input).await?,
-        "workflow-save" => {
-            let choice = workflow_choice(input)?;
-            ctx.app()
+        "toggle-auto-install" => {
+            let enabled = ctx
+                .app()
                 .await
-                .save_workflow_preferences(&input.project_id, choice)
+                .set_auto_install_after_adaptation(
+                    &input.project_id,
+                    !input.auto_install_after_adapt,
+                )
                 .await?;
             let id = input.project_id.clone();
             ctx.update(move |ui| {
                 let app = ui.global::<App>();
-                if app.get_project_id().as_str() == id
-                    && app.get_modal() == modal::WORKFLOW_SETTINGS
-                {
-                    app.set_modal("".into());
-                    app.set_status("已保存自动汉化设置".into());
-                    app.set_error("".into());
+                if app.get_project_id().as_str() == id {
+                    app.set_auto_install_after_adapt(enabled);
                 }
             });
-        }
-        "workflow-repair" => open_workflow_repair(ctx, input).await?,
-        "workflow-dismiss" => {
-            ctx.app().await.dismiss_workflow(&input.project_id).await?;
-            refresh_project(ctx, &input.project_id, false).await?;
-            refresh_projects(ctx, &input.project_query).await?;
         }
         "review" => review_engine(ctx, input).await?,
         "cancel-preview-translation" => {
@@ -582,7 +486,6 @@ async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError>
         a.set_progress(0.0);
         a.set_task_message("".into());
         a.set_task_operation("".into());
-        a.set_task_api_operation("".into());
         a.set_task_api_summary("".into());
         a.set_task_usage(Default::default());
         a.set_source_materials_cleared(false);
@@ -591,6 +494,8 @@ async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError>
         a.set_translation_preview(false);
         a.set_preview_translation_running(false);
         a.set_preview_translation_resumable(false);
+        a.set_has_preview_translated(false);
+        a.set_auto_install_after_adapt(false);
         crate::recognition_ui::clear(&a);
         crate::workbench_ui::restore_view(&a, &workbench_view);
         a.set_texts(ModelRc::default());
@@ -769,7 +674,6 @@ async fn show_adaptation_dialog(ctx: &Context, input: &UiInput) -> Result<(), Co
         Some(GOAL_RECOGNIZE) => OBJECTIVE_RECOGNIZE,
         Some(GOAL_REPAIR) => OBJECTIVE_REPAIR,
         Some(GOAL_EXPAND_COVERAGE) => OBJECTIVE_EXPAND,
-        Some(GOAL_WORKFLOW) => OBJECTIVE_WORKFLOW,
         _ => match host.recognition_objective(&input.project_id).await? {
             AdaptationObjective::Develop => OBJECTIVE_RECOGNIZE,
             AdaptationObjective::Repair => OBJECTIVE_REPAIR,
@@ -780,7 +684,6 @@ async fn show_adaptation_dialog(ctx: &Context, input: &UiInput) -> Result<(), Co
         .extra
         .get("repairIssue")
         .and_then(|v| serde_json::from_value::<RepairIssue>(v.clone()).ok());
-    let (choice, has_custom) = host.workflow_preferences(&input.project_id).await?;
     let id = input.project_id.clone();
     let context = ctx.clone();
     ctx.update(move |ui| {
@@ -795,36 +698,12 @@ async fn show_adaptation_dialog(ctx: &Context, input: &UiInput) -> Result<(), Co
             Some(RepairIssue::PatchNotApplied) => REPAIR_ISSUE_PATCH_NOT_APPLIED,
             _ => REPAIR_ISSUE_OTHER,
         });
-        load_workflow_preferences(&app, choice, has_custom);
         app.invoke_select_adaptation_objective(goal);
         app.set_modal_title("识别与适配".into());
         app.set_modal_message(
             "优先复用已有适配器，必要时继续智能适配。也可选择修复或补全已有结果。".into(),
         );
         app.set_modal(modal::ADAPT.into());
-    });
-
-    Ok(())
-}
-
-async fn show_workflow_settings(ctx: &Context, input: &UiInput) -> Result<(), CoreError> {
-    let (choice, has_custom) = ctx
-        .app()
-        .await
-        .workflow_preferences(&input.project_id)
-        .await?;
-    let id = input.project_id.clone();
-    let context = ctx.clone();
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if app.get_project_id().as_str() != id || !context.is_requested_project(&id) {
-            return;
-        }
-        load_workflow_preferences(&app, choice, has_custom);
-        app.set_error("".into());
-        app.set_modal_title("自动汉化设置".into());
-        app.set_modal_message("".into());
-        app.set_modal(modal::WORKFLOW_SETTINGS.into());
     });
 
     Ok(())
@@ -977,7 +856,36 @@ async fn record_runtime_feedback(ctx: &Context, input: &UiInput) -> Result<(), C
     refresh_patch(ctx, &input.project_id).await?;
     let message = feedback.message;
     ctx.update(move |ui| ui.global::<App>().set_status(message.into()));
-    if input.argument == TEST_STATUS_FAILED && feedback.can_repair_current {
+    if input.argument == TEST_STATUS_PASSED {
+        let project = host.open_project(&input.project_id).await?;
+        let cleared = project
+            .extra
+            .get("materialsCleanup")
+            .is_some_and(|value| value["sourceResourcesCleared"] == true);
+        if !cleared
+            && let Ok(page) = host
+                .workbench_page(
+                    &input.project_id,
+                    &gamel10n_core::workbench::WorkbenchFilter::default(),
+                    0,
+                    1,
+                )
+                .await
+            && page.summary.total > 0
+            && page.summary.translated < page.summary.total
+        {
+            let remaining = page.summary.total - page.summary.translated;
+            show_dialog(
+                ctx,
+                modal::FULL_TRANSLATE_PROMPT,
+                "补丁效果已确认正常",
+                format!(
+                    "当前还有 {remaining} 条文本尚未翻译（已译 {} / {} 条）。\n是否立即开始全量翻译，并在完成后自动生成和安装全量补丁？（安装前请关闭游戏）",
+                    page.summary.translated, page.summary.total
+                ),
+            );
+        }
+    } else if input.argument == TEST_STATUS_FAILED && feedback.can_repair_current {
         settings_ui::refresh(ctx, Some(&input.project_id)).await?;
         let notes = input.runtime_note.clone();
         let id = input.project_id.clone();
@@ -996,27 +904,6 @@ async fn record_runtime_feedback(ctx: &Context, input: &UiInput) -> Result<(), C
         });
     }
 
-    Ok(())
-}
-
-async fn open_workflow_repair(ctx: &Context, input: &UiInput) -> Result<(), CoreError> {
-    settings_ui::refresh(ctx, Some(&input.project_id)).await?;
-    let id = input.project_id.clone();
-    let context = ctx.clone();
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if app.get_project_id().as_str() != id || !context.is_requested_project(&id) {
-            return;
-        }
-        app.invoke_select_adaptation_objective(OBJECTIVE_REPAIR);
-        app.set_error("".into());
-        app.set_modal_title("修复试译显示问题".into());
-        app.set_modal_message(
-            "请描述在游戏中看到的现象（如乱码、字体异常或补丁未生效），确认后会以修复模式调整当前适配器。"
-                .into(),
-        );
-        app.set_modal(modal::ADAPT.into());
-    });
     Ok(())
 }
 
@@ -1222,6 +1109,8 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
     let preview = snapshot.translation_preview;
     let preview_run = snapshot.preview_translation;
     let preview_resumable = snapshot.preview_translation_resumable;
+    let has_preview_translated = snapshot.has_preview_translated;
+    let auto_install_after_adapt = snapshot.auto_install_after_adapt;
     let live_translation = snapshot.translation_progress;
 
     let project = snapshot.project;
@@ -1233,7 +1122,6 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
     let api_summary = host.task_api_summary(id).await?;
     let progress = snapshot.progress;
     let adaptation = snapshot.adaptation;
-    let workflow_session = snapshot.workflow_session;
     let review = snapshot.review;
     let recognition = crate::recognition_ui::RecognitionView::new(
         &project.extra,
@@ -1243,20 +1131,13 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
     );
     let recognition_failed = recognition.has_failure();
     // Restore the persisted selection when the workbench or a selection action first needs it.
-    let mut selected_count = {
+    let selected_count = {
         let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
         if opening {
             session.text_selection.clear();
         }
         session.text_selection.get(id).map_or(0, |ids| ids.len())
     };
-    if workflow_session
-        .as_ref()
-        .is_some_and(|session| session.pause_kind == WorkflowPauseKind::SelectTrial)
-        && let Ok(saved) = crate::workbench_ui::ensure_selection(ctx, id).await
-    {
-        selected_count = saved.len();
-    }
     let selected_id = id.to_owned();
     crate::launch_ui::refresh(ctx, id, false).await?;
     let session = ctx.session.clone();
@@ -1283,6 +1164,8 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
         a.set_translation_preview(preview);
         a.set_preview_translation_running(preview_run.is_some());
         a.set_preview_translation_resumable(preview_resumable);
+        a.set_has_preview_translated(has_preview_translated);
+        a.set_auto_install_after_adapt(auto_install_after_adapt);
         if let Some(run) = &preview_run {
             let fraction = if run.total == 0 {
                 0.0
@@ -1314,7 +1197,6 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
                 .unwrap_or("")
                 .into(),
         );
-        a.set_task_api_operation(crate::recognition_ui::task_api_operation(state.as_ref()).into());
         a.set_task_api_summary(api_summary.into());
         if opening
             || state.as_ref().is_some_and(|state| !state.running)
@@ -1384,53 +1266,28 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
         recognition.apply(&a);
         a.set_can_resume_adaptation(snapshot.can_resume_adaptation);
         a.set_has_review_evidence(snapshot.can_review_engine);
-        if let Some(session) = &workflow_session {
-            let (stage, title) = match session.pause_kind {
-                WorkflowPauseKind::SelectTrial => {
-                    (WORKFLOW_STAGE_SELECT, "自动汉化 · 等待勾选试译文本")
-                }
-                WorkflowPauseKind::ReviewTrial => {
-                    (WORKFLOW_STAGE_REVIEW, "自动汉化 · 请进入游戏实机把关")
-                }
-            };
-            a.set_workflow_pause_stage(stage.into());
-            a.set_workflow_pause_title(title.into());
-            a.set_workflow_pause_message(session.message.as_str().into());
-            a.set_workflow_pause_confirm_label(session.confirm_label().into());
-        } else {
-            a.set_workflow_pause_stage("".into());
-            a.set_workflow_pause_title("".into());
-            a.set_workflow_pause_message("".into());
-            a.set_workflow_pause_confirm_label("".into());
-        }
         a.set_selected_texts(selected_count as i32);
         let matches_operation = |operation: &str| {
             progress["operation"]
                 .as_str()
                 .map_or(operation == task_op::ADAPT, |saved| saved == operation)
         };
-        let live_adaptation = state.as_ref().is_some_and(|state| {
-            crate::recognition_ui::is_adaptation_running_state(state, &progress)
-        });
         let running_adapt = state
             .as_ref()
             .is_some_and(|state| state.running && state.operation == task_op::ADAPT);
-        let adaptation_usage = crate::token_ui::saved_analysis(if live_adaptation {
+        let adaptation_usage = crate::token_ui::saved_analysis(if running_adapt {
             if matches_operation(task_op::ADAPT) {
                 &progress
             } else {
                 &Value::Null
             }
-        } else if running_adapt {
-            &Value::Null
         } else {
             &adaptation
         });
         a.set_adaptation_usage(adaptation_usage.clone());
-        if live_adaptation
-            || state
-                .as_ref()
-                .is_some_and(|state| state.operation == task_op::ADAPT)
+        if state
+            .as_ref()
+            .is_some_and(|state| state.operation == task_op::ADAPT)
         {
             a.set_task_usage(adaptation_usage);
         }

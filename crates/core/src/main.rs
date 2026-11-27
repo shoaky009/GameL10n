@@ -36,14 +36,6 @@ enum Operation {
     },
     /// 添加游戏目录，不自动识别。
     Add { directory: PathBuf },
-    /// 执行项目配置的自动汉化流程（可能安装补丁，并在需要选区或实机把关时暂停）。
-    Workflow {
-        project_id: String,
-        #[arg(long, default_value = "")]
-        instruction: String,
-        #[arg(long)]
-        intelligent: bool,
-    },
     /// 按指定的内置格式提取已经解包的脚本。
     Extract { project_id: String, format: String },
     /// 生成补丁到项目目录，不安装；译文文件为 ID 到译文的 JSON 字典。
@@ -172,30 +164,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             "{}",
             serde_json::to_string_pretty(&app.add_project(&directory).await?)?
         ),
-        Operation::Workflow {
-            project_id,
-            instruction,
-            intelligent,
-        } => {
-            let mode = if intelligent {
-                gamel10n_core::engine_tasks::RecognitionMode::Intelligent
-            } else {
-                gamel10n_core::engine_tasks::RecognitionMode::Automatic
-            };
-            // Debug workflows can overflow the Windows main-thread stack.
-            // Use a Tokio worker as the desktop entry point does.
-            let message = tokio::spawn(async move {
-                app.run_workflow(&project_id, instruction, mode).await?;
-                Ok::<_, gamel10n_core::CoreError>(
-                    app.task_state(&project_id)
-                        .await
-                        .map(|state| state.message)
-                        .unwrap_or_default(),
-                )
-            })
-            .await??;
-            println!("{message}");
-        }
         Operation::Extract { project_id, format } => println!(
             "已提取 {} 条文本。",
             app.extract_native(&project_id, &format).await?

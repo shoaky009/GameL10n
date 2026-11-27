@@ -21,7 +21,6 @@ pub mod settings;
 pub mod terminology;
 pub mod translation_tasks;
 pub mod workbench;
-pub mod workflow;
 
 use thiserror::Error;
 
@@ -58,7 +57,6 @@ pub mod task_op {
     pub const REVIEW: &str = "review";
     pub const INSTALL: &str = "install";
     pub const RESTORE: &str = "restore";
-    pub const WORKFLOW: &str = "workflow";
     pub const REPAIR: &str = "repair";
     pub const EXPAND: &str = "expand";
     pub const CLEANUP: &str = "cleanup";
@@ -66,10 +64,7 @@ pub mod task_op {
 
     /// Operations that mutate extracted text or retranslation targets and therefore lock the editor.
     pub fn locks_editor(operation: &str) -> bool {
-        matches!(
-            operation,
-            RETRANSLATE | EXTRACT | RECOGNIZE | ADAPT | WORKFLOW
-        )
+        matches!(operation, RETRANSLATE | EXTRACT | RECOGNIZE | ADAPT)
     }
 }
 
@@ -109,8 +104,6 @@ pub enum CoreError {
         removed_files: usize,
         conflicts: Vec<String>,
     },
-    #[error("{0}")]
-    WorkflowInput(String),
     #[error(transparent)]
     WithModelOutput(Box<CoreError>),
 }

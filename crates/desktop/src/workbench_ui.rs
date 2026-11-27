@@ -913,10 +913,18 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             if input.argument == FILTER_ALL
                 && let Some(scope) = app.translation_scope(&input.project_id).await?
                 && !scope.completed
-                && (scope.unit_ids.is_some() || scope.preview_slot.is_some())
+                && (scope.unit_ids.is_some()
+                    || scope.preview_slot.is_some()
+                    || scope.install_patch_after)
             {
                 let range = scope.unit_ids.as_ref().map_or_else(
-                    || "开始翻译时已提取的全部文本".into(),
+                    || {
+                        if scope.install_patch_after {
+                            "全部文本（完成后自动生成并安装补丁）".into()
+                        } else {
+                            "开始翻译时已提取的全部文本".into()
+                        }
+                    },
                     |ids| format!("所选的 {} 条文本", ids.len()),
                 );
                 show_dialog(
@@ -930,16 +938,37 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             if input.argument == "resume" {
                 let result = app.resume_translation(&input.project_id, false).await;
                 ctx.refresh_texts(&input.project_id);
-                result?;
-                return Ok(true);
+                let _ = crate::project_ui::refresh_patch(ctx, &input.project_id).await;
+                let _ = crate::launch_ui::refresh(ctx, &input.project_id, false).await;
+                match result {
+                    Ok(_) => return Ok(true),
+                    Err(CoreError::ModifiedInstalledFiles(paths)) => {
+                        show_dialog(
+                            ctx,
+                            modal::INSTALL_OVERWRITE,
+                            "已安装文件有改动",
+                            format!(
+                                "全量补丁已生成，但以下已安装文件在运行游戏后发生改动（如游戏保存配置）：\n{}\n\n原版备份（.bak）仍完好。是否覆盖这些改动并安装新补丁？（原版备份不会被覆盖）",
+                                paths.join("\n")
+                            ),
+                        );
+                        return Ok(true);
+                    }
+                    Err(error) => return Err(error),
+                }
             }
+            let full_install = input.argument == "full-install";
             let mut options = TranslationOptions {
                 batch_size: input.batch_size.max(1) as usize,
-                build_patch_after: input.argument == "trial",
+                build_patch_after: input.argument == "trial" || full_install,
+                install_patch_after: full_install,
                 collect_translations: false,
                 ..Default::default()
             };
-            if !matches!(input.argument.as_str(), FILTER_ALL | "force-all") {
+            if !matches!(
+                input.argument.as_str(),
+                FILTER_ALL | "force-all" | "full-install"
+            ) {
                 let selection = ensure_selection(ctx, &input.project_id).await?;
                 if selection.is_empty() {
                     return Err(CoreError::InvalidData("请先选择要翻译的文本。".into()));
@@ -952,7 +981,25 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             }
             let result = app.translate_project(&input.project_id, options).await;
             ctx.refresh_texts(&input.project_id);
-            result?;
+            if input.argument == "trial" || full_install {
+                let _ = crate::project_ui::refresh_patch(ctx, &input.project_id).await;
+                let _ = crate::launch_ui::refresh(ctx, &input.project_id, false).await;
+            }
+            match result {
+                Ok(_) => {}
+                Err(CoreError::ModifiedInstalledFiles(paths)) => {
+                    show_dialog(
+                        ctx,
+                        modal::INSTALL_OVERWRITE,
+                        "已安装文件有改动",
+                        format!(
+                            "全量补丁已生成，但以下已安装文件在运行游戏后发生改动（如游戏保存配置）：\n{}\n\n原版备份（.bak）仍完好。是否覆盖这些改动并安装新补丁？（原版备份不会被覆盖）",
+                            paths.join("\n")
+                        ),
+                    );
+                }
+                Err(error) => return Err(error),
+            }
         }
         _ => return Ok(false),
     }

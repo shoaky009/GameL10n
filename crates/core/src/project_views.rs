@@ -18,11 +18,12 @@ pub struct ProjectSnapshot {
     pub translation_preview: bool,
     pub preview_translation: Option<crate::PreviewTranslationStatus>,
     pub preview_translation_resumable: bool,
+    pub has_preview_translated: bool,
+    pub auto_install_after_adapt: bool,
     pub progress: Value,
     pub adaptation: Value,
     pub can_resume_adaptation: bool,
     pub can_review_engine: bool,
-    pub workflow_session: Option<crate::workflow::WorkflowSession>,
     pub review: Value,
     pub warnings: Vec<String>,
 }
@@ -84,6 +85,8 @@ impl Application {
     pub async fn project_snapshot(&self, id: &str) -> Result<ProjectSnapshot, CoreError> {
         let project = self.open_project(id).await?;
         let (task, translation_preview, preview_translation) = self.project_task_snapshot(id).await;
+        let (has_preview_translated, auto_install_after_adapt) =
+            self.preview_auto_install_state(id).await;
         let translation_progress = self.running_translation_progress(id).await;
         let live_progress = self.running_engine_progress(id).await;
         let directory = self.project_directory(id)?;
@@ -126,9 +129,7 @@ impl Application {
                 task.running
                     && matches!(
                         task.operation.as_str(),
-                        crate::task_op::ADAPT
-                            | crate::task_op::RECOGNIZE
-                            | crate::task_op::WORKFLOW
+                        crate::task_op::ADAPT | crate::task_op::RECOGNIZE
                     )
             }) {
                 false
@@ -139,13 +140,6 @@ impl Application {
                     task.as_ref(),
                 )
                 .is_ok()
-            };
-            let workflow_session = match crate::workflow::load_session(&directory) {
-                Ok(session) => session,
-                Err(error) => {
-                    warnings.push(format!("无法读取自动汉化进度：{error}"));
-                    None
-                }
             };
             let preview_translation_resumable = preview_translation.is_none()
                 && crate::translation_tasks::saved_preview_slot(&directory).is_some();
@@ -162,13 +156,14 @@ impl Application {
                 translation_preview,
                 preview_translation,
                 preview_translation_resumable,
+                has_preview_translated,
+                auto_install_after_adapt,
                 project,
                 task,
                 progress,
                 adaptation,
                 can_resume_adaptation,
                 can_review_engine,
-                workflow_session,
                 review,
                 warnings,
             })

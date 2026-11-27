@@ -396,18 +396,7 @@ fn render_desktop_preview_fixtures() {
         app.set_text_total(12840);
         app.set_shown(5);
         app.set_selected_texts(1);
-        app.set_tab(3);
-        app.set_modal_title("自动汉化设置".into());
-        app.set_modal("workflow-settings".into());
-        app.set_workflow_finish(2);
-        capture(&format!("workflow-settings{suffix}"), 1120, 720);
         app.set_tab(0);
-        app.set_modal_title("识别与适配".into());
-        app.set_modal("adapt".into());
-        app.set_adaptation_objective(3);
-        app.set_workflow_finish(1);
-        app.set_workflow_use_existing_text(true);
-        capture(&format!("workflow-run{suffix}"), 1120, 720);
         let root = tempfile::tempdir().unwrap();
         let catalog = gamel10n_core::catalog::EngineCatalog::open(root.path()).unwrap();
         let project = serde_json::from_value(serde_json::json!({
@@ -427,16 +416,6 @@ fn render_desktop_preview_fixtures() {
         assert_eq!(app.get_adapter_index(), -1);
         app.invoke_search_adapters("no-such-adapter".into());
         assert_eq!(app.get_adapter_items().row_count(), 0);
-        app.set_tab(2);
-        app.set_workflow_pause_stage("review".into());
-        app.set_workflow_pause_title("自动汉化 · 请进入游戏实机把关".into());
-        app.set_workflow_pause_message(
-            "试译补丁已安装（共 3 条文本）。请启动游戏检查中文显示、字体和换行，确认无误并关闭游戏后点击继续。"
-                .into(),
-        );
-        app.set_workflow_pause_confirm_label("确认正常，继续全量安装".into());
-        capture(&format!("workflow-review{suffix}"), 1120, 720);
-        app.set_workflow_pause_stage("".into());
         app.set_modal("".into());
         app.set_page(2);
         app.set_engine_name("QLIE PACK 3.0 + ImoScripter FormatType=1".into());

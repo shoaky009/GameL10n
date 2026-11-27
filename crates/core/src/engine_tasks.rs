@@ -538,16 +538,6 @@ impl Application {
         instruction: String,
         mode: RecognitionMode,
     ) -> Result<RecognitionResult, CoreError> {
-        self.recognize_in_task(id, instruction, mode, None).await
-    }
-
-    pub(crate) async fn recognize_in_task(
-        &self,
-        id: &str,
-        instruction: String,
-        mode: RecognitionMode,
-        task_cancellation: Option<&CancellationToken>,
-    ) -> Result<RecognitionResult, CoreError> {
         let forced = mode == RecognitionMode::Intelligent;
         let continuing = if forced {
             false
@@ -585,28 +575,21 @@ impl Application {
         } else {
             task_op::RECOGNIZE
         };
-        let task;
-        let cancellation = if let Some(cancellation) = task_cancellation {
-            self.start_metrics(id, operation).await;
-            cancellation.clone()
-        } else {
-            task = self
-                .begin(
-                    id,
-                    operation,
-                    if recover_missing {
-                        "正在常规适配：优先找回此游戏已有的适配器并重新提取文本。"
-                    } else if continuing {
-                        "正在智能适配：恢复上次中断的会话和已有进度。"
-                    } else if forced {
-                        "正在智能适配：跳过常规匹配，准备分析游戏资源。"
-                    } else {
-                        "正在常规适配：扫描游戏目录并筛选已有适配器。"
-                    },
-                )
-                .await?;
-            task.clone()
-        };
+        let cancellation = self
+            .begin(
+                id,
+                operation,
+                if recover_missing {
+                    "正在常规适配：优先找回此游戏已有的适配器并重新提取文本。"
+                } else if continuing {
+                    "正在智能适配：恢复上次中断的会话和已有进度。"
+                } else if forced {
+                    "正在智能适配：跳过常规匹配，准备分析游戏资源。"
+                } else {
+                    "正在常规适配：扫描游戏目录并筛选已有适配器。"
+                },
+            )
+            .await?;
         self.metrics_details(
             id,
             operation,
@@ -700,34 +683,54 @@ impl Application {
             Ok(RecognitionResult::Adapted(Box::new(result)))
         }
         .await;
-        if task_cancellation.is_none() {
-            let source = LogSource::from_model(result.as_ref().is_ok_and(|result| {
-                matches!(result, RecognitionResult::Adapted(result) if result.next_action_from_model)
-            }));
+        let recognition_succeeded = result.as_ref().is_ok_and(|result| match result {
+            RecognitionResult::Extracted(_) => true,
+            RecognitionResult::Adapted(adapted) => matches!(
+                adapted.status,
+                gamel10n_engines::AdaptationStatus::Activated
+                    | gamel10n_engines::AdaptationStatus::Reused
+            ),
+        });
+        if recognition_succeeded && self.is_auto_install_armed(id).await {
+            let (final_op, outcome) = self
+                .run_auto_install_after_adaptation(id, operation, &cancellation)
+                .await;
             self.finish_with_log_source(
                 id,
-                operation,
-                result
-                    .as_ref()
-                    .map_err(ToString::to_string)
-                    .and_then(RecognitionResult::task_outcome),
-                source,
+                final_op,
+                outcome.as_ref().cloned().map_err(ToString::to_string),
+                LogSource::Application,
             )
             .await?;
-        } else {
-            let succeeded = if cancellation.is_cancelled() {
-                None
-            } else {
-                Some(
-                    result
-                        .as_ref()
-                        .map_err(ToString::to_string)
-                        .and_then(RecognitionResult::task_outcome)
-                        .is_ok(),
-                )
-            };
-            self.finish_metrics(id, operation, succeeded).await;
+            outcome?;
+            return result;
         }
+        let hard_failure = match &result {
+            Ok(RecognitionResult::Adapted(adapted)) => matches!(
+                adapted.status,
+                gamel10n_engines::AdaptationStatus::Failed
+                    | gamel10n_engines::AdaptationStatus::Unavailable
+                    | gamel10n_engines::AdaptationStatus::Unsupported
+            ),
+            Err(_) => !cancellation.is_cancelled(),
+            _ => false,
+        };
+        if recognition_succeeded || hard_failure {
+            self.clear_auto_install_state(id).await;
+        }
+        let source = LogSource::from_model(result.as_ref().is_ok_and(|result| {
+            matches!(result, RecognitionResult::Adapted(result) if result.next_action_from_model)
+        }));
+        self.finish_with_log_source(
+            id,
+            operation,
+            result
+                .as_ref()
+                .map_err(ToString::to_string)
+                .and_then(RecognitionResult::task_outcome),
+            source,
+        )
+        .await?;
         result
     }
 
@@ -1338,6 +1341,107 @@ impl Application {
         .await
     }
 
+    async fn run_auto_install_after_adaptation(
+        &self,
+        id: &str,
+        adapt_op: &str,
+        cancellation: &CancellationToken,
+    ) -> (&'static str, Result<String, CoreError>) {
+        self.finish_metrics(id, adapt_op, Some(true)).await;
+        let _ = self.events.send(crate::AppEvent::EngineLibraryChanged);
+        let _ = self
+            .save_project_settings(
+                id,
+                json!({ project_settings_keys::RECOGNITION_GOAL: task_op::REPAIR }),
+            )
+            .await;
+        if let Err(error) = self
+            .await_preview_translation(
+                id,
+                cancellation,
+                "适配已完成，正在等待提前翻译完成后自动生成并安装补丁。",
+            )
+            .await
+        {
+            self.clear_auto_install_state(id).await;
+            return (task_op::BUILD, Err(error));
+        }
+        let Some(target) = self.take_auto_install_plan(id).await else {
+            return (task_op::BUILD, Ok("适配完成。".into()));
+        };
+        self.progress(
+            id,
+            task_op::BUILD,
+            "适配已完成，正在使用已译文本自动生成补丁。",
+        )
+        .await;
+        let unit_ids = match target {
+            crate::application::PreviewTranslationTarget::All => None,
+            crate::application::PreviewTranslationTarget::Selected(ids) => {
+                let analysis = match self.cached_analysis(id).await {
+                    Ok(Some(analysis)) => analysis,
+                    Ok(None) => {
+                        return (
+                            task_op::BUILD,
+                            Err(CoreError::InvalidData(
+                                "适配已完成，但找不到已提取的游戏文本。".into(),
+                            )),
+                        );
+                    }
+                    Err(error) => return (task_op::BUILD, Err(error)),
+                };
+                let available: std::collections::HashSet<&str> = analysis
+                    .extraction()
+                    .units
+                    .iter()
+                    .map(|unit| unit.id.as_str())
+                    .collect();
+                let valid: Vec<String> = ids
+                    .into_iter()
+                    .filter(|unit_id| available.contains(unit_id.as_str()))
+                    .collect();
+                if valid.is_empty() {
+                    return (
+                        task_op::BUILD,
+                        Err(CoreError::InvalidData(
+                            "适配已完成，但提前翻译的文本与最终提取结果不匹配，请手动选择后生成补丁。"
+                                .into(),
+                        )),
+                    );
+                }
+                Some(valid)
+            }
+        };
+        let patch = match self
+            .generate_patch_in_task(id, unit_ids.as_deref(), false, cancellation)
+            .await
+        {
+            Ok(patch) => patch,
+            Err(error) => return (task_op::BUILD, Err(error)),
+        };
+        self.progress(id, task_op::INSTALL, "补丁已生成，正在自动安装到游戏目录。")
+            .await;
+        if let Err(error) = self
+            .install_patch_in_task(id, Some(&patch), cancellation)
+            .await
+        {
+            return (task_op::INSTALL, Err(error));
+        }
+        let translated = self
+            .latest_patch(id)
+            .await
+            .ok()
+            .flatten()
+            .map(|patch| patch.translated_units);
+        let message = match translated {
+            Some(count) => format!(
+                "适配完成，已使用 {count} 条译文自动生成并安装补丁。请启动游戏检查中文显示、字体和换行。"
+            ),
+            None => "适配完成，已自动生成并安装补丁。请启动游戏检查中文显示、字体和换行。".into(),
+        };
+        (task_op::INSTALL, Ok(message))
+    }
+
     async fn start_adaptation(
         &self,
         id: &str,
@@ -1353,6 +1457,39 @@ impl Application {
         let result = self
             .run_adaptation(id, instruction, start, &cancellation)
             .await;
+        let adaptation_succeeded = result.as_ref().is_ok_and(|adapted| {
+            matches!(
+                adapted.status,
+                gamel10n_engines::AdaptationStatus::Activated
+                    | gamel10n_engines::AdaptationStatus::Reused
+            )
+        });
+        if adaptation_succeeded && self.is_auto_install_armed(id).await {
+            let (final_op, outcome) = self
+                .run_auto_install_after_adaptation(id, task_op::ADAPT, &cancellation)
+                .await;
+            self.finish_with_log_source(
+                id,
+                final_op,
+                outcome.as_ref().cloned().map_err(ToString::to_string),
+                LogSource::Application,
+            )
+            .await?;
+            outcome?;
+            return result;
+        }
+        let hard_failure = match &result {
+            Ok(adapted) => matches!(
+                adapted.status,
+                gamel10n_engines::AdaptationStatus::Failed
+                    | gamel10n_engines::AdaptationStatus::Unavailable
+                    | gamel10n_engines::AdaptationStatus::Unsupported
+            ),
+            Err(_) => !cancellation.is_cancelled(),
+        };
+        if adaptation_succeeded || hard_failure {
+            self.clear_auto_install_state(id).await;
+        }
         let source = LogSource::from_model(
             result
                 .as_ref()
@@ -1559,7 +1696,7 @@ impl Application {
         let service = self
             .engine_service()?
             .with_disabled_families(catalog.disabled_family_ids()?);
-        // Keep the engine future out of the recognition and workflow futures' stack frames.
+        // Keep the engine future out of the recognition future's stack frame.
         let mut future = Box::pin(service.adapt(&request, &provider, cancellation, Some(&report)));
         let result = loop {
             tokio::select! {
@@ -2182,7 +2319,7 @@ impl Application {
             .latest_patch(id)
             .await?
             .ok_or_else(|| CoreError::InvalidData("尚未生成补丁。".into()))?;
-        // Both confirmation and workflow verification identify an immutable build by its directory.
+        // Confirmation and automated install handoffs identify an immutable build by its directory.
         if expected_directory.is_some_and(|expected| expected != patch.patch_directory) {
             return Err(CoreError::InvalidData(
                 "待安装的补丁已变化，请核对当前补丁后重试。".into(),
@@ -4496,7 +4633,6 @@ mod tests {
                 running: false,
                 message: String::new(),
                 succeeded: None,
-                workflow: None,
             };
             assert!(has_unfinished_adaptation(root.path(), Some(&interrupted)).unwrap());
         }
@@ -4705,7 +4841,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workflow_logs_keep_model_progress_and_continuation_punctuation() {
+    async fn adaptation_logs_keep_model_progress_and_continuation_punctuation() {
         let tools = crate::ToolPaths::development();
         if !tools.python().is_file() {
             return;
@@ -4729,29 +4865,15 @@ mod tests {
         ])
         .await;
         use_local_analysis(&app, endpoint).await;
-        let error = app
-            .run_workflow(&project.id, String::new(), RecognitionMode::Intelligent)
+        let result = app
+            .recognize_with_mode(&project.id, String::new(), RecognitionMode::Intelligent)
             .await
-            .unwrap_err();
-        assert_eq!(server.await.len(), 2, "{error}");
-        let state = app.task_state(&project.id).await.unwrap();
-        assert_eq!(
-            state.workflow.unwrap().status,
-            crate::workflow::WorkflowStatus::WaitingForInput
-        );
-        app.log_error(&project.id, &error).await.unwrap();
+            .unwrap();
+        assert_eq!(server.await.len(), 2, "{result:?}");
         let logs = app.log_tail(&project.id).await.unwrap();
-        assert!(
-            logs.lines()
-                .any(|line| line.ends_with("正在开始全自动汉化流程")),
-            "{logs}"
-        );
         assert!(logs.lines().any(|line| line.ends_with(progress)), "{logs}");
-        assert_eq!(
-            logs.lines()
-                .filter(|line| line.ends_with(next_action))
-                .count(),
-            3,
+        assert!(
+            logs.lines().any(|line| line.ends_with(next_action)),
             "{logs}"
         );
     }
