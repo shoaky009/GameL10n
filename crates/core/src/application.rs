@@ -1435,6 +1435,7 @@ impl Application {
             // A custom failure branch may continue with the last committed extraction.
             entry.clear_preview(&self.events);
             entry.translation_progress = None;
+            entry.engine_progress = None;
             entry.state.operation = task_op::WORKFLOW.into();
             entry.state.message = format!(
                 "全自动汉化 · {}（{}）",

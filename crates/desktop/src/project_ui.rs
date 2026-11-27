@@ -582,10 +582,12 @@ async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError>
         a.set_progress(0.0);
         a.set_task_message("".into());
         a.set_task_operation("".into());
+        a.set_task_api_operation("".into());
         a.set_task_api_summary("".into());
         a.set_task_usage(Default::default());
         a.set_source_materials_cleared(false);
         a.set_can_resume_adaptation(false);
+        a.set_has_review_evidence(false);
         a.set_translation_preview(false);
         a.set_preview_translation_running(false);
         a.set_preview_translation_resumable(false);
@@ -1312,6 +1314,7 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
                 .unwrap_or("")
                 .into(),
         );
+        a.set_task_api_operation(crate::recognition_ui::task_api_operation(state.as_ref()).into());
         a.set_task_api_summary(api_summary.into());
         if opening
             || state.as_ref().is_some_and(|state| !state.running)
@@ -1380,6 +1383,7 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
         }
         recognition.apply(&a);
         a.set_can_resume_adaptation(snapshot.can_resume_adaptation);
+        a.set_has_review_evidence(snapshot.can_review_engine);
         if let Some(session) = &workflow_session {
             let (stage, title) = match session.pause_kind {
                 WorkflowPauseKind::SelectTrial => {
@@ -1405,24 +1409,28 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
                 .as_str()
                 .map_or(operation == task_op::ADAPT, |saved| saved == operation)
         };
-        let adaptation_usage = crate::token_ui::saved_analysis(
-            if state
-                .as_ref()
-                .is_some_and(|state| state.running && state.operation == task_op::ADAPT)
-            {
-                if matches_operation(task_op::ADAPT) {
-                    &progress
-                } else {
-                    &Value::Null
-                }
-            } else {
-                &adaptation
-            },
-        );
-        a.set_adaptation_usage(adaptation_usage.clone());
-        if state
+        let live_adaptation = state.as_ref().is_some_and(|state| {
+            crate::recognition_ui::is_adaptation_running_state(state, &progress)
+        });
+        let running_adapt = state
             .as_ref()
-            .is_some_and(|state| state.operation == task_op::ADAPT)
+            .is_some_and(|state| state.running && state.operation == task_op::ADAPT);
+        let adaptation_usage = crate::token_ui::saved_analysis(if live_adaptation {
+            if matches_operation(task_op::ADAPT) {
+                &progress
+            } else {
+                &Value::Null
+            }
+        } else if running_adapt {
+            &Value::Null
+        } else {
+            &adaptation
+        });
+        a.set_adaptation_usage(adaptation_usage.clone());
+        if live_adaptation
+            || state
+                .as_ref()
+                .is_some_and(|state| state.operation == task_op::ADAPT)
         {
             a.set_task_usage(adaptation_usage);
         }

@@ -21,6 +21,7 @@ pub struct ProjectSnapshot {
     pub progress: Value,
     pub adaptation: Value,
     pub can_resume_adaptation: bool,
+    pub can_review_engine: bool,
     pub workflow_session: Option<crate::workflow::WorkflowSession>,
     pub review: Value,
     pub warnings: Vec<String>,
@@ -103,8 +104,11 @@ impl Application {
                     }
                 }
             };
-            let progress =
-                live_progress.unwrap_or_else(|| optional(ADAPTATION_PROGRESS_FILE, "适配进度"));
+            let progress = if task.as_ref().is_some_and(|task| task.running) {
+                live_progress.unwrap_or(Value::Null)
+            } else {
+                live_progress.unwrap_or_else(|| optional(ADAPTATION_PROGRESS_FILE, "适配进度"))
+            };
             let adaptation = optional(ADAPTATION_RESULT_FILE, "适配详情");
             let review = optional(ENGINE_REVIEW_RESULT_FILE, "经验总结");
             let can_resume_adaptation = if task.as_ref().is_some_and(|task| task.running) {
@@ -117,6 +121,24 @@ impl Application {
                         false
                     }
                 }
+            };
+            let can_review_engine = if task.as_ref().is_some_and(|task| {
+                task.running
+                    && matches!(
+                        task.operation.as_str(),
+                        crate::task_op::ADAPT
+                            | crate::task_op::RECOGNIZE
+                            | crate::task_op::WORKFLOW
+                    )
+            }) {
+                false
+            } else {
+                crate::engine_review::review_evidence_ready(
+                    &directory,
+                    &project.extra,
+                    task.as_ref(),
+                )
+                .is_ok()
             };
             let workflow_session = match crate::workflow::load_session(&directory) {
                 Ok(session) => session,
@@ -145,6 +167,7 @@ impl Application {
                 progress,
                 adaptation,
                 can_resume_adaptation,
+                can_review_engine,
                 workflow_session,
                 review,
                 warnings,
@@ -245,6 +268,11 @@ mod tests {
         std::fs::write(&progress_path, "broken json").unwrap();
 
         let _guard = app.begin(&project.id, "adapt", "正在适配").await.unwrap();
+        // Before any live progress arrives, a running task must not surface stale disk progress.
+        let before_live = app.project_snapshot(&project.id).await.unwrap();
+        assert!(before_live.progress.is_null());
+        assert!(before_live.warnings.is_empty());
+        assert!(!before_live.can_review_engine);
         app.set_task_engine_progress(
             &project.id,
             serde_json::json!({"stage": "验收原文回填", "message": "正在检查原文回填。", "operation": "adapt"}),
@@ -261,5 +289,39 @@ mod tests {
         std::fs::write(&progress_path, r#"{"stage":"已完成","operation":"adapt"}"#).unwrap();
         let after = app.project_snapshot(&project.id).await.unwrap();
         assert_eq!(after.progress["stage"], "已完成");
+        assert!(!after.can_review_engine);
+
+        // Completing adaptation enables review (even while translating), whereas coveragePending/incomplete blocks it.
+        let session_path = app
+            .project_directory(&project.id)
+            .unwrap()
+            .join(gamel10n_engines::review::ADAPTATION_SESSION_PATH);
+        std::fs::create_dir_all(session_path.parent().unwrap()).unwrap();
+        std::fs::write(&session_path, r#"{"lastStatus":"Incomplete"}"#).unwrap();
+        let mut stored = app.open_project(&project.id).await.unwrap();
+        stored
+            .extra
+            .insert("analysis".into(), serde_json::json!({"unitCount": 10}));
+        app.store.save(&stored).await.unwrap();
+        assert!(!app.project_snapshot(&project.id).await.unwrap().can_review_engine);
+
+        std::fs::write(&session_path, r#"{"lastStatus":"Activated"}"#).unwrap();
+        assert!(app.project_snapshot(&project.id).await.unwrap().can_review_engine);
+
+        let _translate = app
+            .begin(&project.id, crate::task_op::TRANSLATE, "正在翻译")
+            .await
+            .unwrap();
+        assert!(app.project_snapshot(&project.id).await.unwrap().can_review_engine);
+        app.finish(&project.id, crate::task_op::TRANSLATE, Ok("完成".into()))
+            .await
+            .unwrap();
+
+        stored.extra.insert(
+            "analysis".into(),
+            serde_json::json!({"unitCount": 10, "coveragePending": true}),
+        );
+        app.store.save(&stored).await.unwrap();
+        assert!(!app.project_snapshot(&project.id).await.unwrap().can_review_engine);
     }
 }

@@ -175,6 +175,39 @@ pub fn recognition_task(operation: &str) -> bool {
     )
 }
 
+pub fn workflow_recognition_state(state: &TaskState) -> bool {
+    state.operation == task_op::WORKFLOW
+        && state
+            .workflow
+            .as_ref()
+            .is_some_and(|w| w.action == gamel10n_core::workflow::WorkflowAction::Recognize)
+}
+
+pub fn is_recognition_state(state: &TaskState) -> bool {
+    recognition_task(&state.operation) || workflow_recognition_state(state)
+}
+
+pub fn is_adaptation_running_state(state: &TaskState, progress: &Value) -> bool {
+    state.running
+        && (state.operation == task_op::ADAPT
+            || (workflow_recognition_state(state)
+                && progress.get("operation").and_then(Value::as_str) == Some(task_op::ADAPT)))
+}
+
+pub fn task_api_operation(state: Option<&TaskState>) -> &'static str {
+    let Some(state) = state else {
+        return "";
+    };
+    if state.operation != task_op::WORKFLOW {
+        return "";
+    }
+    match state.workflow.as_ref().map(|w| w.action) {
+        Some(gamel10n_core::workflow::WorkflowAction::Recognize) => task_op::ADAPT,
+        Some(gamel10n_core::workflow::WorkflowAction::Translate) => task_op::TRANSLATE,
+        _ => task_op::WORKFLOW,
+    }
+}
+
 pub fn task_api<'a>(operation: &str, summary: &'a str) -> &'a str {
     let prefix = match operation {
         task_op::ADAPT | task_op::REVIEW => "分析 API：",
@@ -427,16 +460,18 @@ impl RecognitionView {
         let count = analysis["unitCount"].as_u64().unwrap_or(0);
         let coverage_pending = gamel10n_core::projects::extraction_coverage_pending(extra);
         let ready = count > 0 && !coverage_pending;
-        let running = state.is_some_and(|s| s.running && s.operation == task_op::ADAPT);
+        let running = state.is_some_and(|s| is_adaptation_running_state(s, progress));
         let recognition_running =
-            state.is_some_and(|s| s.running && recognition_task(&s.operation));
+            state.is_some_and(|s| s.running && is_recognition_state(s));
         let same_operation = state.is_some_and(|s| {
-            progress
-                .get("operation")
-                .and_then(Value::as_str)
-                .map_or(s.operation == task_op::ADAPT, |operation| {
+            let saved = progress.get("operation").and_then(Value::as_str);
+            if workflow_recognition_state(s) {
+                saved.is_none_or(|op| matches!(op, task_op::ADAPT | task_op::RECOGNIZE))
+            } else {
+                saved.map_or(s.operation == task_op::ADAPT, |operation| {
                     operation == s.operation
                 })
+            }
         });
         let current_progress = same_operation
             && state.is_some_and(|s| s.running && s.message == text(progress, "message"));
@@ -497,7 +532,8 @@ impl RecognitionView {
                 Some(adaptation_status::ACTIVATED | adaptation_status::REUSED)
             ))
             || (state.is_some_and(|s| {
-                s.operation == task_op::ADAPT && (s.running || s.succeeded != Some(true))
+                (s.operation == task_op::ADAPT || workflow_recognition_state(s))
+                    && (s.running || s.succeeded != Some(true))
             }) && !failure.from_result
                 && !text(result, "summary").is_empty())
         {
@@ -653,7 +689,9 @@ pub fn show_task_failure(app: &App, state: &TaskState) {
 
 pub fn clear(app: &App) {
     RecognitionView::new(&BTreeMap::new(), None, &Value::Null, &Value::Null).apply(app);
+    app.set_task_api_operation("".into());
     app.set_adaptation_usage(Default::default());
+    app.set_has_review_evidence(false);
     app.set_review_summary("".into());
     app.set_review_summary_usage(Default::default());
     app.set_review_running(false);
@@ -1198,5 +1236,59 @@ mod tests {
         assert!(!project_failed(None, &paused_summary));
         assert!(project_failed(None, &failed_adapt));
         assert!(!project_failed(None, &paused_adapt));
+    }
+
+    #[test]
+    fn workflow_recognition_view_preserves_live_adaptation_progress_and_notes() {
+        use gamel10n_core::workflow::{WorkflowAction, WorkflowProgress, WorkflowStatus};
+
+        let state = TaskState {
+            project_id: "one".into(),
+            operation: task_op::WORKFLOW.into(),
+            running: true,
+            succeeded: None,
+            message: "正在检查封包".into(),
+            workflow: Some(WorkflowProgress {
+                step_id: "recognize".into(),
+                action: WorkflowAction::Recognize,
+                status: WorkflowStatus::Running,
+                target_unit_id: None,
+                pause_kind: None,
+            }),
+        };
+        let progress = json!({
+            "operation": "adapt",
+            "stage": "执行适配工具",
+            "message": "正在检查封包",
+            "toolName": "inspect_file",
+            "progressNote": {"kind": "exploring", "message": "确认索引格式"},
+            "usage": {"inputTokens": 4000, "outputTokens": 500, "cachedTokens": 2000},
+            "apiRequests": 2
+        });
+        let view = RecognitionView::new(
+            &BTreeMap::new(),
+            Some(&state),
+            &progress,
+            &json!({"status": "Activated", "summary": "上次完整结果"}),
+        );
+        assert!(view.recognition_running);
+        assert!(view.running);
+        assert_eq!(view.result_title, PREVIOUS_ADAPTATION_RESULT_TITLE);
+        assert!(view.progress.contains("inspect_file"));
+        assert!(view.notes.contains("确认索引格式"));
+        assert_eq!(task_api_operation(Some(&state)), task_op::ADAPT);
+
+        let translate_state = TaskState {
+            workflow: Some(WorkflowProgress {
+                step_id: "trialTranslate".into(),
+                action: WorkflowAction::Translate,
+                status: WorkflowStatus::Running,
+                target_unit_id: None,
+                pause_kind: None,
+            }),
+            ..state
+        };
+        assert!(!workflow_recognition_state(&translate_state));
+        assert_eq!(task_api_operation(Some(&translate_state)), task_op::TRANSLATE);
     }
 }

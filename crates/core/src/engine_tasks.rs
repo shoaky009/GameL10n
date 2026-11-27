@@ -269,6 +269,33 @@ pub(crate) fn resumable_adaptation(
     Ok(unfinished.then_some(saved))
 }
 
+pub(crate) fn adaptation_session_completed(
+    directory: &Path,
+    previous_task: Option<&crate::TaskState>,
+) -> Result<bool, CoreError> {
+    if previous_task
+        .is_some_and(|task| task.operation == task_op::ADAPT && task.succeeded != Some(true))
+    {
+        return Ok(false);
+    }
+    let saved = match read_json::<SavedAdaptation>(&directory.join(ADAPTATION_SESSION_PATH)) {
+        Ok(saved) => saved,
+        Err(gamel10n_translation::files::FileError::Io { source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    Ok(matches!(
+        saved.last_status,
+        Some(
+            gamel10n_engines::AdaptationStatus::Activated
+                | gamel10n_engines::AdaptationStatus::Reused
+        )
+    ))
+}
+
 fn has_unfinished_adaptation(
     directory: &Path,
     task: Option<&crate::TaskState>,
@@ -2900,9 +2927,28 @@ mod tests {
             .unwrap();
         let project = app.add_project(&game).await.unwrap();
         let directory = app.project_directory(&project.id).unwrap();
+        // Unadapted or unfinished adaptation must not allow engine review.
+        let unadapted_err = app.review_engine(&project.id).await.unwrap_err();
+        assert!(unadapted_err.to_string().contains("没有可用于总结的适配记录"));
         write_json(
             &directory.join("adaptation/current/session.json"),
-            &json!({}),
+            &json!({"lastStatus":"Incomplete"}),
+        )
+        .unwrap();
+        let unfinished_err = app.review_engine(&project.id).await.unwrap_err();
+        assert!(unfinished_err.to_string().contains("尚未完成适配"));
+
+        let mut saved_project = app.open_project(&project.id).await.unwrap();
+        saved_project
+            .extra
+            .insert("analysis".into(), json!({"unitCount": 1}));
+        app.store.save(&saved_project).await.unwrap();
+        let still_unfinished = app.review_engine(&project.id).await.unwrap_err();
+        assert!(still_unfinished.to_string().contains("尚未完成适配"));
+
+        write_json(
+            &directory.join("adaptation/current/session.json"),
+            &json!({"lastStatus":"Activated"}),
         )
         .unwrap();
 

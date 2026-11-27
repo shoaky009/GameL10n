@@ -64,7 +64,10 @@ fn dispatch(ctx: &Context, event: AppEvent) {
         }),
         AppEvent::TaskChanged(state) => {
             let catalog_changed = !state.running
-                && matches!(state.operation.as_str(), task_op::ADAPT | task_op::RECOGNIZE);
+                && matches!(
+                    state.operation.as_str(),
+                    task_op::ADAPT | task_op::RECOGNIZE | task_op::WORKFLOW
+                );
             if catalog_changed {
                 *ctx.catalog
                     .lock()
@@ -168,13 +171,24 @@ fn update_project_row(app: &App, state: &TaskState) -> bool {
 }
 
 fn update_current_task(app: &App, state: TaskState) {
-    let recognition = recognition_ui::recognition_task(&state.operation);
-    if state.running && !app.get_busy() {
-        app.set_error("".into());
-        app.set_activity("".into());
+    let workflow_recognition = recognition_ui::workflow_recognition_state(&state);
+    let recognition = recognition_ui::recognition_task(&state.operation) || workflow_recognition;
+    let was_busy = app.get_busy();
+    let was_recognition = app.get_recognition_running();
+    let was_operation = app.get_task_operation();
+    let was_api_operation = app.get_task_api_operation();
+    let next_api_operation = recognition_ui::task_api_operation(Some(&state));
+    let workflow_phase_changed = state.operation == task_op::WORKFLOW
+        && was_operation == task_op::WORKFLOW
+        && was_api_operation.as_str() != next_api_operation;
+    if state.running && (!was_busy || (recognition && !was_recognition) || workflow_phase_changed) {
+        if !was_busy {
+            app.set_error("".into());
+            app.set_activity("".into());
+        }
         app.set_progress(0.0);
         app.set_task_usage(Default::default());
-        if recognition {
+        if recognition && !was_recognition {
             recognition_ui::clear_failure(app);
             app.set_adaptation_progress("".into());
             app.set_adaptation_notes("".into());
@@ -182,27 +196,35 @@ fn update_current_task(app: &App, state: TaskState) {
     }
     app.set_busy(state.running);
     app.set_task_operation(state.operation.clone().into());
+    app.set_task_api_operation(next_api_operation.into());
     app.set_editor_editable(!state.running || !locks_editor(&state.operation));
     app.set_status(recognition_ui::task_state_status(&state, None, false).into());
     app.set_task_message(state.message.clone().into());
-    app.set_adaptation_running(state.running && state.operation == task_op::ADAPT);
+    app.set_adaptation_running(
+        state.running
+            && (state.operation == task_op::ADAPT
+                || (workflow_recognition && app.get_adaptation_running())),
+    );
     app.set_recognition_running(state.running && recognition);
     if app.get_recognition_running() {
         app.set_adaptation_progress(state.message.clone().into());
     }
     if state.running
-        && state.operation == task_op::ADAPT
+        && (state.operation == task_op::ADAPT || workflow_recognition)
         && !app.get_adaptation_summary().is_empty()
     {
         app.set_adaptation_result_title(PREVIOUS_ADAPTATION_RESULT_TITLE.into());
     }
     if state.running {
+        if was_recognition && !recognition {
+            app.invoke_action("refresh-project".into(), "".into());
+        }
         return;
     }
     app.set_activity("".into());
     app.set_adaptation_progress("".into());
     if state.succeeded == Some(false) {
-        if recognition {
+        if recognition_ui::recognition_task(&state.operation) {
             recognition_ui::show_task_failure(app, &state);
         } else {
             app.set_error(state.message.into());
@@ -284,18 +306,15 @@ fn update_engine_progress(app: &App, progress: &EngineProgress) {
         progress.api_requests,
         progress.api_requests_estimated,
     );
-    if app.get_recognition_running()
-        && (!progress.progress_note.is_null() || !progress.last_breakthrough.is_null())
-    {
-        app.set_adaptation_notes(
-            recognition_ui::progress_notes(&progress.progress_note, &progress.last_breakthrough)
-                .into(),
-        );
-    }
-    if app.get_adaptation_running() {
-        app.set_adaptation_usage(usage.clone());
-    }
     if app.get_recognition_running() {
+        app.set_adaptation_running(true);
+        if !progress.progress_note.is_null() || !progress.last_breakthrough.is_null() {
+            app.set_adaptation_notes(
+                recognition_ui::progress_notes(&progress.progress_note, &progress.last_breakthrough)
+                    .into(),
+            );
+        }
+        app.set_adaptation_usage(usage.clone());
         app.set_adaptation_progress(detail.clone().into());
     }
     app.set_task_usage(usage);
@@ -409,5 +428,158 @@ mod tests {
         assert!(app.get_can_extract_terminology());
         app.set_busy(false);
         assert!(app.get_can_extract_terminology());
+    }
+
+    #[test]
+    fn workflow_recognition_shows_live_api_and_token_usage_like_smart_adaptation() {
+        use gamel10n_core::workflow::{WorkflowAction, WorkflowProgress, WorkflowStatus};
+        use gamel10n_translation::TokenUsage;
+        use serde_json::json;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = crate::view::MainWindow::new().unwrap();
+        let app = ui.global::<App>();
+        app.on_task_api_for(|operation, summary| {
+            recognition_ui::task_api(&operation, &summary).into()
+        });
+        app.set_task_api_summary("分析 API：主分析接口\n翻译 API 链：主翻译接口".into());
+
+        // Workflow starts and enters Recognize step.
+        update_current_task(
+            &app,
+            TaskState {
+                project_id: "one".into(),
+                operation: task_op::WORKFLOW.into(),
+                running: true,
+                succeeded: None,
+                message: "全自动汉化 · 识别与适配（recognize）".into(),
+                workflow: Some(WorkflowProgress {
+                    step_id: "recognize".into(),
+                    action: WorkflowAction::Recognize,
+                    status: WorkflowStatus::Running,
+                    target_unit_id: None,
+                    pause_kind: None,
+                }),
+            },
+        );
+        assert!(app.get_recognition_running());
+        assert_eq!(app.get_task_api(), "主分析接口");
+        assert!(app.get_task_usage().text.is_empty());
+
+        // Intelligent adaptation emits EngineProgress during workflow Recognize.
+        update_engine_progress(
+            &app,
+            &EngineProgress {
+                stage: "执行适配工具".into(),
+                message: "正在试探封包结构".into(),
+                tool_name: Some("inspect_file".into()),
+                usage: TokenUsage {
+                    input_tokens: 12_400,
+                    output_tokens: 2_100,
+                    cached_tokens: Some(8_200),
+                    ..TokenUsage::default()
+                },
+                api_requests: Some(3),
+                api_requests_estimated: false,
+                progress_note: json!({"kind": "exploring", "message": "分析文件头"}),
+                ..EngineProgress::default()
+            },
+        );
+        assert!(app.get_adaptation_running());
+        assert!(app.get_task_usage().text.contains("第 3 轮"));
+        assert!(app.get_task_usage().text.contains("12.40K"));
+        assert_eq!(app.get_adaptation_usage().text, app.get_task_usage().text);
+        assert!(app.get_adaptation_progress().contains("inspect_file"));
+        assert!(app.get_adaptation_notes().contains("分析文件头"));
+
+        // Subsequent TaskChanged during the same Recognize step preserves adaptation_running and task_usage.
+        update_current_task(
+            &app,
+            TaskState {
+                project_id: "one".into(),
+                operation: task_op::WORKFLOW.into(),
+                running: true,
+                succeeded: None,
+                message: "正在验证回填".into(),
+                workflow: Some(WorkflowProgress {
+                    step_id: "recognize".into(),
+                    action: WorkflowAction::Recognize,
+                    status: WorkflowStatus::Running,
+                    target_unit_id: None,
+                    pause_kind: None,
+                }),
+            },
+        );
+        assert!(app.get_recognition_running());
+        assert!(app.get_adaptation_running());
+        assert!(app.get_task_usage().text.contains("第 3 轮"));
+
+        // Moving to workflow Translate switches API display to translation chain and resets live task usage.
+        update_current_task(
+            &app,
+            TaskState {
+                project_id: "one".into(),
+                operation: task_op::WORKFLOW.into(),
+                running: true,
+                succeeded: None,
+                message: "全自动汉化 · 翻译文本（trialTranslate）".into(),
+                workflow: Some(WorkflowProgress {
+                    step_id: "trialTranslate".into(),
+                    action: WorkflowAction::Translate,
+                    status: WorkflowStatus::Running,
+                    target_unit_id: None,
+                    pause_kind: None,
+                }),
+            },
+        );
+        assert!(!app.get_recognition_running());
+        assert!(!app.get_adaptation_running());
+        assert_eq!(app.get_task_api(), "主翻译接口");
+        assert!(app.get_task_usage().text.is_empty());
+        assert!(app.get_adaptation_usage().text.contains("第 3 轮"));
+    }
+
+    #[test]
+    fn review_button_is_disabled_until_adaptation_completes() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = crate::view::MainWindow::new().unwrap();
+        let app = ui.global::<App>();
+
+        // Fresh project: disabled.
+        assert!(!app.get_can_review_engine());
+
+        // Ready from regular adapter without adaptation session: disabled.
+        app.set_recognition_ready(true);
+        assert!(!app.get_can_review_engine());
+
+        // Completed smart adaptation: enabled.
+        app.set_has_review_evidence(true);
+        assert!(app.get_can_review_engine());
+
+        // Paused / unfinished resumable adaptation: disabled.
+        app.set_can_resume_adaptation(true);
+        assert!(!app.get_can_review_engine());
+        app.set_can_resume_adaptation(false);
+        assert!(app.get_can_review_engine());
+
+        // Disabled while adapting, recognizing, or running workflow; enabled during parallel translation.
+        app.set_busy(true);
+        for op in ["adapt", "recognize", "workflow"] {
+            app.set_task_operation(op.into());
+            assert!(!app.get_can_review_engine(), "should disable for {op}");
+        }
+        app.set_task_operation("translate".into());
+        assert!(app.get_can_review_engine());
+
+        // Disabled while review itself is running.
+        app.set_review_running(true);
+        assert!(!app.get_can_review_engine());
+        app.set_review_running(false);
+        app.set_busy(false);
+        assert!(app.get_can_review_engine());
+
+        // Disabled if coverage is pending / recognition not ready.
+        app.set_recognition_ready(false);
+        assert!(!app.get_can_review_engine());
     }
 }

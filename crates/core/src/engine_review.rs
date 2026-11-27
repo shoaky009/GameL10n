@@ -4,10 +4,11 @@ use gamel10n_engines::{
     review::{ADAPTATION_SESSION_PATH, EngineReviewResult},
 };
 use gamel10n_translation::files::write_json;
-use std::sync::Arc;
+use serde_json::Value;
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use crate::{
-    AppEvent, Application, CancellationToken, CoreError,
+    AppEvent, Application, CancellationToken, CoreError, TaskState,
     catalog::{ENGINE_KNOWLEDGE_DIR, EngineCatalog},
     logs::LogSource,
     metrics::MODE_REUSED,
@@ -15,6 +16,32 @@ use crate::{
 };
 
 pub const ENGINE_REVIEW_RESULT_FILE: &str = "engine-review-result.json";
+
+pub(crate) fn review_evidence_ready(
+    directory: &Path,
+    project_extra: &BTreeMap<String, Value>,
+    task: Option<&TaskState>,
+) -> Result<(), CoreError> {
+    if !directory.join(ADAPTATION_SESSION_PATH).is_file() {
+        return Err(CoreError::InvalidData(
+            "此项目没有可用于总结的适配记录，或相关工作文件已清理。已有经验总结仍可查看。"
+                .into(),
+        ));
+    }
+    let unit_count = project_extra
+        .get("analysis")
+        .and_then(|analysis| analysis["unitCount"].as_u64())
+        .unwrap_or(0);
+    let completed = unit_count > 0
+        && !crate::projects::extraction_coverage_pending(project_extra)
+        && crate::engine_tasks::adaptation_session_completed(directory, task)?;
+    if !completed {
+        return Err(CoreError::InvalidData(
+            "当前项目尚未完成适配，请在适配完成后再总结经验。".into(),
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct ReviewState {
@@ -169,13 +196,13 @@ impl Application {
     }
 
     pub async fn review_engine(&self, id: &str) -> Result<EngineReviewResult, CoreError> {
+        let project = self.open_project(id).await?;
+        let task = self.task_state(id).await;
         let directory = self.project_directory(id)?;
-        if !directory.join(ADAPTATION_SESSION_PATH).is_file() {
-            return Err(CoreError::InvalidData(
-                "此项目没有可用于总结的适配记录，或相关工作文件已清理。已有经验总结仍可查看。"
-                    .into(),
-            ));
-        }
+        let dir = directory.clone();
+        let extra = project.extra.clone();
+        tokio::task::spawn_blocking(move || review_evidence_ready(&dir, &extra, task.as_ref()))
+            .await??;
         let (provider, limits) = self.analysis_provider(id).await?;
         let cancellation = self.begin_review(id).await?;
         self.metrics_provider(id, task_op::REVIEW, &provider).await;

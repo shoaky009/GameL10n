@@ -84,6 +84,7 @@ fn render_desktop_preview_fixtures() {
     app.set_recognition("已提取 12,840 条文本 · 186 个脚本 / 资源".into());
     app.set_has_saved_text(true);
     app.set_recognition_ready(true);
+    app.set_has_review_evidence(true);
     app.set_recognition_engine("KiriKiri".into());
     app.set_recognition_adapter("engine.kirikiri · 版本 1.2.0".into());
     app.set_recognition_warnings(
