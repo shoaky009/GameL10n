@@ -675,7 +675,7 @@ def builtin_sources(request):
     engine_path = 'vendor/Scripts/' + (namespace.replace('.', '/') + '/' if separator else parser + '.cs')
     def selected(path):
         return path.endswith('.cs') and (
-            path in ('worker/Worker.cs', 'worker/Protocol.cs', 'worker/Serialization/VnTextPatchJson.cs',
+            path in ('worker/Worker.cs', 'worker/Formats.cs', 'worker/Protocol.cs', 'worker/Serialization/VnTextPatchJson.cs',
                      'vendor/Scripts/PlainTextScript.cs', 'vendor/Scripts/Range.cs')
             or namespace == 'Yuris' and path == 'worker/YurisTextEncoding.cs'
             or path.startswith('vendor/Util/')

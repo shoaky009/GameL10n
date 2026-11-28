@@ -15,8 +15,9 @@ use strict encoders, preserve untouched plain-text ranges and Kirikiri comments,
 and limit Ren'Py extraction to UTF-8 single-line say/menu statements outside Python
 and interface blocks. AGE disassembly is not written into source folders; address
 patch failures propagate. Softpal preserves earlier writes to shared text pools.
-Artemis TXT flushes messages before commands and at EOF. Hiro text lengths are
-validated before reading or writing, and SystemNNN does not alter quote styles.
+Whale detection requires a command with extractable text or a complete named
+quotation. Artemis TXT flushes messages before commands and at EOF. Hiro text
+lengths are validated before reading or writing, and SystemNNN does not alter quote styles.
 YU-RIS preserves attribute-free scripts and unchanged attribute groups; decoding
 control codes does not mutate the source buffer. Optional extraction metadata
 reports command/attribute origins without changing default text identities.

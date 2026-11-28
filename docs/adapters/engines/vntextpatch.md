@@ -37,7 +37,7 @@
 | SystemNNN 发布格式 | `SystemNnnRelease` | `.spt` | SJIS；对应的发布脚本布局 |
 | TmrHiroAdvSystem 指令 | `TmrHiroAdvSystemCode` | `.srp` | SJIS；对应的 SRP 指令结构 |
 | TmrHiroAdvSystem 文字表 | `TmrHiroAdvSystemText` | 无扩展名、`.dat`、`.txt` | SJIS；逐条长度前缀的文字表，须完整满足长度及文本检查；上游没有固定扩展名 |
-| Whale | `Whale` | `.txt`、无扩展名 | SJIS；需要 Whale 命令特征；上游没有固定扩展名 |
+| Whale | `Whale` | `.txt`、无扩展名 | SJIS。自动识别要求文件中有可解析出选项或台词的 Whale 指令，或形如 `【角色】「台词」` 的完整对白。确认脚本后也会提取旁白和括号独白。 |
 | [YU-RIS](yuris.md) | `Yuris` | `.ybn` | 默认严格 CP932，可显式传入固定 SJIS 隧道映射；`YSTB` 场景依赖同目录 `ysc.ybn` 命令表，另支持 `YSCF` 配置文字；运行支持需另验 |
 
 标识为 `engine.vntextpatch-<小写解析器键>`。私有加密、指令和资源布局需进一步适配，无固定后缀的格式需符合候选发现规则。

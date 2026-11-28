@@ -90,7 +90,7 @@ public static class Worker
         {
             try
             {
-                if (!HasProbeEvidence(format, source, script)) continue;
+                if (format.ProbeFile is { } probeFile && !probeFile(Resolve(source, script))) continue;
                 var loaded = Load(format, source, script, codecs: codecs);
                 if (format.Key == "TmrHiroAdvSystemText" && !loaded.Strings.Any(s => LooksLikeNarrative(s.Text))) continue;
                 string[] companions = Companions(format, files, script).ToArray();
@@ -295,24 +295,6 @@ public static class Worker
         !Regex.IsMatch(text, @"(?:[/\\]|\.[A-Za-z0-9]{1,5}$|^[A-Za-z_][A-Za-z_0-9]*$)") &&
         (text.Count(c => c >= 0x3000 && char.IsLetter(c)) >= 3 || text.Any(char.IsWhiteSpace) && text.Count(char.IsLetter) >= 3);
     private static bool IsCompanionOnly(Format format, string path) => format.Key == "Yuris" && Path.GetFileName(path).Equals("ysc.ybn", StringComparison.OrdinalIgnoreCase);
-    private static bool HasProbeEvidence(Format format, string source, string script)
-    {
-        // A generic text extension alone does not distinguish these unrelated script languages.
-        if (format.Key is not ("ArtemisTxt" or "KirikiriKs" or "Whale")) return true;
-        if (format.Key != "Whale" && !Path.GetExtension(script).Equals(".txt", StringComparison.OrdinalIgnoreCase)) return true;
-        byte[] bytes = File.ReadAllBytes(Resolve(source, script));
-        string text;
-        if (bytes.AsSpan().StartsWith(new byte[] { 0xFF, 0xFE })) text = Encoding.Unicode.GetString(bytes);
-        else if (bytes.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF })) text = new UTF8Encoding(false, true).GetString(bytes);
-        else text = VNTextPatch.Shared.Util.StringUtil.SjisEncoding.GetString(bytes);
-        return format.Key switch
-        {
-            "ArtemisTxt" => Regex.IsMatch(text, @"(?m)^\s*\[(?:name|sel_text)(?:\s|\])"),
-            "KirikiriKs" => Regex.IsMatch(text, @"(?m)(?:^\s*@(?:iscript|jump|s|p|l|r|cm|eval|font)\b|\[(?:iscript|jump|p|l|r|cm|eval|font)(?:\s|\]))"),
-            "Whale" => Regex.IsMatch(text, @"(?m)^(?:SELECT |CS |MS\.HS |【[^\r\n]+】)"),
-            _ => false
-        };
-    }
     private static IEnumerable<string> Companions(Format format, string[] files, string script)
     {
         string? directory = Path.GetDirectoryName(script);

@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.RegularExpressions;
 using VNTextPatch.Shared;
 using VNTextPatch.Shared.Scripts;
 using VNTextPatch.Shared.Scripts.AdvHd;
@@ -18,7 +20,8 @@ using VNTextPatch.Shared.Scripts.Yuris;
 
 namespace GameL10n.VnTextPatch;
 
-internal sealed record Format(string Key, Func<IScript> Create, string[] Extensions, string[] Companions)
+internal sealed record Format(string Key, Func<IScript> Create, string[] Extensions, string[] Companions,
+    Func<string, bool>? ProbeFile = null)
 {
     public bool Matches(string path) => Extensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
     public static Format Get(string key) => All.FirstOrDefault(x => x.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
@@ -29,13 +32,15 @@ internal sealed record Format(string Key, Func<IScript> Create, string[] Extensi
         new("AdvHd", () => new AdvHdScript(), [".ws2"], []),
         new("ArtemisAsb", () => new ArtemisAsbScript(), [".asb"], []),
         new("ArtemisAst", () => new ArtemisAstScript(), [".ast"], []),
-        new("ArtemisTxt", () => new ArtemisTxtScript(), [".art", ".txt"], []),
+        new("ArtemisTxt", () => new ArtemisTxtScript(), [".art", ".txt"], [],
+            path => MatchesTxtSyntax(path, @"(?m)^\s*\[(?:name|sel_text)(?:\s|\])")),
         new("Age", () => new AgeScript(), [".bin"], ["CHINIT.BIN"]),
         new("CatSystem", () => new CatSystemScript(), [".cst"], []),
         new("CSystem", () => new CSystemScript(), [".a0"], []),
         new("Ethornell", () => new EthornellScript(), [".bgi", ""], []),
         new("Kaguya", () => new KaguyaScript(), [".dat"], []),
-        new("KirikiriKs", () => new KirikiriKsScript(), [".ks", ".txt"], []),
+        new("KirikiriKs", () => new KirikiriKsScript(), [".ks", ".txt"], [],
+            path => MatchesTxtSyntax(path, @"(?m)(?:^\s*@(?:iscript|jump|s|p|l|r|cm|eval|font)\b|\[(?:iscript|jump|p|l|r|cm|eval|font)(?:\s|\]))")),
         new("KirikiriSoc", () => new KirikiriSocScript(), [".soc"], []),
         new("KirikiriTjs", () => new KirikiriTjsScript(), [".tjs"], []),
         new("Majiro", () => new MajiroScript(), [".mjo"], []),
@@ -53,7 +58,18 @@ internal sealed record Format(string Key, Func<IScript> Create, string[] Extensi
         new("SystemNnnRelease", () => new SystemNnnReleaseScript(), [".spt"], []),
         new("TmrHiroAdvSystemCode", () => new TmrHiroAdvSystemCodeScript(), [".srp"], []),
         new("TmrHiroAdvSystemText", () => new TmrHiroAdvSystemTextScript(), ["", ".dat", ".txt"], []),
-        new("Whale", () => new WhaleScript(), [".txt", ""], []),
+        new("Whale", () => new WhaleScript(), [".txt", ""], [], WhaleScript.HasScriptEvidence),
         new("Yuris", () => new YurisScript(), [".ybn"], ["ysc.ybn"])
     ];
+
+    private static bool MatchesTxtSyntax(string path, string pattern)
+    {
+        if (!Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase)) return true;
+        byte[] bytes = File.ReadAllBytes(path);
+        string text;
+        if (bytes.AsSpan().StartsWith(new byte[] { 0xFF, 0xFE })) text = Encoding.Unicode.GetString(bytes);
+        else if (bytes.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF })) text = new UTF8Encoding(false, true).GetString(bytes);
+        else text = VNTextPatch.Shared.Util.StringUtil.SjisEncoding.GetString(bytes);
+        return Regex.IsMatch(text, pattern);
+    }
 }

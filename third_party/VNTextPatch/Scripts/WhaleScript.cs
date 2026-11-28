@@ -1,4 +1,6 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using VNTextPatch.Shared.Util;
@@ -8,8 +10,38 @@ namespace VNTextPatch.Shared.Scripts
     public class WhaleScript : PlainTextScript
     {
         private static readonly string[] MessageCommands = { "CS", "MS.HS" };
+        private static readonly Regex Dialogue = new Regex(@"^(?:【(?<name>.+?)(?:,\w+)*】)?(?:「(?<message>.+?)(?<closingQuote>」)?|(?<message>（(?:.+?)）?))$");
 
         public override string? Extension => null;
+
+        internal static bool HasScriptEvidence(string path)
+        {
+            using var reader = new StreamReader(path, StringUtil.SjisEncoding, detectEncodingFromByteOrderMarks: false);
+            while (reader.ReadLine() is string line)
+            {
+                if (line.Length == 0)
+                    continue;
+
+                if (line[0] == '【')
+                {
+                    // Headings with parenthesized notes also match the dialogue grammar.
+                    line = line.TrimEnd();
+                    if (line[^1] != '」')
+                        continue;
+
+                    Match dialogue = Dialogue.Match(line);
+                    if (dialogue.Groups["closingQuote"].Success && !dialogue.Groups["name"].ValueSpan.IsWhiteSpace()
+                        && !dialogue.Groups["message"].ValueSpan.IsWhiteSpace())
+                        return true;
+                }
+                else if (line[0] <= 0xFF && GetLineRanges(line, 0).Any(range =>
+                    range.Type == ScriptStringType.Message && !line.AsSpan(range.Offset, range.Length).IsWhiteSpace()))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         protected override IEnumerable<Range> GetRanges(string script)
         {
@@ -47,7 +79,7 @@ namespace VNTextPatch.Shared.Scripts
 
         private static IEnumerable<Range> GetMessageRanges(string line, int lineStartPos)
         {
-            Match dialogueMatch = Regex.Match(line, @"^(?:【(?<name>.+?)(?:,\w+)*】)?(?:「(?<message>.+?)」?|(?<message>（(?:.+?)）?))$");
+            Match dialogueMatch = Dialogue.Match(line);
             if (dialogueMatch.Success)
             {
                 Group name = dialogueMatch.Groups["name"];
