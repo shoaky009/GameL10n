@@ -1,4 +1,4 @@
-import { LineEdit, TextEdit, ScrollView } from "std-widgets.slint";
+import { ComboBox, LineEdit, TextEdit, ScrollView } from "std-widgets.slint";
 import { Icon } from "icons.slint";
 import { App, Theme, Card, StatusDot, Label, Caption, TokenCaption, TokenDisplay, Heading, SectionHeading, Divider, ReportText, Link, IconButton, ActionButton } from "state.slint";
 
@@ -432,10 +432,17 @@ export component PatchPage inherits ScrollView {
                 if App.patch-launch != "": Label { text: App.patch-launch; }
                 Caption { text: App.launch-summary; }
                 HorizontalLayout { spacing: 8px;
+                    Caption { text: "启动方式"; vertical-alignment: center; }
+                    ComboBox {
+                        model: App.project-launch-methods;
+                        current-index: App.project-launch-method;
+                        selected => { App.action("project-launch-method", "\{self.current-index}"); }
+                    }
                     ActionButton { text: "启动游戏"; icon: "play"; enabled: App.has-launch-path; clicked => { App.action("launch-game", ""); } }
-                    ActionButton { text: "启动设置…"; icon: "settings"; clicked => { App.action("tab", "3"); } }
+                    ActionButton { text: "配置启动入口…"; icon: "settings"; clicked => { App.action("launch-settings", ""); } }
                     Rectangle { horizontal-stretch: 1; }
                 }
+                if !App.launch-can-run && App.launch-reason != "": Caption { text: App.launch-reason; }
                 Divider {}
                 Label { text: App.runtime-check == "" ? "尚未记录游戏内显示结果；结构校验不代表译文显示已经验证。" : App.runtime-check; }
                 Caption { text: "运行备注"; }
