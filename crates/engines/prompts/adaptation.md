@@ -112,8 +112,10 @@ Before encoding/font/launcher work, use inspect_adapter_component for the suppor
 components and run their probeCall on a representative sample when available. For a confirmed component fault, use a specific
 source path and a short inspection range. Keep new integration code in the Python adapter.
 cp932-glyph-map requires proven allowed slots and every preserved/output logical text; it does not assume private-use support.
-Check upstream VNTextPatch / VNTranslationTools (including VNTextProxy) and GARbro for missing capabilities; distinguish extraction
-from runtime display support. Read targeted source/API excerpts and verify versions, licenses and required companion files.
+For VNTranslationTools script support, use list_adapters by engine/format, then inspect_builtin_adapter or try_builtin_adapter on a matching sample.
+For VNTextProxy display questions, inspect vntextproxy-runtime and, for encoding, sjis-tunnel. Use their pinned rules and the game's observed text path.
+Consult upstream for a specific unresolved capability, variant or discrepancy (e.g. GARbro for an undocumented archive). Check the relevant source at the pinned version when available, with its license and required companions.
+When the proxy is needed, obtain its fixed release through download_tool using the component's URL and hash.
 search_repositories searches metadata, not source text. fetch_url supports literal queries and pagination; use a repository's actual
 default branch, not repeated guesses after HTTP 404. Empty searches/download failures are not proof of format incompatibility.
 For GitHub source paths use fetch_url mode=github_tree with a path query, then read its rawUrl instead of paging huge JSON or guessing paths.

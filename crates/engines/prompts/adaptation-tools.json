@@ -668,7 +668,7 @@
       "type": "function",
       "function": {
         "name": "list_adapters",
-        "description": "List reusable published adapters and built-in script parsers, with saved engine candidates. Optional query filters names/formats. refreshCandidates rescans bounded local evidence; use after game resources change, not on every continuation.",
+        "description": "List reusable adapters, built-in script parsers (including VNTextPatch), components and saved engine candidates. Search by engine/format for parsers or by component name such as VNTextProxy for runtime support. refreshCandidates rescans bounded local evidence after game resources change.",
         "parameters": {
           "type": "object",
           "properties": {
