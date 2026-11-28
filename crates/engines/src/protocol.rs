@@ -12,6 +12,7 @@ pub const ADAPTER_PROTOCOL: &str = include_str!("../prompts/adapter-protocol.md"
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const VALIDATION_CONTEXT_VERSION: u32 = 1;
+pub const PATCH_LOCATIONS_VERSION_HINT: &str = "patchLocationsVersion";
 pub const MAX_LAUNCH_ARGUMENTS_BYTES: usize = 30_000;
 pub const GAME_ROOT_DIR: &str = ".";
 pub const EXE_EXTENSION: &str = ".exe";
@@ -41,6 +42,9 @@ pub struct AdapterRequest {
     pub format: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub translations: Option<Arc<BTreeMap<String, String>>>,
+    /// Selected units from the verified source extraction, transported outside the JSON request.
+    #[serde(skip)]
+    pub(crate) patch_locations: Option<Arc<Vec<TranslationUnit>>>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -55,6 +59,7 @@ impl AdapterRequest {
             resource_files: None,
             format: None,
             translations: None,
+            patch_locations: None,
             extra: BTreeMap::new(),
         }
     }
@@ -67,6 +72,25 @@ impl AdapterRequest {
         if !probe.build_hints.is_empty() {
             self.extra
                 .insert("buildHints".into(), serde_json::json!(probe.build_hints));
+        }
+    }
+
+    /// Attaches a complete partial selection from a source-bound extraction with unique IDs.
+    pub fn set_patch_locations(&mut self, units: &[TranslationUnit]) {
+        self.patch_locations = None;
+        let Some(translations) = &self.translations else {
+            return;
+        };
+        if translations.is_empty() || translations.len() >= units.len() {
+            return;
+        }
+        let selected: Vec<_> = units
+            .iter()
+            .filter(|unit| translations.contains_key(&unit.id))
+            .cloned()
+            .collect();
+        if selected.len() == translations.len() {
+            self.patch_locations = Some(Arc::new(selected));
         }
     }
 }
@@ -91,6 +115,13 @@ pub struct ProbeResult {
 }
 
 impl ProbeResult {
+    pub fn accepts_patch_locations(&self) -> bool {
+        self.build_hints
+            .get(PATCH_LOCATIONS_VERSION_HINT)
+            .and_then(serde_json::Value::as_u64)
+            == Some(1)
+    }
+
     /// Locale-sensitive builds use the same target for generation, validation and cache identity.
     pub fn uses_target_language(&self) -> bool {
         self.build_hints

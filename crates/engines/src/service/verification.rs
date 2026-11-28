@@ -563,6 +563,9 @@ impl Verification<'_> {
         build.translations = Some(translations.clone());
         if let Some(probe) = self.probe {
             build.set_probe_context(probe);
+            if probe.accepts_patch_locations() {
+                build.set_patch_locations(units);
+            }
             if probe.uses_target_language() {
                 build
                     .extra

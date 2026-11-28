@@ -17,6 +17,8 @@ Python 适配器入口为 `src/adapter.py`。从标准输入读取一份 UTF-8 J
 
 构建结果依赖目标语言的适配器可在探测结果中声明 `buildHints.usesTargetLanguage: true`。生成补丁及校验时的 `targetLanguage` 与所选译文使用同一项目语言设置，按语言区分补丁缓存。内置中文回填验收使用 `zh-Hans`。
 
+重复解析开销明显时，适配器可在探测结果中声明 `buildHints.patchLocationsVersion: 1`。部分翻译的构建与校验可收到 `patchLocationsFile`，内容为本次所有译文 ID 对应的原始提取条目，包括关联副本。宿主核对原始资源和适配器版本，位置的含义由适配器解释。`patch-locations` 组件按资源分组。缺少完整位置时使用原有构建与校验。使用位置时需核对原文和身份，回读受影响的字段与共享引用，并按格式验证其余数据的完整性。发布验收仍对最终产物做完整复提。
+
 常规识别时，资源操作的 `errorKind: "incompatible"` 或旧式未分类失败可尝试下一候选。依赖或 I/O 故障使用 `"dependency"` 或 `"io"`，宿主会停止并报告 `error`。
 
 适配器可在 `responseFile` 中写入 `success: false`、`error` 和适用的 `errorKind` 后以非零状态退出。宿主按协议检查并保留错误详情。

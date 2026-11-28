@@ -121,6 +121,15 @@ impl PythonAdapter {
                 .extra
                 .insert("translationsFile".into(), serde_json::json!(path));
         }
+        if let Some(locations) = request.patch_locations.take() {
+            let path = directory.path().join("patch-locations.json");
+            let mut writer = BufWriter::new(std::fs::File::create(&path)?);
+            serde_json::to_writer(&mut writer, &locations)?;
+            std::io::Write::flush(&mut writer)?;
+            request
+                .extra
+                .insert("patchLocationsFile".into(), serde_json::json!(path));
+        }
         let mut process = self.process.clone();
         if self.isolate_execution {
             process = process.with_arguments([OsString::from(ISOLATED_FLAG)]);

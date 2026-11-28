@@ -91,6 +91,8 @@ translated builds must also preserve every source resource path.
 Original-text verification supplies source strings as translations. Compare the supplied text with the source before re-encoding or repacking a member.
 Declare generated companions (e.g. encoding maps) in build.files even when absent from original inputs.
 Validation receives buildMode and outputFiles from build.mode/files in both replace and overlay modes.
+For costly repeated parsing with verifiable edit scope, probe.buildHints.patchLocationsVersion:1 opts partial builds and
+validation into patchLocationsFile (original units for the selected IDs). See the optional patch-locations component.
 Replace-mode verification re-extraction receives validated build.files as resourceFiles, with sourceDirectory set to the build output.
 Read companions from that directory and preserve original text resource paths/IDs. Original-input companions still belong in requiredFiles.
 Overlay mode is opt-in for Python adapters with established runtime mounting/override rules. Output only NEW paths with changed

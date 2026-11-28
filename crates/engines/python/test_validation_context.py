@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location('validation_host', ROOT / 'adapters/components/gamel10n_host.py')
 HOST = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(HOST)
+sys.path.insert(0, str(ROOT / 'adapters/components'))
+from patch_locations import patch_locations
 
 
 class ValidationContextTest(unittest.TestCase):
@@ -37,6 +40,17 @@ class ValidationContextTest(unittest.TestCase):
     def test_absent_context_keeps_legacy_validation_available(self):
         self.assertIsNone(HOST.validation_context({}))
 
+    def test_patch_locations_require_all_selected_ids_in_current_resources(self):
+        path = self.root / 'locations.json'
+        request = dict(self.request, patchLocationsFile=str(path))
+        translations = self.request['translations']
+        for rows, expected in (([self.unit], {'scripts.dat': [self.unit]}), ([], None),
+                               ([self.unit, self.unit], None),
+                               ([dict(self.unit, resourcePath='other.dat')], None)):
+            path.write_text(json.dumps(rows), encoding='utf-8')
+            self.assertEqual(patch_locations(request, translations), expected)
+        self.assertIsNone(patch_locations(self.request, translations))
+
     def test_context_preserves_units_and_loads_current_translations_file(self):
         translations = self.root / 'translations.json'
         translations.write_text(json.dumps({'stable-id': '文件译文'}), encoding='utf-8-sig')
@@ -57,7 +71,7 @@ class ValidationContextTest(unittest.TestCase):
             HOST.validation_context(self.request)
 
     def test_nested_tools_drop_outer_context_and_do_not_advertise_their_capability(self):
-        request = dict(self.request, buildMode='overlay', outputFiles=['scripts.patch.dat'],
+        request = dict(self.request, buildMode='overlay', outputFiles=['scripts.patch.dat'], patchLocationsFile='outer.json',
                        buildHints=dict(patchPath='scripts.patch.dat'),
                        toolPaths=dict(vnTextPatchCommand=['native-parser'], hostCommand=['native-host']))
         response = dict(protocolVersion=1, success=True, validationContextVersion=1)
@@ -67,7 +81,7 @@ class ValidationContextTest(unittest.TestCase):
                     subprocess.CompletedProcess([], 0, json.dumps(response), '')) as run:
                 result = invoke()
                 payload = json.loads(run.call_args.kwargs['input'])
-                for key in ('validationContextFile', 'buildMode', 'outputFiles', 'buildHints'):
+                for key in ('validationContextFile', 'patchLocationsFile', 'buildMode', 'outputFiles', 'buildHints'):
                     self.assertNotIn(key, payload)
                 self.assertNotIn('validationContextVersion', result)
 

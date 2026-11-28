@@ -2,7 +2,7 @@
 use crate::{
     Application, CancellationToken, CoreError, StoredAnalysis,
     application::{
-        ANALYSIS_SCHEMA_REFERENCE, ANALYSIS_SCHEMA_SNAPSHOT, NATIVE_EXTRACTION_FILE,
+        ANALYSIS_SCHEMA_REFERENCE, ANALYSIS_SCHEMA_SNAPSHOT, CachedAnalysis, NATIVE_EXTRACTION_FILE,
         resolve_relative,
     },
     catalog::{
@@ -34,7 +34,7 @@ use gamel10n_engines::{
     },
     protocol::{
         AdapterRequest, BuildMode, GAME_ROOT_DIR, OP_BUILD, OP_EXTRACT, OP_PROBE, OP_VALIDATE,
-        ProbeResult,
+        PATCH_LOCATIONS_VERSION_HINT, ProbeResult,
     },
     review::ADAPTATION_SESSION_PATH,
     service::GeneratedAdapterReuseFailure,
@@ -1868,6 +1868,7 @@ impl Application {
     async fn build_source(
         &self,
         id: &str,
+        cached: &Arc<CachedAnalysis>,
         cancellation: &CancellationToken,
     ) -> Result<
         (
@@ -1879,14 +1880,10 @@ impl Application {
         ),
         CoreError,
     > {
-        let cached = self
-            .cached_analysis(id)
-            .await?
-            .ok_or_else(|| CoreError::InvalidData("请先提取游戏文本。".into()))?;
         if let Ok(stored) = cached.native() {
             let project = self.store.get(id).await?;
             let root = self.project_directory(id)?;
-            let baseline = std::sync::Arc::clone(&cached);
+            let baseline = Arc::clone(cached);
             let token = cancellation.clone();
             let operation = self
                 .task_state(id)
@@ -2059,13 +2056,13 @@ impl Application {
                 "所选范围没有可用于补丁的有效译文。".into(),
             ));
         }
-        let (adapter, source_input, files, hashes, probe) =
-            self.build_source(id, cancellation).await?;
-        let source = source_input.directory();
         let analysis = self
             .cached_analysis(id)
             .await?
             .ok_or_else(|| CoreError::InvalidData("请先提取游戏文本。".into()))?;
+        let (adapter, source_input, files, hashes, probe) =
+            self.build_source(id, &analysis, cancellation).await?;
+        let source = source_input.directory();
         let units = &analysis.extraction().units;
         let service = self.engine_service()?;
         let copies = service
@@ -2161,6 +2158,14 @@ impl Application {
         }
         if let Some(p) = &probe {
             request.set_probe_context(p);
+            if p.accepts_patch_locations()
+                && analysis.native().is_ok()
+                && adapter_version.as_ref().is_some_and(|v| {
+                    v.adapter_id == p.adapter_id && v.version == p.adapter_version
+                })
+            {
+                request.set_patch_locations(units);
+            }
         }
         self.progress(id, task_op::BUILD, "正在回填译文并验证补丁结构。")
             .await;
@@ -2588,7 +2593,12 @@ impl Application {
             .begin(id, task_op::VERIFY, "正在验证所选适配器发布包。")
             .await?;
         let result = async {
-            let (_, source_input, files, _, probe) = self.build_source(id, &cancellation).await?;
+            let baseline = self
+                .cached_analysis(id)
+                .await?
+                .ok_or_else(|| CoreError::InvalidData("请先提取项目文本。".into()))?;
+            let (_, source_input, files, _, probe) =
+                self.build_source(id, &baseline, &cancellation).await?;
             let source = source_input.directory();
             let manifest = PackageManifest::load(package)?;
             if probe
@@ -2603,21 +2613,20 @@ impl Application {
             let adapter = service
                 .verify_package_handle(package, &manifest, &cancellation)
                 .await?;
-            let baseline = self
-                .cached_analysis(id)
-                .await?
-                .ok_or_else(|| CoreError::InvalidData("请先提取项目文本。".into()))?;
             let root = self.project_directory(id)?.join(VALIDATION_DIR);
             fs::create_dir_all(&root)?;
             let output = tempfile::Builder::new()
                 .prefix("package-")
                 .tempdir_in(root)?;
-            if let Some(probe) = &probe {
+            if let Some(mut probe) = probe {
+                if probe.adapter_version != manifest.version {
+                    probe.build_hints.remove(PATCH_LOCATIONS_VERSION_HINT);
+                }
                 service
                     .verify_probed(
                         &adapter,
                         source,
-                        probe,
+                        &probe,
                         output.path(),
                         &baseline.extraction().units,
                         &cancellation,

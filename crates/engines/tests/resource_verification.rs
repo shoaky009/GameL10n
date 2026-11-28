@@ -268,6 +268,16 @@ async fn validation_context_reuses_real_extractions_and_still_rejects_output_mut
         return;
     }
     let script = ADAPTER
+        .replace("'requiredFiles':['text.json']", "'requiredFiles':['text.json'],'buildHints':{'patchLocationsVersion':1}")
+        .replace("if op=='probe':", r#"if op in ('build','validate'):
+ selected=json.loads(Path(r['translationsFile']).read_text(encoding='utf8'))
+ if 0 < len(selected) < len(data):
+  rows=json.loads(Path(r['patchLocationsFile']).read_text(encoding='utf8'))
+  assert {u['id'] for u in rows} == selected.keys() and len(rows) == len(selected)
+  assert all(u['resourcePath']=='text.json' and u['sourceText']==data[int(u['locator'])] for u in rows)
+ else:
+  assert 'patchLocationsFile' not in r
+if op=='probe':"#)
         .replace(
             "out['extraction']=",
             "out['validationContextVersion']=1\n out['extraction']=",
@@ -302,8 +312,7 @@ async fn validation_context_reuses_real_extractions_and_still_rejects_output_mut
   assert actual['sourceText']==translations.get(unit['id'],unit['sourceText'])
   assert all(actual[key]==unit[key] for key in ('resourcePath','locator','context','kind'))
  unchanged=sum(unit['id'] not in translations for unit in original)
- with Path(__file__).with_name('contexts.jsonl').open('a',encoding='utf8') as log:
-  log.write(json.dumps(dict(path=str(context_path),unchanged=unchanged))+'\n')
+ assert unchanged == (2 if 'patchLocationsFile' in r else 0)
  if CORRUPT_OUTPUT:
   (target/'text.json').write_text('[]',encoding='utf8')
  out['validation']={'passed':True,'issues':[],'runtimeStatus':'not-tested'}"#,
@@ -335,11 +344,21 @@ async fn validation_context_reuses_real_extractions_and_still_rejects_output_mut
             id: "fixture".into(),
             version: "1".into(),
         };
+        let probe = service
+            .execute(
+                &adapter,
+                &AdapterRequest::new("probe", &game),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .probe
+            .unwrap();
         let result = service
-            .verify(
+            .verify_probed(
                 &adapter,
                 &game,
-                &["text.json".into()],
+                &probe,
                 &case.join("verify"),
                 &[],
                 &CancellationToken::new(),
@@ -348,21 +367,16 @@ async fn validation_context_reuses_real_extractions_and_still_rejects_output_mut
             .await
             .expect("verification");
         assert_eq!(result.passed, !corrupt_output, "{:?}", result.diagnostics);
-        let contexts: Vec<serde_json::Value> = fs::read_to_string(workspace.join("contexts.jsonl"))
-            .expect("validator used the context")
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("context record"))
-            .collect();
-        assert_eq!(contexts.len(), if corrupt_output { 1 } else { 2 });
-        assert!(contexts.iter().any(|context| context["unchanged"] == 2));
-        for context in contexts {
-            let path = PathBuf::from(context["path"].as_str().expect("context path"));
-            assert!(!path.exists(), "context file must expire after validate");
-            assert!(
-                !path.parent().expect("context directory").exists(),
-                "context directory must be removed on success and failure"
-            );
-        }
+        assert!(
+            !fs::read_dir(case.join("verify")).unwrap().any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("validation-context-")
+            }),
+            "context directory must expire on success and failure"
+        );
         if corrupt_output {
             assert!(
                 result

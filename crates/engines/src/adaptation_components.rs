@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.18.0";
+const VERSION: &str = "2.19.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -349,6 +349,12 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         )),
         "xp3_smil.py" => Ok(include_bytes!("../../../adapters/components/xp3_smil.py")),
         "xp3_yuz.py" => Ok(include_bytes!("../../../adapters/components/xp3_yuz.py")),
+        "xp3_yuz_patch.py" => Ok(include_bytes!(
+            "../../../adapters/components/xp3_yuz_patch.py"
+        )),
+        "patch_locations.py" => Ok(include_bytes!(
+            "../../../adapters/components/patch_locations.py"
+        )),
         "xp3_yuz_profile.json" => Ok(include_bytes!(
             "../../../third_party/msg-tool/xp3_yuz_profile.json"
         )),

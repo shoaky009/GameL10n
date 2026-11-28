@@ -4676,6 +4676,8 @@ mod tests {
         let content = r#"
 from io import BytesIO
 from tools.xp3_yuz import Cipher, scene_index
+from tools.xp3_yuz_patch import patch_scene_volumes
+assert not patch_scene_volumes({'operation':'build'}, [], {}, None)
 cipher = Cipher()
 expected = bytes.fromhex("72135a228195af357e7f7c7d7a7b787966676465626360616e6f6c6d6a6b6869")
 assert cipher.transform(bytes(range(32)), 0x027b3151) == expected

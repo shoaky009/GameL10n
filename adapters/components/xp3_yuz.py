@@ -4,6 +4,7 @@ The profile records its pinned msg-tool source. The expression interpreter is
 provided by the pinned GalTransl library. Scene names remain archive identities.
 """
 import base64
+from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
 import json
@@ -102,15 +103,34 @@ class Cipher(CxCipher):
         return bytes(out)
 
 
-def scene_index(stream, cipher):
-    """Return SCN entries resolved from the archive name table by unique plaintext checksum."""
+@dataclass
+class _ArchiveIndex:
+    entries: dict
+    records: list
+    names: list
+    file_positions: dict
+    name_positions: dict
+    section_position: int
+    pointer: int
+    size: int
+    index_start: int
+    index_end: int
+
+
+def _archive_index(stream, cipher, *, retain_records=True):
     data, size, header_end, index_start, index_end = xp3.read_index_data(stream)
+    records = []
     section = None
-    for tag, body in xp3._chunks(data):
+    for position, (tag, body) in enumerate(xp3._chunks(data)):
+        if retain_records:
+            if position > xp3.MAX_ENTRIES:
+                raise ValueError('Yuz index record count exceeds budget')
+            records.append((tag, body))
         if tag == b'yuz:':
             if section is not None or len(body) != 16:
                 raise ValueError('invalid Yuz CX name section')
             section = body
+            section_position = position
     if section is None:
         raise ValueError('missing Yuz CX name section')
     offset, raw, packed = struct.unpack('<QII', section)
@@ -119,10 +139,13 @@ def scene_index(stream, cipher):
     encrypted = xp3._read_at(stream, size, offset, packed)
     names = xp3._inflate(cipher.names_payload(encrypted), raw, xp3.MAX_INDEX)
     by_checksum = {}
-    scene_names = set()
-    for count, (tag, body) in enumerate(xp3._chunks(names), 1):
-        if count > xp3.MAX_ENTRIES or tag != b'hnfn' or len(body) < 8:
+    scene_names = {}
+    name_records = []
+    for position, (tag, body) in enumerate(xp3._chunks(names)):
+        if position >= xp3.MAX_ENTRIES or tag != b'hnfn' or len(body) < 8:
             raise ValueError('invalid Yuz name record')
+        if retain_records:
+            name_records.append((tag, body))
         checksum, units = struct.unpack_from('<IH', body)
         if not 0 < units <= 4096 or len(body) != 8 + 2 * units or body[-2:] != b'\0\0':
             raise ValueError('invalid Yuz name length')
@@ -137,11 +160,12 @@ def scene_index(stream, cipher):
         if name.lower().endswith('.scn'):
             if name in scene_names:
                 raise ValueError('duplicate Yuz scene name')
-            scene_names.add(name)
+            scene_names[name] = position
 
     entries = {}
+    file_positions = {}
     file_count = segment_count = 0
-    for tag, body in xp3._chunks(data):
+    for position, (tag, body) in enumerate(records if retain_records else xp3._chunks(data)):
         if tag != b'File':
             continue
         file_count += 1
@@ -180,9 +204,17 @@ def scene_index(stream, cipher):
         if sum(s.raw_size for s in parts) != raw or sum(s.packed_size for s in parts) != packed:
             raise ValueError('Yuz scene segment totals disagree')
         entries[name] = xp3.Entry(name, flags, raw, packed, checksum, parts)
-    if not entries or entries.keys() != scene_names:
+        if retain_records:
+            file_positions[name] = position
+    if not entries or entries.keys() != scene_names.keys():
         raise ValueError('scene names do not match this XP3 profile')
-    return entries
+    return _ArchiveIndex(entries, records, name_records, file_positions, scene_names,
+                         section_position, header_end - 8, size, index_start, index_end)
+
+
+def scene_index(stream, cipher):
+    """Return SCN entries resolved from the archive name table by unique plaintext checksum."""
+    return _archive_index(stream, cipher, retain_records=False).entries
 
 
 def read_scene(stream, entry, cipher, *, max_size=MAX_SCENE):
