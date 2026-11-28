@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.16.0";
+const VERSION: &str = "2.17.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -64,6 +64,8 @@ struct Component {
     #[serde(default)]
     prepared_assets: BTreeMap<String, PinnedAsset>,
     engine_families: Vec<String>,
+    #[serde(default)]
+    search_aliases: Vec<String>,
     sample_check: Option<String>,
     probe_call: Option<Value>,
     #[serde(default)]
@@ -191,22 +193,42 @@ pub(super) fn matches_shipped_dependency(
 }
 
 pub(super) fn list(query: &str) -> Result<Vec<Value>, EngineError> {
-    let query = query.to_lowercase();
-    Ok(catalog()?
+    let query = query.trim().to_lowercase();
+    let terms: Vec<_> = query
+        .split_whitespace()
+        .filter(|term| term.len() >= 3)
+        .collect();
+    let mut matches = Vec::new();
+    for component in catalog()? {
+        let searchable = format!(
+            "{} {} {} {} {}",
+            component.id,
+            component.name,
+            component.scope,
+            component.origin,
+            component.engine_families.join(" ")
+        )
+        .to_lowercase();
+        let exact = searchable.contains(&query) || component.search_aliases.iter()
+            .any(|alias| terms.iter().any(|term| term.eq_ignore_ascii_case(alias)));
+        let matched = terms
+            .iter()
+            .filter(|term| searchable.contains(**term))
+            .count();
+        // A broad repository query can contain actions such as "extract" alongside a format and profile.
+        if exact || matched >= 2 {
+            matches.push((
+                exact,
+                matched,
+                json!({"id":component.id,"version":VERSION,
+                "name":component.name,"scope":component.scope}),
+            ));
+        }
+    }
+    matches.sort_by_key(|(exact, matched, _)| std::cmp::Reverse((*exact, *matched)));
+    Ok(matches
         .into_iter()
-        .filter(|component| {
-            query.trim().is_empty()
-                || format!(
-                    "{} {} {} {} {}",
-                    component.id, component.name, component.scope, component.origin,
-                    component.engine_families.join(" ")
-                )
-                .to_lowercase()
-                .contains(&query)
-        })
-        .map(|component| {
-            json!({"id":component.id,"version":VERSION,"name":component.name,"scope":component.scope})
-        })
+        .map(|(_, _, component)| component)
         .collect())
 }
 
@@ -326,6 +348,13 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
             "../../../adapters/components/xp3_member_index.py"
         )),
         "xp3_smil.py" => Ok(include_bytes!("../../../adapters/components/xp3_smil.py")),
+        "xp3_yuz.py" => Ok(include_bytes!("../../../adapters/components/xp3_yuz.py")),
+        "xp3_yuz_profile.json" => Ok(include_bytes!(
+            "../../../third_party/msg-tool/xp3_yuz_profile.json"
+        )),
+        "msg-tool-LICENSE.txt" => Ok(include_bytes!(
+            "../../../third_party/msg-tool/msg-tool-LICENSE.txt"
+        )),
         "sjis_tunnel.py" => Ok(include_bytes!(
             "../../../adapters/components/sjis_tunnel.py"
         )),
@@ -581,6 +610,7 @@ pub(super) fn copy(
                 path: relative.trim_start_matches("src/").into(),
                 role: if is_release_source(relative)
                     || relative.ends_with("/VNTextProxy-LICENSE.txt")
+                    || relative.ends_with("/msg-tool-LICENSE.txt")
                     || relative.ends_with("/GameL10n.FontBridge.LICENSE")
                 {
                     "license"
@@ -725,6 +755,7 @@ mod tests {
                 "xp3-adler",
                 "xp3-member-index",
                 "xp3-smil",
+                "xp3-yuz-cx",
                 "kirikiri-scn-text",
                 "kirikiri-tft",
                 "bitmap-font",

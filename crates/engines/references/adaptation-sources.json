@@ -1,0 +1,81 @@
+[
+  {
+    "id": "garbro", "aliases": ["GARbro", "GARbro-Mod", "morkt/GARbro", "nanami5270/GARbro-Mod"],
+    "scope": "ArchiveFormat 注册含 tag、扩展名、签名、TryOpen、OpenEntry 与 CanWrite。先按头部和伴随文件缩小候选，再用索引区间、解压长度与成员内容验证。单个魔数可对应多个打开器。",
+    "reuse": "查询 catalog/formats.json 的注册和 engines/garbro/ 下的对应说明。已有 archive.bgi、archive.kif、archive.ypf、PFS、QLIE 等读包能力可从 list_adapters 按格式查找。",
+    "limits": "读取、选择性解包、原布局回填和补丁覆盖顺序各有独立条件。CanWrite 是上游声明。私有过滤、外置参数和加密写回应逐项核实。",
+    "citation": "https://github.com/nanami5270/GARbro-Mod/tree/bc26d991ef5cdc0e1ecb32122ee9a48c3375750c/ArcFormats"
+  },
+  {
+    "id": "msg-tool", "aliases": ["msg-tool", "msg_tool", "lifegpc/msg-tool"], "topics": ["RiddleCxCrypt", "RiddleJoker", "Yuzusoft"],
+    "manual": "sources/msg-tool.md", "licensePath":"sources/msg-tool.LICENSE", "formatTable": true,
+    "scope": "Rust 注册表可按脚本类型、别名、feature、格式描述和 builder 查询。export/import 处理脚本，pack/unpack 处理整卷，部分模块仅提供 custom 结构化导入导出。构建 feature 决定二进制实际能力。",
+    "reuse": "固定 Python 库包含 BGI DSC、Escu:de ESCR、CatSystem2 CST、KiriKiri SCN 等模块。Yuz CX 的 yuz: 名称块与 RiddleCxCrypt 场景可直接 inspect_adapter_component(id='xp3-yuz-cx')。SCN 用 kirikiri-scn-text。",
+    "limits": "SCN 解密后核对 Adler32，再解析 PSB。v0.4.0-alpha.3 的 RiddleCxCrypt 可能返回退出码 0 而前八字节错误。ESCR 默认导入会重新编码未改字符串。CSTL 多语言表与 CST 分开；CLI 的功能登记和本地可调用模块分开核对。",
+    "citation": "https://github.com/lifegpc/msg-tool/blob/dcc8a29512a7025577f395d93b89e6666b23f8e6/README.md"
+  },
+  {
+    "id": "sextractor", "aliases": ["SExtractor", "satan53x/SExtractor"],
+    "manual": "sources/sextractor.md", "licensePath":"sources/sextractor.LICENSE",
+    "registeredFiles": {"commit":"8d8d976fd04ae54e7c677705af937273d04a376a","paths":{"src/engine.ini":"sources/sextractor-engine.ini","src/reg.yaml":"sources/sextractor-reg.yaml"}},
+    "scope": "engine.ini 登记适配器、文件匹配、分隔与字段规则，reg.yaml 登记正则预设，tools/ 含独立工具。按实际脚本结构选择字段，保留控制码、原文区间和出现位置。",
+    "reuse": "用查询返回的注册位置及参数定位具体规则。Artemis AST、Ikura 等先 inspect_engine_reference 查看固定模块和适用布局；脚本适配器可独立调用相应 Python 函数。",
+    "limits": "正则命中、工具目录存在及 GUI 可导出均不足以确认可回填。按原字节进行无修改往返、局部修改及复提验证。正式运行依赖按所选模块确定。",
+    "citation": "https://github.com/satan53x/SExtractor/tree/8d8d976fd04ae54e7c677705af937273d04a376a/src"
+  },
+  {
+    "id": "vntextpatch", "aliases": ["VNTranslationTools", "VNTextPatch", "VNTextPatch-net8", "arcusmaximus/VNTranslationTools", "rafael-vasconcellos/VNTextPatch-net8"],
+    "manual": "sources/vntextpatch.md", "localChanges":"sources/vntextpatch-notice.md",
+    "scope": "按具体脚本与伴随文件选解析器，查看指令和可见文本字段，区分原文往返、修改回读与游戏端编码。上游固定注册表标出启用状态和实现源码位置。",
+    "reuse": "本地 29 种解析器用 list_adapters(query=格式)、inspect_builtin_adapter 和 try_builtin_adapter。小样通过后 copy_adapter。自带版本使用严格编码，保留未改区间；YU-RIS 可单独提供固定字符映射。",
+    "limits": "上游注册表和本地 NativeAOT 编译清单有版本差异，以本地可调用格式为准。KiriKiri PSB/SCN 走 kirikiri-scn-text。封包过滤、字体及游戏加载仍需对应组件。",
+    "citation": "https://github.com/rafael-vasconcellos/VNTextPatch-net8/tree/e68e174f3db6181e03fc7fabfa7570e1b293d148"
+  },
+  {
+    "id": "vntextproxy", "aliases": ["VNTextProxy", "VNTranslationTools", "SJIS tunnel", "sjis_ext.bin"],
+    "manual": "sources/vntextproxy.md",
+    "releaseAsset": {"url":"https://github.com/arcusmaximus/VNTranslationTools/releases/download/v0.0.41/VNTranslationTools.zip","sha256":"37fc44f2c2fb73190b783df44bb58b60ce44e70131942f262ee3bf17dfa12439"},
+    "scope": "x86 代理涉及实际加载的 DLL、脚本字节、隧道映射、字体文件与绘制后端。字符映射要覆盖译文和保留原文，核对游戏实际可用字形槽。",
+    "reuse": "inspect_adapter_component(id='vntextproxy-runtime') 提供固定版准备流程及哈希；sjis-tunnel 生成稳定映射，sfnt-patch-font 准备匹配的字体。按已有工程或共享下载缓存复用固定发行资产。",
+    "limits": "v0.0.41 的 GDI/Direct2D 钩子适用于对应 API。GDI+ 字体集合、位图字库和游戏自有缓存各需验证实际路径；同名代理冲突和游戏位数影响加载。",
+    "citation": "https://github.com/arcusmaximus/VNTranslationTools/tree/36fbe909d02f2e9bb187443e03e2df595f56bfec/VNTextProxy"
+  },
+  {
+    "id": "kirikiritools", "aliases": ["KirikiriTools", "KirikiriDescrambler", "KirikiriUnencryptedArchive", "Xp3Pack"],
+    "manual": "sources/kirikiritools.md", "licensePath":"sources/kirikiritools.LICENSE",
+    "scope": "Descrambler 对应 FE FE 00/01/02 FF FE 开头的文本，分别处理 KS/TJS 包装。Xp3Pack 和运行期覆盖 DLL 协同处理特定封包加载路径，运行期观察范围取决于游戏实际读取的文件。",
+    "reuse": "文本包装优先试 KirikiriKs 或 python.engines.kirikiri_simple_crypt。标准 XP3 用 archive.xp3，SMIL 用 xp3-smil，yuz: 场景用 xp3-yuz-cx。归档别名和游戏的覆盖顺序需分别处理。",
+    "limits": "明文脚本可读、封包可读与游戏接受新归档需要分别验证。上游 Xp3Pack 的零哈希约定依赖配套 DLL。仅凭 XP3 后缀不足以选过滤器。",
+    "citation": "https://github.com/arcusmaximus/KirikiriTools/blob/9590c3cce4733e1f048cd407bfb57e8ce71f1f95/README.md"
+  },
+  {
+    "id": "uif", "manual": "sources/uif.md", "aliases": ["UniversalInjectorFramework", "AtomCrafty/UniversalInjectorFramework", "UIF"],
+    "scope": "配置手册分别说明字符替换、隧道解码、文本 API 处理、字体注册与枚举、区域模拟、文件监视与替换。先从导入和运行证据定位问题发生的 API 层。",
+    "reuse": "可用 inspect_game_launch、inspect_pe_imports、windows-font-metrics 确认运行路径。已有 vntextproxy-runtime、gdiplus-font-bridge 或引擎字库组件时使用其已声明的接口。",
+    "limits": "UIF 手册用于判断运行机制。当前发行包未提供通用 UIF 运行库；实际目标、进程位数、代理共存和部署许可需单独确认。",
+    "citation": "https://github.com/AtomCrafty/UniversalInjectorFramework/blob/80c46c381643e217fa26de5749e4d3efcf9c69f8/README.md"
+  },
+  {
+    "id": "mnakamura1337", "manuals": ["sources/nekosdk.md", "sources/ai5v-mes.md", "sources/whale-dat.md"], "aliases": ["mnakamura1337", "engine_nekosdk", "engine_whale", "engine_ai5v", "engine_bgi", "engine_ikura"], "topics":["NekoSDK", "Whale DAT", "AI5V", "Ikura", "BurikoCompiledScriptVer1.00"],
+    "scope": "各仓库的格式定义、指令和转换器可提供结构或语义证据。NekoSDK ADVSCRIPT2、AI5V 字表式 MES、Whale DAT 的归档和文字处理入口各自独立。",
+    "reuse": "list_adapters 按 nekosdk、ai5v 或 whale 查找对应组件。NekoSDK 先验证 ADVSCRIPT2，AI5V 检查伴随字表，Whale 压缩卷核对原游戏标题、成员哈希及解码长度。",
+    "limits": "故事转换器的输出用于理解对白与命令。回写依赖原游戏偏移、字节布局、未改记录和资源加载方式。BGI V1 可对照编译头和子程序表，用内置 Ethornell 做小样；Ikura 的 SM2MPX10 提取器按索引写成员，脚本文字应另查 Ikura 模块。每个引擎仓库有独立版本。",
+    "references": ["https://github.com/mnakamura1337/engine_bgi/blob/7b1995a54ecafbb6c01d941a6f59c759e1bc81fd/bytecode/bgi_compiled_script.ksy","https://github.com/mnakamura1337/engine_ikura/blob/17feacdcb2b20f47e155ad6df6b70cd9bc867550/extract_container"],
+    "citation": "https://github.com/mnakamura1337/engine_nekosdk/tree/fed00a7ea4c1ea36f5499c083fb448b4d505f495"
+  },
+  {
+    "id": "siglussu", "aliases": ["SiglusSSU", "SiglusSceneScriptUtility", "SiglusEngine", "Siglus", "Scene.pck"],
+    "manual": "sources/siglus.md",
+    "scope": "固定 0.5.7 解析器提供场景指令和参数栈字符串引用。按显示调用选择对白、角色名及相应槽位，独立确认自定义界面。",
+    "reuse": "inspect_siglus_game 核对头部、EXE 密钥和指令引用；copy_adapter 选择 engine.siglus。内置适配器保留未改场景和指令，并处理已确认的 FKDS 字库。",
+    "limits": "CPython 3.14 x64 wheel 含原生压缩模块。当前支持范围和伴随文件见随附引擎指南。其他布局用实际资源验证。",
+    "citation": "https://pypi.org/project/siglus-ssu/0.5.7/"
+  },
+  {
+    "id": "galtransl", "aliases": ["GalTransl", "GalTransl-GalGameReverse-Skill"],
+    "scope": "按引擎名、别名、扩展名和模块查询固定库，指南与 Python 接口按来源修订取用。目录同时保留 GARbro、msg-tool、VNTextPatch 和 SExtractor 的源码登记。固定库的来源与模块许可可查 provenance/sources.json 和 provenance/NOTICE.md。",
+    "reuse": "inspect_engine_reference 读本地指南、源码和 publicSymbols，run_engine_python 做样本验证，use_engine_reference 给发布的适配器绑定相同版本。",
+    "limits": "各模块所支持的读写阶段、格式版本、许可和运行依赖以该版本文件头与指南为准。当前游戏的验收单独记录。",
+    "citation": "https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/tree/442ae2ff5a8a2bdad43e9e99a10b4c224593221a"
+  }
+]

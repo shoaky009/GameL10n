@@ -361,6 +361,40 @@ pub(super) fn update_release_files(
     )
 }
 
+const REFERENCE_PROJECTS: &str = include_str!("../references/adaptation-sources.json");
+
+fn source_document(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "sources/msg-tool.md" => include_str!("../../../third_party/msg-tool/README.md"),
+        "sources/kirikiritools.md" => include_str!("../../../third_party/KirikiriTools/README.md"),
+        "sources/sextractor.md" => include_str!("../../../third_party/SExtractor/README.md"),
+        "sources/vntextpatch.md" => include_str!("../../../docs/adapters/engines/vntextpatch.md"),
+        "sources/vntextpatch-notice.md" => {
+            include_str!("../../../third_party/VNTextPatch/NOTICE.md")
+        }
+        "sources/vntextproxy.md" => {
+            include_str!("../../../docs/adapters/components/vntextproxy-runtime.md")
+        }
+        "sources/nekosdk.md" => include_str!("../../../docs/adapters/engines/nekosdk.md"),
+        "sources/whale-dat.md" => include_str!("../../../docs/adapters/engines/whale-dat.md"),
+        "sources/ai5v-mes.md" => include_str!("../../../docs/adapters/engines/ai5v-mes.md"),
+        "sources/siglus.md" => include_str!("../../../docs/adapters/engines/siglus.md"),
+        "sources/uif.md" => include_str!("../references/uif.md"),
+        "sources/msg-tool.LICENSE" => {
+            include_str!("../../../third_party/msg-tool/msg-tool-LICENSE.txt")
+        }
+        "sources/kirikiritools.LICENSE" => {
+            include_str!("../../../third_party/KirikiriTools/LICENSE")
+        }
+        "sources/sextractor-engine.ini" => {
+            include_str!("../../../third_party/SExtractor/engine.ini")
+        }
+        "sources/sextractor-reg.yaml" => include_str!("../../../third_party/SExtractor/reg.yaml"),
+        "sources/sextractor.LICENSE" => include_str!("../../../third_party/SExtractor/LICENSE"),
+        _ => return None,
+    })
+}
+
 pub(super) async fn query_engine_reference(
     service: &EngineService,
     workspace: &Path,
@@ -369,8 +403,33 @@ pub(super) async fn query_engine_reference(
     args: &Value,
     cancellation: &CancellationToken,
 ) -> Result<Value, EngineError> {
-    let mut params = args.clone();
-    params["operation"] = json!(name);
+    let mut params = json!({"operation":name});
+    for key in [
+        "query",
+        "source",
+        "sourceOffset",
+        "engine",
+        "path",
+        "offset",
+        "length",
+    ] {
+        if let Some(value) = args.get(key) {
+            params[key] = value.clone();
+        }
+    }
+    if name == "search_engine_references" {
+        params["sourceProjects"] = serde_json::from_str(REFERENCE_PROJECTS)?;
+        let query = text(args, "query")?;
+        let mut hints = components::list(query)?;
+        params["formatManual"] = json!(include_str!("../../../third_party/msg-tool/README.md"));
+        hints.truncate(6);
+        params["localComponents"] = json!(hints);
+    } else if let Some(path) = args["path"].as_str()
+        && let Some(content) = source_document(path)
+    {
+        params["sourceDocument"] = json!(content);
+        return service.helper(&params, cancellation).await;
+    }
     let bundled_siglus = name == "search_engine_references"
         && text(args, "query").is_ok_and(|query| {
             matches!(
@@ -398,20 +457,7 @@ pub(super) async fn query_engine_reference(
             params["revision"] = reference?["revision"].clone();
         }
         Err(error) if name == "inspect_engine_reference" => return Err(error),
-        Err(_) => {
-            let url = "https://raw.githubusercontent.com/GalTransl/GalTransl-GalGameReverse-Skill/main/catalog/engines.json";
-            match service.fetch_reference(url, false, cancellation).await {
-                Ok(document) => {
-                    params["referenceIndexContent"] =
-                        json!(String::from_utf8_lossy(&document.content));
-                    params["referenceIndexMetadata"] = json!({"url":url,"contentSha256":document.sha256,"retrievedAt":document.retrieved_at,"reused":document.reused,"stale":document.stale});
-                }
-                Err(EngineError::Cancelled) => return Err(EngineError::Cancelled),
-                Err(error) => {
-                    params["referenceIndexError"] = json!(error.to_string());
-                }
-            }
-        }
+        Err(error) => params["referenceIndexError"] = json!(error.to_string()),
     }
     service.helper(&params, cancellation).await
 }
@@ -603,14 +649,156 @@ pub(super) fn copy_engine_knowledge_tools(
     )
 }
 
+pub(super) fn remember_reference_sources(state: &mut Session, result: &Value) -> bool {
+    let mut sources = BTreeSet::new();
+    for (key, prefix) in [
+        ("projects", "project"),
+        ("matches", "engine"),
+        ("components", "component"),
+    ] {
+        for item in result[key].as_array().into_iter().flatten() {
+            if let Some(id) = item["id"].as_str() {
+                sources.insert(format!("{prefix}/{id}"));
+            }
+        }
+    }
+    for row in result["registrations"].as_array().into_iter().flatten() {
+        if let Some(id) = row["source"]["repository"]
+            .as_str()
+            .or_else(|| row["id"].as_str()?.split(':').next())
+        {
+            sources.insert(format!("project/{id}"));
+        }
+    }
+    if sources.is_empty() {
+        return false;
+    }
+    let checked = state
+        .extra
+        .entry(String::from("checkedReferenceSources"))
+        .or_insert_with(|| json!({}));
+    let already_checked = sources.iter().any(|source| checked[source] == true);
+    for source in sources {
+        checked[source] = json!(true);
+    }
+    already_checked
+}
+
+async fn local_research(
+    service: &EngineService,
+    workspace: &Path,
+    state: &mut Session,
+    query: &str,
+    args: &Value,
+    cancellation: &CancellationToken,
+) -> Result<Option<Value>, EngineError> {
+    let mut units = 0;
+    let query: String = query
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 128
+        })
+        .collect();
+    if query
+        .chars()
+        .filter(|c| c.is_alphanumeric() && c.len_utf16() == 1)
+        .count()
+        < 2
+    {
+        return Ok(None);
+    }
+    let result = query_engine_reference(
+        service,
+        workspace,
+        state,
+        "search_engine_references",
+        &json!({"query":query}),
+        cancellation,
+    )
+    .await?;
+    let already_checked = remember_reference_sources(state, &result);
+    if already_checked
+        && args["localGap"]
+            .as_str()
+            .is_some_and(|gap| !gap.trim().is_empty())
+    {
+        return Ok(None);
+    }
+    let engine_ids: Vec<_> = result["matches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    if engine_ids.is_empty()
+        && result["capability"].is_null()
+        && ["projects", "registrations", "components"]
+            .iter()
+            .all(|key| result[key].as_array().is_none_or(Vec::is_empty))
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        json!({"status":"local-first","networkUsed":false,"query":query,
+        "projects":result["projects"],"registrations":result["registrations"],
+        "nextSourceOffset":result["nextSourceOffset"],"engines":engine_ids,
+        "components":result["components"],"capability":result["capability"],
+        "nextAction":"用 inspect_adapter_component(id) 查看组件，或用 inspect_engine_reference(engine 或 path=manual/localPath) 读取固定资料。仍缺少具体操作、布局或版本时，在外部工具参数 localGap 中说明缺口。"}),
+    ))
+}
+
+async fn local_url_research(
+    service: &EngineService,
+    workspace: &Path,
+    state: &mut Session,
+    args: &Value,
+    cancellation: &CancellationToken,
+) -> Result<Option<Value>, EngineError> {
+    let url = reqwest::Url::parse(text(args, "url")?).map_err(file_error)?;
+    crate::research::validate_url(&url)?;
+    let segments: Vec<_> = url.path_segments().into_iter().flatten().collect();
+    let repository = match url.host_str() {
+        Some("api.github.com") if segments.first() == Some(&"repos") => segments.get(2),
+        Some("github.com" | "raw.githubusercontent.com" | "codeload.github.com") => segments.get(1),
+        _ => None,
+    };
+    let query = [
+        repository.copied().unwrap_or(url.host_str().unwrap_or("")),
+        args["query"].as_str().unwrap_or(""),
+    ]
+    .join(" ");
+    local_research(service, workspace, state, query.trim(), args, cancellation).await
+}
+
+pub(super) async fn fetch_research_url(
+    service: &EngineService,
+    workspace: &Path,
+    state: &mut Session,
+    args: &Value,
+    cancellation: &CancellationToken,
+) -> Result<Value, EngineError> {
+    if let Some(result) = local_url_research(service, workspace, state, args, cancellation).await? {
+        return Ok(result);
+    }
+    service.fetch_url(args, cancellation).await
+}
+
 pub(super) async fn search_repositories(
     service: &EngineService,
+    workspace: &Path,
+    state: &mut Session,
     args: &Value,
     cancellation: &CancellationToken,
 ) -> Result<Value, EngineError> {
     let query = text(args, "query")?;
     if query.len() > 512 {
         return Err(EngineError::Protocol("检索条件过长。".into()));
+    }
+    if let Some(result) =
+        local_research(service, workspace, state, query, args, cancellation).await?
+    {
+        return Ok(result);
     }
     let mut url =
         reqwest::Url::parse("https://api.github.com/search/repositories").map_err(file_error)?;
@@ -698,14 +886,34 @@ pub(super) async fn download_tool(
         }
         (digest, path.metadata()?.len(), true, false, "project")
     } else {
-        let download = service
-            .fetch_public_download(
-                url,
-                refresh,
-                if refresh { None } else { pinned },
-                cancellation,
-            )
-            .await?;
+        let projects: Vec<Value> = serde_json::from_str(REFERENCE_PROJECTS)?;
+        let release_hash = projects
+            .iter()
+            .map(|p| &p["releaseAsset"])
+            .find(|asset| asset["url"] == url)
+            .and_then(|asset| asset["sha256"].as_str());
+        let expected = release_hash
+            .or(if refresh { None } else { pinned })
+            .map(str::to_owned);
+        let needs_lookup = pinned.is_none() && release_hash.is_none();
+        let cached = if needs_lookup && !refresh {
+            service.cached_public_download(url)?
+        } else {
+            None
+        };
+        let download = if let Some(cached) = cached {
+            cached
+        } else {
+            if needs_lookup
+                && let Some(result) =
+                    local_url_research(service, workspace, state, args, cancellation).await?
+            {
+                return Ok(result);
+            }
+            service
+                .fetch_public_download(url, refresh, expected.as_deref(), cancellation)
+                .await?
+        };
         let changed =
             !path.is_file() || hash_file(&path).map_err(file_error)? != download.source.sha256;
         let parent = path

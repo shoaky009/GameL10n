@@ -57,7 +57,7 @@
 
 ### msg-tool
 
-优先评估能补上现有脚本读写缺口的格式。选定格式后，用固定的 Rust CLI 对单脚本或工作副本中的小样调用 `export` / `import`。使用 `--exit-code` 和 `--exit-code-all-failed` 明确返回失败，核对结构化输出和生成文件。其 `unpack` 以整包输出为主，适合有界的工作副本或确需整包处理的情况。构建时只启用实际需要的格式特性，选择性读成员有明显收益时可复用对应的 Rust 核心。正式采用前验证导出结构、回填身份、编码和 GPL-3.0-or-later 条款。[固定版本文档](https://github.com/lifegpc/msg-tool/blob/v0.4.0-alpha.3/README.md) · [解包接口](https://github.com/lifegpc/msg-tool/blob/v0.4.0-alpha.3/src/args.rs) · [构建特性和许可](https://github.com/lifegpc/msg-tool/blob/v0.4.0-alpha.3/Cargo.toml)
+固定版本的完整格式表可用 search_engine_references 按脚本类型检索，列出上游声明的普通导入、custom 导入、创建与封包能力。选定格式后，用固定的 Rust CLI 对单脚本或工作副本中的小样调用 `export` / `import`。使用 `--exit-code` 和 `--exit-code-all-failed` 明确返回失败，核对结构化输出和生成文件。其 `unpack` 以整包输出为主，适合有界的工作副本或确需整包处理的情况。构建时只启用实际需要的格式特性，选择性读成员有明显收益时可复用对应的 Rust 核心。正式采用前验证导出结构、回填身份、编码和 GPL-3.0-or-later 条款。[固定版本文档](https://github.com/lifegpc/msg-tool/blob/v0.4.0-alpha.3/README.md) · [解包接口](https://github.com/lifegpc/msg-tool/blob/v0.4.0-alpha.3/src/args.rs) · [构建特性和许可](https://github.com/lifegpc/msg-tool/blob/v0.4.0-alpha.3/Cargo.toml)
 
 ### SExtractor
 
@@ -65,7 +65,7 @@
 
 ### KirikiriTools
 
-常见 KS 的去混淆沿用内置 VNTextPatch，选择性提取标准 XP3 和受支持的 SMIL 变体已有组件。对具体未覆盖的脚本包装层，可复用去混淆核心接回现有脚本解析器。静态流程无法确认资源或补丁加载时，以其运行期读取与覆盖能力作为参考，采用新的运行组件前按技术路线确认。试验使用游戏副本，核对主要文本覆盖、补丁优先级和 DLL 冲突。运行期观察的证据范围限于实际访问的成员。[现有 KS 解析器](../third_party/VNTextPatch/Scripts/Kirikiri/KirikiriKsScript.cs) · [SMIL 支持](../docs/adapters/engines/kirikiri-smil-smile.md) · [KirikiriTools](https://github.com/arcusmaximus/KirikiriTools/blob/9590c3cce4733e1f048cd407bfb57e8ce71f1f95/README.md)
+常见 KS 的去混淆沿用内置 VNTextPatch。标准 XP3、带 SMIL 映射的封包和固定 Yuz CX 场景配置已有各自的读取入口。对具体未覆盖的脚本包装层，可复用去混淆核心接回现有脚本解析器。静态流程无法确认资源或补丁加载时，以其运行期读取与覆盖能力作为参考，采用新的运行组件前按技术路线确认。试验使用游戏副本，核对主要文本覆盖、补丁优先级和 DLL 冲突。运行期观察的证据范围限于实际访问的成员。[现有 KS 解析器](../third_party/VNTextPatch/Scripts/Kirikiri/KirikiriKsScript.cs) · [SMIL 支持](../docs/adapters/engines/kirikiri-smil-smile.md) · [KirikiriTools](https://github.com/arcusmaximus/KirikiriTools/blob/9590c3cce4733e1f048cd407bfb57e8ce71f1f95/README.md)
 
 ### VNTextProxy
 
@@ -86,7 +86,7 @@
 | 来源 | 识别和适配可使用的能力 | 进一步采用的条件 |
 | --- | --- | --- |
 | GARbro | BGI、KIF、YPF 482 和 PFS v8 的选择性索引及成员读取。BGI 可用组件重建原布局可复现的 V1 脚本卷。符合条件的 QLIE 封包可直接组装模板 | YPF 其他版本分别确认索引布局、脚本命令表及写回。加密 KIF、XP3 私有过滤和各类补丁加载方式需要各自的样本与运行证据 |
-| msg-tool | 固定库包含 BGI 封包、DSC 和 V1 脚本规则，以及 CST 等有界读取能力。内置识别可用 BGI 和 CST 成员小样 | BGI V0、BP 及其他脚本格式按新增文字覆盖、回填结果和收益选用 |
+| msg-tool | 可按格式查固定发布版的操作表、源码注册与构建开关。固定库有 BGI、CST、ESCR 等模块；xp3-yuz-cx 选择性读取校验通过的场景，再用 kirikiri-scn-text 解析。 | BGI V0、BP 及其他脚本格式按新增文字覆盖、回填结果和收益选用 |
 | SExtractor | Artemis PFS 模板利用 AST 字段结构提取与回填。固定库也提供 Ikura 等格式的调查入口 | 正则预设或独立解析器需有基于原字节的回填和复提证据，优先解决已观察到的高消耗案例 |
 | KirikiriTools | 复用现有 VNTextPatch 的 KS 去混淆和 SMIL 的 XP3 脚本路径。标准 XP3 在确认过滤条件后可以组合模板 | 其他过滤器、运行时读取和覆盖加载按变体确认 |
 | VNTextProxy | 固定 x86 代理、SJIS 隧道和映射组件按适配器配置调用 | 试译确认游戏实际使用的文字 API、字体和加载顺序 |

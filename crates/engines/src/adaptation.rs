@@ -1111,8 +1111,11 @@ impl EngineService {
             "inspect_adapter_component" => self.inspect_component(args, cancellation).await,
             "copy_adapter_components" => self.copy_components(workspace, state, args),
             "search_engine_references" | "inspect_engine_reference" => {
-                tools::query_engine_reference(self, workspace, state, name, args, cancellation)
-                    .await
+                let result =
+                    tools::query_engine_reference(self, workspace, state, name, args, cancellation)
+                        .await?;
+                tools::remember_reference_sources(state, &result);
+                Ok(result)
             }
             "use_engine_reference" => {
                 let native = match args.get("nativeTools") {
@@ -1167,8 +1170,12 @@ impl EngineService {
             "copy_engine_knowledge_tools" => {
                 tools::copy_engine_knowledge_tools(request, workspace, state, args, progress)
             }
-            "search_repositories" => tools::search_repositories(self, args, cancellation).await,
-            "fetch_url" => self.fetch_url(args, cancellation).await,
+            "search_repositories" => {
+                tools::search_repositories(self, workspace, state, args, cancellation).await
+            }
+            "fetch_url" => {
+                tools::fetch_research_url(self, workspace, state, args, cancellation).await
+            }
             "download_tool" => {
                 tools::download_tool(self, workspace, state, args, cancellation, progress).await
             }
@@ -4548,6 +4555,129 @@ mod tests {
         );
         assert!(!workspace.join("src/adapter.py").exists());
         assert!(!workspace.join("src/tools").exists());
+    }
+
+    #[tokio::test]
+    async fn research_routes_known_formats_to_local_sources_and_preserves_external_gaps() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        let cancellation = CancellationToken::new();
+        for (tool, args) in [
+            (
+                "search_repositories",
+                json!({"query":"Riddle Joker xp3 extract", "localGap":"unknown variant"}),
+            ),
+            ("search_repositories", json!({"query":"RiddleJoker extraction"})),
+            ("list_adapters", json!({"query":"yuzusoft xp3 extractor"})),
+        ] {
+            let result = service
+                .adaptation_tool(
+                    &request,
+                    &workspace,
+                    &mut state,
+                    tool,
+                    &args,
+                    &cancellation,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(result["components"][0]["id"], "xp3-yuz-cx");
+            if tool == "search_repositories" {
+                assert_eq!(result["networkUsed"], false);
+            }
+        }
+        let url = "https://raw.githubusercontent.com/lifegpc/msg-tool/example/src/types.rs";
+        cache_reference(&service, url, b"additional variant", "text/plain");
+        let args = json!({"url":url});
+        let local = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "fetch_url",
+                &args,
+                &cancellation,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(local["projects"][0]["id"], "msg-tool");
+        let doc =
+            json!({"path":local["projects"][0]["manual"],"query":"cat-system-cstl","length":1000});
+        let result = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "inspect_engine_reference",
+                &doc,
+                &cancellation,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            result["content"]
+                .as_str()
+                .unwrap()
+                .contains("cat-system-cstl")
+        );
+        let gap = json!({"url":url,"localGap":"Compare an additional format version against the pinned release."});
+        let external = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "fetch_url",
+                &gap,
+                &cancellation,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(external["content"], "additional variant");
+
+        let unknown = "https://api.github.com/search/repositories?per_page=8&q=zzzunlistedformat";
+        cache_reference(&service, unknown, br#"{"items":[]}"#, "application/json");
+        let miss = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "search_repositories",
+                &json!({"query":"zzzunlistedformat"}),
+                &cancellation,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(miss["repositories"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn copied_yuz_component_verifies_the_cx_prefix_with_its_pinned_library() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        let cancellation = CancellationToken::new();
+        service.copy_components(&workspace, &mut state, &json!({"ids":["xp3-yuz-cx"]})).unwrap();
+        assert!(state.release_files.iter().any(|f| f.path == "tools/msg-tool-LICENSE.txt" && f.role == "license"));
+        let content = r#"
+from io import BytesIO
+from tools.xp3_yuz import Cipher, scene_index
+cipher = Cipher()
+expected = bytes.fromhex("72135a228195af357e7f7c7d7a7b787966676465626360616e6f6c6d6a6b6869")
+assert cipher.transform(bytes(range(32)), 0x027b3151) == expected
+try:
+    scene_index(BytesIO(bytes(32)), cipher)
+except ValueError:
+    pass
+else:
+    raise AssertionError("unrecognized archive accepted")
+"#;
+        let result = service.adaptation_tool(&request, &workspace, &mut state, "run_engine_python",
+            &json!({"script":"work/probe.py","content":content}), &cancellation, None).await.unwrap();
+        assert_eq!(result["success"], true, "{result}");
     }
 
     #[tokio::test]

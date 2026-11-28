@@ -230,19 +230,37 @@ print('standalone patches verified')
         self.assertTrue(result['error'])
         self.assertIsNone(result['hint'])
 
-    def test_downloaded_catalog_uses_same_ranking_and_preserves_cache_metadata(self):
-        content = json.dumps(dict(engines=[self.engine('alicesoft')]))
-        metadata = dict(url=HOST['REFERENCE_ROOT'] + 'catalog/engines.json',
-                        retrievedAt='2026-11-06T00:00:00Z', reused=True, stale=True,
-                        contentSha256=hashlib.sha256(content.encode()).hexdigest())
-        result = EXECUTE(dict(operation='search_engine_references', query='alice system4',
-                              referenceIndexContent=content, referenceIndexMetadata=metadata))
-        self.assertEqual([item['id'] for item in result['matches']], ['alicesoft'])
-        for name in ['contentSha256', 'retrievedAt', 'reused', 'stale']:
-            self.assertEqual(result[name], metadata[name])
-        self.assertEqual(result['indexUrl'], metadata['url'])
-        self.assertEqual(result['matches'][0]['documentUrl'], HOST['REFERENCE_ROOT'] + 'engines/alicesoft.md')
-        unavailable = EXECUTE(dict(operation='search_engine_references', query='alice', referenceIndexError='offline'))
+    def test_source_project_search_and_paging_use_fixed_local_files(self):
+        source_projects = json.loads((ROOT / 'crates/engines/references/adaptation-sources.json').read_text(encoding='utf8'))
+        manual = (ROOT / 'third_party/msg-tool/README.md').read_text(encoding='utf8')
+        parameters = dict(sourceProjects=source_projects, formatManual=manual)
+        release = self.call(query='CSTL', **parameters)['registrations'][0]
+        self.assertIn('Import', release['operations'])
+        self.assertEqual(release['localPath'], 'sources/msg-tool.md')
+        self.assertIn('dcc8a295', release['citation'])
+        custom = self.call(query='kirikiri-tjs-ns0', **parameters)['registrations'][0]
+        self.assertIn('Custom Import', custom['operations'])
+        self.assertNotIn('Import', custom['operations'])
+        self.assertEqual(self.call(query='GARbro xp3', **parameters)['registrations'][0]['tag'], 'XP3')
+        card = self.call(query='5850330d', **parameters)['registrations'][0]
+        self.assertGreater(card['source']['line'], 0)
+        doc = self.call('inspect_engine_reference', path=card['localPath'], length=500)
+        self.assertIn('XP3', doc['content'])
+        first = self.call(query='msg-tool', **parameters)
+        self.assertEqual(first['nextSourceOffset'], 4)
+        rest = self.call(query='msg-tool', source='msg-tool', sourceOffset=4, **parameters)
+        self.assertTrue(set(row['id'] for row in first['registrations']).isdisjoint(row['id'] for row in rest['registrations']))
+        rules = self.call(query='SExtractor AST', **parameters)
+        self.assertIn('sources/sextractor-reg.yaml', [row.get('localPath') for row in rules['registrations']])
+        self.assertFalse(self.call(query='quifabc', **parameters).get('projects'))
+        with self.assertRaises(ValueError):
+            self.call(query='xp3', source='unknown-project', **parameters)
+
+    def test_missing_library_keeps_the_local_project_manual(self):
+        projects = json.loads((ROOT / 'crates/engines/references/adaptation-sources.json').read_text(encoding='utf8'))
+        unavailable = EXECUTE(dict(operation='search_engine_references', query='msg-tool',
+                                   referenceIndexError='offline', sourceProjects=projects))
+        self.assertEqual(unavailable['projects'][0]['manual'], 'sources/msg-tool.md')
         self.assertEqual(unavailable['status'], 'unavailable')
         self.assertEqual(unavailable['error'], 'offline')
         self.assertEqual(unavailable['matches'], [])

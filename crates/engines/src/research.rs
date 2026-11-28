@@ -108,6 +108,19 @@ fn cached_download(
 }
 
 impl EngineService {
+    pub(crate) fn cached_public_download(
+        &self,
+        url: &str,
+    ) -> Result<Option<PublicDownload>, EngineError> {
+        let parsed = reqwest::Url::parse(url).map_err(file_error)?;
+        validate_url(&parsed)?;
+        let directory = self
+            .shared_directory
+            .join(DOWNLOADS_DIR)
+            .join(public_download_cache_key(&parsed));
+        cached_download(&directory, parsed.as_str(), None, MAX_PUBLIC_DOWNLOAD_BYTES)
+    }
+
     pub(crate) fn has_verified_public_download(
         &self,
         url: &str,

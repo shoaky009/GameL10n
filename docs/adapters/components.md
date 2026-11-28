@@ -6,7 +6,7 @@
 | --- | --- |
 | EAGLS 脚本、KaGuYa 表格、Unity 容器 | `eagls-script`、`kaguya-tblstr`、`unity-serialized-file` |
 | AliceSoft System4 消息表 | `system4-ain` 检查 AI2 封装的 MSG1，按槽位变长回填 |
-| XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理确认的 SMIL 映射 |
+| XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理 SMIL 映射，`xp3-yuz-cx` 读取已确认配置的 Yuz CX 场景 |
 | KiriKiri 场景和预渲染字库 | `kirikiri-scn-text`、`kirikiri-tft` |
 | CP932 与隧道编码 | `cp932-glyph-map`、`sjis-tunnel`、`vntextproxy-runtime` |
 | 字体诊断 | `inspect_font_coverage` 检查 SFNT/TTC 覆盖，`windows-font-metrics` 检查 GDI 和 GDI+ |
@@ -35,6 +35,8 @@
 ## 结构与编码检测
 
 封包签名只用于初筛。XP3 过滤器须以成员内容和校验确认。SMIL 适配保留原始成员别名，回填按该身份定位。[SMIL 支持范围](engines/kirikiri-smil-smile.md)
+
+带 `yuz:` 名称段的 XP3 可用 `xp3-yuz-cx` 选择性读取 SCN。组件按明文校验值关联具名场景，核对 Adler32 后用 PSB 解析器检查结构和文本字段。适用范围为随附的 RiddleCxCrypt 配置。重建、覆盖卷优先级及游戏内显示需独立验证。[固定配置与来源](../../third_party/msg-tool/xp3_yuz_profile.json) · [场景读取接口](../../adapters/components/xp3_yuz.py)
 
 排查缺字时，`xp3-member-index` 的 `list_members` 可以按通配符搜索完整 XP3 索引中的字体、注册脚本和配置，只读取索引。按游戏的注册关系找到该样式实际使用的字体，用试译或全量译文检查字符覆盖。成员名称只用于定位，读取和回填仍使用该封包已验证的过滤器。
 

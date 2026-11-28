@@ -279,6 +279,23 @@
     "engineFamilies": ["kirikiri"]
   },
   {
+    "id": "xp3-yuz-cx",
+    "searchAliases": ["RiddleJoker", "RiddleCxCrypt", "Yuzusoft", "yuz:"],
+    "name": "KiriKiri Yuz CX 场景索引与校验读取",
+    "scope": "按 yuz: 名称表和 RiddleCxCrypt 配置读取选中的 SCN 成员，核对 Adler32 并解析对白字段。固定 Riddle Joker 配置用于 Yuzusoft XP3，不适用于普通 CX 或 Steam 配置。",
+    "origin": "msg-tool 固定配置、控制表及名称表格式，配合固定 GalTransl CX 表达式解释器与 SCN 语义解析器。配置文件含来源提交，附 GPL-3.0-or-later 许可。",
+    "api": "复制组件后从 tools.xp3_yuz 导入 probe(stream, member=None) 检查一个样本，或用 cipher=Cipher()、scene_index(stream,cipher) 和 read_scene(stream,entry,cipher) 读取具名场景。将返回的明文字节交给 kirikiri_scn_text.SceneText。probe 仅验证所选成员，修改后的封包索引、校验与加载顺序另行验收。",
+    "example": "copy_adapter_components(ids=['xp3-yuz-cx']) 后使用 run_engine_python(script='work/yuz_probe.py', content=下列源码)，按实际资源名选卷。\nfrom tools.xp3_yuz import probe\nwith resource_paths['scn.xp3'].open('rb') as stream:\n    print(probe(stream))\n正式适配器使用 use_engine_reference 固定 Python 依赖。",
+    "files": [
+      {"name":"xp3_yuz.py","path":"src/tools/xp3_yuz.py","binary":false},
+      {"name":"xp3_adler.py","path":"src/tools/xp3_adler.py","binary":false},
+      {"name":"kirikiri_scn_text.py","path":"src/tools/kirikiri_scn_text.py","binary":false},
+      {"name":"xp3_yuz_profile.json","path":"src/tools/xp3_yuz_profile.json","binary":false},
+      {"name":"msg-tool-LICENSE.txt","path":"src/tools/msg-tool-LICENSE.txt","binary":false}
+    ],
+    "engineFamilies": ["kirikiri"]
+  },
+  {
     "id": "sjis-tunnel",
     "name": "VNTextProxy SJIS 隧道编码",
     "scope": "VNTextProxy v0.0.41 的 3422 个扩展 BMP 字符映射；复用已有映射，严格编解码。可用试译句核对游戏字形缓存或图集的取字范围。引擎字符遍历、GDI 调用、字体、旁加载和转区须分别核对。不会修改 EXE、安装字体或下载运行文件。",

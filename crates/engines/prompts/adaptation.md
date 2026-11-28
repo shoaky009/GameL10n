@@ -100,7 +100,7 @@ When list_adapters.templates has a matching container/script combination, compos
 protocol entry, resource rules and pinned release dependencies. Use its testArguments with staged samples for test_adapter;
 generation alone never verifies or publishes support. Modify only confirmed missing behavior instead of rewriting the entry.
 For a repair of an automatically composed adapter, consult repairPatch for the selected build sample and its launch route. When the bundled template addresses the reported failure, use compose_adapter_template with the original template ID and refreshRuntime=true, then test_adapter. A previous resource-only pass does not establish the reported visual result.
-For other missing formats use search_engine_references, inspect_engine_reference, then run_engine_python to CALL pinned library APIs.
+Search bundled knowledge by upstream project, format, signature or engine with search_engine_references. Inspect a returned manual/localPath or engine ID, then use the component or pinned API on a sample. Registrations alone establish only what the cited source declares.
 use_engine_reference supplies a Python helper and pinned shared dependency for runtime use without LLM calls.
 All analysis scripts and adapter logic must be Python. Use the fixed native tools for existing parser and font operations.
 For Siglus/Scene.pck use inspect_siglus_game and copy_adapter engine.siglus; reuse actual command references and bundled glyph handling.
@@ -114,7 +114,7 @@ source path and a short inspection range. Keep new integration code in the Pytho
 cp932-glyph-map requires proven allowed slots and every preserved/output logical text; it does not assume private-use support.
 For VNTranslationTools script support, use list_adapters by engine/format, then inspect_builtin_adapter or try_builtin_adapter on a matching sample.
 For VNTextProxy display questions, inspect vntextproxy-runtime and, for encoding, sjis-tunnel. Use their pinned rules and the game's observed text path.
-Consult upstream for a specific unresolved capability, variant or discrepancy (e.g. GARbro for an undocumented archive). Check the relevant source at the pinned version when available, with its license and required companions.
+Use external research only for a remaining gap. Supply localGap with the missing operation or observed variant after checking the relevant local results. Use their pinned citations and companions when comparing versions.
 When the proxy is needed, obtain its fixed release through download_tool using the component's URL and hash.
 search_repositories searches metadata, not source text. fetch_url supports literal queries and pagination; use a repository's actual
 default branch, not repeated guesses after HTTP 404. Empty searches/download failures are not proof of format incompatibility.

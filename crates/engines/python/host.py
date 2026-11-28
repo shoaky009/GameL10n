@@ -245,12 +245,12 @@ def search_text(request):
 
 REFERENCE_STOP_WORDS = frozenset(('archive', 'archives', 'engine', 'engines', 'python', 'py',
                                   'format', 'formats', 'script', 'scripts', 'file', 'files',
-                                  'reference', 'references', 'tool', 'tools'))
+                                  'reference', 'references', 'tool', 'tools', 'extract', 'extractor', 'unpack', 'unpacker'))
 REFERENCE_ALIASES = {'system4': 'alicesoft', 'system40': 'alicesoft'}
 REFERENCE_ROOT = 'https://raw.githubusercontent.com/GalTransl/GalTransl-GalGameReverse-Skill/main/'
 REFERENCE_SEARCH_USAGE = ('资料命中不代表已验证支持。优先 inspect_engine_reference(engine=id) 读取当前引擎指南与 API；固定版本共享源码库随完整发行包提供，所有项目本地复用，不在分析时补下载。'
                           '用 run_engine_python 调用现成 Python 模块验证样本，避免阅读/改写整套算法；use_engine_reference 可供正式适配器复用。'
-                          '共享库不可用时可按 documentUrl 在线调查。未命中不代表不支持；可按 formats/registrations 继续查实际魔数。'
+                          '本地项目手册用 inspect_engine_reference(path=manual)，格式卡用 path=localPath。按 sourceOffset 翻页；外部调查说明本地缺失的具体能力。'
                           '按文件核对许可并保留来源；不自动部署 UIF、字体或 hook DLL。')
 REFERENCE_INSPECT_USAGE = ('先用现成 CLI（run_engine_python 的 module 参数）或 work/*.py 小样本调用 python.engines / python.archives 的现成函数，工具自动提供共享解释器和库。'
                            '模块接口按引擎和版本不同，请按 publicSymbols/指南定位，不要把整个算法改写为 C#。'
@@ -291,7 +291,7 @@ def reference_limit(text, maximum):
 
 def kirikiri_scn_support():
     return dict(component='kirikiri-scn-text',
-                condition='已解密 PSB v2/v3 的 KAGEX SCN；不能据此认定 XP3 的过滤器相同。Hxv4 与 Adler 等过滤变体分别确认。',
+                condition='已解密 PSB v2/v3 的 KAGEX SCN。XP3 含 yuz: 名称段时可用 xp3-yuz-cx 验证所选场景；Hxv4、SMIL 等过滤变体按各自条件确认。',
                 next='inspect_adapter_component(id=kirikiri-scn-text)，copy_adapter_components 后直接 run_engine_python 运行组件的 verify JSON CLI，先验证一个原始解包样本。',
                 semanticLayer='正文、显示名、选项才是独立译文；朗读/搜索缓存与可见长度由现成 kirikiri_scn writer 同步重算，禁止对它们独立翻译。未知布局要报告具体不兼容项，只扩展该层。',
                 existingApis=['python.engines.kirikiri_hxv4_text', 'python.engines.kirikiri_scn', 'python.engines.kirikiri_psb'],
@@ -323,23 +323,23 @@ VALKYRIA_GUIDANCE = (
 
 
 def reference_guidance(query):
-    guidance = [dict(topic='缺口定位', url=REFERENCE_ROOT + 'guides/extending-engines.md',
+    guidance = [dict(topic='缺口定位', localPath='guides/extending-engines.md',
                      note='分别确认容器、解码、文本语义、回填、打包、运行显示。缺 writer 或已知算法尚未实现时继续补齐当前层；没有搜索结果不是不支持的证据。')]
     if query == 'kag' or any(term in query for term in ('kirikiri', 'krkr', 'xp3', '吉里吉里', 'hxv4', 'kagex', 'psb', 'scn')):
-        guidance.append(dict(topic='Kirikiri 脚本编码', url=REFERENCE_ROOT + 'engines/kirikiri.md', note=KIRIKIRI_SUMMARY))
+        guidance.append(dict(topic='Kirikiri 脚本编码', localPath='engines/kirikiri.md', note=KIRIKIRI_SUMMARY))
     if 'qlie' in query or 'imos' in query:
-        guidance.append(dict(topic='QLIE 方言', url=REFERENCE_ROOT + 'engines/qlie.md',
+        guidance.append(dict(topic='QLIE 方言', localPath='engines/qlie.md',
                              note='先确认 PACK/Hash 版本与脚本方言。核对内部姓名和显示姓名（＠）、多行对白、^select 与跳转命令、^savetext；[pc,...] 可能是布局命令或显示文本，按实际语法判断，不能一律翻译或冻结。'))
     if 'bishop' in query or 'bsscript' in query or query == 'bsx':
-        guidance.append(dict(topic='Bishop 格式区别', url=REFERENCE_ROOT + 'engines/bishop.md', note=BSSCRIPT_GUIDANCE))
+        guidance.append(dict(topic='Bishop 格式区别', localPath='engines/bishop.md', note=BSSCRIPT_GUIDANCE))
     if 'nekosdk' in query or 'nekopack' in query:
-        guidance.append(dict(topic='NekoSDK 的解析与显示分别验证', url=REFERENCE_ROOT + 'engines/nekosdk.md',
+        guidance.append(dict(topic='NekoSDK 的解析与显示分别验证', localPath='engines/nekosdk.md',
                              note='先调用 python.archives.nekopack 的 open_pak/read_member/build_pak，以及 python.engines.nekosdk 的 extract_fields/replace_fields。字段为空可能是命令记录变体，不代表无文本；用已解包样本确认结构后只补变体。容器和往返通过后集中处理当前显示路径，避免重新搜索已解决的解包算法。若采用 VNTextProxy，固定代理版本，核对映射表索引、过滤字节和实际 EXE 字符遍历边界，再批量测试边界码位及容量；单个字形探针不证明游戏运行兼容。'))
     if 'valkyria' in query or query == 'sdt':
-        guidance.append(dict(topic='Valkyria SDT 与字体创建', url=REFERENCE_ROOT + 'engines/valkyria.md',
+        guidance.append(dict(topic='Valkyria SDT 与字体创建', localPath='engines/valkyria.md',
                              note=VALKYRIA_GUIDANCE))
     if any(term in query for term in ('cp932', 'sjis', 'shiftjis', 'jis', '字体', '编码', 'alicesoft', 'ain', 'qlie', 'imos')):
-        guidance.append(dict(topic='中文编码与字符映射', url=REFERENCE_ROOT + 'guides/jis-substitution.md',
+        guidance.append(dict(topic='中文编码与字符映射', localPath='guides/jis-substitution.md',
                              note='先证明脚本确为 CP932。映射在整个补丁范围统一规划，避开未翻译正文、姓名、界面字及已有映射；译文缓存保留真实中文。重提取实际产物并比对修改与未修改项。编码可逆不证明原引擎接受私用码位或游戏内字形正确；不能默认部署参考项目的 DLL。'))
     return guidance
 
@@ -420,11 +420,137 @@ def reference_summary(item, root):
     return dict(id=identity, title=reference_limit(reference_argument(item, 'title'), 300),
                 aliases=reference_strings(item, 'aliases')[:12],
                 documentUrl=root + reference_path(reference_argument(item, 'document')),
+                document=reference_argument(item, 'document'),
                 sourceUrls=[root + reference_path(path) for path in reference_strings(item, 'python_references')[:16]],
                 publicSymbols=item.get('public_symbols'),
                 scope=reference_limit(reference_argument(item, 'scope', 'Read the engine page for version and stage limits.'), 1000),
                 evidence=reference_limit(reference_argument(item, 'evidence', 'Reference only; no game verification implied.'), 1000),
                 readySupport=kirikiri_scn_support() if identity == 'kirikiri' else None)
+
+
+def registry_rows(archive):
+    """Yield searchable registrations and citations from the installed snapshot."""
+    if 'catalog/source-registries.json' in archive.NameToInfo:
+        catalog = json.loads(reference_text(archive, 'catalog/source-registries.json'))
+        for group in ('msg_tool', 'vntextpatch', 'sextractor'):
+            for rows in catalog.get(group, {}).values():
+                if not isinstance(rows, list):
+                    continue
+                for row in rows:
+                    if not isinstance(row, dict) or 'source' not in row:
+                        continue
+                    origin = row.get('implementation_source') or row['source']
+                    fields = [row['name'], row.get('description_source_claim', ''), row.get('feature_gate', ''),
+                              row.get('family_hint', ''), *row.get('aliases', []),
+                              row.get('extension', {}).get('value', ''), row.get('module_source', ''),
+                              row.get('settings_raw', {}).get('postfix', '')]
+                    yield origin['repository'], fields, dict(
+                        id=row['id'], source=origin, status=row['status'], active=row.get('active'),
+                        scope=row.get('support_claim') or row.get('capability') or row.get('kind_hint') or row.get('capabilities'),
+                        **{k: row[k] for k in ('module_source', 'feature_gate', 'settings_raw', 'aliases') if row.get(k)},
+                        extension=row.get('extension', {}).get('value'))
+    path = 'catalog/formats.json'
+    if path not in archive.NameToInfo:
+        return
+    info = archive.getinfo(path)
+    if info.file_size > MAX_REFERENCE_BYTES:
+        raise ValueError('格式登记索引超出读取上限。')
+    for row in json.loads(archive.read(info)).get('formats', []):
+        origin = row['source']
+        tag = row['tag'].get('value') or ''
+        magic = row['magic'].get('nonzero_uint32_le_hex', [])
+        fields = [tag, row['family_hint'].get('value'), row['qualified_class'], origin['path'],
+                  *(row['extensions'].get('value') or []), *magic]
+        local = 'engines/garbro/' + origin['path'].removesuffix('.cs') + '.md'
+        yield origin['repository'], fields, dict(
+            id=row['id'], source=origin, tag=tag, kind=row['kind'], signatures=magic,
+            canWrite=row['capabilities'].get('can_write', {}).get('value'),
+            localPath=local if local in archive.NameToInfo else None, status='source_claim')
+
+
+def manual_format_rows(manual, project):
+    """Read capability columns from the pinned release's Markdown tables."""
+    headers = []
+    for number, line in enumerate(manual.splitlines(), 1):
+        if not line.startswith('|'):
+            headers = []
+            continue
+        cells = [cell.strip() for cell in line.strip('|').split('|')]
+        if cells[0].endswith(' Type'):
+            headers = cells
+        elif headers and len(cells) == len(headers) and cells[0].startswith("`"):
+            names = re.findall(r'`([^`]+)`', cells[0])
+            operations = [key for key, value in zip(headers, cells) if '✔' in value]
+            if names and 'Remarks' in headers:
+                record = dict(id=project['id'] + ':release:' + names[0], status='upstream_release_table',
+                              feature=cells[1].strip("`"), operations=operations, remarks=cells[-1],
+                              localPath=project['manual'], query=names[0],
+                              citation=project['citation'] + '#L' + str(number))
+                yield project['id'], [*names, cells[2]], record
+
+
+def local_sources(request, query):
+    projects = request.get('sourceProjects', [])
+    selected = request.get('source')
+    if selected and selected not in {p['id'] for p in projects}:
+        raise ValueError('未知的参考项目 ID。')
+    terms = set(reference_terms(query))
+    overviews = []
+    source_ids = set()
+    for project in projects:
+        if selected and selected != project['id']:
+            continue
+        aliases = [alias for alias in project['aliases']
+                   if re.search(r'(?<![a-z0-9])' + re.escape(alias) + r'(?![a-z0-9])', query, re.I)]
+        if aliases or selected:
+            source_ids.add(project['id'])
+            for alias in aliases:
+                terms.difference_update(reference_terms(alias))
+        if aliases or selected or any(topic.lower() in query.lower() for topic in project.get('topics', [])):
+            overviews.append(project)
+    hits = []
+
+    registered_files = {p['id']: p['registeredFiles'] for p in projects if 'registeredFiles' in p}
+    repositories = {p['id']: p['citation'].split('/tree/')[0].split('/blob/')[0] for p in projects}
+
+    def collect(rows):
+        for repo, fields, record in rows:
+            if source_ids and repo not in source_ids:
+                continue
+            words = {term for field in fields if isinstance(field, str)
+                     for term in [*reference_terms(field), reference_key(field)]}
+            score = len(terms & words)
+            if score or (not terms and source_ids):
+                origin = record.get('source', {})
+                if origin and repo in repositories:
+                    location = 'tree' if 'git_tree' in origin else 'blob'
+                    line = '#L' + str(origin['line']) if 'line' in origin else ''
+                    record['citation'] = f"{repositories[repo]}/{location}/{origin['commit']}/{origin['path']}{line}"
+                files = registered_files.get(repo)
+                if files and files['commit'] == origin.get('commit') and origin['path'] in files['paths']:
+                    record.update(localPath=files['paths'][origin['path']], query=origin.get('symbol'))
+                hits.append((score, repo, record))
+
+    for project in projects:
+        if project.get('formatTable') and request.get('formatManual'):
+            collect(manual_format_rows(request['formatManual'], project))
+    result = {}
+    if request.get('library') and (terms or source_ids):
+        try:
+            with zipfile.ZipFile(request['library']) as archive:
+                collect(registry_rows(archive))
+        except (OSError, zipfile.BadZipFile, KeyError, ValueError) as error:
+            result['registryError'] = reference_limit(str(error), 500)
+    # Release capability columns answer operation questions ahead of builder-only rows.
+    hits.sort(key=lambda hit: (-hit[0], hit[2]['status'] != 'upstream_release_table', hit[1], hit[2]['id']))
+    offset = reference_number(request, 'sourceOffset', 0, 0, 1000000)
+    rows = [row for _, _, row in hits[offset:offset + 4]]
+    if overviews:
+        result['projects'] = overviews
+    if hits or offset or selected:
+        result.update(registrations=rows, totalRegistrations=len(hits),
+                      nextSourceOffset=offset + len(rows) if offset + len(rows) < len(hits) else None)
+    return result
 
 
 def search_engine_references(request):
@@ -433,7 +559,7 @@ def search_engine_references(request):
         raise ValueError('请使用 2 到 128 字符的引擎名称、别名或格式标识查询。')
     key = reference_key(query)
     if key in ('siglus', 'siglusengine', 'scenepck'):
-        return dict(query=query, status='bundled', capability=siglus_reference_capability())
+        return dict(query=query, status='bundled', capability=siglus_reference_capability(), **local_sources(request, query))
     if len(key) < 2:
         raise ValueError('查询必须包含引擎名称或格式标识。')
     key = REFERENCE_ALIASES.get(key, key)
@@ -442,27 +568,15 @@ def search_engine_references(request):
     if request.get('revision'):
         root = root.replace('/main/', '/' + request['revision'] + '/')
     url = root + REFERENCE_CATALOG_PATH
-    error, content_hash, retrieved_at, reused, stale = None, None, None, None, None
+    error, content_hash, retrieved_at = None, None, None
     matches, total = [], 0
     try:
         if request.get('referenceIndexError'):
             raise OSError(request['referenceIndexError'])
-        if 'referenceIndexContent' in request:
-            # Rust owns HTTP/cache/cancellation; both sources use the same catalog ranking.
-            content = reference_argument(request, 'referenceIndexContent')
-            if len(content.encode('utf-8')) > MAX_REFERENCE_BYTES:
-                raise ValueError('引擎参考索引超过 8 MiB 读取上限。')
-            metadata = request.get('referenceIndexMetadata') or {}
-            root = REFERENCE_ROOT
-            url = metadata.get('url', root + REFERENCE_CATALOG_PATH)
-            content_hash = metadata.get('contentSha256') or hashlib.sha256(content.encode('utf-8')).hexdigest()
-            retrieved_at, reused, stale = (metadata.get(name) for name in ('retrievedAt', 'reused', 'stale'))
-        else:
-            with zipfile.ZipFile(request['library']) as source:
-                content = reference_text(source, REFERENCE_CATALOG_PATH)
-            content_hash = hashlib.sha256(content.encode('utf-8')).hexdigest()
-            retrieved_at = datetime.now(timezone.utc).isoformat()
-            reused, stale = True, False
+        with zipfile.ZipFile(request['library']) as source:
+            content = reference_text(source, REFERENCE_CATALOG_PATH)
+        content_hash = hashlib.sha256(content.encode('utf-8')).hexdigest()
+        retrieved_at = datetime.now(timezone.utc).isoformat()
         index = json.loads(content)
         engines = index.get('engines') if isinstance(index, dict) else None
         if not isinstance(engines, list) or any(not isinstance(item, dict) for item in engines):
@@ -474,17 +588,16 @@ def search_engine_references(request):
         matches = [reference_summary(item, root) for _, item in ranked[:6]]
     except (OSError, zipfile.BadZipFile, KeyError, ValueError) as exception:
         error = reference_limit(str(exception), 500)
-    return dict(query=query, status='queried' if error is None else 'unavailable', error=error,
+    sources = local_sources(request, query)
+    if request.get('localComponents'):
+        sources['components'] = request['localComponents']
+    return dict(query=query, status='queried' if error is None else 'unavailable', error=error, **sources,
                 indexUrl=url, contentSha256=content_hash,
-                retrievedAt=retrieved_at, reused=reused, stale=stale,
+                retrievedAt=retrieved_at, reused=bool(content_hash), stale=False,
                 totalMatches=total, matches=matches, more=total > len(matches),
-                hint='请改用具体引擎名、别名或格式标识；archive、engine 等泛词不作为检索依据。未命中不代表不支持。' if error is None and total == 0 else None,
+                hint='请改用具体引擎名、别名或格式标识；archive、engine 等泛词不作为检索依据。未命中不代表不支持。' if error is None and total == 0 and not sources else None,
                 guidance=reference_guidance(key),
-                furtherResearch=dict(formats=REFERENCE_ROOT + 'catalog/formats.json',
-                                     registrations=REFERENCE_ROOT + 'catalog/source-registries.json',
-                                     formatNotes=REFERENCE_ROOT + 'catalog/format-research.md',
-                                     provenance=REFERENCE_ROOT + 'provenance/NOTICE.md',
-                                     sources=REFERENCE_ROOT + 'provenance/sources.json'),
+                furtherResearch=dict(formatNotes='catalog/format-research.md', provenance='provenance/NOTICE.md'),
                 usage=REFERENCE_SEARCH_USAGE)
 
 
@@ -511,6 +624,14 @@ def eagls_support():
 
 
 def inspect_engine_reference(request):
+    if 'sourceDocument' in request:
+        return dict(path=request['path'], **page(request['sourceDocument'], request))
+    if 'engine' not in request and 'path' in request:
+        path = reference_path(request['path'])
+        if not path.startswith(('engines/', 'python/', 'guides/', 'provenance/', 'catalog/')):
+            raise ValueError('请读取本地参考库的文档或模块。')
+        with zipfile.ZipFile(request['library']) as source:
+            return dict(path=path, revision=request.get('revision'), **page(reference_text(source, path), request))
     engine = reference_argument(request, 'engine')
     with zipfile.ZipFile(request['library']) as source:
         selected = next((item for item in reference_catalog(source)
