@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import struct
 import tempfile
@@ -52,6 +53,13 @@ class VNTextProxyRuntimeTest(unittest.TestCase):
         self.assertFalse(result["runtimeTested"])
         self.assertEqual(len(result["proxies"]), 8)
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_host_accepts_the_same_pinned_members_as_the_preparation_helper(self):
+        catalog = Path(__file__).resolve().parents[1] / "prompts/adapter-components.json"
+        components = json.loads(catalog.read_text(encoding="utf-8"))
+        component = next(entry for entry in components if entry["id"] == "vntextproxy-runtime")
+        self.assertEqual({name: pin["sha256"] for name, pin in component["preparedAssets"].items()},
+                         RUNTIME.PROXIES)
 
     def test_check_is_read_only_and_prepare_selects_one_dll_with_both_licenses(self):
         request = self.fixture()

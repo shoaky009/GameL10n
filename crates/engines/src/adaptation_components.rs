@@ -6,9 +6,15 @@ use crate::{
 use gamel10n_translation::files::{hash_bytes, read_json, write_json};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, ffi::OsString, fs, io::Write, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+    fs,
+    io::{Read, Write},
+    path::Path,
+};
 
-const VERSION: &str = "2.13.0";
+const VERSION: &str = "2.14.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -55,6 +61,8 @@ struct Component {
     api: String,
     example: String,
     files: Vec<ComponentFile>,
+    #[serde(default)]
+    prepared_assets: BTreeMap<String, PinnedAsset>,
     engine_families: Vec<String>,
     sample_check: Option<String>,
     probe_call: Option<Value>,
@@ -67,6 +75,12 @@ struct ComponentFile {
     name: String,
     path: String,
     binary: bool,
+}
+
+#[derive(Deserialize)]
+struct PinnedAsset {
+    size: u64,
+    sha256: String,
 }
 
 pub(super) fn is_release_source(path: &str) -> bool {
@@ -145,7 +159,18 @@ pub(super) fn matches_shipped_dependency(
     if let Some(content) = launcher_source(path) {
         return Ok(hash_bytes(content) == sha256);
     }
-    let file = catalog()?
+    let components = catalog()?;
+    if let Some(name) = path.strip_prefix("src/tools/")
+        && components.iter().any(|component| {
+            component
+                .prepared_assets
+                .get(name)
+                .is_some_and(|pin| pin.sha256 == sha256)
+        })
+    {
+        return Ok(true);
+    }
+    let file = components
         .into_iter()
         .flat_map(|component| component.files)
         .find(|file| file.path == path);
@@ -395,6 +420,36 @@ pub(super) fn inspect(
     )
 }
 
+fn prepared_asset(
+    workspace: &Path,
+    relative: &str,
+    selected: &[&Component],
+) -> Result<(String, Vec<u8>), EngineError> {
+    let relative = relative.replace('\\', "/");
+    if !relative.starts_with("work/") {
+        return Err(EngineError::Protocol(
+            "准备好的组件文件必须位于 work/。".into(),
+        ));
+    }
+    let path = resolve_relative(workspace, &relative)?;
+    let name = relative.rsplit('/').next().unwrap_or_default();
+    let pin = selected
+        .iter()
+        .find_map(|component| component.prepared_assets.get(name))
+        .ok_or_else(|| EngineError::Rejected(format!("所选组件没有登记此文件：{name}")))?;
+    // Keep the exact bytes checked against the built-in pin for the publication copy.
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(pin.size + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != pin.size || hash_bytes(&bytes) != pin.sha256 {
+        return Err(EngineError::Rejected(format!(
+            "组件文件的大小或 SHA-256 与内置版本不符：{name}"
+        )));
+    }
+    Ok((format!("src/tools/{name}"), bytes))
+}
+
 pub(super) fn copy(
     service: &EngineService,
     workspace: &Path,
@@ -448,6 +503,13 @@ pub(super) fn copy(
         }
     }
     let root = fs::canonicalize(workspace)?;
+    if !args["preparedAsset"].is_null() {
+        files.push(prepared_asset(
+            &root,
+            text(args, "preparedAsset")?,
+            &selected,
+        )?);
+    }
     let mut reused = BTreeSet::new();
     let mut selection = state.release_files.clone();
     let new_native_pin = if selected.iter().any(|component| component.native_tools) {
@@ -962,7 +1024,7 @@ mod tests {
             &service,
             &workspace,
             &mut state,
-            &json!({"ids":["vntextproxy-runtime"]}),
+            &json!({"ids":["vntextproxy-runtime"],"preparedAsset":null}),
         )
         .expect("copy");
         assert!(workspace.join("src/tools/vntextproxy_runtime.py").is_file());
@@ -982,6 +1044,84 @@ mod tests {
                 .iter()
                 .all(|file| !file.path.ends_with(".dll"))
         );
+    }
+
+    #[test]
+    fn untrusted_prepared_assets_cannot_change_the_release_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        fs::create_dir(root.path().join("work")).unwrap();
+        fs::write(root.path().join("work/winmm.dll"), vec![0; 110_592]).unwrap();
+        fs::write(root.path().join("work/unlisted.dll"), b"unlisted").unwrap();
+        let mut state = Session::default();
+        for (id, path) in [
+            ("vntextproxy-runtime", "work/winmm.dll"),
+            ("vntextproxy-runtime", "work/unlisted.dll"),
+            ("vntextproxy-runtime", "work/../src/tools/winmm.dll"),
+            ("vntextproxy-runtime", "src/tools/winmm.dll"),
+            ("sjis-tunnel", "work/winmm.dll"),
+        ] {
+            let args = json!({"ids":[id],"preparedAsset":path});
+            assert!(copy(&service, root.path(), &mut state, &args).is_err());
+        }
+        assert!(state.release_files.is_empty());
+        assert!(!root.path().join("src").exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "Requires the official v0.0.41 ZIP at GAMEL10N_VNTEXTPROXY_ARCHIVE and the development runtime"]
+    async fn isolated_proxy_preparation_registers_the_pinned_dll_and_license() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path();
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let service =
+            EngineService::new(repo, ToolPaths::development()).with_execution_isolation(true);
+        let mut state = Session::default();
+        let mut args = json!({"ids":["vntextproxy-runtime"]});
+        copy(&service, workspace, &mut state, &args).unwrap();
+        fs::create_dir(workspace.join("work")).unwrap();
+        fs::copy(
+            std::env::var_os("GAMEL10N_VNTEXTPROXY_ARCHIVE").unwrap(),
+            workspace.join("work/official.zip"),
+        )
+        .unwrap();
+        for (output, allowed) in [("src/tools/proxy", false), ("work/proxy", true)] {
+            let input = json!({"operation":"prepare","archive":"work/official.zip","proxy":"winmm.dll","output":output});
+            let request = json!({"operation":"run","workspace":workspace,"script":"src/tools/vntextproxy_runtime.py","stdin":input.to_string()});
+            let result = service
+                .helper(&request, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(result["success"], allowed, "{result}");
+        }
+        assert!(!workspace.join("src/tools/proxy").exists());
+        args["preparedAsset"] = json!("work/proxy/winmm.dll");
+        for reused in [false, true] {
+            let result = copy(&service, workspace, &mut state, &args).unwrap();
+            let file = result["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["path"] == "src/tools/winmm.dll")
+                .unwrap();
+            assert_eq!(file["reused"], reused);
+        }
+        let published = fs::read(workspace.join("src/tools/winmm.dll")).unwrap();
+        assert!(
+            matches_shipped_dependency(&service, "src/tools/winmm.dll", &hash_bytes(&published))
+                .unwrap()
+        );
+        for path in ["tools/winmm.dll", "tools/VNTextProxy-LICENSE.txt"] {
+            assert_eq!(
+                state
+                    .release_files
+                    .iter()
+                    .filter(|entry| entry.path == path)
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]
