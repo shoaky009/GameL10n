@@ -34,7 +34,12 @@ const EXCLUDED: &[&str] = &[
     "outputs",
     "patches",
 ];
-pub(crate) const KIRIKIRI_SUMMARY: &str = "Kirikiri KS/SOC 内置解析器可读 CP932、带 BOM 的 UTF-8/UTF-16，修改后写 UTF-16；先用 try_builtin_adapter 验证少量解包样本，再 copy_adapter 复用。运行时是否接受 Unicode 须沿实际脚本加载路径确认，未搜到 BOM 常量不能排除支持。不要用 CP932/CP936 混写加私有注释标记代替游戏端解码支持；小样须逐条比较译文与未修改项，编码失败必须明确失败。Unicode 写回后仍要检查原字体是否覆盖中文；有内置日文字体或个别字重叠时，使用 windows-font-metrics 组件并沿字体回退、测宽/绘制及存档设置恢复路径修复，不以全局加字距掩盖缺字。";
+pub(crate) const KIRIKIRI_SUMMARY: &str = concat!(
+    "Kirikiri KS/SOC 内置解析器可读 CP932、带 BOM 的 UTF-8/UTF-16，修改后写 UTF-16；先用 try_builtin_adapter 验证少量解包样本，再 copy_adapter 复用。",
+    "运行时是否接受 Unicode 须沿实际脚本加载路径确认，未搜到 BOM 常量不能排除支持。不要用 CP932/CP936 混写加私有注释标记代替游戏端解码支持；小样须逐条比较译文与未修改项，编码失败必须明确失败。",
+    "首次试译前，用代表性译文核对实际对白字体的字形覆盖。原字体缺字时，用 windows-font-metrics 比较候选的笔画粗细，",
+    "沿对白图层核对测宽、绘制及存档恢复后的字体。按名称换系统字体时核对当前启动环境可识别的家族名，详见 reference/Kirikiri_text_encoding.md。",
+);
 pub(crate) const BSSCRIPT_GUIDANCE: &str = concat!(
     "BSScript Rev.6 不是 Bishop GSC 或 KaGuYa 的同一脚本格式，不能按厂商或可见日文直接套解析器。",
     "先确认头部各段边界、字符串偏移表与池；已有读写和原字节往返结论时直接复用，继续按指令引用区分对白、名称、选择项与资源路径。",

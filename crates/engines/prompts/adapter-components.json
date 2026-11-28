@@ -245,7 +245,7 @@
   {
     "id": "xp3-member-index",
     "name": "XP3 完整索引成员查询",
-    "scope": "按通配符查找封包中的字体、配置、脚本等显示名称。只读取标准 XP3 的 File 索引，可用于成员过滤器未知或现有适配器只列剧情的封包。KiriKiri 换字体后显示仍相同时（含 Puppet SNR），见 inspect_builtin_adapter(format='KirikiriKs', path='reference/Kirikiri_text_encoding.md')。",
+    "scope": "按通配符查找标准 XP3 的 File 索引，可在成员过滤器未知或适配器只列剧情时定位字体、配置和脚本。KiriKiri 首次试译（含 Puppet SNR）的对白字体覆盖与回退检查，见 inspect_builtin_adapter(format='KirikiriKs', path='reference/Kirikiri_text_encoding.md')。",
     "origin": "内置 XP3 索引读取器。诊断文件复制到 work/。",
     "api": "run_engine_python(script='work/xp3_member_index.py', stdin=JSON)。请求含 operation='list_members'、input 和 patterns（1..16 个忽略大小写的 glob）。返回 entries、matched、names、truncated。结果截断时可缩小匹配范围。实际加载绑定、成员内容与哈希需另行验证。",
     "example": "copy_adapter_components(ids=[\"xp3-member-index\"])\nrun_engine_python(script=\"work/xp3_member_index.py\", stdin='{\"operation\":\"list_members\",\"input\":\"resources/data.xp3\",\"patterns\":[\"*.ttf\",\"*.ttc\",\"*.otf\",\"*.tft\",\"*font*\",\"*config*\"]}')",
