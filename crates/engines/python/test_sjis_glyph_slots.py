@@ -24,11 +24,35 @@ class GlyphSlotsTest(unittest.TestCase):
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / "adapters/components" / file["name"], dest)
 
-    def probe(self, **request):
+    def probe(self, resources=None, **request):
         arguments = dict(self.arguments, stdin=json.dumps(request))
-        result = EXECUTE(dict(operation="run", workspace=str(self.workspace), **arguments))
+        result = EXECUTE(dict(operation="run", workspace=str(self.workspace),
+                              resourcePaths=resources or {}, **arguments))
         self.assertTrue(result["stdout"], result)
         return json.loads(result["stdout"])
+
+    def test_staged_med_cache_supplies_bounds_for_tunnel_pairs(self):
+        archive = self.workspace / "script"
+        cache = self.workspace / "font"
+        archive.write_bytes(b"MDE0")
+        with cache.open("wb") as output:
+            output.write(bytes([8, 12]))
+            output.truncate(128 + 8 * 12 * 2 * 9264)
+        resources = {"data/MD_SCR.MED": str(archive), "data/_fontset.med": str(cache)}
+        report = self.probe(resources, text="公园")
+        self.assertEqual(report["status"], "out-of-range")
+        self.assertEqual(report["cacheEvidence"]["resource"], "data/_fontset.med")
+        self.assertEqual(report["samples"], [dict(character="园", bytePair="81 01", inRange=False)])
+
+        alternate = self.probe(resources, text="公园", slotRanges=[[129, 129, 1, 1]])
+        self.assertEqual(alternate["status"], "in-range")
+        self.assertNotIn("cacheEvidence", alternate)
+        archive.write_bytes(b"MDN0")
+        self.assertEqual(self.probe(resources, text="园")["status"], "unknown")
+        archive.write_bytes(b"MDE0")
+        with cache.open("ab") as output:
+            output.write(b"\0")
+        self.assertEqual(self.probe(resources, text="园")["status"], "unknown")
 
     def test_existing_mapping_uses_saved_slots_and_reports_only_rejected_characters(self):
         (self.workspace / "work/map.bin").write_bytes("应园".encode("utf-16-le"))

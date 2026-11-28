@@ -332,6 +332,12 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "probe_sjis_glyph_slots.py" => Ok(include_bytes!(
             "../../../adapters/components/probe_sjis_glyph_slots.py"
         )),
+        "probe_staged_sjis_glyph_slots.py" => Ok(include_bytes!(
+            "../../../adapters/components/probe_staged_sjis_glyph_slots.py"
+        )),
+        "med_font_cache.py" => Ok(include_bytes!(
+            "../../../adapters/components/med_font_cache.py"
+        )),
         "vntextproxy_runtime.py" => Ok(include_bytes!(
             "../../../adapters/components/vntextproxy_runtime.py"
         )),

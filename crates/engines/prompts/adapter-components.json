@@ -287,8 +287,8 @@
     "example": "copy_adapter_components(ids=[\"sjis-tunnel\"])\nrun_engine_python(script=\"src/tools/sjis_tunnel.py\", stdin='{\"operation\":\"check\",\"texts\":[\"原文かな\",\"简体中文译文\"]}')\n# Collect ALL final translated and preserved text before serializing the map into patch output.\n# Use a hash-pinned VNTextProxy runtime with its license only after checking the actual character path.",
     "probeCall": {
       "tool": "run_engine_python",
-      "arguments": {"script":"work/probe_sjis_glyph_slots.py","stdin":"{\"text\":\"译文\"}"},
-      "inputs": "传一句含目标语言扩展字的译文。mappingInput 可选，指向该次构建的 sjis_ext.bin。slotRanges 可选，每项为十进制闭区间 [首字节最小值,首字节最大值,尾字节最小值,尾字节最大值]。使用读取原始字节对的取字路径已确认的边界，包含各分支；只确认尾字节限制时首字节填 0 到 255。仅有字库线索或首字节判定时省略。out-of-range 列出越界字；若游戏字库可写，可用 cp932-glyph-map 分配已确认空闲且可读的槽，并按原字库格式写回对应字形。unknown 返回待试译的代表字，in-range 仍需确认槽内字形。"
+      "arguments": {"script":"work/probe_staged_sjis_glyph_slots.py","stdin":"{\"text\":\"译文\"}"},
+      "inputs": "传一句含目标语言扩展字的译文。mappingInput 可选，指向该次构建的 sjis_ext.bin。slotRanges 可选，每项为十进制闭区间 [首字节最小值,首字节最大值,尾字节最小值,尾字节最大值]。默认从已暂存的资源识别已知字库布局，cacheEvidence 给出资源和取字范围；先暂存字库及关联脚本包。对已独立确认的实际显示路径可显式提供边界。只确认尾字节限制时首字节填 0 到 255。未知布局保留 unknown。out-of-range 列出越界字；若游戏字库可写，可用 cp932-glyph-map 分配已确认空闲且可读的槽，并按原字库格式写回对应字形。unknown 返回待试译的代表字，in-range 仍需确认槽内字形。"
     },
     "files": [
       {
@@ -300,9 +300,12 @@
         "name": "probe_sjis_glyph_slots.py",
         "path": "work/probe_sjis_glyph_slots.py",
         "binary": false
-      }
+      },
+      {"name":"probe_staged_sjis_glyph_slots.py","path":"work/probe_staged_sjis_glyph_slots.py","binary":false},
+      {"name":"med_font_cache.py","path":"work/med_font_cache.py","binary":false}
     ],
     "engineFamilies": [
+      "med",
       "kaguya",
       "valkyria",
       "yuris",
