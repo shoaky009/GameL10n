@@ -20,7 +20,7 @@ def text_payload(name, script):
     return aligned_bytes(name.encode('utf-8'), b'\xa5') + aligned_bytes(script, b'\xb6') + b'unknown-tail'
 
 
-def container(objects, *, tree=False, unity_version=b'2022.3.62f2'):
+def container(objects, *, tree=False, unity_version=b'2022.3.62f2', externals=()):
     """Write independent v22 metadata; objects are (path ID, class ID, payload)."""
     classes = list(dict.fromkeys(class_id for _, class_id, _ in objects))
     meta = bytearray(unity_version + b'\0' + struct.pack('<iBi', 5, tree, len(classes)))
@@ -40,7 +40,10 @@ def container(objects, *, tree=False, unity_version=b'2022.3.62f2'):
         entries[pid] = 48 + len(meta)
         meta.extend(struct.pack('<qqIi', pid, len(payload), len(raw), classes.index(class_id)))
         payload.extend(raw)
-    meta.extend(struct.pack('<iii', 0, 0, 0) + b'\0')
+    meta.extend(struct.pack('<ii', 0, len(externals)))
+    for external in externals:
+        meta.extend(bytes(21) + external.encode() + b'\0')
+    meta.extend(bytes(5))
     data_offset = (48 + len(meta) + 15) // 16 * 16
     data = bytearray(48)
     struct.pack_into('>I', data, 8, 22)
@@ -159,6 +162,32 @@ class UnitySerializedFileTests(unittest.TestCase):
             text=True, encoding='utf-8', capture_output=True, check=True)
         self.assertEqual(json.loads(completed.stdout)['totalMatches'], 1)
         self.assertEqual(self.path.read_bytes(), self.original)
+
+    def test_localization_objects_follow_explicit_monoscript_references(self):
+        dependency = self.root / 'types.assets'
+        def script(name):
+            return (aligned_bytes(b'') + bytes(20) + aligned_bytes(name.encode())
+                    + aligned_bytes(b'UnityEngine.Localization.Tables'))
+        dependency.write_bytes(container([(11, 115, script('StringTable')),
+                                          (12, 115, script('SharedTableData'))])[0])
+        self.path.write_bytes(container([(10, 114, bytes(16) + struct.pack('<iq', 1, 11)),
+                                         (11, 49, text_payload('SharedTableData', b'decoy'))],
+                                        externals=['types.assets'])[0])
+        partial = probe(self.path)
+        self.assertEqual(partial['unresolvedDependencies'], ['types.assets'])
+        self.assertEqual(partial['localizationObjects'], {})
+        complete = probe(self.path, dependencies=[dependency])
+        self.assertEqual(complete['unresolvedDependencies'], [])
+        self.assertEqual(complete['localizationObjects'],
+                         {'UnityEngine.Localization.Tables.StringTable': {'count': 1, 'samplePathIds': [10]}})
+
+    def test_large_sparse_asset_can_be_probed_without_copying_the_payload(self):
+        size = (512 << 20) + 4096
+        with self.path.open('r+b') as stream:
+            stream.seek(24)
+            stream.write(struct.pack('>Q', size))
+            stream.truncate(size)
+        self.assertEqual(probe(self.path)['textAssetCount'], 2)
 
 
 if __name__ == '__main__':

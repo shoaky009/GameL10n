@@ -16,7 +16,9 @@ use crate::{
     vntextpatch::{BUILTIN_FORMATS, BuiltinFormat},
 };
 
-pub(crate) const DISCOVERY_REVISION: u64 = 21;
+mod resource_routes;
+
+pub(crate) const DISCOVERY_REVISION: u64 = 22;
 const CONTAINERS: &[&str] = &[
     "xp3", "rpa", "rpyc", "pack", "pak", "arc", "ypf", "int", "pfs",
 ];
@@ -579,6 +581,7 @@ fn inspect_builtin_files(
                 }
                 let ext = extension(&name);
                 if matches!(ext.as_str(), "scn" | "psb" | "script" | "swf" | "ain")
+                    || resource_routes::wants_file(&name, &ext)
                     || name == "scpack.idx"
                     || name.rsplit_once(".pfs.").is_some_and(|(_, suffix)| {
                         suffix.len() == 3 && suffix.bytes().all(|byte| byte.is_ascii_digit())
@@ -649,21 +652,23 @@ fn inspect_builtin_files(
     let mut ain_scripts = Vec::new();
     let mut pfs_archives = Vec::new();
     let mut script_archives = Vec::new();
+    let mut resource_routes = resource_routes::Routes::default();
     for (_, path) in samples {
         if cancellation.is_cancelled() {
             return Err(EngineError::Cancelled);
         }
-        let read = || -> Result<(Vec<u8>, Vec<u8>), EngineError> {
+        let ext = extension(path);
+        let read = || -> Result<(Vec<u8>, Vec<u8>, u64), EngineError> {
             let mut stream = File::open(inputs.file(root, path)?)?;
             let length = stream.metadata()?.len();
             let mut head = vec![0; length.min(258) as usize];
             stream.read_exact(&mut head)?;
-            let mut tail = vec![0; length.min(64) as usize];
+            let mut tail = vec![0; length.min(resource_routes::tail_size(&ext) as u64) as usize];
             stream.seek(SeekFrom::End(-(tail.len() as i64)))?;
             stream.read_exact(&mut tail)?;
-            Ok((head, tail))
+            Ok((head, tail, length))
         };
-        let (head, tail) = match read() {
+        let (head, tail, length) = match read() {
             Ok(bytes) => bytes,
             Err(error) => {
                 warn(
@@ -674,6 +679,10 @@ fn inspect_builtin_files(
                 continue;
             }
         };
+        if resource_routes.observe(path, &ext, &head, &tail, length) {
+            identified.insert(path.to_lowercase());
+            continue;
+        }
         if extension(path) == "swf"
             && head.len() >= 8
             && head[3] >= 8
@@ -921,6 +930,7 @@ fn inspect_builtin_files(
             Err(error)=>warn(&mut warnings,&mut partial,format!("无法检查 Siglus：{}",diagnostic(error))),
         }
     }
+    result.extend(resource_routes.candidates());
     if !result.is_empty() {
         warnings.push(
             "候选只来自文件名或局部字节特征，尚未运行解析器、解包资源或确认游戏兼容。".into(),
@@ -1380,6 +1390,45 @@ pub(crate) fn builtin_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packaged_resources_are_routed_by_validated_file_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pak = vec![0; 300];
+        let magic = pak.len() - 204;
+        pak[magic..magic + 4].copy_from_slice(&0x5a6f12e1u32.to_le_bytes());
+        pak[magic + 4] = 11;
+        pak[magic + 16] = 10;
+        fs::write(dir.path().join("valid.pak"), &pak).unwrap();
+        pak[magic + 16] = 255;
+        fs::write(dir.path().join("broken.pak"), pak).unwrap();
+        fs::write(dir.path().join("index.utoc"), b"-==--==--==--==-").unwrap();
+        fs::write(dir.path().join("text.locres"), b"\x0e\x14\x74\x75\x67\x4a\x03\xfc\x4a\x15\x90\x9d\xc3\x37\x7f\x1b\x03").unwrap();
+        fs::write(dir.path().join("ui.bundle"), b"UnityFS\0").unwrap();
+        let mut asset = [0; 128];
+        asset[11] = 22;
+        asset[23] = 16;
+        asset[31] = 128;
+        asset[39] = 64;
+        fs::write(dir.path().join("main.assets"), asset).unwrap();
+        asset[31] = 127;
+        fs::write(dir.path().join("broken.assets"), asset).unwrap();
+        let mut old = [0; 64];
+        old[3] = 16;
+        old[7] = 64;
+        old[11] = 20;
+        old[15] = 48;
+        fs::write(dir.path().join("level0"), old).unwrap();
+        let report = inspect_builtin_discovery(dir.path(), &CancellationToken::new()).unwrap();
+        let entries = report["candidates"].as_array().unwrap();
+        let named = |name: &str| entries.iter().find(|row| row["name"] == name).unwrap();
+        assert_eq!(named("Pak")["sampleFiles"], json!(["valid.pak"]));
+        assert_eq!(named("IoStore")["sampleFiles"], json!(["index.utoc"]));
+        assert_eq!(named("LocRes")["inspectCall"]["arguments"]["id"], "unreal-locres");
+        assert_eq!(named("UnityFS")["sampleFiles"], json!(["ui.bundle"]));
+        assert_eq!(named("SerializedFile v22")["sampleFiles"], json!(["main.assets"]));
+        assert_eq!(named("SerializedFile v20")["sampleFiles"], json!(["level0"]));
+    }
 
     #[test]
     fn sample_summary_preserves_parser_identity_and_failure_before_large_diagnostics() {

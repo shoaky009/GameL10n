@@ -5,25 +5,29 @@ are opaque unless an adapter supplies a verified replacement.
 """
 from dataclasses import dataclass
 from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 import json
+import mmap
 import struct
 import sys
 
 
 class Reader:
-    def __init__(self, data, position=0):
+    def __init__(self, data, position=0, end=None):
         self.data, self.pos = data, position
+        self.base = 0 if end is None else position
+        self.end = len(data) if end is None else end
 
     def take(self, size):
-        if size < 0 or self.pos + size > len(self.data):
+        if size < 0 or self.pos + size > self.end:
             raise ValueError(f"序列化字段越界 @{self.pos} + {size}")
         result = self.data[self.pos:self.pos + size]
         self.pos += size
         return result
 
     def skip(self, size):
-        if size < 0 or self.pos + size > len(self.data):
+        if size < 0 or self.pos + size > self.end:
             raise ValueError(f"序列化字段越界 @{self.pos} + {size}")
         self.pos += size
 
@@ -34,7 +38,7 @@ class Reader:
         return self.number('i')
 
     def align(self, boundary=4):
-        self.skip((-self.pos) % boundary)
+        self.skip((self.base - self.pos) % boundary)
 
     def cstring(self):
         end = self.data.find(b'\0', self.pos)
@@ -44,8 +48,11 @@ class Reader:
         self.skip(1)
         return result
 
-    def string(self):
-        result = self.take(self.i32()).decode('utf-8')
+    def string(self, max_bytes=None):
+        size = self.i32()
+        if max_bytes is not None and size > max_bytes:
+            raise ValueError('Unity 对象名称超出范围')
+        result = self.take(size).decode('utf-8')
         self.align()
         return result
 
@@ -101,9 +108,9 @@ class TextAsset:
 
 
 class SerializedFile:
-    def __init__(self, path):
+    def __init__(self, path, *, data=None):
         self.path = Path(path)
-        self.data = self.path.read_bytes()
+        self.data = self.path.read_bytes() if data is None else data
         raw = self.data
         if len(raw) < 64 or struct.unpack_from('>I', raw, 8)[0] != 22 or raw[16] != 0:
             raise ValueError('仅支持小端 Unity SerializedFile v22')
@@ -216,6 +223,24 @@ class SerializedFile:
         return bytes(result)
 
 
+def script_name(asset, obj):
+    r = Reader(asset.data, obj.start, obj.start + obj.size)
+    r.skip(r.i32())  # m_Name
+    r.align()
+    r.skip(20)  # execution order and properties hash
+    cls, namespace = r.string(65536), r.string(65536)
+    return namespace + '.' + cls
+
+
+def external_asset(paths, source, external):
+    name = external.replace('\\', '/').rsplit('/', 1)[-1]
+    near = (Path(source).parent / name).as_posix().casefold()
+    matches = [p for p in paths if p.replace('\\', '/').casefold() == near]
+    if not matches:
+        matches = [p for p in paths if Path(p).name.casefold() == name.casefold()]
+    return matches[0] if len(matches) == 1 else None
+
+
 class UnitySet:
     def __init__(self, root, paths):
         self.assets = {path: SerializedFile(Path(root) / path) for path in paths}
@@ -224,11 +249,7 @@ class UnitySet:
             scripts = self.scripts[path] = {}
             for obj in asset.objects.values():
                 if obj.class_id == 115:
-                    r = Reader(asset.raw(obj))
-                    r.string()
-                    r.skip(20)
-                    cls, namespace = r.string(), r.string()
-                    scripts[obj.path_id] = namespace + '.' + cls
+                    scripts[obj.path_id] = script_name(asset, obj)
 
     def resolve(self, source, file_id):
         if file_id == 0:
@@ -236,14 +257,11 @@ class UnitySet:
         externals = self.assets[source].externals
         if not 1 <= file_id <= len(externals):
             raise ValueError('Unity 外部引用索引错误')
-        name = externals[file_id - 1].replace('\\', '/').rsplit('/', 1)[-1]
-        near = (Path(source).parent / name).as_posix().casefold()
-        matches = [p for p in self.assets if p.replace('\\', '/').casefold() == near]
-        if not matches:
-            matches = [p for p in self.assets if Path(p).name.casefold() == name.casefold()]
-        if len(matches) != 1:
-            raise ValueError('缺少或有歧义的 Unity 依赖：' + name)
-        return matches[0]
+        external = externals[file_id - 1]
+        match = external_asset(self.assets, source, external)
+        if match is None:
+            raise ValueError('缺少或有歧义的 Unity 依赖：' + external)
+        return match
 
     def script(self, path, raw):
         if len(raw) < 28:
@@ -252,29 +270,86 @@ class UnitySet:
         return self.scripts[self.resolve(path, file_id)].get(pid, '')
 
 
-def probe(path, *, query='', offset=0, limit=8):
-    """Inspect a container and a bounded page of names without returning scripts."""
+LOCALIZATION_TYPES = {
+    'UnityEngine.Localization.Tables.StringTable', 'UnityEngine.Localization.Tables.SharedTableData',
+    'Utage.AdvImportBook', 'Utage.AdvChapterData',
+}
+
+
+def probe(path, *, query='', offset=0, limit=8, dependencies=()):
+    """Read v22 metadata and object prefixes; explicit dependencies supply MonoScript identities."""
     if not isinstance(query, str) or len(query) > 256:
         raise ValueError('query 必须为至多 256 字符的名称查询')
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 32:
         raise ValueError('offset 必须为非负整数，limit 必须为 1..32')
-    if Path(path).stat().st_size > 512 * 1024 * 1024:
-        raise ValueError('探测单个资源不得超过 512 MiB')
-    asset = SerializedFile(path)
+    if not isinstance(dependencies, (list, tuple)) or len(dependencies) > 16:
+        raise ValueError('dependencies 需要至多 16 个显式资源路径')
+    source = str(Path(path).resolve())
+    paths = dict.fromkeys([source, *(str(Path(dep).resolve()) for dep in dependencies)])
+    with ExitStack() as stack:
+        metadata_bytes = 0
+        assets = {}
+        scripts = {}
+        unreadable_scripts = 0
+        for filename in paths:
+            stream = stack.enter_context(open(filename, 'rb'))
+            head = stream.read(48)
+            if len(head) != 48:
+                raise ValueError('Unity 文件头截断')
+            metadata_bytes += struct.unpack_from('>I', head, 20)[0]
+            if metadata_bytes > 64 << 20:
+                raise ValueError('Unity 元数据截断或超过 64 MiB')
+            data = stack.enter_context(mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ))
+            assets[filename] = serialized = SerializedFile(filename, data=data)
+            for obj in serialized.objects.values():
+                if obj.class_id == 115:
+                    try:
+                        scripts[filename, obj.path_id] = script_name(serialized, obj)
+                    except ValueError:
+                        # A different MonoScript layout does not invalidate independent TextAssets.
+                        unreadable_scripts += 1
+        result = _probe_objects(source, assets, scripts, query, offset, limit)
+        result['unreadableMonoScriptCount'] = unreadable_scripts
+        return result
+
+
+def _probe_objects(source, assets, scripts, query, offset, limit):
+    asset = assets[source]
     selected = []
     count = matches = 0
-    for text in asset.text_assets():
-        count += 1
-        if query.casefold() in text.name.casefold():
-            if offset <= matches < offset + limit:
-                selected.append(dict(pathId=text.object.path_id, name=text.name,
-                                     scriptBytes=len(text.script)))
-            matches += 1
+    missing = set()
+    typed = {}
+    resolved = {0: source}
+    for index, external in enumerate(asset.externals, 1):
+        resolved[index] = external_asset(assets, source, external)
+    for obj in asset.objects.values():
+        if obj.class_id == 49:
+            count += 1
+            r = Reader(asset.data, obj.start, obj.start + obj.size)
+            name = r.string(65536)
+            size = r.i32()
+            if size < 0 or r.pos + size > obj.start + obj.size:
+                raise ValueError('TextAsset 脚本越界')
+            if query.casefold() in name.casefold():
+                if offset <= matches < offset + limit:
+                    selected.append(dict(pathId=obj.path_id, name=name[:256], scriptBytes=size))
+                matches += 1
+        elif obj.class_id == 114 and obj.size >= 28:
+            file_id, pid = struct.unpack_from('<iq', asset.data, obj.start + 16)
+            cls = scripts.get((resolved.get(file_id), pid))
+            if cls in LOCALIZATION_TYPES:
+                group = typed.setdefault(cls, dict(count=0, samplePathIds=[]))
+                group['count'] += 1
+                if len(group['samplePathIds']) < 4:
+                    group['samplePathIds'].append(obj.path_id)
+            elif resolved.get(file_id) is None and 1 <= file_id <= len(asset.externals):
+                missing.add(asset.externals[file_id - 1])
     return dict(status='matched', matched=True, format='unity-serialized-file',
                 serializedVersion=22, unityVersion=asset.unity_version,
                 objectCount=len(asset.objects),
                 classCounts=dict(Counter(obj.class_id for obj in asset.objects.values())),
-                textAssetCount=count, totalMatches=matches, offset=offset,
+                textAssetCount=count, totalMatches=matches, offset=offset, localizationObjects=typed,
+                unresolvedDependencyCount=len(missing), unresolvedDependencies=sorted(missing)[:16],
                 nextOffset=min(matches, offset + len(selected)),
                 more=offset + len(selected) < matches, textAssets=selected,
                 scope='仅确认容器与 TextAsset 字节布局，不确认文本语义、MonoBehaviour 或游戏运行。')
@@ -286,7 +361,8 @@ def main():
         if not isinstance(request, dict) or request.get('operation', 'probe') != 'probe':
             raise ValueError('仅支持 probe 操作')
         result = probe(request['input'], query=request.get('query', ''),
-                       offset=request.get('offset', 0), limit=request.get('limit', 8))
+                       offset=request.get('offset', 0), limit=request.get('limit', 8),
+                       dependencies=request.get('dependencies', []))
     except (ValueError, KeyError, TypeError) as error:
         result = dict(status='rejected', matched=False, error=str(error))
     except OSError as error:

@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, ffi::OsString, fs, io::Write, path::Path};
 
-const VERSION: &str = "2.12.0";
+const VERSION: &str = "2.13.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -284,6 +284,7 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "unity_serialized_file.py" => {
             Ok(include_bytes!("../../../adapters/unity/serialized_file.py"))
         }
+        "unreal_locres.py" => Ok(include_bytes!("../../../adapters/components/unreal_locres.py")),
         "windows_font_metrics.py" => Ok(include_bytes!(
             "../../../adapters/components/windows_font_metrics.py"
         )),
@@ -689,6 +690,17 @@ mod tests {
         assert!(message.contains("xp3-adler") && message.contains("xp3-smil"));
         assert!(!root.path().join("src").exists());
         assert!(state.release_files.is_empty());
+    }
+
+    #[test]
+    fn locres_probe_call_uses_the_same_component_copied_for_release() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let mut state = Session::default();
+        let copied = copy(&service, root.path(), &mut state, &json!({"ids":["unreal-locres"]})).unwrap();
+        let entry = copied["components"][0]["probeCall"]["arguments"]["script"].as_str().unwrap();
+        assert_eq!(fs::read(root.path().join(entry)).unwrap(), include_bytes!("../../../adapters/components/unreal_locres.py"));
+        assert_eq!(state.release_files[0].path, "tools/unreal_locres.py");
     }
 
     #[test]
