@@ -272,13 +272,6 @@ fn update_translation(app: &App, progress: TranslationProgress, parallel: bool) 
         }
     }
     app.set_progress(fraction);
-    app.set_counts(
-        format!(
-            "完成 {} / {} · 复用 {} · 失败 {}",
-            progress.completed, progress.total, progress.cache_hits, progress.failed
-        )
-        .into(),
-    );
     app.set_task_message(progress.message.into());
     app.set_task_usage(token_ui::usage(
         progress.usage.input_tokens,

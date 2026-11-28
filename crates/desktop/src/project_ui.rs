@@ -538,6 +538,7 @@ async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError>
         a.set_patch_path("".into());
         if a.get_project_id().as_str() != requested {
             a.set_instruction("".into());
+            a.set_counts("".into());
         }
         if matches!(
             a.get_modal().as_str(),
@@ -1314,19 +1315,6 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
             a.set_loading(false);
         }
         a.set_activity("".into());
-        let summary = project.extra.get("analysis");
-        let count = summary
-            .and_then(|s| s.get("unitCount"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        a.set_counts(
-            if count > 0 {
-                format!("共 {count} 条文本")
-            } else {
-                "尚未提取文本".into()
-            }
-            .into(),
-        );
         if state.as_ref().is_some_and(|task| task.running)
             && let Some(live) = &live_translation
         {
@@ -1336,13 +1324,6 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
                 live.completed as f32 / live.total as f32
             };
             a.set_progress(fraction);
-            a.set_counts(
-                format!(
-                    "完成 {} / {} · 复用 {} · 失败 {}",
-                    live.completed, live.total, live.cache_hits, live.failed
-                )
-                .into(),
-            );
             a.set_task_usage(crate::token_ui::usage(
                 live.usage.input_tokens,
                 live.usage.output_tokens,
