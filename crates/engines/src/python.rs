@@ -307,6 +307,10 @@ mod tests {
                 include_str!("../../../adapters/components/renpy_font.py"),
             ),
             (
+                "sfnt.py",
+                include_str!("../../../adapters/components/sfnt.py"),
+            ),
+            (
                 "renpy_mixed_adapter.py",
                 include_str!("../../../adapters/components/renpy_mixed_adapter.py"),
             ),

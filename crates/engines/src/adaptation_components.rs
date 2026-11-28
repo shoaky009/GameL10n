@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, ffi::OsString, fs, io::Write, path::Path};
 
-const VERSION: &str = "2.11.0";
+const VERSION: &str = "2.12.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -286,6 +286,11 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         }
         "windows_font_metrics.py" => Ok(include_bytes!(
             "../../../adapters/components/windows_font_metrics.py"
+        )),
+        "sfnt.py" => Ok(include_bytes!("../../../adapters/components/sfnt.py")),
+        "patch_font.py" => Ok(include_bytes!("../../../adapters/components/patch_font.py")),
+        "probe_patch_font.py" => Ok(include_bytes!(
+            "../../../adapters/components/probe_patch_font.py"
         )),
         "kaguya_tblstr.py" => Ok(include_bytes!(
             "../../../adapters/components/kaguya_tblstr.py"
@@ -638,6 +643,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "windows-font-metrics",
+                "sfnt-patch-font",
                 "xp3-adler",
                 "xp3-member-index",
                 "xp3-smil",
@@ -646,7 +652,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            related[1]["inspectCall"],
+            related[2]["inspectCall"],
             json!({"tool":"inspect_adapter_component","arguments":{"id":"xp3-adler"}})
         );
     }
@@ -840,6 +846,32 @@ mod tests {
         );
         assert_eq!(state.release_files.len(), 1);
         assert_eq!(state.release_files[0].path, "tools/xp3_adler.py");
+    }
+
+    #[test]
+    fn patch_font_copies_the_probe_and_only_registers_build_dependencies_for_release() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let description = inspect(
+            &service,
+            &json!({"id":"sfnt-patch-font"}),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert!(description["sources"]["NotoSerifSC-OFL.txt"]["sha256"].is_string());
+        let mut state = Session::default();
+        copy(
+            &service,
+            root.path(),
+            &mut state,
+            &json!({"ids":["sfnt-patch-font","windows-font-metrics"]}),
+        )
+        .unwrap();
+        let probe = description["probeCall"]["arguments"]["script"].as_str().unwrap();
+        assert!(root.path().join(probe).is_file());
+        assert!(root.path().join("work/windows_font_metrics.py").is_file());
+        let files: BTreeSet<_> = state.release_files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(files, BTreeSet::from(["tools/patch_font.py", "tools/sfnt.py"]));
     }
 
     #[test]

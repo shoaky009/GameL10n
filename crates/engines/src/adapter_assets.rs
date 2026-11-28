@@ -29,7 +29,9 @@ pub(crate) fn sources(
     catalog: &str,
 ) -> Result<Option<BTreeMap<String, PublicSource>>, EngineError> {
     let manifest = match catalog {
-        "qlie-systemfont-assets" => include_str!("../../../third_party/qlie-fonts/sources.json"),
+        "qlie-systemfont-assets" | "sfnt-patch-font" => {
+            include_str!("../../../third_party/qlie-fonts/sources.json")
+        }
         _ => return Ok(None),
     };
     let manifest: Manifest = serde_json::from_str(manifest)?;

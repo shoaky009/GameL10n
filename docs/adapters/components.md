@@ -10,6 +10,7 @@
 | KiriKiri 场景和预渲染字库 | `kirikiri-scn-text`、`kirikiri-tft` |
 | CP932 与隧道编码 | `cp932-glyph-map`、`sjis-tunnel`、`vntextproxy-runtime` |
 | 字体诊断 | `inspect_font_coverage` 检查 SFNT/TTC 覆盖，`windows-font-metrics` 检查 GDI 和 GDI+ |
+| 独立补丁字体 | `sfnt-patch-font` 生成 TTF/OTF，用真实译句核对覆盖、Windows 选中的字体及笔画 |
 | 字体和启动 | `gdiplus-font-bridge`、QLIE 字体与启动器、`system4-fnl-glyph` |
 
 上表仅列出常用分类，完整组件列表、参数、示例和限制随注册条目维护。[组件注册表](../../crates/engines/prompts/adapter-components.json) · [新增组件与开发指南](developing.md)
@@ -49,6 +50,8 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 优先使用覆盖所需字符的原字体。替换时核对实际选中的 face、字宽和基线，按游戏使用的字体创建方式比较，最后在游戏内确认换行和布局。[字体诊断入口](../../adapters/components/windows_font_metrics.py)
 
 对白、姓名和菜单可以分别选字。向 `windows-font-metrics` 传入实际字号和字重，在 `text` 开头放入“日月中田木山川口”等共同汉字。`rasterMode` 可选 `gray8`（灰度）或 `mono`（黑白）。组件比较墨量、横竖笔宽、视觉重心和字宽，对覆盖样本且有足够共同汉字的候选排序。两种模式都测量 GDI 生成的字形，使用内置点阵或图集的游戏还需对照原字形。试译与全量沿用同一字体策略，各自核对实际译文覆盖。游戏内可用原字与缺字混排的短句检查笔画，用接近框宽的长句检查换行。
+
+需要随补丁分发独立 TTF/OTF 时，用 `sfnt-patch-font` 的 `probeCall` 传入候选字体、独立家族名、原版字号和字重，以及包含共同汉字和真实译文的样本。结果中的 `written` 表示通过样本覆盖和 GDI 名称检查后写入了工作副本。用 `comparison.ink` 核对笔画和墨量，基线、字宽另见 `comparison`。组件默认沿用源字体的行度量，只有布局测量支持时才指定新的行度量。正式构建可复用相同参数，用 `coverage(font, texts)` 对该样式的全部最终文本按字符去重查缺字。字体来源与对应许可可在组件的 `sources` 中查询。[补丁字体接口](../../adapters/components/patch_font.py)
 
 - 游戏使用 GDI+ 时，可用 `windows-font-metrics` 的 `renderer: "gdiplus"` 对比 GDI、GDI+ 与私有字体集合。[GDI+ 字体桥接](components/gdiplus-font-bridge.md)
 - QLIE 和 System4 使用各自已确认的字体结构与运行条件。[QLIE 字体与启动](engines/qlie-filepack3-systemfont.md) · [System4 FNL 补字](engines/system4-ain14-msg1-fnl.md)

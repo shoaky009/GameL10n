@@ -223,7 +223,14 @@ representative translated characters. Compare ink mass, horizontal/vertical stro
 glyphs, substituted faces or few shared Han give weak style evidence. For atlases compare against original glyph pixels.
 Choose a per-style policy using a fixed common Simplified Chinese probe. Keep the style when covered, map isolated missing glyphs
 if compatible, or route Chinese together when fallback would be frequent. Record the fonts, weight and policy in the adapter.
-Reuse that choice for trial and full builds, checking actual translated characters separately for additional missing glyphs.
+Reuse that choice for trial and full builds, checking the actual text rendered by each style for additional missing glyphs.
+When the engine loads a standalone patch font, copy sfnt-patch-font and run its probeCall with the actual signed height,
+weight, shared Han and one real translated line. It prepares a privately named TTF/OTF, checks coverage and compares the
+GDI faces in one call. If the reference selectedFace differs, confirm an alias or correct the reference before using
+its stroke ratios. Start with the source line metrics. Change them only for a measured layout mismatch. Build with the
+same derive parameters and check final text with coverage(font, texts). Its sources include pinned Noto SC fonts and licenses.
+For VNTextProxy use vntextproxy-runtime's documented file selection and face naming. Investigate the loader further if
+the observed files or font selection disagree with those rules.
 Respect engine bold and outline settings. Use fonts available to players or licensed bundled assets. Trial a mixed-glyph line
 and one near the text box width to check weight, baseline and wrapping.
 Unicode decoding does not ensure Chinese glyph coverage. For GDI fonts use the windows-font-metrics component on representative

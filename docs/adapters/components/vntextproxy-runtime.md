@@ -4,6 +4,6 @@
 
 用 `copy_adapter_components(ids=["vntextproxy-runtime"])` 取得脚本。运行 `describe` 获取归档 URL 和哈希，再用 `check` 或 `prepare` 检查或提取选定 DLL。发布时登记实际使用的 DLL、映射与许可。
 
-`sjis_ext.bin` 放在游戏 EXE 旁，使用 `sjis-tunnel` 为译文及保留原文规划映射。可选字体使用组件支持的私有加载规则，按内部 face 名称和实际覆盖选择。
+`sjis_ext.bin` 放在游戏 EXE 旁，使用 `sjis-tunnel` 为译文及保留原文规划映射。代理在 EXE 目录按 TTF、TTC、OTF 顺序取首个匹配文件，以文件名首个点之前的部分请求 face。可用 `sfnt-patch-font` 生成同名的独立字体并用真实译句核对覆盖，已有同类文件时还要核对实际加载顺序。
 
 代理支持相应的 GDI 和 Direct2D 路径。GDI+ 字体创建需独立验证。实际旁加载、字形、排版和转区均通过游戏试译确认。[字体诊断](../components.md#字体与启动器) · [GDI+ 字体桥接](gdiplus-font-bridge.md)
