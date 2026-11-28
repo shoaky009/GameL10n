@@ -413,12 +413,16 @@ impl Application {
         })
     }
 
+    async fn installing_or_restoring(&self, id: &str) -> bool {
+        self.task_state(id).await.is_some_and(|state| {
+            state.running && matches!(state.operation.as_str(), task_op::INSTALL | task_op::RESTORE)
+        })
+    }
+
     pub async fn detect_launch(&self, id: &str) -> Result<(), CoreError> {
         let _guard = self.lock_project(id).await?;
         let _lifecycle = self.project_lifecycle.lock().await;
-        if self.task_state(id).await.is_some_and(|state| {
-            state.running && matches!(state.operation.as_str(), task_op::INSTALL | task_op::RESTORE)
-        }) {
+        if self.installing_or_restoring(id).await {
             return Err(CoreError::InvalidData(
                 "补丁正在安装或恢复，请在操作结束后检测启动入口。".into(),
             ));
@@ -448,9 +452,7 @@ impl Application {
     ) -> Result<(), CoreError> {
         let _guard = self.lock_project(id).await?;
         let _lifecycle = self.project_lifecycle.lock().await;
-        if self.task_state(id).await.is_some_and(|state| {
-            state.running && matches!(state.operation.as_str(), task_op::INSTALL | task_op::RESTORE)
-        }) {
+        if self.installing_or_restoring(id).await {
             return Err(CoreError::InvalidData(
                 "补丁正在安装或恢复，请在操作结束后保存启动设置。".into(),
             ));
@@ -490,8 +492,10 @@ impl Application {
 
     pub async fn launch_game(&self, id: &str) -> Result<u32, CoreError> {
         let _guard = self.lock_project(id).await?;
-        if self.task_state(id).await.is_some_and(|state| state.running) {
-            return Err(CoreError::ProjectBusy);
+        if self.installing_or_restoring(id).await {
+            return Err(CoreError::InvalidData(
+                "补丁正在安装或恢复，请在操作结束后启动游戏。".into(),
+            ));
         }
         let view = self.launch_view(id).await?;
         let mut command = view

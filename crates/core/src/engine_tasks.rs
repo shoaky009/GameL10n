@@ -1426,8 +1426,6 @@ impl Application {
             Ok(patch) => patch,
             Err(error) => return (task_op::BUILD, Err(error)),
         };
-        self.progress(id, task_op::INSTALL, "补丁已生成，正在自动安装到游戏目录。")
-            .await;
         if let Err(error) = self
             .install_patch_in_task(id, Some(&patch), cancellation)
             .await
@@ -2387,6 +2385,12 @@ impl Application {
         expected_directory: Option<&Path>,
         cancellation: &CancellationToken,
     ) -> Result<crate::patching::PatchInstallResult, CoreError> {
+        {
+            // Serialize the handoff with launch_game's check and process spawn.
+            let _project = self.lock_project(id).await?;
+            self.progress(id, task_op::INSTALL, "补丁已生成，正在自动安装到游戏目录。")
+                .await;
+        }
         self.install_patch_in_task_with_overwrite(id, expected_directory, cancellation, false)
             .await
     }

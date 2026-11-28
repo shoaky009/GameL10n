@@ -943,8 +943,6 @@ impl Application {
                 patch = Some(built.clone());
                 if options.install_patch_after {
                     final_operation = task_op::INSTALL;
-                    self.progress(id, task_op::INSTALL, "补丁已生成，正在自动安装到游戏目录。")
-                        .await;
                     self.install_patch_in_task(id, Some(&built), &cancellation)
                         .await?;
                     installed = true;

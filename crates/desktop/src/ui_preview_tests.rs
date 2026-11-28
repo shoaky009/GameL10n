@@ -191,6 +191,7 @@ fn render_desktop_preview_fixtures() {
     app.set_patch_summary("已生成试译补丁 · 24 条译文 · 资源结构检查通过".into());
     app.set_patch_path("D:\\GameL10n Data\\games\\fixture\\patches\\current".into());
     app.set_launch_summary("Game.exe · 使用游戏目录作为工作目录".into());
+    app.set_has_launch_path(true);
     app.set_launch_can_run(true);
     app.set_log_text(
         "[信息] 已载入项目与保存的校对结果\n[信息] 自动译文与人工修订分别显示来源".into(),

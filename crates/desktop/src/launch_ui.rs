@@ -54,6 +54,11 @@ pub async fn refresh(ctx: &Context, id: &str, edit: bool) -> Result<(), CoreErro
             })
             .unwrap_or_else(|| "尚未设置启动程序".into());
         app.set_launch_summary(summary.into());
+        app.set_has_launch_path(
+            view.configuration
+                .as_ref()
+                .is_some_and(|configuration| !configuration.executable.trim().is_empty()),
+        );
         app.set_launch_can_run(view.can_launch);
         app.set_project_launch_method(view.project_method.map_or(0, |m| 1 + method_index(m)));
         if edit || app.get_modal() != modal::LAUNCH {
