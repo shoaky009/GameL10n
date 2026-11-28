@@ -445,10 +445,10 @@
   {
     "id": "bitmap-font",
     "name": "位图字形生成",
-    "scope": "Windows GDI 灰度字形生成（bitmap font / glyph rasterizer / font atlas）。按字体、字符、像素字号和字重输出像素、基线偏移及前进量，供位图字体、游戏字库、字形缓存和图集使用。",
+    "scope": "Windows GDI 灰度字形生成与同字校准（bitmap font / glyph rasterizer / font atlas）。用于位图字体、游戏字库、字形缓存和图集，按字体、字符、像素字号和字重输出字形，对照原字格检查写回后的笔画粗细、位置和描边偏移。",
     "origin": "复用 KiriKiri TFT 与图集适配器使用的 GdiRenderer，仅需 Python 标准库和 Windows GDI。",
     "api": "复制后从 tools.kirikiri_tft 导入 GdiRenderer，可独立绘制。size 为正 em 像素。对每个 BMP 字符调用 metrics, pixels = renderer.glyph(ord(char))。pixels 为从上到下逐行、无行填充的 0..64 灰度 bytes，长度为 width*height。左上角位置为 (penX+origin_x, baselineY-origin_y)，前进量为 inc_x/inc_y。空白字可有前进量和零个像素。实际 face 不匹配、缺字或非 BMP 输入会报错。适配器负责槽位、像素范围转换、描边、原格式回写及字体许可。",
-    "example": "copy_adapter_components(ids=[\"bitmap-font\"])\nfrom tools.kirikiri_tft import GdiRenderer\nwith GdiRenderer(font_file, face, em_pixels, weight=weight, italic=False) as renderer:\n    for ch in dict.fromkeys(text):\n        metrics, pixels = renderer.glyph(ord(ch))\n        # Place pixels using the engine's pen and baseline.\n        # For an 8-bit alpha plane convert each v using round(v * 255 / 64).",
+    "example": "copy_adapter_components(ids=[\"bitmap-font\"])\nfrom tools.kirikiri_tft import GdiRenderer\nwith GdiRenderer(font_file, face, em_pixels, weight=weight, italic=False) as renderer:\n    metrics, pixels = renderer.glyph(ord(ch))\n    # 8-bit alpha: round(v * 255 / 64). Place using the engine's pen and baseline.\n# In a work/ probe, redraw a few existing visible characters using the supplement writer on a scratch copy. Decode the same characters from both resources on a common canvas, retaining original margins and bearings.\nfrom work.bitmap_font_calibration import compare_bitmap_cells\nreport = compare_bitmap_cells(w, h, original_alpha, written_alpha, original_outline=old_edge, rebuilt_outline=new_edge)\n# Pass row-major alpha bytes (0..255). Omit both outline arguments for single-layer cells. Compare foreground centerX/YDelta in pixels, inkRatio, stroke ratios and outlineOffsetX/YDelta relative to the foreground.",
     "probeCall": {
       "tool": "run_engine_python",
       "arguments": {"script":"work/probe_bitmap_font.py","stdin":"{\"file\":\"work/font.ttf\",\"face\":\"Noto Sans SC\",\"size\":24,\"weight\":400,\"text\":\"译。\"}"},
@@ -456,7 +456,9 @@
     },
     "files": [
       {"name":"kirikiri_tft.py","path":"src/tools/kirikiri_tft.py","binary":false},
-      {"name":"probe_bitmap_font.py","path":"work/probe_bitmap_font.py","binary":false}
+      {"name":"probe_bitmap_font.py","path":"work/probe_bitmap_font.py","binary":false},
+      {"name":"bitmap_font_calibration.py","path":"work/bitmap_font_calibration.py","binary":false},
+      {"name":"windows_font_metrics.py","path":"work/windows_font_metrics.py","binary":false}
     ],
     "engineFamilies": ["med", "escude", "siglus", "kirikiri"]
   },

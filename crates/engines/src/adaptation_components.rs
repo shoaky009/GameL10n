@@ -353,6 +353,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "probe_bitmap_font.py" => Ok(include_bytes!(
             "../../../adapters/components/probe_bitmap_font.py"
         )),
+        "bitmap_font_calibration.py" => Ok(include_bytes!(
+            "../../../adapters/components/bitmap_font_calibration.py"
+        )),
         "gamel10n_host.py" => Ok(include_bytes!(
             "../../../adapters/components/gamel10n_host.py"
         )),
