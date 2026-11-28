@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/assets/logo.png" alt="GameL10n logo" width="320" />
   <h1>GameL10n</h1>
-  <p><strong>面向 Windows 的游戏文本汉化补丁制作桌面工具</strong></p>
+  <p><strong>用于翻译游戏文本并制作补丁的 Windows 桌面工具</strong></p>
   <p>内置常见引擎适配器，并支持通过 LLM 自动识别与动态适配未知资源格式</p>
   <p>
     <a href="https://github.com/shoaky009/GameL10n/releases">下载发行包</a> ·

@@ -168,7 +168,7 @@ internal static class PeImportInspection
                 ["candidateReferenceCount"] = counts[item.IatRva]
             })),
             ["warnings"] = EngineJson.Node((warnings).ToArray(), EngineJson.Web),
-            ["scope"] = "普通 PE 导入表为结构证据；调用位置仅匹配可执行节中的 x86/x64 FF15/FF25 字节模式，尚未确认指令边界、可达性和实际执行。其他寻址方式及动态解析不在引用扫描范围内；零命中不代表函数未使用。请围绕候选位置做有界反汇编，验证参数、字符遍历和字体路径，不能据此宣称游戏中文显示通过。"
+            ["scope"] = "普通 PE 导入表为结构证据；调用位置仅匹配可执行节中的 x86/x64 FF15/FF25 字节模式，尚未确认指令边界、可达性和实际执行。其他寻址方式及动态解析不在引用扫描范围内；零命中不代表函数未使用。请围绕候选位置做有界反汇编，验证参数、字符遍历和字体路径，不能据此宣称游戏译文显示通过。"
         };
     }
 }

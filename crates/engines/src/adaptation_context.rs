@@ -216,7 +216,7 @@ impl Candidate {
     fn value(&self) -> Value {
         let mut missing = vec![
             "待验证：实际解析脚本并核对版本、指令与文本结构。",
-            "待验证：游戏资源加载、中文编码、字体与排版。",
+            "待验证：游戏资源加载、译文编码、字体与排版。",
         ];
         if self.container {
             missing.insert(
@@ -885,7 +885,7 @@ fn inspect_builtin_files(
         result.insert(0,json!({"format":"NekoSDK","adapterId":"reference.nekosdk","name":"NekoSDK / NEKOPACK4 / ADVSCRIPT2","evidenceKind":"format-signature",
             "evidence":["文件头匹配 NEKOPACK4A/S 或 NEKOSDK_ADVSCRIPT2。复用首轮 archive.nekopack4a 成员试验或对完整成员试用 nekosdk-script。"],"sampleFiles":neko,
             "scriptComponent":"nekosdk-script",
-            "missingCapabilities":["NEKOPACK4A 脚本可用 nekopack4a-advscript2 模板按记录读写。选项、界面资源和中文显示须分别确认。"]}));
+            "missingCapabilities":["NEKOPACK4A 脚本可用 nekopack4a-advscript2 模板按记录读写。选项、界面资源和译文显示须分别确认。"]}));
     }
     if !flash_movies.is_empty() {
         let template = crate::adaptation_assets::FLASH_POOL_TEMPLATE;

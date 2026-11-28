@@ -17,30 +17,30 @@ pub fn verify_font_metadata(reader: &mut (impl Read + Seek), expected: &str) -> 
         let offset = u64::from(u32_at(&record, 8)?);
         let length = u32_at(&record, 12)? as usize;
         if length > 1024 * 1024 || offset + length as u64 > file_size {
-            return Err("汉化字体名称表越界。".into());
+            return Err("补丁字体名称表越界。".into());
         }
         reader.seek(SeekFrom::Start(offset))?;
         let mut names = vec![0; length];
         reader.read_exact(&mut names)?;
         return verify_names(&names, expected);
     }
-    Err("汉化字体缺少可用于转区的完整名称，请重新生成补丁。".into())
+    Err("补丁字体缺少可用于转区的完整名称，请重新生成补丁。".into())
 }
 
 fn decode_utf16_be(value: &[u8]) -> Result<String> {
     let (pairs, trailing) = value.as_chunks::<2>();
     if !trailing.is_empty() {
-        return Err("汉化字体内部名称编码不完整，请重新生成补丁。".into());
+        return Err("补丁字体内部名称编码不完整，请重新生成补丁。".into());
     }
     let units: Vec<u16> = pairs.iter().copied().map(u16::from_be_bytes).collect();
-    String::from_utf16(&units).map_err(|_| "汉化字体内部名称编码无效，请重新生成补丁。".into())
+    String::from_utf16(&units).map_err(|_| "补丁字体内部名称编码无效，请重新生成补丁。".into())
 }
 
 fn verify_names(names: &[u8], expected: &str) -> Result<String> {
     let records = usize::from(u16_at(names, 2)?);
     let storage = usize::from(u16_at(names, 4)?);
     if 6 + records * 12 > names.len() || storage < 6 + records * 12 || storage > names.len() {
-        return Err("汉化字体名称表不完整。".into());
+        return Err("补丁字体名称表不完整。".into());
     }
     let mut english_full = false;
     let mut english_family: Option<String> = None;
@@ -62,12 +62,12 @@ fn verify_names(names: &[u8], expected: &str) -> Result<String> {
         let start = storage + usize::from(u16_at(names, at + 10)?);
         let value = names
             .get(start..start + size)
-            .ok_or("汉化字体名称数据越界。")?;
+            .ok_or("补丁字体名称数据越界。")?;
         let text = decode_utf16_be(value)?;
         if name_id == 4 {
             if text != expected {
                 return Err(
-                    "汉化字体内部名称与游戏配置不一致，转区运行会回退到原字体。请重新生成补丁。"
+                    "补丁字体内部名称与游戏配置不一致，转区运行会回退到原字体。请重新生成补丁。"
                         .into(),
                 );
             }
@@ -81,20 +81,20 @@ fn verify_names(names: &[u8], expected: &str) -> Result<String> {
             };
             if slot.as_ref().is_some_and(|existing| existing != &text) {
                 return Err(
-                    "汉化字体内部族名不一致，转区运行会回退到原字体。请重新生成补丁。".into(),
+                    "补丁字体内部族名不一致，转区运行会回退到原字体。请重新生成补丁。".into(),
                 );
             }
             *slot = Some(text);
         }
     }
     let Some(family) = english_family else {
-        return Err("汉化字体缺少可用于转区的字体族名，请重新生成补丁。".into());
+        return Err("补丁字体缺少可用于转区的字体族名，请重新生成补丁。".into());
     };
     if japanese_family.as_ref().is_some_and(|jp| jp != &family) {
-        return Err("汉化字体内部族名与日语语言项不一致，转区运行会回退到原字体。请重新生成补丁。".into());
+        return Err("补丁字体内部族名与日语语言项不一致，转区运行会回退到原字体。请重新生成补丁。".into());
     }
     if !english_full {
-        return Err("汉化字体缺少可用于转区的完整名称，请重新生成补丁。".into());
+        return Err("补丁字体缺少可用于转区的完整名称，请重新生成补丁。".into());
     }
     Ok(family)
 }
@@ -102,7 +102,7 @@ fn verify_names(names: &[u8], expected: &str) -> Result<String> {
 fn u16_at(bytes: &[u8], offset: usize) -> Result<u16> {
     let pair = bytes
         .get(offset..offset + 2)
-        .ok_or("汉化字体数据不完整。")?;
+        .ok_or("补丁字体数据不完整。")?;
     Ok(u16::from_be_bytes([pair[0], pair[1]]))
 }
 

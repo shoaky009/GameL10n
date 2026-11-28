@@ -61,7 +61,7 @@ fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
 
 pub fn show_error(message: &str) {
     let message = wide(message);
-    let title = wide("汉化启动失败");
+    let title = wide("补丁启动失败");
     // SAFETY: Both strings are terminated and live until the synchronous dialog returns.
     unsafe {
         MessageBoxW(null_mut(), message.as_ptr(), title.as_ptr(), MB_ICONERROR);
@@ -73,14 +73,14 @@ pub fn launch(args: &[OsString]) -> Result<i32> {
     let explicit_le = match args {
         [] => None,
         [flag, path] if flag == "--locale-emulator" => Some(std::path::absolute(path)?),
-        _ => return Err("用法：启动汉化.exe [--locale-emulator LEProc.exe]".into()),
+        _ => return Err("用法：QlieLauncher.exe [--locale-emulator LEProc.exe]".into()),
     };
     let executable = std::env::current_exe()?;
     let root = executable.parent().ok_or("无法确定启动器目录。")?;
     let config = config::launch_config(&config::read_xml(&root.join("qlie-l10n/launch.xml"))?)?;
     let game = config::under_root(root, &config.executable)?;
     if !game.is_file() {
-        return Err("未找到原游戏程序，请先将汉化补丁安装到完整游戏目录。".into());
+        return Err("未找到原游戏程序，请先将翻译补丁安装到完整游戏目录。".into());
     }
     let directory = game.parent().ok_or("原游戏程序路径无效。")?;
     let mut profile_path = game.as_os_str().to_os_string();
@@ -164,7 +164,7 @@ impl RegisteredFonts {
             // Flags 0 make the font visible to the game and Locale Emulator in this session.
             // SAFETY: The path is terminated and GDI copies its contents before returning.
             if unsafe { AddFontResourceExW(path.as_ptr(), 0, null()) } == 0 {
-                return Err(format!("无法加载汉化字体：{}", entry.file).into());
+                return Err(format!("无法加载补丁字体：{}", entry.file).into());
             }
             loaded.0.push(path);
             expected.push((entry.face.clone(), family));
@@ -221,7 +221,7 @@ fn verify_font_names(expected_fonts: &[(String, String)]) -> Result<()> {
     // SAFETY: A null source requests a memory DC owned by this function.
     let handle = unsafe { CreateCompatibleDC(null_mut()) };
     if handle.is_null() {
-        return Err("无法检查汉化字体。".into());
+        return Err("无法检查补丁字体。".into());
     }
     let dc = DeviceContext(handle);
     let query = LOGFONTA {
@@ -246,7 +246,7 @@ fn verify_font_names(expected_fonts: &[(String, String)]) -> Result<()> {
         .collect();
     if !shadowed.is_empty() {
         return Err(format!(
-            "汉化字体存在与转区枚举冲突的同名实例，转区运行会被隐藏，请重新生成补丁：{}",
+            "补丁字体存在与转区枚举冲突的同名实例，转区运行会被隐藏，请重新生成补丁：{}",
             shadowed.join("、")
         )
         .into());
@@ -258,7 +258,7 @@ fn verify_font_names(expected_fonts: &[(String, String)]) -> Result<()> {
         .collect();
     if !missing.is_empty() {
         return Err(format!(
-            "游戏无法识别汉化字体，请重新生成补丁：{}",
+            "游戏无法识别补丁字体，请重新生成补丁：{}",
             missing.join("、")
         )
         .into());

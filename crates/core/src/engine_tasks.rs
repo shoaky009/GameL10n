@@ -1435,9 +1435,9 @@ impl Application {
             .map(|patch| patch.translated_units);
         let message = match translated {
             Some(count) => format!(
-                "适配完成，已使用 {count} 条译文自动生成并安装补丁。请启动游戏检查中文显示、字体和换行。"
+                "适配完成，已使用 {count} 条译文自动生成并安装补丁。请启动游戏检查译文显示、字体和换行。"
             ),
-            None => "适配完成，已自动生成并安装补丁。请启动游戏检查中文显示、字体和换行。".into(),
+            None => "适配完成，已自动生成并安装补丁。请启动游戏检查译文显示、字体和换行。".into(),
         };
         (task_op::INSTALL, Ok(message))
     }
@@ -2382,7 +2382,7 @@ impl Application {
         overwrite_modified: bool,
     ) -> Result<(), CoreError> {
         let cancellation = self
-            .begin(id, task_op::INSTALL, "正在核对文件并安装汉化补丁。")
+            .begin(id, task_op::INSTALL, "正在核对文件并安装翻译补丁。")
             .await?;
         let result = self
             .install_patch_in_task_with_overwrite(

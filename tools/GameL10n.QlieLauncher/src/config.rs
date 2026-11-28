@@ -83,7 +83,7 @@ pub fn launch_config(xml: &str) -> Result<LaunchConfig> {
     let doc = document(xml)?;
     let root = doc.root_element();
     if !root.has_tag_name("launch") {
-        return Err("汉化启动配置缺少 launch 元素。".into());
+        return Err("补丁启动配置缺少 launch 元素。".into());
     }
     let executable = root.attribute("executable").unwrap_or_default().to_owned();
     let mut fonts = Vec::new();
@@ -96,14 +96,14 @@ pub fn launch_config(xml: &str) -> Result<LaunchConfig> {
         });
     }
     if fonts.is_empty() {
-        return Err("汉化启动配置没有声明字体。".into());
+        return Err("补丁启动配置没有声明字体。".into());
     }
     Ok(LaunchConfig { executable, fonts })
 }
 
 pub fn validate_face(face: &str) -> Result<()> {
     if face.trim().is_empty() || face.encode_utf16().count() > 31 || face.contains('\0') {
-        return Err("汉化启动配置缺少有效的完整字体名称，请重新生成补丁。".into());
+        return Err("补丁启动配置缺少有效的完整字体名称，请重新生成补丁。".into());
     }
     Ok(())
 }
@@ -122,7 +122,7 @@ pub fn locale_profile(xml: &str, kind: ProfileKind) -> Result<LocaleProfile> {
                         || child_text(*node, "Location") == "ja-JP")
             })
         })
-        .ok_or("请在 Locale Emulator 中为原游戏程序设置日语运行配置，然后重新启动汉化程序。")?;
+        .ok_or("请在 Locale Emulator 中为原游戏程序设置日语运行配置，然后重新运行补丁启动器。")?;
     if child_text(profile, "Location") != "ja-JP" {
         return Err(
             "原游戏的 Locale Emulator 配置不是日语。请将原 EXE 的运行区域设置为日语后再试。".into(),
@@ -185,20 +185,20 @@ fn normalize_guid(value: &str) -> Result<String> {
 pub fn under_root(root: &Path, relative: &str) -> Result<PathBuf> {
     let relative = relative.replace('\\', "/");
     if relative.trim().is_empty() || relative.starts_with('/') || relative.contains([':', '\0']) {
-        return Err("汉化启动配置中的文件路径无效。".into());
+        return Err("补丁启动配置中的文件路径无效。".into());
     }
     let mut components = Vec::new();
     for part in relative.split('/') {
         match part {
             "" | "." => {}
             ".." => {
-                components.pop().ok_or("汉化启动配置中的文件路径越界。")?;
+                components.pop().ok_or("补丁启动配置中的文件路径越界。")?;
             }
             value => components.push(value),
         }
     }
     if components.is_empty() {
-        return Err("汉化启动配置中的文件路径无效。".into());
+        return Err("补丁启动配置中的文件路径无效。".into());
     }
     Ok(root.join(components.iter().collect::<PathBuf>()))
 }

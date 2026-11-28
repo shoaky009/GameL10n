@@ -172,7 +172,7 @@ def main(request=None):
                 trials = {}
                 for path, text, kind, _ in scene.fields:
                     if kind in ('dialogue', 'choice') and kind not in trials:
-                        trials[kind] = (path, text + '汉化验证')
+                        trials[kind] = (path, text + '翻译验证')
                     if len(trials) == 2:
                         break
                 if trials:

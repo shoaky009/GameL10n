@@ -1777,7 +1777,7 @@ pub fn ensure_game_closed(game_directory: &Path) -> Result<(), CoreError> {
         let processes = String::from_utf8_lossy(&output.stdout);
         if !processes.trim().is_empty() {
             return Err(invalid(format!(
-                "游戏或汉化启动器仍在运行：{}。请关闭后重试。",
+                "游戏或补丁启动器仍在运行：{}。请关闭后重试。",
                 processes.trim()
             )));
         }
@@ -1794,7 +1794,7 @@ pub fn ensure_game_closed(game_directory: &Path) -> Result<(), CoreError> {
                 && let Ok(executable) = fs::read_link(entry.path().join("exe"))
                 && executable.starts_with(game_directory)
             {
-                return Err(invalid("游戏或汉化启动器仍在运行，请关闭后重试。"));
+                return Err(invalid("游戏或补丁启动器仍在运行，请关闭后重试。"));
             }
         }
     }

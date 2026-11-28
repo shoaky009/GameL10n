@@ -61,13 +61,13 @@ fn render_desktop_preview_fixtures() {
     });
     app.set_ready(true);
     app.set_project_id("fixture".into());
-    app.set_project_name("星海旅人 · 完整汉化项目".into());
+    app.set_project_name("星海旅人 · 完整翻译项目".into());
     app.set_project_path("D:\\Games\\Visual Novels\\星海旅人\\Game\\资源与启动目录".into());
     app.set_project_files_path("D:\\GameL10n Data\\games\\fixture".into());
     app.set_projects(ModelRc::new(VecModel::from(vec![
         ProjectRow {
             id: "fixture".into(),
-            name: "星海旅人 · 完整汉化项目".into(),
+            name: "星海旅人 · 完整翻译项目".into(),
             path: "D:\\Games\\星海旅人".into(),
             status: "已提取 12,840 条文本".into(),
             ..Default::default()
@@ -88,7 +88,7 @@ fn render_desktop_preview_fixtures() {
     app.set_recognition_engine("KiriKiri".into());
     app.set_recognition_adapter("engine.kirikiri · 版本 1.2.0".into());
     app.set_recognition_warnings(
-        "已覆盖脚本中的角色名、对白和选项；图片文字与系统菜单仍需确认。\n中文显示使用随补丁安装的字体，需在游戏内检查换行、存档和读档效果。".into(),
+        "已覆盖脚本中的角色名、对白和选项；图片文字与系统菜单仍需确认。\n译文显示使用随补丁安装的字体，需在游戏内检查换行、存档和读档效果。".into(),
     );
     app.set_review_summary("已整理脚本文本提取、占位符保护及原文字节回填的验证经验。".into());
     app.set_review_summary_usage(crate::token_ui::analysis_usage(
@@ -370,7 +370,7 @@ fn render_desktop_preview_fixtures() {
         capture(&format!("recognition-pending{suffix}"), 1120, 720);
         let project_name = app.get_project_name();
         app.set_project_name(
-            "星海旅人 · 穿越星空与海洋的漫长旅途 · 完整汉化项目与扩展章节合集".into(),
+            "星海旅人 · 穿越星空与海洋的漫长旅途 · 完整翻译项目与扩展章节合集".into(),
         );
         capture(&format!("recognition-long-title{suffix}"), 1120, 720);
         app.set_project_name(project_name);

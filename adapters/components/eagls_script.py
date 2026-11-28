@@ -133,7 +133,7 @@ def main(request=None):
                 trial = next(((p, t) for p, t, kind in scene.fields if kind in ('dialogue', 'choice')), None)
                 if trial is not None:
                     result['translationStatus'] = 'failed'
-                    scene.build({trial[0]: trial[1] + '汉化验证'})
+                    scene.build({trial[0]: trial[1] + '翻译验证'})
                     result['translationStatus'] = 'passed'
             else:
                 result['translationStatus'] = 'skipped'

@@ -15,7 +15,7 @@ from .gamel10n_host import parser, write_response
 
 WARNING = ("仅处理选中 Ren’Py 脚本的已支持文本字段；不推断同名覆盖和自定义加载规则。"
            "纯封包默认以松散覆盖输出，松散脚本与封包混合时默认整包重建。两种模式均按需附带中文字体回退脚本。"
-           "Python／screen 内文字、独立文字覆盖及游戏启动、字体和中文显示仍需另行验证。")
+           "Python／screen 内文字、独立文字覆盖及游戏启动、字体和译文显示仍需另行验证。")
 
 
 @dataclass

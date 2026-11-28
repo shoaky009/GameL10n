@@ -83,7 +83,7 @@ def probe(root, request, files):
                 probe=dict(engineId="nekosdk", adapterId=f"template.{TEMPLATE}", adapterVersion="1",
                            description="NEKOPACK4A 中的 ADVSCRIPT2 对白与人名",
                            requiredFiles=selected,
-                           warnings=["按 CP932 读写已识别字段，选项、界面和中文显示需另外确认"]))
+                           warnings=["按 CP932 读写已识别字段，选项、界面和译文显示需另外确认"]))
 
 
 def unit(relative, member, field):

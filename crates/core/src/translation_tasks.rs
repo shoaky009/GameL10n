@@ -963,7 +963,7 @@ impl Application {
                 result.completed, result.failed
             )),
             Ok(result) => Ok(if installed {
-                "翻译完成，已自动生成并安装补丁。请启动游戏检查中文显示、字体和换行。".into()
+                "翻译完成，已自动生成并安装补丁。请启动游戏检查译文显示、字体和换行。".into()
             } else if let Some(path) = &patch {
                 format!("补丁已生成：{}。尚未验证游戏内显示。", path.display())
             } else {

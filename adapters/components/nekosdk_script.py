@@ -116,7 +116,7 @@ def main(request=None):
                     raise ValueError("replaced text did not round trip")
                 result["changedTextReadback"] = "passed"
                 try:
-                    script.build({field.path: field.text + "汉化验证"})
+                    script.build({field.path: field.text + "翻译验证"})
                 except UnicodeEncodeError as error:
                     result.update(translationStatus="failed", diagnostic=dict(errorType=type(error).__name__),
                                   error="CP932 cannot represent the Chinese sample")

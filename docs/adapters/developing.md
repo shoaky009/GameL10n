@@ -74,7 +74,7 @@ cargo run -p gamel10n-core -- tool ./request.json --package ./extensions/package
 - 在 `crates/engines/tests/` 中用**脱敏的最小合成样本**补齐集成测试（参考现有 `resource_verification.rs`、`artemis_pfs.rs`、`kirikiri_smil.rs`），至少覆盖：
   - `probe` 命中有效资源、对无关或畸形资源返回 `probe: null` 或 `"incompatible"`；
   - 原文逐字节往返（`replace` 保持源字节不变，`overlay` 复提与原文一致）；
-  - 部分翻译与全量中文翻译后复提，未译条目原文与既有文本 `id` 保持不变；
+  - 部分翻译与全量翻译后复提，未译条目原文与既有文本 `id` 保持不变；
   - 越界路径、非法结构与缺失依赖明确报错。
 - 涉及便携 Python、VNTextPatch 或 Windows AppContainer 只读隔离的测试，需先在 Windows 运行 `./scripts/prepare-tools.ps1` 准备 `target/runtime/`，再执行 `cargo test --workspace --locked`。[开发与检查](../development.md#检查)
 

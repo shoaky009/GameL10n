@@ -268,7 +268,7 @@ component CompletedRecognition inherits ScrollView {
         }
         ResultLine {
             title: "待验证项"; title-color: Theme.pending;
-            value: App.adaptation-runtime-checks != "" ? App.adaptation-runtime-checks : "中文显示、字体、换行和存档效果仍需进入游戏确认。";
+            value: App.adaptation-runtime-checks != "" ? App.adaptation-runtime-checks : "译文显示、字体、换行和存档效果仍需进入游戏确认。";
         }
         if App.recognition-failure-message == "": ResultLine {
             title: "下一步";
@@ -419,7 +419,7 @@ export component PatchPage inherits ScrollView {
                 StepHeader { step: "2"; title: "安装到游戏"; }
                 Caption { text: "安装或恢复前请关闭游戏。安装位置：" + App.project-path; }
                 HorizontalLayout { spacing: 8px;
-                    ActionButton { text: "安装汉化补丁…"; icon: "download"; primary: App.patch-path != ""; enabled: App.can-install-patch; clicked => { App.modal = "install"; } }
+                    ActionButton { text: "安装翻译补丁…"; icon: "download"; primary: App.patch-path != ""; enabled: App.can-install-patch; clicked => { App.modal = "install"; } }
                     ActionButton { text: "恢复原版…"; icon: "rotate-ccw"; danger: true; enabled: !App.busy; clicked => { App.action("restore-dialog", ""); } }
                     Rectangle { horizontal-stretch: 1; }
                 }
@@ -437,7 +437,7 @@ export component PatchPage inherits ScrollView {
                     Rectangle { horizontal-stretch: 1; }
                 }
                 Divider {}
-                Label { text: App.runtime-check == "" ? "尚未记录游戏内显示结果；结构校验不代表中文显示已经验证。" : App.runtime-check; }
+                Label { text: App.runtime-check == "" ? "尚未记录游戏内显示结果；结构校验不代表译文显示已经验证。" : App.runtime-check; }
                 Caption { text: "运行备注"; }
                 TextEdit { text <=> App.runtime-note; height: 76px; }
                 Caption { text: "确认试用的是上方这份补丁后记录结果。有问题时先填写说明，再继续修复。"; }

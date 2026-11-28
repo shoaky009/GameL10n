@@ -110,7 +110,7 @@ def execute(request):
             return dict(probe=None)
         return dict(probe=dict(engineId=config['format'], adapterId='template.' + config['templateId'],
                                adapterVersion='1', description='固定容器与脚本组合模板', requiredFiles=matched,
-                               warnings=['仅覆盖解析器已支持的显示字段；游戏启动、字体和中文显示尚未测试。']))
+                               warnings=['仅覆盖解析器已支持的显示字段；游戏启动、字体和译文显示尚未测试。']))
     if request['operation'] == 'validate':
         context = validation_context(request)
         if context is not None:

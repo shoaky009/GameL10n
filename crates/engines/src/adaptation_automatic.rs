@@ -14,7 +14,7 @@ mod qlie;
 #[path = "adaptation_automatic/script_bundles.rs"]
 mod script_bundles;
 
-const RUNTIME_CHECK: &str = "游戏启动、中文显示、字体及排版尚未实机验证。";
+const RUNTIME_CHECK: &str = "游戏启动、译文显示、字体及排版尚未实机验证。";
 const AUTOMATIC_PHASE_BUDGET: Duration = Duration::from_secs(60);
 const AUTOMATIC_TEMPLATE_BUDGET: Duration = Duration::from_secs(300);
 const SAMPLE_HASH_BUFFER_BYTES: usize = 128 * 1024;

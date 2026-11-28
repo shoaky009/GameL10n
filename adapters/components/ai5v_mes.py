@@ -171,7 +171,7 @@ def main(request=None):
                 script.build({sample.path: sample.text + "確認"})
                 report["changedTextReadback"] = "passed"
                 try:
-                    script.build({sample.path: sample.text + "汉化验证"})
+                    script.build({sample.path: sample.text + "翻译验证"})
                 except UnicodeEncodeError as error:
                     report.update(translationStatus="failed", diagnostic=dict(errorType=type(error).__name__),
                                   error="CP932 cannot represent the Chinese sample")

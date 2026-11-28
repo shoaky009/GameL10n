@@ -126,7 +126,7 @@ internal static class PeCodeInspection
             ["status"] = failedRanges == ranges.Count ? "failed" : "completed",
             ["failedRanges"] = failedRanges,
             ["error"] = failedRanges == ranges.Count ? "所选代码范围均无法分析，请核对地址类型及各范围的错误。" : null,
-            ["scope"] = "从给定起点线性反汇编，正确处理 PE 地址映射；起点仍须有调用目标或其他证据支持。分支目标不代表可达性，未运行游戏，也未验证函数参数、动态调用或中文显示。"
+            ["scope"] = "从给定起点线性反汇编，正确处理 PE 地址映射；起点仍须有调用目标或其他证据支持。分支目标不代表可达性，未运行游戏，也未验证函数参数、动态调用或译文显示。"
         };
     }
 

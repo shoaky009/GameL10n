@@ -185,7 +185,7 @@ def main(request):
                 raise ValueError("WSC edited field or locator differs after readback")
             report["changedTextReadback"] = "passed"
             try:
-                script.build({sample.path: sample.text + "汉化验证"})
+                script.build({sample.path: sample.text + "翻译验证"})
             except UnicodeEncodeError as error:
                 report.update(translationStatus="failed", diagnostic=dict(errorType=type(error).__name__),
                               error="CP932 cannot encode the Chinese sample")

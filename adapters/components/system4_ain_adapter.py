@@ -106,7 +106,7 @@ def execute(request):
                 try:
                     changes[index] = text.encode(encoding)
                 except UnicodeEncodeError as error:
-                    raise ValueError(f"{unit_id} 的译文无法按 {encoding} 回填，需要确认游戏的中文显示路径。") from error
+                    raise ValueError(f"{unit_id} 的译文无法按 {encoding} 回填，需要确认游戏的译文显示路径。") from error
         if op == "build":
             target = Path(request["outputDirectory"]) / name
             target.parent.mkdir(parents=True, exist_ok=True)

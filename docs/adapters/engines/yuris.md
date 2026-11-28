@@ -6,4 +6,4 @@
 
 指定 `yurisEncoding` 可分别选择 `source`、`output` 为 `cp932` 或 `sjis-tunnel`。隧道的 `mapping` 为有序 BMP 字符串，与无 BOM UTF-16LE 的 `sjis_ext.bin` 槽位一致。为译文和保留原文一同规划，保留已有槽位。
 
-封包、代理加载、字体和中文显示须按当前游戏验证。[Yuris 源码](../../../third_party/VNTextPatch/Scripts/Yuris) · [VNTextProxy 运行文件](../components/vntextproxy-runtime.md)
+封包、代理加载、字体和译文显示须按当前游戏验证。[Yuris 源码](../../../third_party/VNTextPatch/Scripts/Yuris) · [VNTextProxy 运行文件](../components/vntextproxy-runtime.md)

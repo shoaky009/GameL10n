@@ -19,7 +19,7 @@ internal static class ExecutableChecks
         var relocations = ReadRelocations(bytes, image);
         var constraints = new List<string>
         {
-            "静态结构检查、成功启动、中文显示与剧情运行必须分别验证，不能相互替代。",
+            "静态结构检查、成功启动、译文显示与剧情运行必须分别验证，不能相互替代。",
             "中文启动程序和对应资源必须一起安装；生成目录通常不包含运行游戏所需的全部资源。"
         };
         if (dynamicBase)

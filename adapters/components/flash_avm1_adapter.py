@@ -11,7 +11,7 @@ from .gamel10n_host import write_response
 
 
 TEMPLATE = "flash-avm1-pool"
-WARNING = "覆盖顶层 AVM1 常量池候选文本。嵌套影片、独立界面及游戏内中文显示需要单独核对。"
+WARNING = "覆盖顶层 AVM1 常量池候选文本。嵌套影片、独立界面及游戏内译文显示需要单独核对。"
 FORMAT_ERRORS = (ValueError, struct.error, zlib.error)
 
 

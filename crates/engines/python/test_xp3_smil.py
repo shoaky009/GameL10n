@@ -167,7 +167,7 @@ class SmilTest(unittest.TestCase):
         self.assertEqual(len(units), 6)
         self.assertEqual({unit['kind'] for unit in units}, {'dialogue', 'ui', 'name', 'choice'})
         self.assertFalse(any(unit['sourceText'] in ('internal-id', 'resource-id') for unit in units))
-        chosen = {unit['id']: '汉化：' + unit['sourceText'] for unit in units if unit['kind'] != 'name'}
+        chosen = {unit['id']: '翻译：' + unit['sourceText'] for unit in units if unit['kind'] != 'name'}
         output = self.root / 'changed'
         adapter.execute(dict(self.request, operation='build', outputDirectory=str(output), translations=chosen))
         after = adapter.execute(dict(self.request, sourceDirectory=str(output)))['extraction']['units']

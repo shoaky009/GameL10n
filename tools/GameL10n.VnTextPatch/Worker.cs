@@ -11,7 +11,7 @@ public static class Worker
 {
     internal static readonly JsonSerializerOptions Json = new(VnTextPatchJson.Web);
     private static readonly object Gate = new();
-    private const string RuntimeWarning = "脚本已由内置解析器处理；游戏启动、字体及中文显示尚未实机验证。";
+    private const string RuntimeWarning = "脚本已由内置解析器处理；游戏启动、字体及译文显示尚未实机验证。";
     public static IReadOnlyList<string> SupportedFormats { get; } = Array.AsReadOnly(Format.All.Select(f => f.Key).ToArray());
 
     public static string ExecuteJson(string requestJson)

@@ -161,7 +161,7 @@ def inspect(ain, check_original=True, check_translation=True):
         translation = "inconclusive"
         if example is not None:
             start, end = ain.slots[example]
-            marker = "汉化验证".encode("gbk") if encoding == "gbk" else b"Test"
+            marker = "翻译验证".encode("gbk") if encoding == "gbk" else b"Test"
             replacement = (marker * ((end - start - 4) // len(marker) + 1))[:MAX_SLOT]
             rebuilt = Ain(ain.rebuild({example: replacement}))
             new_start, new_end = rebuilt.slots[example]

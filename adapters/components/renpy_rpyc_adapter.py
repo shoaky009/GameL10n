@@ -17,7 +17,7 @@ from .gamel10n_host import validation_context
 
 WARNING = ("仅处理选中的 RPYC2 对白、菜单及 TranslateString.new；角色名只作上下文。"
            "封包默认以松散覆盖输出；覆盖和整包重建均按需附带中文字体回退脚本。"
-           "Python／screen 内文字未覆盖；游戏启动、字体及中文显示尚未实机验证。")
+           "Python／screen 内文字未覆盖；游戏启动、字体及译文显示尚未实机验证。")
 
 
 def canonical(value):

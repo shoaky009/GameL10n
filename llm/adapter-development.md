@@ -100,7 +100,7 @@ RPYC2 编译脚本优先使用 `loose-renpy-rpyc` 或 `rpa3-renpy-rpyc`，直接
 
 ### 原生程序与启动环境
 
-`inspect_pe_imports` 直接读取 EXE/DLL 的普通 PE 导入表，支持按函数名或 DLL 名筛选、分页，并返回 IAT 地址、文件偏移和 x86/x64 间接调用／跳转的候选字节位置。每页默认 20 项、最多 40 项；过大的正整数页大小会收窄至 40 项，通过 `nextOffset` 继续读取。参数协议声明范围，数值错误会说明收到的值和允许范围。它不运行游戏、不下载工具，也不生成文件。候选位置尚未确认指令边界和运行可达性，动态解析、延迟导入及其他寻址方式可能遗漏；可用这些位置缩小后续反汇编范围，不能据此认定中文显示通过。BSScript Rev.6 按文件头识别并提供专用调查指引，不能直接套用 Bishop GSC 或 KaGuYa 的脚本解析器。
+`inspect_pe_imports` 直接读取 EXE/DLL 的普通 PE 导入表，支持按函数名或 DLL 名筛选、分页，并返回 IAT 地址、文件偏移和 x86/x64 间接调用／跳转的候选字节位置。每页默认 20 项、最多 40 项；过大的正整数页大小会收窄至 40 项，通过 `nextOffset` 继续读取。参数协议声明范围，数值错误会说明收到的值和允许范围。它不运行游戏、不下载工具，也不生成文件。候选位置尚未确认指令边界和运行可达性，动态解析、延迟导入及其他寻址方式可能遗漏；可用这些位置缩小后续反汇编范围，不能据此认定译文显示通过。BSScript Rev.6 按文件头识别并提供专用调查指引，不能直接套用 Bishop GSC 或 KaGuYa 的脚本解析器。
 
 `inspect_pe_code` 使用随程序附带的 Capstone 5.0.6，在一次调用中反汇编 1–8 个已知代码范围。Windows x64 宿主可分析 x86/x64 游戏，无需准备 Python、下载反汇编器或编写地址专用脚本。地址通过 `addressKind=va/rva/file` 明确区分首选映像地址、相对虚拟地址和文件偏移；工具按 PE 节表换算，不假设 RVA 等于文件偏移。结果包括指令字节、三类地址、直接分支目标及继续读取地址。
 
@@ -142,7 +142,7 @@ Python 探针使用 `run_engine_python`，其他本地工具使用 `run_tool`。
 { "releaseFiles": [
   { "path": "src/adapter.py", "role": "source", "purpose": "适配器入口与资源发现" },
   { "path": "tools/parser.py", "role": "runtime", "purpose": "提取与回填脚本消息表" },
-  { "path": "tools/Launcher.exe", "role": "asset", "purpose": "复制为汉化启动入口" },
+  { "path": "tools/Launcher.exe", "role": "asset", "purpose": "复制为补丁启动入口" },
   { "path": "tools/LICENSE.txt", "role": "license", "purpose": "解析依赖的许可声明" }
 ] }
 ```

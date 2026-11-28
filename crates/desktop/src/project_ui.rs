@@ -242,7 +242,7 @@ async fn handle_project_action(
         "patch-dialog" => show_dialog(
             ctx,
             modal::PATCH,
-            "生成汉化补丁",
+            "生成翻译补丁",
             "使用已保存的有效译文。未包含的文本保留原文，不调用翻译 API。".into(),
         ),
         "generate-patch" => {
@@ -273,7 +273,7 @@ async fn handle_project_action(
             ctx,
             modal::RESTORE,
             "恢复原版",
-            "请关闭游戏及汉化启动器。程序会核对原文件哈希，恢复原文件并移除工具添加的补丁文件。"
+            "请关闭游戏及补丁启动器。程序会核对原文件哈希，恢复原文件并移除工具添加的补丁文件。"
                 .into(),
         ),
         "install" => match ctx
@@ -1354,7 +1354,7 @@ pub async fn refresh_patch(ctx: &Context, id: &str) -> Result<(), CoreError> {
                     if p.is_trial {
                         "试译补丁"
                     } else {
-                        "汉化补丁"
+                        "翻译补丁"
                     },
                     p.translated_units,
                     p.total_units,
