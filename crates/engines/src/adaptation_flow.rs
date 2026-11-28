@@ -433,6 +433,7 @@ fn result_trace(value: &Value) -> Value {
         "fingerprintMs",
         "fingerprintStats",
         "verificationStagesMs",
+        "partialBuildOpportunity",
     ] {
         if let Some(field) = value.get(key) {
             result.insert(key.into(), field.clone());

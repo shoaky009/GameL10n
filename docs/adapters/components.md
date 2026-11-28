@@ -33,6 +33,10 @@
 
 适配器可在提取响应声明 `validationContextVersion: 1`，验证时调用 `validation_context(request)` 取得本次原文和输出提取结果。返回 `None` 时重新提取。组件自身的结构、编码和字体校验仍需执行。[适配器协议](protocol.md#构建与校验)
 
+适配器接入局部回填时，可在入口调用 `run_with_patch_locations(request, adapter, partial=..., full=...)`。它在探测成功时登记位置能力，并给 `adapter(request, write_resources)` 提供一个供构建和校验共用的写入函数。位置齐全时尝试局部处理，位置缺失或组件返回 `False` 时执行完整处理。校验报错会向上传递。伴随文件继续由适配器负责。[局部回填接口](../../adapters/components/patch_locations.py)
+
+提供局部回填函数的组件可在目录中相应的源码文件上登记 `partialBuildCall`，注明调用方式。智能适配按发布包中的路径和源码摘要匹配该函数。[组件目录](../../crates/engines/prompts/adapter-components.json)
+
 ## 结构与编码检测
 
 封包签名只用于初筛。XP3 过滤器须以成员内容和校验确认。SMIL 适配保留原始成员别名，回填按该身份定位。[SMIL 支持范围](engines/kirikiri-smil-smile.md)

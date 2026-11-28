@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.19.0";
+const VERSION: &str = "2.20.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -73,10 +73,12 @@ struct Component {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ComponentFile {
     name: String,
     path: String,
     binary: bool,
+    partial_build_call: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -127,6 +129,36 @@ fn catalog() -> Result<Vec<Component>, EngineError> {
     Ok(serde_json::from_str(include_str!(
         "../prompts/adapter-components.json"
     ))?)
+}
+
+pub(super) fn partial_build_opportunity(
+    package_files: &BTreeMap<String, String>,
+    probe: &crate::protocol::ProbeResult,
+    verification: &crate::VerificationResult,
+) -> Option<Value> {
+    const SLOW_STAGE_MS: u64 = 10_000;
+    let (extraction_ms, build_ms) = verification.partial_build_timings()?;
+    if probe.accepts_patch_locations()
+        || verification.units < 2
+        || extraction_ms.min(build_ms) < SLOW_STAGE_MS
+    {
+        return None;
+    }
+    for component in catalog().ok()? {
+        let writer = component.files.iter().find_map(|file| {
+            let call = file.partial_build_call.as_ref()?;
+            let digest = package_files.get(file.path.strip_prefix("src/")?)?;
+            (hash_bytes(source(&file.name).ok()?) == *digest).then_some(call)
+        });
+        if let Some(call) = writer {
+            return Some(json!({
+                "component": component.id, "call": call,
+                "initialExtractionMs": extraction_ms, "partialBuildMs": build_ms,
+                "integration": "若该组件独立负责这些资源，可用 tools.patch_locations.run_with_patch_locations 注册局部和完整写入函数。旧版入口可在 probe.buildHints 声明 patchLocationsVersion=1，在 build 和 validate 的同一资源分支调用所列函数，返回 False 时走完整写入。伴随文件继续由适配器处理。"
+            }));
+        }
+    }
+    None
 }
 
 fn find<'a>(components: &'a [Component], id: &str) -> Result<&'a Component, EngineError> {
@@ -697,6 +729,99 @@ mod tests {
 
     fn service(root: &Path) -> EngineService {
         EngineService::new(root, ToolPaths::new(root.join("tools")))
+    }
+
+    fn registered_partial_writer() -> (String, ComponentFile) {
+        catalog()
+            .unwrap()
+            .into_iter()
+            .find_map(|component| {
+                let writer = component
+                    .files
+                    .into_iter()
+                    .find(|file| file.partial_build_call.is_some())?;
+                Some((component.id, writer))
+            })
+            .expect("registered partial writer")
+    }
+
+    #[test]
+    fn partial_build_offer_requires_observed_cost_and_a_matching_registered_writer() {
+        let mut probe: crate::protocol::ProbeResult = serde_json::from_value(json!({
+            "engineId":"fixture", "adapterId":"fixture", "adapterVersion":"1",
+            "description":"fixture", "requiredFiles":["volume"]
+        }))
+        .unwrap();
+        let mut verification = crate::VerificationResult {
+            units: 100,
+            stage_timings_ms: BTreeMap::from([
+                ("initial-extraction".into(), 10_000),
+                ("partial-translation-build".into(), 10_000),
+            ]),
+            ..Default::default()
+        };
+        let (id, writer) = registered_partial_writer();
+        let path = writer.path.strip_prefix("src/").unwrap().to_owned();
+        let mut files = BTreeMap::from([(path.clone(), "custom".into())]);
+        assert!(partial_build_opportunity(&files, &probe, &verification).is_none());
+        files.insert(path, hash_bytes(source(&writer.name).unwrap()));
+        assert_eq!(
+            partial_build_opportunity(&files, &probe, &verification).unwrap()["component"],
+            id
+        );
+        probe.build_hints.insert(
+            crate::protocol::PATCH_LOCATIONS_VERSION_HINT.into(),
+            json!(1),
+        );
+        assert!(partial_build_opportunity(&files, &probe, &verification).is_none());
+        probe.build_hints.clear();
+        for phase in ["initial-extraction", "partial-translation-build"] {
+            verification.stage_timings_ms.insert(phase.into(), 9_999);
+            assert!(partial_build_opportunity(&files, &probe, &verification).is_none());
+            verification.stage_timings_ms.insert(phase.into(), 10_000);
+        }
+        verification.units = 1;
+        assert!(partial_build_opportunity(&files, &probe, &verification).is_none());
+    }
+
+    #[tokio::test]
+    async fn cached_full_verification_offers_a_registered_writer_once() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) =
+            crate::adaptation::tests::fixture(root.path());
+        if !service.tools.python().is_file() {
+            return;
+        }
+        let (id, _) = registered_partial_writer();
+        copy(&service, &workspace, &mut state, &json!({"ids":[id]})).unwrap();
+        let args =
+            json!({"kind":"engine","key":"fixture","name":"Fixture","resourcePatterns":["*.json"]});
+        let token = CancellationToken::new();
+        let first = service
+            .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+            .await
+            .unwrap();
+        assert_eq!(first["passed"], true, "{first}");
+        state.extra.remove("partialBuildAdviceShown");
+        let cache = state
+            .extra
+            .get_mut(crate::adaptation::VERIFICATION_CACHE_KEY)
+            .unwrap();
+        let timings = &mut cache["verification"]["stageTimingsMs"];
+        timings["initial-extraction"] = json!(20_000);
+        timings["partial-translation-build"] = json!(15_000);
+        for expected in [Some(id.as_str()), None] {
+            let result = service
+                .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+                .await
+                .unwrap();
+            assert_eq!(result["reused"], true, "{result}");
+            assert_eq!(result["passed"], true);
+            assert_eq!(
+                result["partialBuildOpportunity"]["component"].as_str(),
+                expected
+            );
+        }
     }
 
     #[test]

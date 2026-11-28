@@ -5165,7 +5165,9 @@ else:
         );
     }
 
-    fn fixture(root: &Path) -> (EngineService, AdaptationRequest<'static>, PathBuf, Session) {
+    pub(super) fn fixture(
+        root: &Path,
+    ) -> (EngineService, AdaptationRequest<'static>, PathBuf, Session) {
         let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let service = EngineService::new(&assets, ToolPaths::development())
             .with_shared_directory(root.join("shared"));

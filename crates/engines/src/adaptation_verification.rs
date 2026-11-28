@@ -1604,6 +1604,25 @@ impl AdapterTest<'_, '_> {
         if cacheable && input.is_some() {
             state.extra.insert(cache_key.into(),json!({"fingerprint":input,"implementation":implementation,"revision":VERIFIER_REVISION,"readsAdapterFailureResponse":true,"package":package_info,"verification":verification,"result":result}));
         }
+        if trial.is_none()
+            && !state.extra.contains_key("partialBuildAdviceShown")
+            && let (Some(probe), Some(verification)) = (&probe, &verification)
+            && let Some(opportunity) = components::partial_build_opportunity(
+                &package.parsed.package_files,
+                probe,
+                verification,
+            )
+        {
+            result["partialBuildOpportunity"] = opportunity;
+            if passed && !coverage_pending {
+                result["nextAction"] = json!(
+                    "完整资源验收通过。试译构建较慢，可按 partialBuildOpportunity 接入组件并重验，也可按当前结果 finish。已知遗漏需要 allowPartial 并明确披露。"
+                );
+            }
+            state
+                .extra
+                .insert("partialBuildAdviceShown".into(), json!(true));
+        }
         Ok(result)
     }
 }

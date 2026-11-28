@@ -4,6 +4,7 @@ use crate::protocol::{OP_BUILD, VALIDATION_CONTEXT_VERSION};
 use std::borrow::Cow;
 
 const PHASE_ORIGINAL_RESOURCE_CHECK: &str = "original-resource-check";
+const PHASE_INITIAL_EXTRACTION: &str = "initial-extraction";
 const PHASE_PARTIAL_REEXTRACTION: &str = "partial-translation-re-extraction";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,6 +62,17 @@ impl RoundtripStage {
             Self::Partial => "partial-translation-validation",
             Self::Full => "full-translation-validation",
         }
+    }
+}
+
+impl VerificationResult {
+    pub(crate) fn partial_build_timings(&self) -> Option<(u64, u64)> {
+        Some((
+            *self.stage_timings_ms.get(PHASE_INITIAL_EXTRACTION)?,
+            *self
+                .stage_timings_ms
+                .get(RoundtripStage::Partial.build_phase())?,
+        ))
     }
 }
 
@@ -240,7 +252,7 @@ impl EngineService {
             progress,
             display_check: display_check.as_ref(),
             result,
-            phase: "initial-extraction",
+            phase: PHASE_INITIAL_EXTRACTION,
             phase_started,
             issue: None,
             cleanup_stage_outputs,

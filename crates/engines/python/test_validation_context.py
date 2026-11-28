@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -14,7 +14,7 @@ SPEC = importlib.util.spec_from_file_location('validation_host', ROOT / 'adapter
 HOST = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(HOST)
 sys.path.insert(0, str(ROOT / 'adapters/components'))
-from patch_locations import patch_locations
+from patch_locations import patch_locations, run_with_patch_locations
 
 
 class ValidationContextTest(unittest.TestCase):
@@ -39,6 +39,35 @@ class ValidationContextTest(unittest.TestCase):
 
     def test_absent_context_keeps_legacy_validation_available(self):
         self.assertIsNone(HOST.validation_context({}))
+
+    def test_registered_writer_handles_partial_build_and_validation_with_companions(self):
+        def dispatch(request, write_resources):
+            if request['operation'] == 'probe':
+                return {'probe': {'buildHints': {'volumes': ['scripts.dat']}}}
+            write_resources('scripts.dat')
+            return {'companion': 'font.dat'}
+
+        partial, full = Mock(return_value=True), Mock()
+
+        def run(request):
+            return run_with_patch_locations(request, dispatch, partial=partial, full=full)
+
+        self.assertEqual(run({'operation': 'probe'})['probe']['buildHints'],
+                         {'volumes': ['scripts.dat'], 'patchLocationsVersion': 1})
+        for op in ('build', 'validate'):
+            request = {'operation': op, 'patchLocationsFile': 'selected.json'}
+            self.assertEqual(run(request), {'companion': 'font.dat'})
+            partial.assert_called_with(request, 'scripts.dat')
+        full.assert_not_called()
+        run({'operation': 'build'})
+        full.assert_called_once_with({'operation': 'build'}, 'scripts.dat')
+        partial.return_value = False
+        run(request)
+        full.assert_called_with(request, 'scripts.dat')
+        partial.side_effect = ValueError('damaged output')
+        with self.assertRaisesRegex(ValueError, 'damaged output'):
+            run(request)
+        self.assertEqual(full.call_count, 2)
 
     def test_patch_locations_require_all_selected_ids_in_current_resources(self):
         path = self.root / 'locations.json'
