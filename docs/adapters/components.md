@@ -34,6 +34,8 @@
 
 封包签名只用于初筛。XP3 过滤器须以成员内容和校验确认。SMIL 适配保留原始成员别名，回填按该身份定位。[SMIL 支持范围](engines/kirikiri-smil-smile.md)
 
+排查缺字时，`xp3-member-index` 的 `list_members` 可以按通配符搜索完整 XP3 索引中的字体、注册脚本和配置，只读取索引。按游戏的注册关系找到该样式实际使用的字体，用试译或全量译文检查字符覆盖。成员名称只用于定位，读取和回填仍使用该封包已验证的过滤器。
+
 CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应覆盖译文及未修改原文，并沿用已有槽位。复提通过后仍须确认运行时按同一路径读到字形。[编码助手](../../adapters/components/gamel10n_host.py) · [VNTextProxy 准备](components/vntextproxy-runtime.md)
 
 ## SCN 文本语义
@@ -45,6 +47,8 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 ## 字体与启动器
 
 优先使用覆盖所需字符的原字体。替换时核对实际选中的 face、字宽和基线，按游戏使用的字体创建方式比较，最后在游戏内确认换行和布局。[字体诊断入口](../../adapters/components/windows_font_metrics.py)
+
+对白、姓名和菜单可以分别选字。向 `windows-font-metrics` 传入实际字号和字重，在 `text` 开头放入“日月中田木山川口”等共同汉字。`rasterMode` 可选 `gray8`（灰度）或 `mono`（黑白）。组件比较墨量、横竖笔宽、视觉重心和字宽，对覆盖样本且有足够共同汉字的候选排序。两种模式都测量 GDI 生成的字形，使用内置点阵或图集的游戏还需对照原字形。试译与全量沿用同一字体策略，各自核对实际译文覆盖。游戏内可用原字与缺字混排的短句检查笔画，用接近框宽的长句检查换行。
 
 - 游戏使用 GDI+ 时，可用 `windows-font-metrics` 的 `renderer: "gdiplus"` 对比 GDI、GDI+ 与私有字体集合。[GDI+ 字体桥接](components/gdiplus-font-bridge.md)
 - QLIE 和 System4 使用各自已确认的字体结构与运行条件。[QLIE 字体与启动](engines/qlie-filepack3-systemfont.md) · [System4 FNL 补字](engines/system4-ain14-msg1-fnl.md)

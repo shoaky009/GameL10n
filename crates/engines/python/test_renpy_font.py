@@ -2,12 +2,14 @@
 import ast
 import importlib
 import json
+import os
 from pathlib import Path
 import pickle
 import struct
 import sys
 import tempfile
 import textwrap
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zlib
@@ -45,6 +47,27 @@ def _rpa_file(path, members):
     data.extend(zlib.compress(pickle.dumps(entries, protocol=3)))
     data[:34] = f"RPA-3.0 {offset:016x} 00000000\n".encode("ascii")
     path.write_bytes(data)
+
+
+def _font_groups(script, windows):
+    class Group:
+        def __init__(self):
+            self.faces = {}
+
+        def add(self, face, lo, hi):
+            if lo is None:
+                self.faces[None] = face
+            else:
+                for cp in range(lo, hi + 1):
+                    self.faces.setdefault(cp, face)
+
+    config = SimpleNamespace(font_name_map={}, searchpath=[])
+    logs = []
+    runtime = SimpleNamespace(config=config, loadable=lambda name: False, log=logs.append)
+    body = textwrap.dedent(script.split("init 999 python:\n", 1)[1])
+    with patch.dict(sys.modules, renpy=runtime), patch.dict(os.environ, WINDIR=str(windows)):
+        exec(body, dict(FontGroup=Group, renpy=runtime))
+    return config.font_name_map, logs
 
 
 class RenpyFontTest(unittest.TestCase):
@@ -109,12 +132,15 @@ class RenpyFontTest(unittest.TestCase):
             )
             self.assertEqual(missing, ["DejaVuSans.ttf", "Latin.ttf"])
 
-            script = renpy_font.render_font_overlay_script(missing)
+            plans = renpy_font.font_plans(root, [archive_path], "game", [("gui.rpy", gui_rpy)], "中文")
+            script = renpy_font.render_font_overlay_script(plans)
             self.assertIn("init 999 python:", script)
             self.assertIn("FontGroup()", script)
-            self.assertIn("config.allow_sysfonts = True", script)
-            self.assertIn("config.font_name_map", script)
-            self.assertIn("'Latin.ttf'", script)
+            groups, logs = _font_groups(script, root)
+            self.assertEqual(logs, [])
+            self.assertEqual(sorted(groups), missing)
+            self.assertEqual(groups["Latin.ttf"].faces[ord("中")], "Chinese.ttf")
+            self.assertEqual(groups["Latin.ttf"].faces[None], "Latin.ttf")
             # Extract and parse the Python body inside `init 999 python:`.
             body = script.split("init 999 python:\n", 1)[1]
             ast.parse(textwrap.dedent(body))
@@ -156,8 +182,14 @@ class RenpyFontTest(unittest.TestCase):
             _rpa_file(source / "game/archive.rpa", {
                 "story.rpyc": original,
                 "gui.rpyc": original,
-                "Latin.ttf": latin_only,
+                "Mincho.ttf": latin_only,
+                "Menu.ttf": _make_sfnt_with_format4_cmap([(0x20, 0x7e), (0x2000, 0xffef)]),
             })
+            system = root / "Fonts"
+            system.mkdir()
+            rare = ord("懵")
+            (system / "simsun.ttc").write_bytes(_make_sfnt_with_format4_cmap([(0x2000, rare - 1), (rare + 1, 0xffef)]))
+            (system / "msyh.ttc").write_bytes(_make_sfnt_with_format4_cmap([(rare, rare)]))
 
             base_req = dict(
                 protocolVersion=1,
@@ -168,8 +200,9 @@ class RenpyFontTest(unittest.TestCase):
             units = renpy_rpyc_adapter.execute(dict(base_req, operation="extract"))["extraction"]["units"]
             target_unit = next(u for u in units if "story.rpyc" in u["context"])
 
-            # Patch extract_gui_fonts_from_rpyc to report Latin.ttf for gui.rpyc.
-            with patch.object(renpy_font, "extract_gui_fonts_from_rpyc", return_value={"text_font": "Latin.ttf"}):
+            with patch.object(renpy_font, "extract_gui_fonts_from_rpyc", return_value={
+                "text_font": "Mincho.ttf", "interface_text_font": "Menu.ttf"
+            }):
                 empty_out = root / "empty"
                 empty_build = renpy_rpyc_adapter.execute(dict(
                     base_req, operation="build", outputDirectory=str(empty_out), translations={}
@@ -215,12 +248,43 @@ class RenpyFontTest(unittest.TestCase):
                         self.assertEqual(next(u["sourceText"] for u in units if u["id"] == target_unit["id"]), text)
                         validate = dict(req, operation="validate", **output)
                         self.assertTrue(adapter.execute(validate)["validation"]["passed"])
+                        trial, log = _font_groups((out / font_file).read_text(encoding="utf-8"), root)
+                        self.assertEqual(log, [])
+                        self.assertEqual(set(trial), {"Mincho.ttf"})
+                        self.assertEqual(trial["Mincho.ttf"].faces[ord("中")], "simsun.ttc")
+                        full_out = out.with_name(out.name + "-full")
+                        second = next(u for u in units if u["id"] != target_unit["id"])
+                        more = {target_unit["id"]: text, second["id"]: second["sourceText"] + "懵"}
+                        full = adapter.execute(dict(req, operation="build", outputDirectory=str(full_out),
+                                                    translations=more))["build"]
+                        self.assertTrue(adapter.execute(dict(req, operation="validate", outputDirectory=str(full_out),
+                                             buildMode=mode, outputFiles=full["files"]))["validation"]["passed"])
+                        groups, log = _font_groups((full_out / font_file).read_text(encoding="utf-8"), root)
+                        self.assertEqual(log, [])
+                        self.assertEqual(set(groups), {"Mincho.ttf"})
+                        full_faces = groups["Mincho.ttf"].faces
+                        self.assertEqual(full_faces[rare], "msyh.ttc")
+                        self.assertTrue(all(full_faces[cp] == face for cp, face in trial["Mincho.ttf"].faces.items()))
                         (out / font_file).write_text("# incomplete\n", encoding="utf-8")
                         with self.assertRaisesRegex(ValueError, "字体回退脚本"):
                             adapter.execute(validate)
                         (out / font_file).unlink()
                         with self.assertRaisesRegex(ValueError, "字体回退脚本"):
                             adapter.execute(dict(validate, outputFiles=scripts))
+
+    def test_font_covering_the_common_probe_only_routes_actual_missing_characters(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(sys, "path", [str(ROOT), self.library, *sys.path]):
+            font = importlib.import_module("adapters.components.renpy_font")
+            root = Path(directory)
+            settings = root / "gui.rpy"
+            settings.write_text('define gui.text_font = "Body.ttf"', encoding="utf-8")
+            rare = ord("懵")
+            (root / "Body.ttf").write_bytes(_make_sfnt_with_format4_cmap([(0x2000, rare - 1), (rare + 1, 0xffef)]))
+            args = (root, [], "", [("gui.rpy", settings)])
+            self.assertEqual(font.font_plans(*args, "我来了"), {})
+            full = font.font_plans(*args, "我来了懵")
+            self.assertEqual(full["Body.ttf"]["needed"], [[rare, rare]])
+            self.assertEqual(font.cjk_characters(["𠀀"]), {"𠀀"})
 
     def test_paired_archived_ren_py_is_ignored_while_unpaired_is_rejected(self):
         fixtures = ROOT / "crates/engines/tests/fixtures"

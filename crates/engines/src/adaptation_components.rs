@@ -291,6 +291,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
             "../../../adapters/components/kaguya_tblstr.py"
         )),
         "xp3_adler.py" => Ok(include_bytes!("../../../adapters/components/xp3_adler.py")),
+        "xp3_member_index.py" => Ok(include_bytes!(
+            "../../../adapters/components/xp3_member_index.py"
+        )),
         "xp3_smil.py" => Ok(include_bytes!("../../../adapters/components/xp3_smil.py")),
         "sjis_tunnel.py" => Ok(include_bytes!(
             "../../../adapters/components/sjis_tunnel.py"
@@ -636,6 +639,7 @@ mod tests {
             [
                 "windows-font-metrics",
                 "xp3-adler",
+                "xp3-member-index",
                 "xp3-smil",
                 "kirikiri-scn-text",
                 "kirikiri-tft",

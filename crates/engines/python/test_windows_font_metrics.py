@@ -13,6 +13,13 @@ SPEC.loader.exec_module(METRICS)
 
 
 class FontComparisonTest(unittest.TestCase):
+    def test_bitmap_mass_and_center_preserve_antialiasing_and_baseline(self):
+        self.assertEqual(METRICS.bitmap_metrics([bytes(2)], -1), {})
+        ink = METRICS.bitmap_metrics([[64, 64], [32, 0]], -2)
+        self.assertEqual(ink["inkMass"], 2.5)
+        self.assertAlmostEqual(ink["inkCenterY"], -1.3)
+        self.assertEqual(ink["verticalStroke"], 1.5)
+
     def test_missing_glyph_fallback_and_blank_boxes_do_not_distort_ink_ratios(self):
         def font(height):
             return dict(textMetrics=dict(emHeight=height, ascent=height, height=height))
@@ -137,6 +144,18 @@ class GdiplusProbeTest(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Requires Windows GDI")
 class WindowsFontMetricsTest(unittest.TestCase):
+    def test_optional_raster_modes_distinguish_weight_at_the_same_advance(self):
+        fonts = [dict(face="Microsoft YaHei", height=-24, weight=weight) for weight in (400, 700, 400)]
+        for mode in ("gray8", "mono"):
+            result = METRICS.execute(dict(fonts=fonts, text="日月中田木山川口", rasterMode=mode))
+            if not result["fonts"][0]["coversSample"]:
+                self.skipTest("A CJK font is required for the GDI ink comparison")
+            heavier, same = result["comparisons"]
+            self.assertGreater(heavier["ink"]["inkMassRatio"], 1.0)
+            self.assertEqual(same["ink"]["distance"], 0)
+            self.assertEqual(result["candidateRanking"], [2, 1])
+            self.assertEqual(METRICS.execute(dict(fonts=fonts, text="日", rasterMode=mode))["candidateRanking"], [])
+
     def test_signed_height_and_baseline_metrics_use_real_gdi_values(self):
         result = METRICS.execute(dict(fonts=[dict(face="Arial", height=40),
                                             dict(face="Arial", height=-40)], text="Hg"))

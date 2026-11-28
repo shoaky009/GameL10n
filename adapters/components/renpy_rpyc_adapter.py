@@ -80,13 +80,13 @@ def check_validation_context(request):
     translations = context["translations"]
     if len(after) != len(original):
         raise ValueError("回填改变了文本数量。")
-    changed_cjk = False
+    changed_cjk = set()
     for unit in original:
         candidate = after.get(unit["id"])
         if not candidate or candidate["sourceText"] != translations.get(unit["id"], unit["sourceText"]):
             raise ValueError("回填文本与预期不一致：" + unit["id"])
-        if not changed_cjk and candidate["sourceText"] != unit["sourceText"]:
-            changed_cjk = bool(renpy_font.CJK_CHAR_RE.search(candidate["sourceText"]))
+        if candidate["sourceText"] != unit["sourceText"]:
+            changed_cjk.update(renpy_font.CJK_CHAR_RE.findall(candidate["sourceText"]))
     return changed_cjk
 
 
@@ -221,9 +221,9 @@ def build_script(resource, member, path, translations):
                 row["message"] = translations[unit_id]
                 changed_texts.append(row["message"])
     if not changed_texts:
-        return script.raw, script.raw, matched, False
+        return script.raw, script.raw, matched, set()
     patched = rpyc.patch(script, rows, manifest, filename=member, names=names)
-    return patched, script.raw, matched, renpy_font.has_cjk_text(changed_texts)
+    return patched, script.raw, matched, renpy_font.cjk_characters(changed_texts)
 
 
 def validate_script(before, after, member):
@@ -233,7 +233,7 @@ def validate_script(before, after, member):
     # Recreate only permitted text changes, preserving the complete original graph.
     if rpyc.patch(original, rows, manifest, filename=member, names=names) != modified.raw:
         raise ValueError("RPYC2 补丁改变了文本之外的内容：" + member)
-    return renpy_font.has_cjk_text(row["message"] for old, row in zip(original_rows, rows)
+    return renpy_font.cjk_characters(row["message"] for old, row in zip(original_rows, rows)
                                    if old["message"] != row["message"])
 
 
@@ -243,7 +243,7 @@ def build(request, source, files, packed, build_mode, scripts, reports, scratch,
     archive.separate(archive.checked_path(source), output)
     overlay = build_mode == "overlay"
     written = [] if overlay else list(files)
-    changed_cjk = False
+    changed_cjk = set()
     replacements = {resource: {} for resource in files}
     for index, (resource, member, path) in enumerate(scripts):
         patched, original, matched, cjk = build_script(resource, member, path, translations)
@@ -283,7 +283,7 @@ def build(request, source, files, packed, build_mode, scripts, reports, scratch,
 
 
 def validate(request, source, files, packed, scripts, scratch, fallback, include_tl=False):
-    changed_cjk = False
+    changed_cjk = set()
     if packed and request.get("buildMode") == "overlay":
         by_overlay = {overlay_path(resource, member).casefold(): (member, path) for resource, member, path in scripts}
         font_rel = fallback.relative

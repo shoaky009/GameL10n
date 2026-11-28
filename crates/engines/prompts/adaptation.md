@@ -51,6 +51,11 @@ do not repeat the same analysis/test of unchanged inputs and implementation. A t
 The host continues known verification after template composition or edits with saved test parameters, and promotes a passed
 discovery/trial to full verification. Read the host result before planning another test; publication still uses finish.
 For font coverage, use inspect_font_coverage once for the complete local translation corpus and known font candidates.
+When font selection is unclear, search the full archive member index for font assets, registration tables and style configuration.
+Script-only extraction lists omit ancillary resources. Resolve saved/default style aliases to the actual font file and face.
+Use the latest trial text when available. Check every displayed codepoint against that face and its confirmed fallback chain.
+For a missing glyph, preserve the original style where possible and implement a matching supplementary or same-family face.
+Verify the effective binding and glyph coverage from the rebuilt output before handing a font repair back for a visual trial.
 Cmap coverage does not validate resource binding, fallback, shaping, atlases or in-game rendering; retain those checks separately.
 Use host capabilityGaps and repair tickets to select the unresolved contract. Published package profiles provide a reusable
 verification recipe bound to executable code and resource conditions; copy_adapter may let the host verify it immediately.
@@ -206,8 +211,15 @@ Do not claim original-game rendering, startup, line wrapping or saves have been 
 Follow host launch evidence and preserve original native ACP/locale route, working directory and *.exe.le.config companions.
 chcp/managed culture does not set native ACP. For missing-file/movie errors compare actual files, reference bytes and launch environment.
 Keep original font style and size; check actual selected face, glyph coverage, charset/name filters, metrics and any engine font reset.
-For GDI font replacement, compare original and candidate geometry with windows-font-metrics; unchanged numeric size does not preserve
-visible size. Follow its conditional guidance for same-style candidates and measured adjustments rather than only warning of a mismatch.
+For each dialogue, name or menu style, prefer its original font or a compatible game font. For GDI, compare portable candidates
+at the actual signed size, weight and raster mode with windows-font-metrics. Include shared Han such as 日月中田木山川口 and
+representative translated characters. Compare ink mass, horizontal/vertical strokes, visual center and advances. Small monochrome
+glyphs, substituted faces or few shared Han give weak style evidence. For atlases compare against original glyph pixels.
+Choose a per-style policy using a fixed common Simplified Chinese probe. Keep the style when covered, map isolated missing glyphs
+if compatible, or route Chinese together when fallback would be frequent. Record the fonts, weight and policy in the adapter.
+Reuse that choice for trial and full builds, checking actual translated characters separately for additional missing glyphs.
+Respect engine bold and outline settings. Use fonts available to players or licensed bundled assets. Trial a mixed-glyph line
+and one near the text box width to check weight, baseline and wrapping.
 Unicode decoding does not ensure Chinese glyph coverage. For GDI fonts use the windows-font-metrics component on representative
 Chinese and preserved text at the engine's signed height/width. Missing glyphs can cause inconsistent fallback advances; fix the
 font selection/measurement/rendering path rather than inserting spaces or globally increasing pitch. Check saved font settings too.

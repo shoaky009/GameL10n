@@ -10,6 +10,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'adapters/components'))
 import xp3_adler
+import xp3_member_index
 
 
 def chunk(tag, body):
@@ -39,6 +40,23 @@ def archive_bytes(members, *, trailer=b'', info_size=None, checksum=None):
 
 
 class Xp3Test(unittest.TestCase):
+    def test_complete_name_index_finds_font_assets_without_decoding_script_or_media(self):
+        data = archive_bytes([("scene/intro.scn", b"text"), ("ui/Body.OTF", b"font"),
+                              ("scripts/fontList.tjs", b"config")], info_size=123)
+        report = xp3_member_index.list_members(io.BytesIO(data), ["*.otf", "*font*.tjs"])
+        self.assertEqual(report["entries"], 3)
+        self.assertEqual(report["names"], ["ui/Body.OTF", "scripts/fontList.tjs"])
+        self.assertFalse(report["truncated"])
+        with self.assertRaisesRegex(ValueError, "member/segment lengths disagree"):
+            xp3_adler.read_index(io.BytesIO(data))
+
+    def test_name_query_reports_when_matches_exceed_the_preview(self):
+        data = archive_bytes([(f"{i}.tft", b"x") for i in range(70)])
+        report = xp3_member_index.list_members(io.BytesIO(data), ["*.tft"])
+        self.assertTrue(report["truncated"])
+        self.assertEqual(report["matched"], 70)
+        self.assertEqual(len(report["names"]), 64)
+
     def test_names_accept_an_optional_utf16_terminator(self):
         for trailer in (b'', b'\0\0'):
             with self.subTest(trailer=trailer):

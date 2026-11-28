@@ -7,6 +7,7 @@ import ctypes as c
 from ctypes import wintypes as w
 from contextlib import contextmanager, nullcontext
 import json
+from math import log
 import os
 from pathlib import Path
 from statistics import median
@@ -195,7 +196,56 @@ def integer(spec, key, default, minimum, maximum):
     return value
 
 
-def inspect_font(gdi, spec, characters, gdip=None):
+def bitmap_metrics(rows, ink_top):
+    """Measure a glyph mask with coverage in 0..64, relative to the baseline."""
+    sums = [sum(row) for row in rows]
+    mass = sum(sums)
+    if not mass:
+        return {}
+
+    def median_run(lines):
+        # A scan across vertical strokes measures their width, and vice versa.
+        runs = []
+        for line in lines:
+            width = 0
+            for pixel in line:
+                if pixel >= 32:
+                    width += 1
+                elif width:
+                    runs.append(width)
+                    width = 0
+            if width:
+                runs.append(width)
+        return median(runs) if runs else None
+
+    return dict(inkMass=mass / 64, inkCenterY=ink_top + 0.5 +
+                sum(y * value for y, value in enumerate(sums)) / mass,
+                verticalStroke=median_run(rows), horizontalStroke=median_run(zip(*rows)))
+
+
+def glyph_bitmap(gdi, dc, glyph_index, transform, mode):
+    metrics = GLYPHMETRICS()
+    flags = (6 if mode == "gray8" else 1) | 0x80  # GGO_GRAY8_BITMAP / GGO_BITMAP, GGO_GLYPH_INDEX
+    args = (dc, glyph_index, flags, c.byref(metrics))
+    size = gdi.GetGlyphOutlineW(*args, 0, None, c.byref(transform))
+    width, height = metrics.blackBoxX, metrics.blackBoxY
+    if not width or not height or not 0 < size <= 1 << 20:
+        return {}
+    row_bytes = width if mode == "gray8" else (width + 7) // 8
+    stride = (row_bytes + 3) & ~3
+    if size != stride * height:
+        return {}
+    buffer = c.create_string_buffer(size)
+    if gdi.GetGlyphOutlineW(*args, size, buffer, c.byref(transform)) != size:
+        return {}
+    raw = buffer.raw
+    rows = [raw[start:start + row_bytes] for start in range(0, size, stride)]
+    if mode == "mono":
+        rows = [bytes(64 if row[x // 8] & (128 >> (x % 8)) else 0 for x in range(width)) for row in rows]
+    return bitmap_metrics(rows, -metrics.origin.y)
+
+
+def inspect_font(gdi, spec, characters, gdip=None, raster_mode=None, raster_chars=()):
     face = spec.get("face")
     if not isinstance(face, str) or not face or "\0" in face or len(face.encode("utf-16-le")) > 62:
         raise ValueError("face must contain 1..31 UTF-16 code units")
@@ -265,6 +315,8 @@ def inspect_font(gdi, spec, characters, gdip=None):
                                 inkBottom=metrics.blackBoxY - metrics.origin.y,
                                 inkHeight=metrics.blackBoxY,
                                 rightOverhang=max(0, metrics.origin.x + metrics.blackBoxX - size.cx))
+                if ch in raster_chars:
+                    item.update(glyph_bitmap(gdi, dc, glyph.value, transform, raster_mode))
             glyphs.append(item)
         overhangs = [g for g in glyphs if g.get("rightOverhang", 0) > 0]
         mismatches = [g for g in glyphs if "glyphAdvance" in g and g["glyphAdvance"] != g["measuredAdvance"]]
@@ -328,6 +380,33 @@ def compare_fonts(reference, candidate, index):
                 baselineDelta=b["ascent"] - a["ascent"], cellHeightDelta=b["height"] - a["height"])
 
 
+def compare_ink(reference, candidate):
+    original = {g["character"]: g for g in reference[1] if g.get("inkMass")}
+    pairs = [(original[g["character"]], g) for g in candidate[1]
+             if g.get("inkMass") and g["character"] in original]
+    result = dict(sharedInkGlyphs=len(pairs), distance=None)
+    if not pairs:
+        return result
+    height = max(1, reference[0]["textMetrics"]["emHeight"])
+    differences = []
+    for key, field in (("inkMassRatio", "inkMass"), ("horizontalStrokeRatio", "horizontalStroke"),
+                       ("verticalStrokeRatio", "verticalStroke"), ("advanceRatio", "measuredAdvance")):
+        ratios = [b[field] / a[field] for a, b in pairs if a.get(field) and b.get(field)]
+        result[key] = round(median(ratios), 4) if ratios else None
+        if ratios:
+            differences.append(median(abs(log(r)) for r in ratios))
+    offsets = [b["inkCenterY"] - a["inkCenterY"] for a, b in pairs]
+    result["inkCenterYDelta"] = round(median(offsets), 3)
+    differences.append(median(abs(d) for d in offsets) / height)
+    for index, name in enumerate(("referenceStrokeContrast", "candidateStrokeContrast")):
+        strokes = [pair[index] for pair in pairs if pair[index].get("horizontalStroke") and pair[index].get("verticalStroke")]
+        result[name] = round(median(g["verticalStroke"] / g["horizontalStroke"] for g in strokes), 3) if strokes else None
+    # Very small samples or nearly invisible masks cannot support a style ranking.
+    if len(pairs) >= 4 and len(differences) == 5:
+        result["distance"] = round(sum(differences) / len(differences), 5)
+    return result
+
+
 def execute(request):
     if os.name != "nt":
         raise ValueError("This probe requires Windows GDI")
@@ -336,16 +415,24 @@ def execute(request):
         raise ValueError("renderer must be gdi or gdiplus")
     fonts = request.get("fonts")
     text = request.get("text")
-    if not isinstance(fonts, list) or not 1 <= len(fonts) <= 4 or not all(isinstance(f, dict) for f in fonts):
-        raise ValueError("fonts must contain 1..4 font specifications")
+    if not isinstance(fonts, list) or not 1 <= len(fonts) <= 12 or not all(isinstance(f, dict) for f in fonts):
+        raise ValueError("fonts must contain 1..12 font specifications")
     if not isinstance(text, str) or not 1 <= len(text) <= 512 or "\0" in text:
         raise ValueError("text must contain 1..512 characters without NUL")
     characters = list(dict.fromkeys(ch for ch in text if ch not in "\r\n\t"))
     if not characters:
         raise ValueError("text must contain glyph samples, not only line controls")
+    raster_mode = request.get("rasterMode")
+    if raster_mode not in (None, "gray8", "mono"):
+        raise ValueError("rasterMode must be gray8 or mono")
+    raster_chars = set()
+    if raster_mode:
+        # Keep the bitmap pass bounded even when text also includes a coverage probe.
+        han = [ch for ch in characters if "\u3400" <= ch <= "\u4dbf" or "\u4e00" <= ch <= "\u9fff"]
+        raster_chars = set(han[:24])
     gdi = gdi_api()
     with gdiplus_session() if renderer == "gdiplus" else nullcontext(None) as gdip:
-        measurements = [inspect_font(gdi, font, characters, gdip) for font in fonts]
+        measurements = [inspect_font(gdi, font, characters, gdip, raster_mode, raster_chars) for font in fonts]
     result = dict(success=True, fonts=[result for result, _ in measurements],
                 comparisons=[compare_fonts(measurements[0], candidate, index)
                              for index, candidate in enumerate(measurements[1:], 1)],
@@ -354,6 +441,14 @@ def execute(request):
                       "Comparisons use font 0 and shared covered glyphs; ratios are candidate/reference medians, not scale prescriptions. "
                       "Ink overhang alone is not a layout error. Engine resets, prerendered glyphs, locale selection, outline/pitch "
                       "and actual in-game rendering require separate checks. No game or font installation was performed.")
+    if raster_mode:
+        result["rasterMode"] = raster_mode
+        for comparison, candidate in zip(result["comparisons"], measurements[1:]):
+            comparison["ink"] = compare_ink(measurements[0], candidate)
+        eligible = [entry for entry in result["comparisons"]
+                    if entry["ink"]["distance"] is not None and result["fonts"][entry["candidateIndex"]]["coversSample"]]
+        result["candidateRanking"] = [entry["candidateIndex"] for entry in
+                                      sorted(eligible, key=lambda entry: entry["ink"]["distance"])]
     if renderer == "gdiplus":
         result["renderer"] = renderer
         result["scope"] += (" GDI+ results report font creation from the selected DC, ANSI/Unicode LOGFONTs read from its HFONT, "

@@ -4,10 +4,15 @@ Uses only the Python standard library. Reads SFNT/TTC cmap tables directly to de
 whether a game's configured GUI fonts cover common Simplified Chinese characters.
 """
 import ast
+from bisect import bisect_left, bisect_right
 import importlib
+import inspect
+import io
+import json
 from pathlib import Path, PurePosixPath
 import re
 import struct
+from textwrap import indent
 
 from python.engines import renpy_pickle as symbolic
 from python.engines import renpy_rpyc as rpyc
@@ -39,11 +44,19 @@ GUI_FONT_DEFINE_RE = re.compile(
     r'^[ \t]*define[ \t]+gui\.([a-zA-Z0-9_]*font)\s*=\s*["\']([^"\'\r\n]+)["\']',
     re.M,
 )
-CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+CJK_RANGES = ((0x2014, 0x2026), (0x2E80, 0x303F), (0x3400, 0x4DBF), (0x4E00, 0x9FFF),
+              (0xF900, 0xFAFF), (0xFE30, 0xFE4F), (0xFF01, 0xFF60), (0x20000, 0x2FA1F),
+              (0x30000, 0x3347F))
+CJK_CHAR_RE = re.compile("[" + "".join(chr(lo) + "-" + chr(hi) for lo, hi in CJK_RANGES) + "]")
+HAN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\U00030000-\U0003347f]")
+
+
+def cjk_characters(texts):
+    return {ch for text in texts for ch in CJK_CHAR_RE.findall(text)}
 
 
 def has_cjk_text(texts):
-    return any(isinstance(text, str) and CJK_CHAR_RE.search(text) for text in texts)
+    return any(isinstance(text, str) and HAN_RE.search(text) for text in texts)
 
 
 def fallback_path(resources):
@@ -79,13 +92,15 @@ class FontFallback:
     def contents(self, changed_cjk):
         if not changed_cjk or not self.enabled or self.relative is None:
             return None
-        base_dir = PurePosixPath(self.relative).parent.as_posix()
-        missing = detect_missing_chinese_fonts(
-            self.source, [self.source / name for name in self.archives], base_dir, self.scripts
-        )
-        if not missing or archive.checked_path(self.source / self.relative).exists():
+        if changed_cjk is not True and not has_cjk_text(changed_cjk):
             return None
-        return render_font_overlay_script(missing).encode("utf-8")
+        base_dir = PurePosixPath(self.relative).parent.as_posix()
+        inputs = self.source, [self.source / name for name in self.archives], base_dir, self.scripts
+        plans = (detect_missing_chinese_fonts(*inputs) if changed_cjk is True
+                 else font_plans(*inputs, changed_cjk))
+        if not plans or archive.checked_path(self.source / self.relative).exists():
+            return None
+        return render_font_overlay_script(plans).encode("utf-8")
 
     def write(self, output, changed_cjk):
         content = self.contents(changed_cjk)
@@ -105,7 +120,7 @@ class FontFallback:
         declared = request.get("outputFiles")
         if (path.exists() != (content is not None)
                 or (declared is not None and (self.relative in declared) != (content is not None))
-                or (content is not None and archive.read_file(path, 1 << 20) != content)):
+                or (content is not None and archive.read_file(path, len(content)) != content)):
             raise ValueError("补丁缺少所需的字体回退脚本，或其内容与预期不一致：" + self.relative)
 
 
@@ -117,37 +132,37 @@ def _u32(data, offset):
     return struct.unpack_from(">I", data, offset)[0]
 
 
-def _sfnt_offset(data, face_index=0):
-    if len(data) < 12:
-        raise ValueError("font file truncated")
-    tag = data[:4]
-    if tag == b"ttcf":
-        if len(data) < 16:
-            raise ValueError("TTC header truncated")
-        count = _u32(data, 8)
-        if not 0 <= face_index < count or 12 + count * 4 > len(data):
+def _font_table(stream, face_index, tag):
+    """Read one SFNT table without loading the glyph outlines at game startup."""
+    stream.seek(0, 2)
+    size = stream.tell()
+    stream.seek(0)
+    header = stream.read(12)
+    if header[:4] == b"ttcf":
+        count = _u32(header, 8)
+        if not 0 <= face_index < count or 12 + 4 * count > size:
             raise ValueError("invalid TTC face index")
-        offset = _u32(data, 12 + face_index * 4)
-        if offset + 12 > len(data):
-            raise ValueError("TTC face offset out of range")
-        return offset
-    if tag in (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1"):
-        return 0
-    raise ValueError("unsupported font container")
-
-
-def _find_table(data, sfnt_offset, tag):
-    num_tables = _u16(data, sfnt_offset + 4)
-    table_dir = sfnt_offset + 12
-    if table_dir + num_tables * 16 > len(data):
+        stream.seek(12 + 4 * face_index)
+        stream.seek(_u32(stream.read(4), 0))
+        header = stream.read(12)
+    elif face_index:
+        raise ValueError("invalid single-font face index")
+    if len(header) != 12 or header[:4] not in (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1"):
+        raise ValueError("unsupported font container")
+    length = 16 * _u16(header, 4)
+    directory = stream.read(length)
+    if len(directory) != length:
         raise ValueError("SFNT table directory truncated")
-    for index in range(num_tables):
-        entry = table_dir + index * 16
-        if data[entry:entry + 4] == tag:
-            offset, length = struct.unpack_from(">II", data, entry + 8)
-            if offset + length > len(data):
-                raise ValueError("SFNT table exceeds file size")
-            return data[offset:offset + length]
+    for at in range(0, length, 16):
+        if directory[at:at + 4] == tag:
+            offset, count = struct.unpack_from(">II", directory, at + 8)
+            if offset + count > size or count > 64 << 20:
+                raise ValueError("SFNT table exceeds bounds")
+            stream.seek(offset)
+            data = stream.read(count)
+            if len(data) != count:
+                raise ValueError("SFNT table truncated")
+            return data
     return None
 
 
@@ -159,10 +174,11 @@ def _cmap_contains(cmap_data, codepoints):
         return set()
     covered = set()
     seen = set()
-    targets = set(codepoints)
+    targets = sorted(set(codepoints))
     for index in range(num_subtables):
-        platform, _, offset = struct.unpack_from(">HHI", cmap_data, 4 + index * 8)
-        if platform not in (0, 3) or offset in seen or offset + 4 > len(cmap_data):
+        platform, encoding, offset = struct.unpack_from(">HHI", cmap_data, 4 + index * 8)
+        unicode_table = platform == 0 or (platform == 3 and encoding in (1, 10))
+        if not unicode_table or offset in seen or offset + 4 > len(cmap_data):
             continue
         seen.add(offset)
         fmt = _u16(cmap_data, offset)
@@ -175,8 +191,8 @@ def _cmap_contains(cmap_data, codepoints):
                 start, end, first = struct.unpack_from(">III", cmap_data, offset + 16 + group * 12)
                 if start > end:
                     continue
-                for cp in targets - covered:
-                    if start <= cp <= end and first + (cp - start) > 0:
+                for cp in targets[bisect_left(targets, start):bisect_right(targets, end)]:
+                    if first + (cp - start) > 0:
                         covered.add(cp)
         elif fmt == 4 and offset + 14 <= len(cmap_data):
             seg_count = _u16(cmap_data, offset + 6) // 2
@@ -192,9 +208,7 @@ def _cmap_contains(cmap_data, codepoints):
                 delta = _u16(cmap_data, deltas + seg * 2)
                 range_pos = ranges + seg * 2
                 base = _u16(cmap_data, range_pos)
-                for cp in targets - covered:
-                    if not (start <= cp <= end and cp < 0xFFFF):
-                        continue
+                for cp in targets[bisect_left(targets, start):bisect_right(targets, min(end, 0xFFFE))]:
                     if base:
                         glyph_pos = range_pos + base + (cp - start) * 2
                         if glyph_pos + 2 > len(cmap_data):
@@ -215,8 +229,7 @@ def inspect_font_bytes(data, face_index=0, probe=CHINESE_PROBE):
     """Return coverage summary for Simplified Chinese probe characters."""
     codepoints = sorted({ord(ch) for ch in probe})
     try:
-        sfnt = _sfnt_offset(data, face_index)
-        cmap = _find_table(data, sfnt, b"cmap")
+        cmap = _font_table(io.BytesIO(data), face_index, b"cmap")
         if cmap is None:
             return dict(status="no-cmap", tested=len(codepoints), covered=0, missingCount=len(codepoints))
         covered = _cmap_contains(cmap, codepoints)
@@ -306,8 +319,55 @@ def _load_font_bytes(source_root, archive_paths, base_dir, font_name):
     return None
 
 
-def detect_missing_chinese_fonts(source_root, archive_paths, base_dir, script_paths):
-    """Return sorted list of configured GUI fonts lacking Simplified Chinese glyphs."""
+def font_style(stream, index, name):
+    table = _font_table(stream, index, b"OS/2") if stream else None
+    weight = _u16(table, 4) if table and len(table) >= 6 else 400
+    if table and len(table) >= 42:
+        family = table[30]
+        if family in (1, 2, 3, 4, 5, 7):
+            return "serif", weight
+        if family == 8:
+            return "sans", weight
+        if table[32] == 2:
+            if 2 <= table[33] <= 10:
+                return "serif", weight
+            if 11 <= table[33] <= 15:
+                return "sans", weight
+    names = [PurePosixPath(name).name]
+    table = _font_table(stream, index, b"name") if stream else None
+    if table and len(table) >= 6:
+        count, strings = struct.unpack_from(">HH", table, 2)
+        if 6 + 12 * count <= len(table):
+            for platform, _, _, kind, length, start in struct.iter_unpack(">6H", table[6:6 + 12 * count]):
+                if platform in (0, 3) and kind in (1, 16) and strings + start + length <= len(table):
+                    names.append(table[strings + start:strings + start + length].decode("utf-16-be", "replace"))
+    lower = " ".join(names).casefold()
+    serif = any(token in lower for token in ("mincho", "mingliu", "serif", "song", "simsun", "明朝", "宋", "明體", "明体"))
+    return ("serif" if serif and "sans" not in lower else "sans"), weight
+
+
+def codepoint_ranges(points):
+    ranges = []
+    for cp in sorted(points):
+        if ranges and ranges[-1][1] + 1 == cp:
+            ranges[-1][1] = cp
+        else:
+            ranges.append([cp, cp])
+    return ranges
+
+
+def system_candidates(style, weight):
+    serif = ["simsun.ttc", "NotoSerifCJKsc-Regular.otf", "NotoSerifSC-Regular.ttf"]
+    sans = ["msyh.ttc", "msyh.ttf", "deng.ttf", "simhei.ttf",
+            "NotoSansCJKsc-Regular.otf", "NotoSansSC-Regular.ttf"]
+    if weight <= 350:
+        sans[:0] = ["msyhl.ttc", "dengl.ttf"]
+    elif weight >= 650:
+        sans[:0] = ["msyhbd.ttc", "dengb.ttf"]
+    return serif + sans if style == "serif" else sans + serif
+
+
+def inspect_gui_fonts(source_root, archive_paths, base_dir, script_paths, points):
     configured = {}
     for member, path in script_paths:
         name = PurePosixPath(archive.member_name(member)).name.lower()
@@ -315,117 +375,159 @@ def detect_missing_chinese_fonts(source_root, archive_paths, base_dir, script_pa
             configured.update(extract_gui_fonts_from_rpyc(path))
         elif name == "gui.rpy":
             configured.update(extract_gui_fonts_from_rpy(path))
-    if not configured:
-        return []
-    missing = []
-    checked = {}
+    fonts = {}
     for spec in sorted(set(configured.values())):
-        if spec.lower().endswith((".fnt", ".bmfont")):
+        index, name = _parse_font_spec(spec)
+        if name.lower().endswith((".fnt", ".bmfont")):
             continue
-        face_index, font_name = _parse_font_spec(spec)
-        basename = PurePosixPath(font_name).name.lower()
-        if basename in BUILTIN_NON_CJK_FONTS:
-            missing.append(spec)
-            continue
-        key = (face_index, font_name.casefold())
-        if key not in checked:
-            data = _load_font_bytes(source_root, archive_paths, base_dir, font_name)
-            if data is None:
-                # Unreadable or missing font file: don't guess.
-                checked[key] = True
+        data = _load_font_bytes(source_root, archive_paths, base_dir, name)
+        try:
+            if data is not None:
+                stream = io.BytesIO(data)
+                cmap = _font_table(stream, index, b"cmap")
+                if not cmap:
+                    continue
+                covered = _cmap_contains(cmap, points)
+            elif PurePosixPath(name).name.lower() in BUILTIN_NON_CJK_FONTS:
+                covered, stream = set(), None
             else:
-                report = inspect_font_bytes(data, face_index=face_index)
-                # Require >= 95% of high-frequency Simplified Chinese probe characters.
-                checked[key] = (
-                    report["status"] == "inspected"
-                    and report["tested"] > 0
-                    and report["covered"] * 100 >= report["tested"] * 95
-                )
-        if not checked[key]:
-            missing.append(spec)
-    return missing
+                continue
+            style, weight = font_style(stream, index, name)
+        except (ValueError, struct.error):
+            continue
+        fonts[spec] = (style, weight, covered)
+    return fonts
 
 
-def render_font_overlay_script(missing_fonts):
-    """Generate a defensive Ren'Py FontGroup fallback script preserving Latin glyphs."""
-    quoted = ", ".join(repr(font) for font in sorted(set(missing_fonts)))
-    return SCRIPT_HEADER + (
-        "# Preserves the game's original fonts for Latin/digits/UI symbols and routes\n"
-        "# CJK characters to a locally available Simplified Chinese system font.\n"
-        "init 999 python:\n"
-        "    import os as _gl10n_os\n"
-        "\n"
-        "    def _gl10n_find_cjk_font():\n"
-        "        _gl10n_candidates = (\n"
-        "            'msyh.ttc', 'msyh.ttf', 'simhei.ttf', 'simsun.ttc', 'deng.ttf',\n"
-        "            'NotoSansCJKsc-Regular.otf', 'NotoSansSC-Regular.ttf',\n"
-        "        )\n"
-        "        _gl10n_dirs = []\n"
-        "        _gl10n_win = _gl10n_os.environ.get('WINDIR') or 'C:\\\\Windows'\n"
-        "        _gl10n_dirs.append(_gl10n_os.path.join(_gl10n_win, 'Fonts'))\n"
-        "        _gl10n_local = _gl10n_os.environ.get('LOCALAPPDATA')\n"
-        "        if _gl10n_local:\n"
-        "            _gl10n_dirs.append(_gl10n_os.path.join(_gl10n_local, 'Microsoft', 'Windows', 'Fonts'))\n"
-        "        _gl10n_dirs.extend(('/usr/share/fonts', '/System/Library/Fonts', '/Library/Fonts'))\n"
-        "        for _gl10n_dir in _gl10n_dirs:\n"
-        "            if not _gl10n_os.path.isdir(_gl10n_dir):\n"
-        "                continue\n"
-        "            for _gl10n_name in _gl10n_candidates:\n"
-        "                _gl10n_full = _gl10n_os.path.join(_gl10n_dir, _gl10n_name)\n"
-        "                if _gl10n_os.path.isfile(_gl10n_full):\n"
-        "                    if _gl10n_dir not in config.searchpath:\n"
-        "                        config.searchpath.append(_gl10n_dir)\n"
-        "                    return _gl10n_name\n"
-        "        return None\n"
-        "\n"
-        "    def _gl10n_wrap_font(orig, cjk_font):\n"
-        "        if isinstance(orig, FontGroup) or not isinstance(orig, basestring if 'basestring' in globals() else str):\n"
-        "            return orig\n"
-        "        _gl10n_base = config.font_name_map.get(orig, orig)\n"
-        "        if isinstance(_gl10n_base, FontGroup) or not isinstance(_gl10n_base, basestring if 'basestring' in globals() else str):\n"
-        "            return orig\n"
-        "        if _gl10n_base.lower().endswith(('.fnt', '.bmfont')):\n"
-        "            return orig\n"
-        "        _gl10n_fg = FontGroup()\n"
-        "        _gl10n_fg.add(cjk_font, 0x2014, 0x2026)\n"
-        "        _gl10n_fg.add(cjk_font, 0x2E80, 0x9FFF)\n"
-        "        _gl10n_fg.add(cjk_font, 0xF900, 0xFAFF)\n"
-        "        _gl10n_fg.add(cjk_font, 0xFE30, 0xFE4F)\n"
-        "        _gl10n_fg.add(cjk_font, 0xFF00, 0xFFEF)\n"
-        "        _gl10n_fg.add(cjk_font, 0x20000, 0x2FA1F)\n"
-        "        _gl10n_fg.add(_gl10n_base, None, None)\n"
-        "        return _gl10n_fg\n"
-        "\n"
-        "    try:\n"
-        "        config.allow_sysfonts = True\n"
-        "        _gl10n_cjk = _gl10n_find_cjk_font()\n"
-        "        if _gl10n_cjk:\n"
-        f"            _gl10n_missing = {{{quoted}}}\n"
-        "            _gl10n_cache = {}\n"
-        "            def _gl10n_get(orig):\n"
-        "                if orig not in _gl10n_cache:\n"
-        "                    _gl10n_cache[orig] = _gl10n_wrap_font(orig, _gl10n_cjk)\n"
-        "                return _gl10n_cache[orig]\n"
-        "            for _gl10n_attr in (\n"
-        "                'text_font', 'name_text_font', 'interface_text_font',\n"
-        "                'button_text_font', 'choice_button_text_font', 'system_font',\n"
-        "            ):\n"
-        "                _gl10n_val = getattr(gui, _gl10n_attr, None)\n"
-        "                if isinstance(_gl10n_val, (str,)) or ('unicode' in dir(__builtins__) and isinstance(_gl10n_val, unicode)):\n"
-        "                    setattr(gui, _gl10n_attr, _gl10n_get(_gl10n_val))\n"
-        "            if hasattr(style, 'default'):\n"
-        "                _gl10n_df = getattr(style.default, 'font', None)\n"
-        "                if _gl10n_df:\n"
-        "                    style.default.font = _gl10n_get(_gl10n_df)\n"
-        "            for _gl10n_sname in dir(style):\n"
-        "                try:\n"
-        "                    _gl10n_st = getattr(style, _gl10n_sname)\n"
-        "                    _gl10n_sf = getattr(_gl10n_st, 'font', None)\n"
-        "                    if _gl10n_sf in _gl10n_missing:\n"
-        "                        _gl10n_st.font = _gl10n_get(_gl10n_sf)\n"
-        "                except Exception:\n"
-        "                    pass\n"
-        "            style.rebuild()\n"
-        "    except Exception:\n"
-        "        pass\n"
-    )
+def needs_cjk_replacement(probe, covered):
+    return len(probe & covered) * 100 < len(probe) * 95
+
+
+def detect_missing_chinese_fonts(source_root, archive_paths, base_dir, script_paths):
+    probe = set(map(ord, CHINESE_PROBE))
+    fonts = inspect_gui_fonts(source_root, archive_paths, base_dir, script_paths, probe)
+    return [spec for spec, (_, _, covered) in fonts.items() if needs_cjk_replacement(probe, covered)]
+
+
+def font_plans(source_root, archive_paths, base_dir, script_paths, translated_chars):
+    probe = set(map(ord, CHINESE_PROBE))
+    actual = set(map(ord, translated_chars))
+    fonts = inspect_gui_fonts(source_root, archive_paths, base_dir, script_paths, probe | actual)
+    plans = {}
+    for spec, (style, weight, covered) in fonts.items():
+        # The fixed probe determines the policy even when a trial has very few translations.
+        broad = needs_cjk_replacement(probe, covered)
+        needed = actual if broad else actual - covered
+        if not needed:
+            continue
+        # A configured game font can supply its covered characters at any translation volume.
+        matches = sorted((abs(other_weight - weight), other, other_covered)
+                         for other, (other_style, other_weight, other_covered) in fonts.items()
+                         if other_style == style and probe <= other_covered)
+        bundled = []
+        remaining = set(needed)
+        for _, other, other_covered in matches:
+            mapped = remaining & other_covered
+            if mapped:
+                bundled.append((other, codepoint_ranges(mapped)))
+                remaining -= mapped
+        plans[spec] = dict(bundled=bundled, system=system_candidates(style, weight),
+                           needed=codepoint_ranges(remaining))
+    return plans
+
+
+def apply_font_plans(plans):
+    """Runs at Ren'Py init, with the game's style objects and the player's installed fonts."""
+    import os
+    from renpy import config
+    font_names = getattr(config, "font_name_map", None)
+    if font_names is None or "FontGroup" not in globals():
+        renpy.log("GameL10n: this Ren'Py version lacks font group aliases.")
+        return
+    dirs = [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"),
+            "/usr/share/fonts", "/usr/share/fonts/opentype/noto", "/System/Library/Fonts", "/Library/Fonts"]
+    required = set()
+    for plan in plans.values():
+        ranges = list(plan["needed"])
+        for name, bundled_ranges in plan["bundled"]:
+            if name in font_names:
+                ranges.extend(bundled_ranges)
+        required.update(cp for lo, hi in ranges for cp in range(lo, hi + 1))
+    cache = {}
+
+    def load_system(name):
+        # A game file with the same name takes precedence over an appended search path.
+        locations = [(None, name), (None, "fonts/" + name)]
+        locations.extend((directory, os.path.join(directory, name)) for directory in dirs)
+        for directory, path in locations:
+            try:
+                if directory is None:
+                    if not renpy.loadable(path):
+                        continue
+                    stream = renpy.file(path)
+                elif os.path.isfile(path):
+                    stream = open(path, "rb")
+                else:
+                    continue
+                with stream:
+                    cmap = _font_table(stream, 0, b"cmap")
+                if cmap:
+                    return directory, name if directory else path, _cmap_contains(cmap, required)
+            except (IOError, OSError, ValueError, struct.error):
+                pass
+            if directory is None:
+                break
+        return None, name, set()
+
+    groups = {}
+    for original, plan in plans.items():
+        if original in font_names:
+            continue
+        assignments = []
+        pending = {cp for lo, hi in plan["needed"] for cp in range(lo, hi + 1)}
+        for name, ranges in plan["bundled"]:
+            if name in font_names:
+                pending.update(cp for lo, hi in ranges for cp in range(lo, hi + 1))
+            else:
+                assignments.append((name, ranges))
+        for name in plan["system"]:
+            if not pending:
+                break
+            if name in font_names:
+                continue
+            if name not in cache:
+                cache[name] = load_system(name)
+            directory, file_name, covered = cache[name]
+            mapped = pending & covered
+            if mapped:
+                if directory and directory not in config.searchpath:
+                    config.searchpath.append(directory)
+                assignments.append((file_name, codepoint_ranges(mapped)))
+                pending -= mapped
+        if pending:
+            renpy.log("GameL10n: missing Chinese glyphs for %s: %s" %
+                      (original, ", ".join("U+%04X" % cp for cp in sorted(pending)[:16])))
+        if assignments:
+            group = FontGroup()
+            for face, ranges in assignments:
+                for lo, hi in ranges:
+                    group.add(face, lo, hi)
+            group.add(original, None, None)
+            groups[original] = group
+
+    # Construct every group before registering aliases. FontGroup.add takes literal font paths.
+    font_names.update(groups)
+
+
+def render_font_overlay_script(plans):
+    if not isinstance(plans, dict):
+        # Standalone callers may supply just the original face names.
+        plans = {name: dict(bundled=[], system=system_candidates(*font_style(None, 0, name)),
+                            needed=CJK_RANGES) for name in plans}
+    # The standalone overlay uses the same TTC face and cmap readers on the player's machine.
+    helpers = (_u16, _u32, _font_table, _cmap_contains, codepoint_ranges, apply_font_plans)
+    body = ("import json, struct\nfrom bisect import bisect_left, bisect_right\n" +
+            "\n".join(inspect.getsource(fn) for fn in helpers) +
+            "\napply_font_plans(json.loads(%r))\n" % json.dumps(plans, separators=(",", ":"), sort_keys=True))
+    return SCRIPT_HEADER + "init 999 python:\n    def _gl10n_install_fonts():\n" + indent(body, "        ") + \
+        "    _gl10n_install_fonts()\n"

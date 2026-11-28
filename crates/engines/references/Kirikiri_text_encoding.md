@@ -20,6 +20,7 @@ Unicode 脚本可读写不等于原日文字体覆盖中文。检查实际 userF
 
 inspect_adapter_component(id="windows-font-metrics") 后复制该组件，直接用 run_engine_python 运行 work/windows_font_metrics.py。
 从实际归档仅提取所用字体和配置；不需解包媒体，也不为测字宽编写或编译 C#。
+脚本适配器的成员列表可能仅含剧情。使用 `xp3-member-index` 的 `list_members` 在完整 XP3 索引中查找字体、注册表和配置，再用已确认的成员过滤器读取所选资源。别名需从对白配置和存档设置追到实际注册的文件与字重。组合字体按引擎已确认的回退顺序检查。
 样本包含已知正常原文、中文试译中的独有简体字、标点和 ASCII；缺字检查不能只使用中日共有汉字。
 返回的 selectedFace 可能是本地化别名，名字不同不直接等于替换；missingCount 则说明主字体确实缺少被测字形。
 不要仅以“运行时未测试”代替处理已经证实的缺字；字体修复在 build 中确定性完成，不需每次生成补丁再调用模型。

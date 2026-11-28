@@ -181,7 +181,7 @@ def build(request, source, files, build_mode, containers, scratch, translations,
     remaining = set(translations)
     output = archive.checked_path(request["outputDirectory"])
     archive.separate(archive.checked_path(source), output)
-    changed_cjk = False
+    changed_cjk = set()
     if build_mode == "overlay":
         written, seen_targets = [], set()
         for index, container in enumerate(containers):
@@ -193,7 +193,7 @@ def build(request, source, files, build_mode, containers, scratch, translations,
                 if unit_id in translations:
                     if translations[unit_id] != unit["sourceText"]:
                         selected[unit["id"]] = translations[unit_id]
-                        changed_cjk |= bool(renpy_font.CJK_CHAR_RE.search(translations[unit_id]))
+                        changed_cjk.update(renpy_font.CJK_CHAR_RE.findall(translations[unit_id]))
                     remaining.discard(unit_id)
             if selected:
                 source_parser(request, "build", container, patched_rpy, selected)
@@ -247,7 +247,7 @@ def build(request, source, files, build_mode, containers, scratch, translations,
             if unit_id in translations:
                 selected[unit["id"]] = translations[unit_id]
                 if translations[unit_id] != unit["sourceText"]:
-                    changed_cjk |= bool(renpy_font.CJK_CHAR_RE.search(translations[unit_id]))
+                    changed_cjk.update(renpy_font.CJK_CHAR_RE.findall(translations[unit_id]))
                 remaining.discard(unit_id)
         if source_files(container):
             source_parser(request, "build", container, patched, selected)
@@ -291,21 +291,21 @@ def validate_sources(request, original, output, check_fonts):
     if not checked["passed"] or checked["issues"]:
         raise ValueError("Ren’Py 源码验证失败：" + json.dumps(checked["issues"], ensure_ascii=False))
     if not check_fonts:
-        return False
+        return set()
     changed = [file for file in source_files(original)
                if not filecmp.cmp(compiled.resolve(original.directory, file), compiled.resolve(output, file), shallow=False)]
     if not changed:
-        return False
+        return set()
     before = Container(original.resource, original.directory, changed, [])
     after = Container(original.resource, output, changed, [])
     texts = {unit["id"]: unit["sourceText"] for unit in source_units(request, before)}
-    return renpy_font.has_cjk_text(unit["sourceText"] for unit in source_units(request, after)
+    return renpy_font.cjk_characters(unit["sourceText"] for unit in source_units(request, after)
                                    if texts.get(unit["id"]) != unit["sourceText"])
 
 
 def validate(request, source, files, before, scratch, fallback, include_tl=False):
     context_cjk = compiled.check_validation_context(request)
-    changed_cjk = bool(context_cjk)
+    changed_cjk = context_cjk or set()
     check_fonts = context_cjk is None and fallback.enabled and fallback.relative is not None
     if request.get("buildMode") == "overlay":
         by_overlay = {}
@@ -334,7 +334,7 @@ def validate(request, source, files, before, scratch, fallback, include_tl=False
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(after_path, target)
             subset = Container(container.resource, container.directory, [file for file, _ in changed_rpy], [])
-            changed_cjk |= validate_sources(request, subset, patched_dir, check_fonts and not changed_cjk)
+            changed_cjk |= validate_sources(request, subset, patched_dir, check_fonts)
         fallback.validate(request, changed_cjk)
         return dict(validation=dict(passed=True, issues=[], runtimeStatus="not-tested"))
 
@@ -351,7 +351,7 @@ def validate(request, source, files, before, scratch, fallback, include_tl=False
                 {archive.member_name(file) for file in original.files},
             )
         if source_files(original):
-            changed_cjk |= validate_sources(request, original, patched.directory, check_fonts and not changed_cjk)
+            changed_cjk |= validate_sources(request, original, patched.directory, check_fonts)
         for file in original.files:
             if file.lower().endswith(".rpyc"):
                 changed_cjk |= compiled.validate_script(compiled.resolve(original.directory, file), compiled.resolve(patched.directory, file), file)
