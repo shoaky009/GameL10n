@@ -15,6 +15,8 @@ Python 适配器入口为 `src/adapter.py`。从标准输入读取一份 UTF-8 J
 
 `build` 使用按文本 ID 索引的译文字典。如果有 `translationsFile`，从该文件读取，其他请求使用内联 `translations`。缺少译文的文本保留原文和身份。
 
+构建结果依赖目标语言的适配器可在探测结果中声明 `buildHints.usesTargetLanguage: true`。生成补丁及校验时的 `targetLanguage` 与所选译文使用同一项目语言设置，按语言区分补丁缓存。内置中文回填验收使用 `zh-Hans`。
+
 常规识别时，资源操作的 `errorKind: "incompatible"` 或旧式未分类失败可尝试下一候选。依赖或 I/O 故障使用 `"dependency"` 或 `"io"`，宿主会停止并报告 `error`。
 
 适配器可在 `responseFile` 中写入 `success: false`、`error` 和适用的 `errorKind` 后以非零状态退出。宿主按协议检查并保留错误详情。

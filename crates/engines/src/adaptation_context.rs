@@ -16,9 +16,10 @@ use crate::{
     vntextpatch::{BUILTIN_FORMATS, BuiltinFormat},
 };
 
+mod kirikiri;
 mod resource_routes;
 
-pub(crate) const DISCOVERY_REVISION: u64 = 22;
+pub(crate) const DISCOVERY_REVISION: u64 = 23;
 const CONTAINERS: &[&str] = &[
     "xp3", "rpa", "rpyc", "pack", "pak", "arc", "ypf", "int", "pfs",
 ];
@@ -653,6 +654,7 @@ fn inspect_builtin_files(
     let mut whale_scripts = Vec::new();
     let mut bsscript = Vec::new();
     let mut scn = Vec::new();
+    let mut components = Vec::new();
     let mut flash_movies = Vec::new();
     let mut ain_scripts = Vec::new();
     let mut pfs_archives = Vec::new();
@@ -687,6 +689,9 @@ fn inspect_builtin_files(
         if resource_routes.observe(path, &ext, &head, &tail, length) {
             identified.insert(path.to_lowercase());
             continue;
+        }
+        if let Some(component) = kirikiri::dialogue_font_sample(path, &head) {
+            components.push(component);
         }
         if extension(path) == "swf"
             && head.len() >= 8
@@ -941,16 +946,14 @@ fn inspect_builtin_files(
             "候选只来自文件名或局部字节特征，尚未运行解析器、解包资源或确认游戏兼容。".into(),
         );
     }
-    let mut components = if scn.is_empty() {
-        vec![]
-    } else {
-        vec![
+    if !scn.is_empty() {
+        components.push(
             json!({"id":"kirikiri-scn-text","sampleFiles":scn.into_iter().take(2).collect::<Vec<_>>(),
             "evidence":"文件头匹配 PSB；仅是格式线索，不能证明全文已解密或 SCN 布局受支持。",
             "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"kirikiri-scn-text"}},
             "nextAction":"先复用组件检查已解密、无资源的 PSB v2/v3 SCN，再定位过滤器或布局缺口；不要重新实现 PSB 字符串池和偏移表。"}),
-        ]
-    };
+        );
+    }
     if !nekosdk_scripts.is_empty() {
         components.push(json!({"id":"nekosdk-script","sampleFiles":nekosdk_scripts,
             "evidence":"脚本头匹配 NEKOSDK_ADVSCRIPT2，按记录检查提取和回填。",

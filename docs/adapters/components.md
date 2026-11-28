@@ -7,7 +7,7 @@
 | EAGLS 脚本、KaGuYa 表格、Unity 容器 | `eagls-script`、`kaguya-tblstr`、`unity-serialized-file` |
 | AliceSoft System4 消息表 | `system4-ain` 检查 AI2 封装的 MSG1，按槽位变长回填 |
 | XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理 SMIL 映射，`xp3-yuz-cx` 读取已确认配置的 Yuz CX 场景 |
-| KiriKiri 场景和预渲染字库 | `kirikiri-scn-text`、`kirikiri-tft` |
+| KiriKiri 场景、对白字体和预渲染字库 | `kirikiri-scn-text`、`kirikiri-puppet-dialogue-font`、`kirikiri-tft` |
 | CP932 与隧道编码 | `cp932-glyph-map`、`sjis-tunnel`、`vntextproxy-runtime` |
 | 字体诊断 | `inspect_font_coverage` 检查 SFNT/TTC 覆盖，`windows-font-metrics` 检查 GDI 和 GDI+ |
 | 位图字库与图集 | `bitmap-font` 按指定字体和字号生成灰度字形、基线偏移及前进量 |
@@ -53,6 +53,8 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 `kirikiri-tft` 可为 Unicode TFT v1 追加 BMP 缺字并保留原有字形。生成字形需要 Windows GDI，字体绑定和加载路径须用游戏试译确认。[TFT 接口](../../adapters/components/kirikiri_tft.py)
 
 ## 字体与启动器
+
+`kirikiri-puppet-dialogue-font` 识别 PuppetEngine 中以 MS Gothic 为默认字体、子图层继承字体的 CP932 对白脚本。简体译文需要回退时，组件将对白层的字体固定为微软雅黑的英文与本地化名称，沿用该层的字号和字重。适配器按实际加载顺序选择成员，并从生成的归档回读核对。[对白字体接口](../../adapters/components/kirikiri_puppet_font.py)
 
 需要补绘位图字时，复制 `bitmap-font` 组件，用它的 `probeCall` 在 Windows 上检查代表字。构建时从 `tools.kirikiri_tft` 导入共享的 `GdiRenderer`，传入字体文件、内部名称、em 像素字号和字重。每个字返回逐行排列的 0–64 灰度像素及度量。相对绘制起点和基线，左上角位于 `(pen_x + origin_x, baseline_y - origin_y)`。适配器按游戏格式处理字形槽位、描边、像素转换和写回。[渲染接口](../../adapters/components/kirikiri_tft.py)
 

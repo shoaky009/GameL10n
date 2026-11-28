@@ -445,6 +445,21 @@
     ]
   },
   {
+    "id": "kirikiri-puppet-dialogue-font",
+    "name": "PuppetEngine 对白字体绑定",
+    "scope": "Puppet SNR 的 CP932 对白图层源码。简体译文需要系统字体回退时，在测宽和绘制共用的最终位置绑定英文名与本地化名。按实际译文检查字形。",
+    "origin": "KiriKiri PuppetEngine 的 MS Gothic 对白层、子图层字体继承和系统字体候选列表。",
+    "api": "from tools.kirikiri_puppet_font import supports, build。用 supports(original) 确认完整原版成员布局与实际加载优先级。probe.requiredFiles 包含该成员所属包，probe.buildHints 设置 usesTargetLanguage=true。build(original, target_language, changed_lines) 返回应写回的成员字节；传入内容有修改的完整对白，保留空集的原文字节。validate 对照同一结果回读最终加载的成员。",
+    "example": "from tools.kirikiri_puppet_font import build, supports\n# After locating the effective cメッセージ.tjs and checking supports(original):\nexpected = build(original, request.get('targetLanguage'), changed_dialogue_lines)\nif expected != original:\n    changes[font_archive][member_key] = expected\n# In validate compare the rebuilt effective member with expected.",
+    "searchAliases": ["PuppetEngine", "Puppet", "SNR"],
+    "files": [
+      {"name":"kirikiri_puppet_font.py","path":"src/tools/kirikiri_puppet_font.py","binary":false},
+      {"name":"patch_font.py","path":"src/tools/patch_font.py","binary":false},
+      {"name":"sfnt.py","path":"src/tools/sfnt.py","binary":false}
+    ],
+    "engineFamilies": ["kirikiri"]
+  },
+  {
     "id": "kirikiri-tft",
     "name": "KiriKiri TFT 预渲染字库补字",
     "scope": "Unicode TFT v1，16 位 BMP 字码与 0..64 灰度位图。保留原字形、度量及未知字节，仅追加缺字；解析和覆盖检查跨平台，生成新字形需要 Windows GDI。须独立确认游戏实际加载的字库、Unicode 文本路径及对应字号，不按文件名推断兼容。",

@@ -563,6 +563,11 @@ impl Verification<'_> {
         build.translations = Some(translations.clone());
         if let Some(probe) = self.probe {
             build.set_probe_context(probe);
+            if probe.uses_target_language() {
+                build
+                    .extra
+                    .insert("targetLanguage".into(), json!("zh-Hans"));
+            }
         }
         let built = self
             .service

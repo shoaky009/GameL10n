@@ -2051,7 +2051,9 @@ impl Application {
         if cancellation.is_cancelled() {
             return Err(gamel10n_engines::EngineError::Cancelled.into());
         }
-        let mut translations = self.saved_translations(id, unit_ids, reviewed_only).await?;
+        let (language, mut translations) = self
+            .saved_translations_with_language(id, unit_ids, reviewed_only)
+            .await?;
         if translations.is_empty() {
             return Err(CoreError::InvalidData(
                 "所选范围没有可用于补丁的有效译文。".into(),
@@ -2087,6 +2089,10 @@ impl Application {
         };
         let root = self.project_directory(id)?;
         fs::create_dir_all(root.join(PATCHES_DIR))?;
+        let target_language = probe
+            .as_ref()
+            .filter(|p| p.uses_target_language())
+            .map(|_| language);
         let fingerprint = {
             let mut inputs = json!({
                 "adapter": adapter,
@@ -2096,6 +2102,9 @@ impl Application {
             });
             if copy_count != 0 {
                 inputs["additionalTextCopies"] = json!(copy_count);
+            }
+            if let Some(language) = &target_language {
+                inputs["targetLanguage"] = json!(language);
             }
             if let Some(probe) = &probe
                 && !probe.build_hints.is_empty()
@@ -2145,6 +2154,11 @@ impl Application {
         request.resource_files = Some(files);
         request.translations = Some(translations.clone());
         request.output_directory = Some(payload);
+        if let Some(language) = target_language {
+            request
+                .extra
+                .insert("targetLanguage".into(), language.into());
+        }
         if let Some(p) = &probe {
             request.set_probe_context(p);
         }
@@ -3430,6 +3444,45 @@ mod tests {
             br#"["changed game"]"#
         );
         assert_eq!(fs::read_dir(directory.join("sources")).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn language_sensitive_patches_use_the_selected_translations_language() {
+        let tools = crate::ToolPaths::development();
+        if !tools.python().is_file() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir(&game).unwrap();
+        let lines = vec!["original"; SMALL_EXTRACTION_THRESHOLD];
+        fs::write(game.join("text.json"), serde_json::to_vec(&lines).unwrap()).unwrap();
+        let app = Application::open(root.path().join("data"), &tools)
+            .await
+            .unwrap();
+        let project = app.add_project(&game).await.unwrap();
+        let script = include_str!("../../engines/tests/fixtures/json_adapter.py")
+            .replace("requiredFiles=['text.json']", "requiredFiles=['text.json'], buildHints={'usesTargetLanguage': True}")
+            .replace("out['build'] = dict(files=['text.json'], warnings=[])",
+                     "out['build'] = dict(files=['text.json'], warnings=[r['targetLanguage']] if changed != data else [])");
+        register_json_adapter(&app, "fixture", &script);
+        assert!(matches!(
+            app.recognize(&project.id).await.unwrap(),
+            RecognitionResult::Extracted(_)
+        ));
+        let mut patches = Vec::new();
+        for language in ["zh-Hans", "en"] {
+            app.save_project_settings(&project.id, json!({"targetLanguage":language}))
+                .await
+                .unwrap();
+            app.save_translation_edit(&project.id, "0", "ABC".into(), true)
+                .await
+                .unwrap();
+            patches.push(app.generate_patch(&project.id, None, false).await.unwrap());
+            let patch = app.latest_patch(&project.id).await.unwrap().unwrap();
+            assert!(patch.warnings.iter().any(|warning| warning == language));
+        }
+        assert_ne!(patches[0], patches[1]);
     }
 
     #[tokio::test]

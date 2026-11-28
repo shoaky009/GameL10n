@@ -90,6 +90,16 @@ pub struct ProbeResult {
     pub build_hints: BTreeMap<String, serde_json::Value>,
 }
 
+impl ProbeResult {
+    /// Locale-sensitive builds use the same target for generation, validation and cache identity.
+    pub fn uses_target_language(&self) -> bool {
+        self.build_hints
+            .get("usesTargetLanguage")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtractionResult {

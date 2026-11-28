@@ -2711,6 +2711,42 @@ Path('work/result.json').write_text('{}', encoding='utf8')
     }
 
     #[tokio::test]
+    async fn saved_puppet_dialogue_sample_offers_the_build_component() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) =
+            fixture(root.path(), "KirikiriKs", "game.xp3");
+        if !service.tools.python().is_file() {
+            return;
+        }
+        let result = service.adaptation_tool(&request, &workspace, &mut state, "run_engine_python",
+            &json!({"script":"work/sample.py","content":"save_sample('work/cメッセージ.tjs', b'/* PuppetEngine */')\nsave_sample('work/menu.tjs', b'/* PuppetEngine */')"}),
+            &CancellationToken::new(), None).await.unwrap();
+        let components = result["builtinSamples"]["components"].as_array().unwrap();
+        assert_eq!(components.len(), 1, "{result}");
+        assert_eq!(
+            components[0]["sampleFiles"],
+            json!(["work/cメッセージ.tjs"])
+        );
+        let call = &components[0]["copyCall"];
+        service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                call["tool"].as_str().unwrap(),
+                &call["arguments"],
+                &CancellationToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        for module in ["kirikiri_puppet_font", "patch_font", "sfnt"] {
+            assert!(workspace.join(format!("src/tools/{module}.py")).is_file());
+        }
+        assert_eq!(state.api_requests(), 0);
+    }
+
+    #[tokio::test]
     async fn decoded_layout_samples_reveal_an_unfamiliar_root_in_the_same_probe() {
         let root = tempfile::tempdir().unwrap();
         let (service, request, workspace, mut state) =

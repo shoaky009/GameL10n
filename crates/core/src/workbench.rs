@@ -1009,6 +1009,18 @@ impl Application {
         unit_ids: Option<&[String]>,
         reviewed_only: bool,
     ) -> Result<BTreeMap<String, String>, CoreError> {
+        Ok(self
+            .saved_translations_with_language(id, unit_ids, reviewed_only)
+            .await?
+            .1)
+    }
+
+    pub(crate) async fn saved_translations_with_language(
+        &self,
+        id: &str,
+        unit_ids: Option<&[String]>,
+        reviewed_only: bool,
+    ) -> Result<(String, BTreeMap<String, String>), CoreError> {
         let (analysis, workbench) = self
             .workbench_for(id, self.cached_analysis(id).await?)
             .await?;
@@ -1052,7 +1064,7 @@ impl Application {
                 "所选范围还没有可用于补丁的译文。".into(),
             ));
         }
-        Ok(result)
+        Ok((workbench.policy.target_language.clone(), result))
     }
 
     pub(crate) async fn translated_unit_ids_matching_terms(

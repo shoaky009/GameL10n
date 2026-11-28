@@ -105,6 +105,11 @@ def derive(source, family, line_metrics=None):
 
 def coverage(font, texts):
     """Check distinct display characters in a string or iterable of translated strings."""
+    return coverage_stream(io.BytesIO(font), texts)
+
+
+def coverage_stream(stream, texts):
+    """Read only the first face's cmap from an open SFNT/TTC stream."""
     chars = set()
     for line in (texts,) if isinstance(texts, str) else texts:
         chars.update(line)
@@ -112,7 +117,7 @@ def coverage(font, texts):
     contextual = {cp for cp in points if cp in (0x200c, 0x200d) or
                   0xfe00 <= cp <= 0xfe0f or 0xe0100 <= cp <= 0xe01ef}
     points -= contextual
-    cmap = _font_table(io.BytesIO(font), 0, b"cmap")
+    cmap = _font_table(stream, 0, b"cmap")
     if not cmap:
         raise ValueError("font has no cmap")
     covered = _cmap_contains(cmap, points)

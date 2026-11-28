@@ -56,6 +56,7 @@ Optional probe.launch:{executable,arguments:"",workingDirectory:"."} declares th
 resource or launch-configuration evidence. Paths are relative to the game root with / separators. Omit when ambiguous;
 do not choose the first/largest EXE or research extra facts solely to fill this field. This does not add the EXE to requiredFiles.
 Optional buildHints stores small per-game build choices derived from candidate names, e.g. an unused overlay volume path.
+Set buildHints.usesTargetLanguage=true for locale-sensitive output. Build and validate then receive targetLanguage from the selected translations, or zh-Hans for synthetic Chinese verification.
 The host persists and forwards it to extract/build/validate, including verification. Compute it in bounded probe from the candidate
 filenames; do not stage/hash unrelated media to choose an output name. Real-game hints take precedence over the staged subset's hints.
 Reuse the saved name on subsequent builds, even after that patch is installed; do not hardcode game names or increment on every build.
