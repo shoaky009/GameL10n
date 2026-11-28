@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.15.0";
+const VERSION: &str = "2.16.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -349,6 +349,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         )),
         "kirikiri_tft.py" => Ok(include_bytes!(
             "../../../adapters/components/kirikiri_tft.py"
+        )),
+        "probe_bitmap_font.py" => Ok(include_bytes!(
+            "../../../adapters/components/probe_bitmap_font.py"
         )),
         "gamel10n_host.py" => Ok(include_bytes!(
             "../../../adapters/components/gamel10n_host.py"
@@ -715,6 +718,7 @@ mod tests {
                 "xp3-smil",
                 "kirikiri-scn-text",
                 "kirikiri-tft",
+                "bitmap-font",
             ]
         );
         assert_eq!(
@@ -949,6 +953,26 @@ mod tests {
         assert!(root.path().join("work/windows_font_metrics.py").is_file());
         let files: BTreeSet<_> = state.release_files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(files, BTreeSet::from(["tools/patch_font.py", "tools/sfnt.py"]));
+    }
+
+    #[test]
+    fn bitmap_font_is_searchable_and_shares_its_build_renderer_with_tft() {
+        for query in ["bitmap-font", "位图字形", "位图字体", "图集", "raster", "font atlas"] {
+            let matches = list(query).unwrap();
+            assert!(matches.iter().any(|entry| entry["id"] == "bitmap-font"));
+        }
+        let workspace = tempfile::tempdir().unwrap();
+        let service = service(workspace.path());
+        let mut state = Session::default();
+        let bitmap_args = json!({"ids":["bitmap-font"]});
+        let result = copy(&service, workspace.path(), &mut state, &bitmap_args).unwrap();
+        let probe = result["components"][0]["probeCall"]["arguments"]["script"].as_str().unwrap();
+        assert!(workspace.path().join(probe).is_file());
+        let tft_args = json!({"ids":["kirikiri-tft"]});
+        let tft = copy(&service, workspace.path(), &mut state, &tft_args).unwrap();
+        assert_eq!(tft["files"][0]["reused"], true);
+        assert_eq!(state.release_files.len(), 1);
+        assert_eq!(state.release_files[0].path, "tools/kirikiri_tft.py");
     }
 
     #[test]

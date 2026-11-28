@@ -10,6 +10,7 @@
 | KiriKiri 场景和预渲染字库 | `kirikiri-scn-text`、`kirikiri-tft` |
 | CP932 与隧道编码 | `cp932-glyph-map`、`sjis-tunnel`、`vntextproxy-runtime` |
 | 字体诊断 | `inspect_font_coverage` 检查 SFNT/TTC 覆盖，`windows-font-metrics` 检查 GDI 和 GDI+ |
+| 位图字库与图集 | `bitmap-font` 按指定字体和字号生成灰度字形、基线偏移及前进量 |
 | 独立补丁字体 | `sfnt-patch-font` 生成 TTF/OTF，用真实译句核对覆盖、Windows 选中的字体及笔画 |
 | 字体和启动 | `gdiplus-font-bridge`、QLIE 字体与启动器、`system4-fnl-glyph` |
 
@@ -48,6 +49,8 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 `kirikiri-tft` 可为 Unicode TFT v1 追加 BMP 缺字并保留原有字形。生成字形需要 Windows GDI，字体绑定和加载路径须用游戏试译确认。[TFT 接口](../../adapters/components/kirikiri_tft.py)
 
 ## 字体与启动器
+
+需要补绘位图字时，复制 `bitmap-font` 组件，用它的 `probeCall` 在 Windows 上检查代表字。构建时从 `tools.kirikiri_tft` 导入共享的 `GdiRenderer`，传入字体文件、内部名称、em 像素字号和字重。每个字返回逐行排列的 0–64 灰度像素及度量。相对绘制起点和基线，左上角位于 `(pen_x + origin_x, baseline_y - origin_y)`。适配器按游戏格式处理字形槽位、描边、像素转换和写回。[渲染接口](../../adapters/components/kirikiri_tft.py)
 
 优先使用覆盖所需字符的原字体。替换时核对实际选中的 face、字宽和基线，按游戏使用的字体创建方式比较，最后在游戏内确认换行和布局。[字体诊断入口](../../adapters/components/windows_font_metrics.py)
 

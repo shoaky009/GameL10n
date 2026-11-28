@@ -443,6 +443,24 @@
     ]
   },
   {
+    "id": "bitmap-font",
+    "name": "位图字形生成",
+    "scope": "Windows GDI 灰度字形生成（bitmap font / glyph rasterizer / font atlas）。按字体、字符、像素字号和字重输出像素、基线偏移及前进量，供位图字体、游戏字库、字形缓存和图集使用。",
+    "origin": "复用 KiriKiri TFT 与图集适配器使用的 GdiRenderer，仅需 Python 标准库和 Windows GDI。",
+    "api": "复制后从 tools.kirikiri_tft 导入 GdiRenderer，可独立绘制。size 为正 em 像素。对每个 BMP 字符调用 metrics, pixels = renderer.glyph(ord(char))。pixels 为从上到下逐行、无行填充的 0..64 灰度 bytes，长度为 width*height。左上角位置为 (penX+origin_x, baselineY-origin_y)，前进量为 inc_x/inc_y。空白字可有前进量和零个像素。实际 face 不匹配、缺字或非 BMP 输入会报错。适配器负责槽位、像素范围转换、描边、原格式回写及字体许可。",
+    "example": "copy_adapter_components(ids=[\"bitmap-font\"])\nfrom tools.kirikiri_tft import GdiRenderer\nwith GdiRenderer(font_file, face, em_pixels, weight=weight, italic=False) as renderer:\n    for ch in dict.fromkeys(text):\n        metrics, pixels = renderer.glyph(ord(ch))\n        # Place pixels using the engine's pen and baseline.\n        # For an 8-bit alpha plane convert each v using round(v * 255 / 64).",
+    "probeCall": {
+      "tool": "run_engine_python",
+      "arguments": {"script":"work/probe_bitmap_font.py","stdin":"{\"file\":\"work/font.ttf\",\"face\":\"Noto Sans SC\",\"size\":24,\"weight\":400,\"text\":\"译。\"}"},
+      "inputs": "传实际字体文件、内部 face、em 像素字号、字重和少量代表字。返回逐字度量及有墨像素数，正式构建通过同一 renderer.glyph 取得完整像素。"
+    },
+    "files": [
+      {"name":"kirikiri_tft.py","path":"src/tools/kirikiri_tft.py","binary":false},
+      {"name":"probe_bitmap_font.py","path":"work/probe_bitmap_font.py","binary":false}
+    ],
+    "engineFamilies": ["med", "escude", "siglus", "kirikiri"]
+  },
+  {
     "id": "cp932-glyph-map",
     "nativeTools": true,
     "name": "CP932 字形映射",

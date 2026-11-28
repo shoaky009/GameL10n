@@ -223,6 +223,7 @@ For each dialogue, name or menu style, prefer its original font or a compatible 
 at the actual signed size, weight and raster mode with windows-font-metrics. Include representative translated characters.
 For Han stroke comparisons include shared characters such as 日月中田木山川口. Compare ink mass, horizontal/vertical strokes, visual center and advances. Small monochrome
 glyphs, substituted faces or few shared Han give weak style evidence. For atlases compare against original glyph pixels.
+For a grayscale glyph cache or bitmap atlas, use bitmap-font to generate glyph pixels and baseline metrics. Adapt their placement and storage to the observed format.
 Choose a per-style policy using common characters of the target language. For Simplified Chinese, use the fixed common-character probe.
 Keep the style when covered, map isolated missing glyphs if compatible, or use one matching face for the target script when fallback would be frequent. Record the fonts, weight and policy in the adapter.
 Reuse that choice for trial and full builds, checking the actual text rendered by each style for additional missing glyphs.
