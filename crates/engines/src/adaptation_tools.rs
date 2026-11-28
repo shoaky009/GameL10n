@@ -147,6 +147,19 @@ pub(super) fn inspect_existing_text(
     request: &AdaptationRequest<'_>,
     args: &Value,
 ) -> Result<Value, EngineError> {
+    if args.get("patchTextQuery").is_some() {
+        if ["resourcePath", "offset", "limit"]
+            .iter()
+            .any(|key| args.get(key).is_some())
+        {
+            return Err(EngineError::Protocol(
+                "按补丁译文查找时请单独提供 patchTextQuery。".into(),
+            ));
+        }
+        let query = text(args, "patchTextQuery")?;
+        let samples = font::patch_samples(&request.inputs, query)?;
+        return Ok(json!({"available":true,"patchSamples":font::sample_excerpts(&samples, query)}));
+    }
     let offset = number(args, "offset", 0, 0, 1_000_000)? as usize;
     let limit = number(args, "limit", 10, 1, 20)? as usize;
     let resource = args

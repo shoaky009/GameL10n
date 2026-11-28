@@ -662,6 +662,19 @@ written_bytes = 0
 written_partial = False
 registered_samples = {}
 
+def select_script_samples(layouts, limit=2):
+    """Select members covering the most distinct observed record layouts within the sample budget."""
+    if not 1 <= limit <= 12:
+        raise ValueError('script sample limit must be 1..12')
+    remaining = {name: set(features) for name, features in layouts.items()}
+    selected = []
+    covered = set()
+    while remaining and len(selected) < limit:
+        name = max(remaining, key=lambda item: len(remaining[item] - covered))
+        covered.update(remaining.pop(name))
+        selected.append(name)
+    return selected
+
 def save_sample(path, data):
     """Save complete experimental bytes under workspace work/ for host parser checks."""
     if not sample_root:
@@ -733,7 +746,7 @@ def write_report(*, status, **fields):
 
 args = sys.argv[1:]
 sys.argv = args[1:] if args[0] == '-m' else args
-globals_ = dict(write_report=write_report, save_sample=save_sample,
+globals_ = dict(write_report=write_report, save_sample=save_sample, select_script_samples=select_script_samples,
                 resource_directory=resource_directory, resource_files=resource_files, resource_paths=resource_paths)
 try:
     if args[0] == '-m':

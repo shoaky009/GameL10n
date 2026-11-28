@@ -1593,7 +1593,7 @@ impl Application {
                 })
             };
             inputs.repair_patch = self
-                .repair_patch_evidence(id, baseline.as_deref())
+                .repair_patch_evidence(id, baseline.as_deref(), &mut inputs.repair_translations)
                 .await
                 .unwrap_or_else(|error| Some(json!({"readError":error.to_string()})));
             self.repair_predecessor(id).await?
@@ -2247,11 +2247,13 @@ impl Application {
         &self,
         id: &str,
         baseline: Option<&crate::application::CachedAnalysis>,
+        translations: &mut Option<(PathBuf, bool)>,
     ) -> Result<Option<Value>, CoreError> {
         let Some(patch) = self.latest_patch(id).await? else {
             return Ok(None);
         };
         let mut samples = Vec::new();
+        *translations = Self::patch_text_source(&patch.patch_directory).ok();
         let page = Self::patch_text_page(patch.patch_directory, 0).await;
         if let (Some(baseline), Ok(page)) = (baseline, &page) {
             for unit in &baseline.extraction().units {

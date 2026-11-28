@@ -1136,7 +1136,9 @@ impl EngineService {
                 self.helper(&params, cancellation).await
             }
             "inspect_engine_component" => describe_engine_components(args),
-            "inspect_font_coverage" => font::run(workspace, args, cancellation),
+            "inspect_font_coverage" => {
+                font::run(workspace, state, &request.inputs, args, cancellation)
+            }
             "run_engine_component" => {
                 let mut result = self
                     .run_component(workspace, state, args, cancellation)

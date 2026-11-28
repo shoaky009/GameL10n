@@ -13,6 +13,8 @@ pub struct AdaptationInputs {
     pub excluded: BTreeSet<String>,
     /// Evidence from the latest built patch, distinct from the original files used for repair.
     pub repair_patch: Option<Value>,
+    /// Immutable patch text snapshot and whether the map uses the legacy "texts" wrapper.
+    pub repair_translations: Option<(PathBuf, bool)>,
     pub repair_issue: Option<RepairIssue>,
 }
 

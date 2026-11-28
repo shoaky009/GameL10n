@@ -184,24 +184,29 @@ impl Application {
         Self::patch_text_page(patch.patch_directory, offset).await
     }
 
+    pub(crate) fn patch_text_source(
+        directory: &std::path::Path,
+    ) -> Result<(std::path::PathBuf, bool), CoreError> {
+        let name = directory.file_name().unwrap_or_default().to_string_lossy();
+        let path = directory.with_file_name(format!("{name}{PATCH_TEXTS_SUFFIX}"));
+        if path.try_exists()? {
+            return Ok((path, false));
+        }
+        let legacy = directory.join("translation-snapshot.json");
+        if legacy.try_exists()? {
+            return Ok((legacy, true));
+        }
+        Err(CoreError::InvalidData(
+            "这份旧补丁没有保存可浏览的译文快照。".into(),
+        ))
+    }
+
     pub(crate) async fn patch_text_page(
         directory: std::path::PathBuf,
         offset: usize,
     ) -> Result<PatchTextPage, CoreError> {
         tokio::task::spawn_blocking(move || {
-            let name = directory.file_name().unwrap_or_default().to_string_lossy();
-            let path = directory.with_file_name(format!("{name}{PATCH_TEXTS_SUFFIX}"));
-            let (path, legacy) = if path.try_exists()? {
-                (path, false)
-            } else {
-                let legacy = directory.join("translation-snapshot.json");
-                if !legacy.try_exists()? {
-                    return Err(CoreError::InvalidData(
-                        "这份旧补丁没有保存可浏览的译文快照。".into(),
-                    ));
-                }
-                (legacy, true)
-            };
+            let (path, legacy) = Self::patch_text_source(&directory)?;
             let file = File::open(&path).map_err(|error| io_error(&path, error))?;
             let mut input = serde_json::Deserializer::from_reader(BufReader::new(file));
             PatchTextPageReader { offset, legacy }

@@ -51,6 +51,9 @@ do not repeat the same analysis/test of unchanged inputs and implementation. A t
 The host continues known verification after template composition or edits with saved test parameters, and promotes a passed
 discovery/trial to full verification. Read the host result before planning another test; publication still uses finish.
 For font coverage, use inspect_font_coverage once for the complete local translation corpus and known font candidates.
+For a reported missing character, first use patchTextQuery on the effective SFNT/TTC face to check real lines in the latest patch.
+For bitmap or remapped glyphs, use inspect_existing_text(patchTextQuery) to locate the same evidence and check the effective slot.
+Try the candidate glyph on this sample in work/ before requesting full verification.
 When font selection is unclear, search the full archive member index for font assets, registration tables and style configuration.
 Script-only extraction lists omit ancillary resources. Resolve saved/default style aliases to the actual font file and face.
 Use the latest trial text when available. Check every displayed codepoint against that face and its confirmed fallback chain.
@@ -86,6 +89,9 @@ to reuse the parser; add only missing container, version or runtime glue. Don't 
 Python output samples are discovered and tried locally by the host; sampleFiles can explicitly select existing or externally produced files.
 For decoded bytes held in memory, call injected save_sample('work/sample.ext', data) in the probe. Save a complete representative
 sample; the host checks parsing, original-byte roundtrip and a local Chinese edit/readback without another model request.
+When multiple decoded scripts are available, pass their observed layouts to select_script_samples(layouts), then save the returned members.
+Map each member to its set of observed features, such as root type, choice or dialogue record, field count and derived-cache layout.
+Use information from the current bounded probe. Keep inputs with unfamiliar structures eligible and use the existing sample budget.
 Use the returned stage results to reuse working layers and investigate only the failing step; sample success still requires full test_adapter.
 Reuse returned parser evidence or component entries and implement only the evidenced gap; file signatures alone do not prove full decryption.
 For archives, inspect_engine_component / run_engine_component call fixed bounded entry points directly on staged copies;

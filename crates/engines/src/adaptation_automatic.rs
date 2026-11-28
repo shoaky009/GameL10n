@@ -407,21 +407,34 @@ pub(super) async fn check_translation(
     result: &mut Value,
     cancellation: &CancellationToken,
 ) -> Result<(), EngineError> {
-    let trial = units.iter().enumerate().find_map(|(index, unit)| {
+    let mut kinds = BTreeSet::new();
+    let mut translations = BTreeMap::new();
+    let mut trial_ids = Vec::new();
+    for (index, unit) in units.iter().enumerate() {
+        if kinds.contains(unit.kind.as_str()) {
+            continue;
+        }
         let text = gamel10n_translation::text::verification_text(unit, index, true);
-        (text != unit.source_text).then_some((unit, text))
-    });
-    let Some((unit, text)) = trial else {
+        if text != unit.source_text {
+            kinds.insert(unit.kind.as_str());
+            trial_ids.push(&unit.id);
+            translations.insert(unit.id.clone(), text);
+            if trial_ids.len() == 3 {
+                break;
+            }
+        }
+    }
+    if translations.is_empty() {
         result["translationStatus"] = json!("inconclusive");
         return Ok(());
-    };
+    }
     let output = tempfile::tempdir()?;
     result["stage"] = json!("translation-build");
     result["translationStatus"] = json!("failed");
     let mut build = AdapterRequest::new(OP_BUILD, source);
     build.resource_files = Some(files.to_vec());
     build.output_directory = Some(output.path().into());
-    build.translations = Some(BTreeMap::from([(unit.id.clone(), text.clone())]).into());
+    build.translations = Some(translations.clone().into());
     let built = trial_response(service, &build, format, result, cancellation)
         .await?
         .build
@@ -468,11 +481,9 @@ pub(super) async fn check_translation(
         return Err(reject("小样中文复提改变了文本数量或产生重复 ID。"));
     }
     for original in units {
-        let expected = if original.id == unit.id {
-            &text
-        } else {
-            &original.source_text
-        };
+        let expected = translations
+            .get(&original.id)
+            .unwrap_or(&original.source_text);
         let mut issue = crate::VerificationIssue::new(
             crate::VerificationIssueCode::TextMismatch,
             "translation-readback",
@@ -512,7 +523,8 @@ pub(super) async fn check_translation(
         }
     }
     result["translationStatus"] = json!("passed");
-    result["translatedUnitId"] = json!(unit.id);
+    result["translatedUnitId"] = json!(trial_ids.first());
+    result["translatedUnitIds"] = json!(trial_ids);
     Ok(())
 }
 
@@ -853,7 +865,7 @@ async fn try_cached_sample(
     let outcome = async {
     let hashes = hash_samples()?;
     let parser = parser_fingerprint(service, token)?;
-    let fingerprint = hash_text(&json!({"trialRevision":3,"format":format,"directory":directory,"parser":parser,"files":hashes}).to_string());
+    let fingerprint = hash_text(&json!({"trialRevision":4,"format":format,"directory":directory,"parser":parser,"files":hashes}).to_string());
     if let Some(trial) = state
         .extra
         .get("builtinTrials")
@@ -2546,7 +2558,7 @@ mod tests {
             .share_mode(0)
             .open(&backup)
             .unwrap();
-        exclusive.set_len(TRIAL_BYTES + 1).unwrap();
+        exclusive.set_len(MAX_TRIAL_SAMPLE_BYTES + 1).unwrap();
         state
             .extra
             .insert("resourceRoot".into(), json!(request.game_directory));
@@ -2696,6 +2708,48 @@ Path('work/result.json').write_text('{}', encoding='utf8')
         assert_eq!(state.api_requests(), 0);
         assert!(state.verified_package.is_none());
         assert!(!workspace.join("src").exists());
+    }
+
+    #[tokio::test]
+    async fn decoded_layout_samples_reveal_an_unfamiliar_root_in_the_same_probe() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) =
+            fixture(root.path(), "KirikiriKs", "game.xp3");
+        if !service.tools.python().is_file() || service.current_reference().is_err() {
+            return;
+        }
+        fs::write(
+            workspace.join("work/tree.py"),
+            include_str!("../tests/fixtures/kirikiri_scn_fixture.py"),
+        )
+        .unwrap();
+        let script = r#"import runpy
+psb = runpy.run_path('work/tree.py')['psb']
+scene = {'scenes': [{'texts': [['id', [[None, 'Hello', 5, 'Hello', 'Hello']], None, None, None]]}]}
+trees = {'a': scene, 'b': scene, 'c': {'config': 'other'}}
+for name in select_script_samples({key: tree.keys() for key, tree in trees.items()}):
+    save_sample('work/' + name + '.scn', psb(trees[name]))
+"#;
+        let result = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "run_engine_python",
+                &json!({"script":"work/sample.py","content":script}),
+                &CancellationToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let trials = result["builtinSamples"]["trials"].as_array().unwrap();
+        assert_eq!(trials.len(), 2, "{result}");
+        for (path, status) in [("a.scn", "passed"), ("c.scn", "failed")] {
+            assert!(trials.iter().any(|trial| {
+                trial["sourceHashes"].get(path).is_some() && trial["parseStatus"] == status
+            }), "{result}");
+        }
+        assert_eq!(state.api_requests(), 0);
     }
 
     #[tokio::test]

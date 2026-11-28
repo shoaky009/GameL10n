@@ -116,4 +116,8 @@ with tempfile.TemporaryDirectory() as directory:
         component.SceneText.build = build
     assert path.read_bytes() == psb(dict(scenes=[dict(title='Opening', texts=[
         ['id', [[None, 'Original', 8, 'Original', 'Original']], None, None, None]])]))
+    path.write_bytes(psb(dict(scenes=[dict(texts=[row, row], selects=[dict(text='Continue')])])))
+    result = component.main(request)
+    assert result['translationStatus'] == 'passed', result
+    assert result['trialPaths'] == ['scenes/0/texts/0/1/0/1', 'scenes/0/selects/0/text']
 print('scn-component-ok')

@@ -395,6 +395,7 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "patchTextQuery": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Supply alone to find up to three real excerpts and IDs containing this literal in the latest built patch. Useful for checking bitmap slots or engine substitutions."},
             "resourcePath": {
               "type": "string"
             },
@@ -791,7 +792,7 @@
       "type": "function",
       "function": {
         "name": "try_builtin_adapter",
-        "description": "Check 1-12 complete samples under resources/ or work/, total <=64 MiB. format is a bundled parser key or component id with sampleCheck (e.g. kirikiri-scn-text). Returns independent parseStatus, roundtripStatus and translationStatus, the failing stage and bounded diagnostics. Original-byte roundtrip and one local Chinese edit/readback default true; untouched text and identity are checked. Include required companions. Sample evidence never publishes an adapter or verifies game runtime.",
+        "description": "Check 1-12 complete samples under resources/ or work/, total <=64 MiB. format is a bundled parser key or component id with sampleCheck (e.g. kirikiri-scn-text). Returns independent parseStatus, roundtripStatus and translationStatus, the failing stage and bounded diagnostics. Original-byte roundtrip and local Chinese edit/readback default true. Native trials edit up to three distinct text kinds in one build and check all text and identity. Include required companions. Sample evidence never publishes an adapter or verifies game runtime.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -1445,10 +1446,11 @@
           "type": "object",
           "properties": {
             "translationsFile": {"type": "string", "description": "Workspace UTF-8 JSON: array of strings or ID-to-translation strings, up to 64 MiB."},
+            "patchTextQuery": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Alternative to translationsFile during repair. Look for the literal reported character or phrase throughout the latest built patch snapshot and check up to three complete matching translations. Returns their IDs, excerpts and missingInQuery per inspected face."},
             "fonts": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type":"object", "properties":{"path":{"type":"string"},"faceIndex":{"type":"integer","minimum":0}},"required":["path"],"additionalProperties":false}},
             "reportFile": {"type": "string", "description": "Separate work/*.json report path."}
           },
-          "required": ["translationsFile", "fonts", "reportFile"],
+          "required": ["fonts", "reportFile"],
           "additionalProperties": false
         }
       }

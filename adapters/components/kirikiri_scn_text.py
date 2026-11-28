@@ -169,11 +169,18 @@ def main(request=None):
                 result['roundtripStatus'] = 'skipped'
             if request.get('checkTranslation', True):
                 result.update(stage='translation-readback', translationStatus='inconclusive')
-                trial = next(((p, t) for p, t, k, _ in scene.fields if k in ('dialogue', 'choice', 'title')), None)
-                if trial is not None:
+                trials = {}
+                for path, text, kind, _ in scene.fields:
+                    if kind in ('dialogue', 'choice') and kind not in trials:
+                        trials[kind] = (path, text + '汉化验证')
+                    if len(trials) == 2:
+                        break
+                if trials:
                     result['translationStatus'] = 'failed'
-                    scene.build({trial[0]: trial[1] + '汉化验证'})
-                    result.update(translationStatus='passed', changedTextVerified=True, trialPath=trial[0])
+                    translations = dict(trials.values())
+                    scene.build(translations)
+                    result.update(translationStatus='passed', changedTextVerified=True,
+                                  trialPath=next(iter(translations)), trialPaths=list(translations))
             else:
                 result['translationStatus'] = 'skipped'
             result.update(success=True, stage='complete')

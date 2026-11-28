@@ -4,7 +4,7 @@ use std::io::Read;
 
 const MAX_FONT_FILE_BYTES: usize = 64 * 1024 * 1024;
 
-fn bytes(workspace: &Path, path: &str) -> Result<Vec<u8>, EngineError> {
+fn bytes(workspace: &Path, state: &Session, path: &str) -> Result<Vec<u8>, EngineError> {
     if !["work/", "resources/", "src/"]
         .iter()
         .any(|root| path.replace('\\', "/").starts_with(root))
@@ -13,7 +13,11 @@ fn bytes(workspace: &Path, path: &str) -> Result<Vec<u8>, EngineError> {
             "字体实验输入必须位于 work/、resources/ 或 src/。".into(),
         ));
     }
-    let path = resolve_relative(workspace, path)?;
+    let path = resources::file(workspace, state, &path.replace('\\', "/"))?;
+    read_bounded(&path)
+}
+
+fn read_bounded(path: &Path) -> Result<Vec<u8>, EngineError> {
     let file = fs::File::open(path)?;
     let mut data = Vec::new();
     file.take(MAX_FONT_FILE_BYTES as u64 + 1)
@@ -101,10 +105,24 @@ fn inspect(
 
 pub(super) fn run(
     workspace: &Path,
+    state: &Session,
+    inputs: &AdaptationInputs,
     args: &Value,
     cancellation: &CancellationToken,
 ) -> Result<Value, EngineError> {
-    let corpus_path = text(args, "translationsFile")?;
+    let corpus_path = args
+        .get("translationsFile")
+        .map(|_| text(args, "translationsFile"))
+        .transpose()?;
+    let query = args
+        .get("patchTextQuery")
+        .map(|_| text(args, "patchTextQuery"))
+        .transpose()?;
+    if corpus_path.is_some() == query.is_some() {
+        return Err(EngineError::Protocol(
+            "请选择 translationsFile 或 patchTextQuery 之一。".into(),
+        ));
+    }
     let report_path = text(args, "reportFile")?;
     if !report_path.replace('\\', "/").starts_with("work/") || !report_path.ends_with(".json") {
         return Err(EngineError::Protocol(
@@ -121,16 +139,30 @@ pub(super) fn run(
         .iter()
         .filter_map(|font| font["path"].as_str())
         .any(|path| {
-            normalized(path) == normalized(corpus_path)
+            corpus_path.is_some_and(|corpus| normalized(path) == normalized(corpus))
                 || normalized(path) == normalized(report_path)
         })
-        || normalized(corpus_path) == normalized(report_path)
+        || corpus_path.is_some_and(|corpus| normalized(corpus) == normalized(report_path))
     {
         return Err(EngineError::Rejected(
             "实验报告不能覆盖译文或字体输入。".into(),
         ));
     }
-    let corpus = bytes(workspace, corpus_path)?;
+    let (corpus, sample_info) = if let Some(query) = query {
+        let samples = patch_samples(inputs, query)?;
+        if samples.is_empty() {
+            return Err(EngineError::Rejected(
+                "最近补丁的译文快照中找不到所查文字。".into(),
+            ));
+        }
+        let info = sample_excerpts(&samples, query);
+        (serde_json::to_vec(&samples)?, Some(info))
+    } else {
+        (
+            bytes(workspace, state, text(args, "translationsFile")?)?,
+            None,
+        )
+    };
     let characters = characters(&serde_json::from_slice::<Value>(&corpus)?)?;
     let mut results = Vec::new();
     for font in fonts {
@@ -144,14 +176,28 @@ pub(super) fn run(
                 .and_then(|index| u32::try_from(index).ok())
                 .ok_or_else(|| EngineError::Protocol("faceIndex 必须是非负 32 位整数。".into()))
         })?;
-        let data = bytes(workspace, path)?;
+        let data = bytes(workspace, state, path)?;
         let mut result = inspect(&data, index, &characters, cancellation)?;
+        if let (Some(query), Some(missing)) = (query, result["missing"].as_array()) {
+            let queried: BTreeSet<_> = query.chars().map(codepoint).collect();
+            result["missingInQuery"] = json!(
+                missing
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|code| queried.contains(*code))
+                    .collect::<Vec<_>>()
+            );
+        }
         result["path"] = json!(path);
         result["faceIndex"] = json!(index);
         result["sha256"] = json!(gamel10n_translation::files::hash_bytes(&data));
         results.push(result);
     }
-    let full = json!({"schemaVersion":1,"source":"host-font-inspection","validation":false,"runtimeTested":false,"translationsFile":corpus_path,"translationsSha256":gamel10n_translation::files::hash_bytes(&corpus),"uniqueCodepoints":characters.len(),"fonts":results,"remainingChecks":["actual resource selection and font mapping","engine fallback, shaping and atlas behavior","representative in-game rendering"]});
+    let mut full = json!({"schemaVersion":1,"source":"host-font-inspection","validation":false,"runtimeTested":false,"translationsFile":corpus_path,"translationsSha256":gamel10n_translation::files::hash_bytes(&corpus),"uniqueCodepoints":characters.len(),"fonts":results,"remainingChecks":["actual resource selection and font mapping","engine fallback, shaping and atlas behavior","representative in-game rendering"]});
+    if let Some(samples) = sample_info {
+        full["patchTextQuery"] = json!(query);
+        full["patchSamples"] = samples;
+    }
     if let Some(parent) = report.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -169,6 +215,56 @@ pub(super) fn run(
     summary["reportSha256"] = json!(hash_file(&report).map_err(file_error)?);
     summary["success"] = json!(true);
     Ok(summary)
+}
+
+pub(super) fn patch_samples(
+    inputs: &AdaptationInputs,
+    query: &str,
+) -> Result<BTreeMap<String, String>, EngineError> {
+    if query.trim().is_empty() || query.chars().count() > 80 {
+        return Err(EngineError::Protocol(
+            "patchTextQuery 需要 1～80 个字符。".into(),
+        ));
+    }
+    let (path, legacy) = inputs
+        .repair_translations
+        .as_ref()
+        .ok_or_else(|| EngineError::Rejected("当前修复没有可读取的补丁译文快照。".into()))?;
+    let snapshot: Value = serde_json::from_slice(&read_bounded(path)?)?;
+    let texts = if *legacy && snapshot.get("texts").is_some() {
+        &snapshot["texts"]
+    } else {
+        &snapshot
+    };
+    let texts = texts
+        .as_object()
+        .ok_or_else(|| EngineError::Protocol("补丁译文快照缺少译文表。".into()))?;
+    Ok(texts
+        .iter()
+        .filter_map(|(id, value)| {
+            let line = value.as_str()?;
+            line.contains(query).then(|| (id.clone(), line.to_owned()))
+        })
+        .take(3)
+        .collect())
+}
+
+pub(super) fn sample_excerpts(samples: &BTreeMap<String, String>, query: &str) -> Value {
+    json!(
+        samples
+            .iter()
+            .map(|(id, line)| {
+                let position = line.find(query).unwrap_or_default();
+                let start = line[..position]
+                    .char_indices()
+                    .rev()
+                    .nth(39)
+                    .map_or(0, |(i, _)| i);
+                let excerpt: String = line[start..].chars().take(200).collect();
+                json!({"id":id,"excerpt":excerpt})
+            })
+            .collect::<Vec<_>>()
+    )
 }
 
 #[cfg(test)]
@@ -223,7 +319,16 @@ mod tests {
         .unwrap();
         fs::write(root.path().join("work/font.ttf"), font()).unwrap();
         let args = json!({"translationsFile":"work/text.json","fonts":[{"path":"work/font.ttf"}],"reportFile":"work/report.json"});
-        let result = run(root.path(), &args, &CancellationToken::new()).unwrap();
+        let check = || {
+            run(
+                root.path(),
+                &Session::default(),
+                &AdaptationInputs::default(),
+                &args,
+                &CancellationToken::new(),
+            )
+        };
+        let result = check().unwrap();
         assert_eq!(result["fonts"][0]["status"], "inspected");
         assert_eq!(result["fonts"][0]["tested"], 3);
         assert_eq!(result["fonts"][0]["covered"], 2);
@@ -231,10 +336,7 @@ mod tests {
         assert_eq!(result["validation"], false);
         assert!(root.path().join("work/report.json").is_file());
         fs::write(root.path().join("work/font.ttf"), b"unknown font").unwrap();
-        assert_eq!(
-            run(root.path(), &args, &CancellationToken::new()).unwrap()["fonts"][0]["status"],
-            "unreadable"
-        );
+        assert_eq!(check().unwrap()["fonts"][0]["status"], "unreadable");
     }
 
     #[test]
@@ -243,10 +345,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let args = json!({"translationsFile":"work/text.json","fonts":[{"path":"work/font.ttf"}],"reportFile":"work/text.json"});
         assert!(
-            run(root.path(), &args, &CancellationToken::new())
-                .unwrap_err()
-                .to_string()
-                .contains("不能覆盖")
+            run(
+                root.path(),
+                &Session::default(),
+                &AdaptationInputs::default(),
+                &args,
+                &CancellationToken::new()
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("不能覆盖")
         );
         assert!(
             inspect(&font(), 0, &BTreeSet::from(['中']), &{
@@ -256,5 +364,66 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn reported_glyph_uses_real_patch_lines_beyond_the_preview_and_the_bound_font() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("snapshot.json");
+        let font_path = root.path().join("original.ttf");
+        fs::write(&font_path, font()).unwrap();
+        let mut state = Session::default();
+        state
+            .extra
+            .insert("resourcePaths".into(), json!({"face.ttf":font_path}));
+        let args = json!({"patchTextQuery":"请","fonts":[{"path":"resources/face.ttf"}],"reportFile":"work/result.json"});
+        let mut lines: BTreeMap<_, _> = (0..120)
+            .map(|i| (format!("line-{i:03}"), json!("中")))
+            .collect();
+        lines.insert(
+            "line-120".into(),
+            json!(format!("{}请中", "中".repeat(250))),
+        );
+        for legacy in [false, true] {
+            let data = if legacy {
+                json!({"title":"请","texts":lines})
+            } else {
+                json!(lines)
+            };
+            fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+            let inputs = AdaptationInputs {
+                repair_translations: Some((path.clone(), legacy)),
+                ..Default::default()
+            };
+            let result = run(
+                root.path(),
+                &state,
+                &inputs,
+                &args,
+                &CancellationToken::new(),
+            )
+            .unwrap();
+            assert_eq!(result["patchSamples"][0]["id"], "line-120");
+            assert!(
+                result["patchSamples"][0]["excerpt"]
+                    .as_str()
+                    .unwrap()
+                    .contains('请')
+            );
+            assert_eq!(result["fonts"][0]["missingInQuery"], json!(["U+8BF7"]));
+            assert_eq!(result["fonts"][0]["tested"], 2);
+            let missing_line = json!({"patchTextQuery":"不存在","fonts":args["fonts"],"reportFile":"work/absent.json"});
+            assert!(
+                run(
+                    root.path(),
+                    &state,
+                    &inputs,
+                    &missing_line,
+                    &CancellationToken::new()
+                )
+                .is_err()
+            );
+            assert!(!root.path().join("work/absent.json").exists());
+        }
     }
 }

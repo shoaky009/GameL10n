@@ -174,6 +174,15 @@ raise ValueError('later experiment failed')
         self.assertEqual(list((self.root / 'work').glob('.sample-files-*')), [])
         self.assertEqual(list((self.root / 'work').glob('.resource-inputs-*')), [])
 
+    def test_probe_saves_members_with_different_observed_layouts(self):
+        result = self.execute('run', script='work/sample.py', content='''
+layouts = {'a': {'dialogue/7'}, 'b': {'dialogue/7'}, 'c': {'dialogue/9', 'choice'}, 'd': {'choice'}}
+for name in select_script_samples(layouts):
+    save_sample('work/' + name + '.scn', name.encode())
+''')
+        self.assertTrue(result['success'], result)
+        self.assertEqual(result['registeredSamples'], ['work/c.scn', 'work/a.scn'])
+
     def test_memory_samples_reject_invalid_scope_and_excessive_inputs_before_writing(self):
         for expression in ("save_sample('../outside.ks', b'x')",
                            "save_sample('resources/scene.ks', b'x')",
