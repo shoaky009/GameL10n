@@ -30,6 +30,7 @@ pub mod project_settings_keys {
     pub const BATCH_SIZE: &str = "batchSize";
     pub const ADAPTATION_TOKEN_BUDGET: &str = "adaptationTokenBudget";
     pub const RECOGNITION_GOAL: &str = "recognitionGoal";
+    pub const LAUNCH_METHOD: &str = "launchMethod";
 
     pub const INDEXED_API_SETTINGS: [&str; 3] = [
         ANALYSIS_PROFILE_ID,
@@ -152,6 +153,7 @@ pub struct GlobalSettings {
     pub adaptation_token_budget: u64,
     pub isolate_llm_execution: bool,
     pub api_configuration: ApiConfiguration,
+    pub game_launch: crate::launch::GameLaunchSettings,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -164,6 +166,7 @@ impl Default for GlobalSettings {
             adaptation_token_budget: AdaptationLimits::DEFAULT_TOKEN_BUDGET,
             isolate_llm_execution: cfg!(windows),
             api_configuration: ApiConfiguration::default(),
+            game_launch: Default::default(),
             extra: BTreeMap::new(),
         }
     }
@@ -313,13 +316,36 @@ impl Application {
     }
 
     pub async fn save_concurrency(&self, count: usize) -> Result<(), CoreError> {
+        Self::validate_concurrency(count)?;
+        self.update_settings(|s| {
+            s.maximum_translations = count;
+            Ok(())
+        })
+        .await?;
+        Ok(())
+    }
+
+    fn validate_concurrency(count: usize) -> Result<(), CoreError> {
         if !(1..=MAX_CONCURRENT_TRANSLATIONS).contains(&count) {
             return Err(CoreError::InvalidData(format!(
                 "并行项目数应为 1–{MAX_CONCURRENT_TRANSLATIONS}。"
             )));
         }
+        Ok(())
+    }
+
+    pub async fn save_application_settings(
+        &self,
+        count: usize,
+        isolate: bool,
+        game_launch: crate::launch::GameLaunchSettings,
+    ) -> Result<(), CoreError> {
+        Self::validate_concurrency(count)?;
+        game_launch.program(game_launch.default_method)?;
         self.update_settings(|s| {
             s.maximum_translations = count;
+            s.isolate_llm_execution = isolate && cfg!(windows);
+            s.game_launch = game_launch;
             Ok(())
         })
         .await?;

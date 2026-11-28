@@ -861,6 +861,22 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         invoke_action(&ui, &ctx, "confirm", "launch").await;
         assert_eq!(app.get_modal(), "");
         assert_eq!(host.launch_view(&project.id).await.unwrap().configuration.unwrap().arguments, "--name \"空格 参数\" \"\"");
+        #[cfg(windows)]
+        {
+            let leproc = root.path().join("LEProc.exe");
+            std::fs::write(&leproc, "launcher fixture").unwrap();
+            invoke_action(&ui, &ctx, "navigate", "settings").await;
+            app.set_locale_emulator_path(leproc.display().to_string().into());
+            app.set_default_launch_method(1);
+            invoke_action(&ui, &ctx, "save-application", "").await;
+            invoke_action(&ui, &ctx, "tab", "3").await;
+            assert_eq!(app.get_project_launch_method(), 0);
+            assert!(app.get_launch_summary().contains("Locale Emulator"));
+            invoke_action(&ui, &ctx, "project-launch-method", "1").await;
+            assert!(app.get_launch_summary().contains("直接启动"));
+            invoke_action(&ui, &ctx, "project-launch-method", "0").await;
+            assert!(app.get_launch_summary().contains("Locale Emulator"));
+        }
         invoke_action(&ui, &ctx, "launch-settings", "").await;
         app.set_launch_executable("missing.exe".into());
         app.invoke_action("confirm".into(), "launch".into());

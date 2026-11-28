@@ -110,7 +110,16 @@ export component ProjectSettings inherits SettingsForm {
     Card {
         VerticalLayout { padding: 16px; spacing: 10px; alignment: start;
             Heading { text: "游戏启动"; font-size: 17px; }
+            HorizontalLayout { spacing: 10px;
+                Caption { text: "本项目启动方式"; vertical-alignment: center; }
+                ComboBox {
+                    model: App.project-launch-methods;
+                    current-index: App.project-launch-method; horizontal-stretch: 1;
+                    selected => { App.action("project-launch-method", "\{self.current-index}"); }
+                }
+            }
             Caption { text: App.launch-summary; }
+            if !App.launch-can-run && App.launch-reason != "": Caption { text: App.launch-reason; wrap: word-wrap; }
             HorizontalLayout { spacing: 8px;
                 ActionButton { text: "配置启动入口…"; icon: "play"; clicked => { App.action("launch-settings", ""); } }
                 Rectangle { horizontal-stretch: 1; }

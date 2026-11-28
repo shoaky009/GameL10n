@@ -5,6 +5,7 @@ use crate::{
 };
 use gamel10n_core::{
     CoreError,
+    launch::GameLaunchSettings,
     settings::{
         ApiProfile, DEFAULT_TRANSLATION_STYLE, FORMAT_JSON_BATCH, FORMAT_PLAIN_TEXT,
         GlobalSettings, PROTOCOL_CHAT_COMPLETIONS, PROTOCOL_RESPONSES, project_settings_keys,
@@ -264,6 +265,24 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
         a.set_concurrency(settings.maximum_translations as i32);
         a.set_isolation_supported(cfg!(windows));
         a.set_isolate_llm_execution(cfg!(windows) && settings.isolate_llm_execution);
+        let mut methods: Vec<slint::SharedString> = crate::launch_ui::METHODS
+            .iter()
+            .map(|m| m.label().into())
+            .collect();
+        a.set_launch_methods(ModelRc::new(VecModel::from(methods.clone())));
+        methods.insert(0, "跟随全局设置".into());
+        a.set_project_launch_methods(ModelRc::new(VecModel::from(methods)));
+        a.set_default_launch_method(crate::launch_ui::method_index(
+            settings.game_launch.default_method,
+        ));
+        a.set_locale_emulator_path(
+            settings
+                .game_launch
+                .locale_emulator_path
+                .display()
+                .to_string()
+                .into(),
+        );
         a.set_language(
             ps.get(project_settings_keys::TARGET_LANGUAGE)
                 .and_then(Value::as_str)
@@ -665,12 +684,37 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 });
             }
         }
+        "browse-locale-emulator" => {
+            if let Some(file) = rfd::AsyncFileDialog::new()
+                .set_title("选择 Locale Emulator 的 LEProc.exe")
+                .add_filter("Locale Emulator", &["exe"])
+                .pick_file()
+                .await
+            {
+                let selected = file.path().display().to_string();
+                ctx.update(move |ui| {
+                    let app = ui.global::<App>();
+                    if app.get_page() == page::SETTINGS {
+                        app.set_locale_emulator_path(selected.into());
+                    }
+                });
+            }
+        }
         "save-application" => {
             let host = ctx.app().await;
-            host.save_concurrency(input.concurrency.max(0) as usize)
-                .await?;
-            host.save_execution_isolation(input.isolate_llm_execution)
-                .await?;
+            let game_launch = GameLaunchSettings {
+                default_method: crate::launch_ui::method_at(input.default_launch_method)?,
+                locale_emulator_path: input.locale_emulator_path.trim().into(),
+            };
+            host.save_application_settings(
+                input.concurrency.max(0) as usize,
+                input.isolate_llm_execution,
+                game_launch,
+            )
+            .await?;
+            if !input.project_id.is_empty() {
+                crate::launch_ui::refresh(ctx, &input.project_id, false).await?;
+            }
             ctx.update(|ui| ui.global::<App>().set_activity("程序设置已保存。".into()));
         }
         _ => return Ok(false),

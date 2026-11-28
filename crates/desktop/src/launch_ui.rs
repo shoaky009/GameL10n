@@ -5,10 +5,24 @@ use crate::{
 };
 use gamel10n_core::{
     CoreError,
-    launch::{LaunchView, SOURCE_UNSET},
+    launch::{LaunchMethod, LaunchView},
+    settings::project_settings_keys,
 };
 use gamel10n_engines::protocol::{EXE_EXTENSION, GAME_ROOT_DIR, LaunchConfiguration};
 use slint::{ComponentHandle, ModelRc, VecModel};
+
+pub const METHODS: [LaunchMethod; 2] = [LaunchMethod::Direct, LaunchMethod::LocaleEmulator];
+
+pub fn method_index(method: LaunchMethod) -> i32 {
+    METHODS.iter().position(|item| *item == method).unwrap_or(0) as i32
+}
+
+pub fn method_at(index: i32) -> Result<LaunchMethod, CoreError> {
+    METHODS
+        .get(index as usize)
+        .copied()
+        .ok_or_else(|| CoreError::InvalidData("请选择启动方式。".into()))
+}
 
 pub async fn refresh(ctx: &Context, id: &str, edit: bool) -> Result<(), CoreError> {
     let view = ctx
@@ -16,13 +30,10 @@ pub async fn refresh(ctx: &Context, id: &str, edit: bool) -> Result<(), CoreErro
         .await
         .launch_view(id)
         .await
-        .unwrap_or_else(|error| LaunchView {
-            revision: String::new(),
-            configuration: None,
-            source: SOURCE_UNSET.into(),
-            reason: error.to_string(),
-            candidates: vec![],
-            can_launch: false,
+        .unwrap_or_else(|error| {
+            let mut view = LaunchView::default();
+            view.reason = error.to_string();
+            view
         });
     let id = id.to_owned();
     ctx.update(move |ui| {
@@ -33,10 +44,18 @@ pub async fn refresh(ctx: &Context, id: &str, edit: bool) -> Result<(), CoreErro
         let summary = view
             .configuration
             .as_ref()
-            .map(|configuration| format!("{} · {}", view.source, configuration.executable))
+            .map(|configuration| {
+                format!(
+                    "{} · {} · {}",
+                    view.source,
+                    configuration.executable,
+                    view.method.label()
+                )
+            })
             .unwrap_or_else(|| "尚未设置启动程序".into());
         app.set_launch_summary(summary.into());
         app.set_launch_can_run(view.can_launch);
+        app.set_project_launch_method(view.project_method.map_or(0, |m| 1 + method_index(m)));
         if edit || app.get_modal() != modal::LAUNCH {
             app.set_launch_revision(view.revision.into());
             app.set_launch_conflict_revision("".into());
@@ -64,6 +83,26 @@ pub async fn refresh(ctx: &Context, id: &str, edit: bool) -> Result<(), CoreErro
 
 pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool, CoreError> {
     match action {
+        "project-launch-method" => {
+            let index = input
+                .argument
+                .parse::<usize>()
+                .map_err(|_| CoreError::InvalidData("请选择启动方式。".into()))?;
+            let method = index
+                .checked_sub(1)
+                .map(|i| method_at(i as i32))
+                .transpose()?;
+            let result = ctx
+                .app()
+                .await
+                .save_project_settings(
+                    &input.project_id,
+                    serde_json::json!({(project_settings_keys::LAUNCH_METHOD): method}),
+                )
+                .await;
+            refresh(ctx, &input.project_id, false).await?;
+            result?;
+        }
         "launch-settings" => {
             refresh(ctx, &input.project_id, true).await?;
             let id = input.project_id.clone();
@@ -173,7 +212,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 let app = ui.global::<App>();
                 if app.get_project_id().as_str() == id {
                     app.set_error("".into());
-                    app.set_activity(format!("已启动游戏进程（PID {pid}）。").into());
+                    app.set_activity(format!("已发起游戏启动（PID {pid}）。").into());
                 }
             });
         }

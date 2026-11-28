@@ -20,6 +20,11 @@ use std::{
 
 pub const SOURCE_UNSET: &str = "未设置";
 const MAX_LAUNCH_CANDIDATES: usize = 32;
+const LEGACY_LOCALE_PROFILE_REASON: &str =
+    "发现此 EXE 的转区配置，请手动选择所需启动器并填写启动参数。";
+
+mod method;
+pub use method::{GameLaunchSettings, LaunchMethod};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -29,6 +34,7 @@ struct LaunchPreferences {
     patch_override: Option<PatchOverride>,
     candidates: Vec<String>,
     reason: String,
+    detected_locale_profile: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -38,6 +44,7 @@ struct PatchOverride {
     configuration: LaunchConfiguration,
 }
 
+#[derive(Default)]
 pub struct LaunchView {
     pub revision: String,
     pub configuration: Option<LaunchConfiguration>,
@@ -45,6 +52,9 @@ pub struct LaunchView {
     pub reason: String,
     pub candidates: Vec<String>,
     pub can_launch: bool,
+    pub project_method: Option<LaunchMethod>,
+    pub method: LaunchMethod,
+    command: Option<Command>,
 }
 
 fn revision(saved: &LaunchPreferences, journal: &InstallationJournal) -> Result<String, CoreError> {
@@ -238,17 +248,13 @@ pub(crate) fn discover(
         }
         .into();
     }
-    if probe.and_then(|probe| probe.launch.as_ref()).is_none()
+    saved.detected_locale_profile = probe.and_then(|probe| probe.launch.as_ref()).is_none()
         && saved.detected.as_ref().is_some_and(|configuration| {
             project
                 .game_directory
                 .join(format!("{}.le.config", configuration.executable))
                 .is_file()
-        })
-    {
-        saved.detected = None;
-        saved.reason = "发现此 EXE 的转区配置，请手动选择所需启动器并填写启动参数。".into();
-    }
+        });
     project.extra.insert(
         "launch".into(),
         serde_json::to_value(saved).map_err(|e| CoreError::InvalidData(e.to_string()))?,
@@ -288,10 +294,43 @@ fn auxiliary(path: &str) -> bool {
 impl Application {
     pub async fn launch_view(&self, id: &str) -> Result<LaunchView, CoreError> {
         let project = self.store.get(id).await?;
-        let saved = preferences(&project)?;
+        let mut saved = preferences(&project)?;
+        let global = self.settings().await?.game_launch;
+        let project_method: Option<LaunchMethod> = serde_json::from_value(
+            project.settings[crate::settings::project_settings_keys::LAUNCH_METHOD].clone(),
+        )
+        .map_err(|e| CoreError::InvalidData(format!("项目启动方式无效：{e}")))?;
+        let mut method = project_method.unwrap_or(global.default_method);
         let journal = PatchInstaller::new(self.project_directory(id)?)
             .read_journal(&project.game_directory)?;
         let revision = revision(&saved, &journal)?;
+        let locale_profile = saved.reason == LEGACY_LOCALE_PROFILE_REASON;
+        // Older discovery records discarded the selected executable when it had an LE profile.
+        if locale_profile
+            && saved.detected.is_none()
+            && saved.manual.is_none()
+            && !journal.extra.contains_key("launch")
+            && (method != LaunchMethod::Direct || project_method.is_some())
+        {
+            if let [only] = saved.candidates.as_slice() {
+                saved.detected = Some(LaunchConfiguration {
+                    executable: only.clone(),
+                    arguments: String::new(),
+                    working_directory: GAME_ROOT_DIR.into(),
+                });
+            } else {
+                let probe = self
+                    .cached_analysis(id)
+                    .await?
+                    .and_then(|analysis| analysis.native().ok()?.probe.clone());
+                let mut legacy = project.clone();
+                saved = tokio::task::spawn_blocking(move || {
+                    discover(&mut legacy, probe.as_ref())?;
+                    preferences(&legacy)
+                })
+                .await??;
+            }
+        }
         let installed: Option<LaunchConfiguration> = journal
             .extra
             .get("launch")
@@ -308,6 +347,8 @@ impl Application {
             .patch_override
             .as_ref()
             .filter(|saved| saved.patch == identity && installed.is_some());
+        let using_detected =
+            manual_patch.is_none() && installed.is_none() && saved.manual.is_none();
         let (configuration, source) = if let Some(saved) = manual_patch {
             (Some(saved.configuration.clone()), "手动设置（当前补丁）")
         } else if let Some(installed) = installed {
@@ -318,19 +359,42 @@ impl Application {
             (saved.detected, "识别结果")
         };
         let pending = journal.operation_pending();
-        let reason = if pending {
-            "上次补丁安装或恢复未完成，请先完成安装或恢复。".into()
+        // A manually selected LEProc already owns its arguments and target.
+        if method == LaunchMethod::LocaleEmulator
+            && configuration
+                .as_ref()
+                .is_some_and(|c| method::is_leproc(Path::new(&c.executable)))
+        {
+            method = LaunchMethod::Direct;
+        }
+        let plan = if pending {
+            Err("上次补丁安装或恢复未完成，请先完成安装或恢复。".to_owned())
+        } else if using_detected
+            && (saved.detected_locale_profile || saved.reason == LEGACY_LOCALE_PROFILE_REASON)
+            && method == LaunchMethod::Direct
+            && project_method.is_none()
+        {
+            Err(
+                "此游戏有转区配置，请在程序设置中启用 Locale Emulator，或为此项目指定启动方式。"
+                    .to_owned(),
+            )
         } else if let Some(configuration) = &configuration {
             validate_configuration(&project.game_directory, configuration)
-                .err()
-                .map(|e| e.to_string())
-                .unwrap_or_default()
+                .and_then(|(target, directory)| {
+                    let mut command = global.command(method, &target, &configuration.arguments)?;
+                    command.current_dir(directory);
+                    Ok(command)
+                })
+                .map_err(|error| error.to_string())
         } else if saved.reason.is_empty() {
-            "尚未确定启动入口，请检测入口或手动选择。".into()
+            Err("尚未确定启动入口，请检测入口或手动选择。".to_owned())
         } else {
-            saved.reason
+            Err(saved.reason)
         };
-        let can_launch = configuration.is_some() && reason.is_empty();
+        let (command, reason) = match plan {
+            Ok(command) => (Some(command), String::new()),
+            Err(reason) => (None, reason),
+        };
         let source = if configuration.is_some() {
             source
         } else {
@@ -342,7 +406,10 @@ impl Application {
             source: source.into(),
             reason,
             candidates: saved.candidates,
-            can_launch,
+            can_launch: command.is_some(),
+            project_method,
+            method,
+            command,
         })
     }
 
@@ -427,39 +494,19 @@ impl Application {
             return Err(CoreError::ProjectBusy);
         }
         let view = self.launch_view(id).await?;
-        if !view.can_launch {
-            return Err(CoreError::InvalidData(if view.reason.is_empty() {
-                "请先设置游戏启动程序。".into()
-            } else {
-                view.reason
-            }));
-        }
-        let configuration = view
-            .configuration
-            .ok_or_else(|| CoreError::InvalidData("请先设置游戏启动程序。".into()))?;
-        let project = self.store.get(id).await?;
-        let (executable, directory) =
-            validate_configuration(&project.game_directory, &configuration)?;
+        let mut command = view
+            .command
+            .ok_or_else(|| CoreError::InvalidData(view.reason))?;
         tokio::task::spawn_blocking(move || {
-            let mut command = Command::new(&executable);
             command
-                .current_dir(directory)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                command.raw_arg(&configuration.arguments);
-            }
-            #[cfg(not(windows))]
-            if !configuration.arguments.is_empty() {
-                return Err(CoreError::InvalidData(
-                    "原样启动参数仅支持 Windows。".into(),
-                ));
-            }
             let child = command.spawn().map_err(|error| {
-                CoreError::InvalidData(format!("无法启动 {}：{error}", executable.display()))
+                CoreError::InvalidData(format!(
+                    "无法启动 {}：{error}",
+                    Path::new(command.get_program()).display()
+                ))
             })?;
             let id = child.id();
             #[cfg(not(windows))]
@@ -597,6 +644,78 @@ mod tests {
         assert!(view.can_launch);
         assert_eq!(view.configuration.unwrap().executable, "game.exe");
         assert_eq!(view.candidates.len(), 4);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn locale_emulator_follows_the_installed_entry_and_project_override() {
+        let (root, app, id) = fixture().await;
+        let game = app.open_project(&id).await.unwrap().game_directory;
+        let leproc = root.path().join("LEProc.exe");
+        std::fs::write(&leproc, "launcher fixture").unwrap();
+        let settings = GameLaunchSettings {
+            default_method: LaunchMethod::LocaleEmulator,
+            locale_emulator_path: leproc.clone(),
+        };
+        app.save_application_settings(2, false, settings)
+            .await
+            .unwrap();
+        std::fs::write(game.join("game.exe.le.config"), "profile").unwrap();
+        let mut legacy = app.open_project(&id).await.unwrap();
+        legacy.extra.insert(
+            "launch".into(),
+            serde_json::json!({"candidates":["game.exe"],"reason":LEGACY_LOCALE_PROFILE_REASON}),
+        );
+        app.store.save(&legacy).await.unwrap();
+        let view = app.launch_view(&id).await.unwrap();
+        assert_eq!(
+            view.command.unwrap().get_args().next().unwrap(),
+            game.join("game.exe")
+        );
+        let target = configuration("patch launcher.exe", r#"--name "带空格 的名字" """#);
+        let build = patch(
+            root.path(),
+            "build",
+            Some(LaunchTarget {
+                location: LaunchLocation::Patch,
+                configuration: target.clone(),
+            }),
+        );
+        let installer = PatchInstaller::new(app.project_directory(&id).unwrap());
+        installer.install(&game, &build).unwrap();
+        let command = app.launch_view(&id).await.unwrap().command.unwrap();
+        assert_eq!(command.get_program(), leproc);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args[0], game.join("patch launcher.exe"));
+        assert_eq!(args[1], std::ffi::OsStr::new(&target.arguments));
+        app.save_project_settings(&id, serde_json::json!({"launchMethod":"direct"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            app.launch_view(&id)
+                .await
+                .unwrap()
+                .command
+                .unwrap()
+                .get_program(),
+            game.join("patch launcher.exe")
+        );
+        installer.restore(&game).unwrap();
+        assert_eq!(
+            app.launch_view(&id)
+                .await
+                .unwrap()
+                .command
+                .unwrap()
+                .get_program(),
+            game.join("game.exe")
+        );
+        app.save_project_settings(&id, serde_json::json!({"launchMethod":null}))
+            .await
+            .unwrap();
+        std::fs::remove_file(&leproc).unwrap();
+        let view = app.launch_view(&id).await.unwrap();
+        assert!(!view.can_launch && view.reason.contains("LEProc.exe"));
     }
 
     #[tokio::test]
@@ -843,6 +962,18 @@ mod tests {
         )
         .await
         .unwrap();
+        if let Some(path) = std::env::var_os("GAMEL10N_LAUNCH_FIXTURE_LEPROC") {
+            app.save_application_settings(
+                2,
+                false,
+                GameLaunchSettings {
+                    default_method: LaunchMethod::LocaleEmulator,
+                    locale_emulator_path: path.into(),
+                },
+            )
+            .await
+            .unwrap();
+        }
         assert!(app.launch_game(&id).await.unwrap() > 0);
         let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {

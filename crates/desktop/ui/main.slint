@@ -1,4 +1,4 @@
-import { LineEdit, CheckBox, SpinBox, ScrollView, ListView } from "std-widgets.slint";
+import { LineEdit, CheckBox, ComboBox, SpinBox, ScrollView, ListView } from "std-widgets.slint";
 import { App, Theme, Icon, Card, StatusDot, Label, Caption, Heading, SectionHeading, ReportText, Divider, ProjectRow, TextRow, NamedRow, EngineRow, TermRow, TokenDisplay, CleanupRow, NavigationButton, TabItem, IconButton, ActionButton, Link, HelpButton, CopyButton, ClipboardBuffer, ListPanel, SelectableListRow } from "state.slint";
 import { ProjectSettings, GlobalApis } from "settings.slint";
 import { Workbench } from "workbench.slint";
@@ -207,6 +207,20 @@ export component MainWindow inherits Window {
                                 ActionButton { text: "更换保存位置…"; icon: "folder"; clicked => { App.action("directory-dialog", ""); } }
                                 ActionButton { text: "打开数据目录"; icon: "folder-open"; clicked => { App.action("open", "data"); } }
                                 Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                    }
+                    Card {
+                        VerticalLayout { padding: 16px; spacing: 14px;
+                            Label { text: "游戏启动"; font-weight: 600; }
+                            HorizontalLayout { spacing: 10px;
+                                Caption { text: "默认启动方式"; vertical-alignment: center; }
+                                ComboBox { model: App.launch-methods; current-index <=> App.default-launch-method; horizontal-stretch: 1; }
+                            }
+                            Caption { text: "Locale Emulator 程序"; }
+                            HorizontalLayout { spacing: 8px;
+                                LineEdit { text <=> App.locale-emulator-path; placeholder-text: "选择已安装的 LEProc.exe"; horizontal-stretch: 1; }
+                                ActionButton { text: "浏览…"; icon: "folder"; clicked => { App.action("browse-locale-emulator", ""); } }
                             }
                         }
                     }
