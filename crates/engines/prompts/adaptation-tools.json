@@ -395,7 +395,7 @@
         "parameters": {
           "type": "object",
           "properties": {
-            "patchTextQuery": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Supply alone to find up to three real excerpts and IDs containing this literal in the latest built patch. Useful for checking bitmap slots or engine substitutions."},
+            "patchTextQuery": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Supply alone to find up to three matching IDs and excerpts in the reported patch. Matching baseline units include their offset, resource, kind, locator and source excerpts."},
             "resourcePath": {
               "type": "string"
             },
@@ -1453,7 +1453,7 @@
           "type": "object",
           "properties": {
             "translationsFile": {"type": "string", "description": "Workspace UTF-8 JSON: array of strings or ID-to-translation strings, up to 64 MiB."},
-            "patchTextQuery": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Alternative to translationsFile during repair. Look for the literal reported character or phrase throughout the latest built patch snapshot and check up to three complete matching translations. Returns their IDs, excerpts and missingInQuery per inspected face."},
+            "patchTextQuery": {"type": "string", "minLength": 1, "maxLength": 80, "description": "During repair, check up to three complete translations containing this literal in the reported patch. Returns IDs, excerpts, available baseline locations and missingInQuery per inspected face."},
             "fonts": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type":"object", "properties":{"path":{"type":"string"},"faceIndex":{"type":"integer","minimum":0}},"required":["path"],"additionalProperties":false}},
             "reportFile": {"type": "string", "description": "Separate work/*.json report path."}
           },

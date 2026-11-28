@@ -73,7 +73,13 @@ impl RepairIssue {
                 "\nRepair focus: game crash. Start with the reported launch route, failure stage and any actual error. Compare the affected original and patched inputs, loader dependencies, archive structure and script encoding. Narrow the change that explains the failure. Record runtime confirmation separately."
             }
             Self::Font => {
-                "\nRepair focus: font display. Start with the actual trial text in repairPatch and any reported or pictured characters. Trace their script bytes through the active font slot, game substitution rules, bitmap or system font, and launch route. Distinguish icons, missing glyphs and mismatched weight using evidence. An unspecified font problem does not establish a weight problem. Prefer verified native rendering capabilities across engine versions. Check the rebuilt field and its actual glyph resource."
+                concat!(
+                    "\nFor font feedback, locate a reported character in the tested patch or use a repairPatch sample. Use the pictured or reported display area when available. ",
+                    "Follow it and a normal neighbor in the same style through decoding, substitutions and the effective glyph source under the reported launch route. ",
+                    "Distinguish missing glyphs, icons, weight and spacing. Apply the repair to characters sharing the affected path. ",
+                    "Compare the reported build with the rebuilt sample at the binding, slot or rendered glyph that explains the symptom. ",
+                    "A change visible only in game belongs in runtimeChecks with the line and expected difference."
+                )
             }
             Self::PatchNotApplied => {
                 "\nRepair focus: patch has no visible effect. Follow a translated sample from repairPatch into the installed files and the resource the selected executable actually loads. Check installation, archive precedence, duplicate script members and the alternate or locale-emulated launch route. Verify the effective member contains the intended translation."
@@ -1139,9 +1145,14 @@ impl EngineService {
                 self.helper(&params, cancellation).await
             }
             "inspect_engine_component" => describe_engine_components(args),
-            "inspect_font_coverage" => {
-                font::run(workspace, state, &request.inputs, args, cancellation)
-            }
+            "inspect_font_coverage" => font::run(
+                workspace,
+                state,
+                &request.inputs,
+                request.baseline_units,
+                args,
+                cancellation,
+            ),
             "run_engine_component" => {
                 let mut result = self
                     .run_component(workspace, state, args, cancellation)

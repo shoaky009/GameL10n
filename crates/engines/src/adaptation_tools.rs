@@ -158,7 +158,8 @@ pub(super) fn inspect_existing_text(
         }
         let query = text(args, "patchTextQuery")?;
         let samples = font::patch_samples(&request.inputs, query)?;
-        return Ok(json!({"available":true,"patchSamples":font::sample_excerpts(&samples, query)}));
+        let excerpts = font::sample_excerpts(&samples, query, request.baseline_units);
+        return Ok(json!({"available":true,"patchSamples":excerpts}));
     }
     let offset = number(args, "offset", 0, 0, 1_000_000)? as usize;
     let limit = number(args, "limit", 10, 1, 20)? as usize;

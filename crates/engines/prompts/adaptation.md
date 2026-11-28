@@ -50,16 +50,9 @@ Use report_progress(repair={ticketId,approach}) with actual work when choosing a
 do not repeat the same analysis/test of unchanged inputs and implementation. A trial cannot close a full-verification failure.
 The host continues known verification after template composition or edits with saved test parameters, and promotes a passed
 discovery/trial to full verification. Read the host result before planning another test; publication still uses finish.
-For font coverage, use inspect_font_coverage once for the complete local translation corpus and known font candidates.
-For a reported missing character, first use patchTextQuery on the effective SFNT/TTC face to check real lines in the latest patch.
-For bitmap or remapped glyphs, use inspect_existing_text(patchTextQuery) to locate the same evidence and check the effective slot.
-Try the candidate glyph on this sample in work/ before requesting full verification.
-When font selection is unclear, search the full archive member index for font assets, registration tables and style configuration.
-Script-only extraction lists omit ancillary resources. Resolve saved/default style aliases to the actual font file and face.
-Use the latest trial text when available. Check every displayed codepoint against that face and its confirmed fallback chain.
-For a missing glyph, preserve the original style where possible and implement a matching supplementary or same-family face.
-Verify the effective binding and glyph coverage from the rebuilt output before handing a font repair back for a visual trial.
-Cmap coverage does not validate resource binding, fallback, shaping, atlases or in-game rendering; retain those checks separately.
+For a reported character, locate its line in the tested patch with patchTextQuery. Use inspect_font_coverage for a known
+SFNT/TTC face or inspect_existing_text for a bitmap, remapped slot or runtime-selected font. Follow the matching source locator.
+For a full local corpus and known faces, check coverage in one batch. Cmap results describe those faces only.
 Use host capabilityGaps and repair tickets to select the unresolved contract. Published package profiles provide a reusable
 verification recipe bound to executable code and resource conditions; copy_adapter may let the host verify it immediately.
 Profile availability and another game's success never prove the current game's compatibility.
@@ -220,17 +213,21 @@ to request a trial after usable output passes the host's checks; identify concre
 Do not claim original-game rendering, startup, line wrapping or saves have been tested when only local probes ran.
 Follow host launch evidence and preserve original native ACP/locale route, working directory and *.exe.le.config companions.
 chcp/managed culture does not set native ACP. For missing-file/movie errors compare actual files, reference bytes and launch environment.
-Keep original font style and size; check actual selected face, glyph coverage, charset/name filters, metrics and any engine font reset.
-For each dialogue, name or menu style, prefer its original font or a compatible game font. For GDI, compare portable candidates
-at the actual signed size, weight and raster mode with windows-font-metrics. Include representative translated characters.
-For Han stroke comparisons include shared characters such as 日月中田木山川口. Compare ink mass, horizontal/vertical strokes, visual center and advances. Small monochrome
-glyphs, substituted faces or few shared Han give weak style evidence. For atlases compare against original glyph pixels.
-When supplementing a bitmap cache or atlas, use bitmap-font. Redraw a few existing visible glyphs per affected style on a scratch copy through the actual supplement writer.
-Decode original and written cells at the same drawing origin. Use compare_bitmap_cells to check foreground placement, ink and stroke ratios, and relative outline offset where layers are accessible.
-Correct consistent mismatches and recheck the samples before trial. Preserve the original glyphs in the released supplement. If comparable cells are unavailable, identify the mixed line for the in-game check.
-Choose a per-style policy using common characters of the target language. For Simplified Chinese, use the fixed common-character probe.
-Keep the style when covered, map isolated missing glyphs if compatible, or use one matching face for the target script when fallback would be frequent. Record the fonts, weight and policy in the adapter.
-Reuse that choice for trial and full builds, checking the actual text rendered by each style for additional missing glyphs.
+On first recognition reuse the discovered text path and style configuration. If the font binding is unclear, query an available
+full member index for font assets and registration tables. Follow the affected style's saved/default selection, resets and charset
+filters to the face, glyph slot or atlas used for measurement and drawing.
+Use a trial line mixing original and target-language characters, or a representative sample before translation. Check decoding,
+glyph coverage and advances where the resources expose them. Preserve covered styles and the engine's size, bold and outline.
+For isolated gaps try a matching supplement. If fallback is frequent or matching individual glyphs is impractical, prefer one
+compatible face for that style's target script. Use the target language's common characters (the fixed probe for Simplified Chinese)
+to choose a stable policy. Reuse it across trial and full builds and check each style's actual translations.
+Compare only plausible candidates on a small sample before full verification. For GDI, use windows-font-metrics at the actual
+signed size, weight and raster mode. Compare shared glyphs (e.g. 日月中田 for Han) for ink, stroke width, baseline and advance.
+For a bitmap supplement, redraw a few existing characters through the actual writer on a scratch copy. Decode both versions at
+the same origin. Use bitmap-font's compare_bitmap_cells for ink, strokes, placement and outline offset. Preserve the original glyphs in the release.
+Fix demonstrated encoding errors and unreachable glyphs before trial. When a focused lookup leaves the renderer unknown,
+or selection, shaping, effects or wrapping can only be judged in game, record the style, a recognizable line and what to look for in runtimeChecks.
+Proceed to trial after normal resource verification. Repeat a probe or full build only when the inputs or implementation warrant it.
 When the engine loads a standalone patch font, copy sfnt-patch-font and run its probeCall with the actual signed height,
 weight and one real translated line, including shared Han when comparing Han strokes. It prepares a privately named TTF/OTF, checks coverage and compares the
 GDI faces in one call. If the reference selectedFace differs, confirm an alias or correct the reference before using
@@ -238,11 +235,8 @@ its stroke ratios. Start with the source line metrics. Change them only for a me
 same derive parameters and check final text with coverage(font, texts). Its sources include pinned Noto SC fonts and licenses.
 For VNTextProxy use vntextproxy-runtime's documented file selection and face naming. Investigate the loader further if
 the observed files or font selection disagree with those rules.
-Respect engine bold and outline settings. Use fonts available to players or licensed bundled assets. Trial a mixed-glyph line
-and one near the text box width to check weight, baseline and wrapping.
-For GDI fonts use the windows-font-metrics component on representative translated and preserved text at the engine's signed
-height/width to check glyph coverage. Missing glyphs can cause inconsistent fallback advances; fix the
-font selection/measurement/rendering path rather than inserting spaces or globally increasing pitch. Check saved font settings too.
+Use player-available fonts or licensed bundled assets. Check a line near the text box width in the game for wrapping.
+Resolve inconsistent advances in the font selection, measurement or drawing path. Preserve text spacing and global pitch.
 An independent GDI probe is not evidence of original-game font selection under Locale Emulator or GDI+ font creation.
 When actual imports/calls use GDI+, run windows-font-metrics with renderer='gdiplus' before choosing a replacement;
 consult its native creation results and the runtime component's supported hooks rather than assuming GDI registration suffices.

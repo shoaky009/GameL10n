@@ -107,6 +107,7 @@ pub(super) fn run(
     workspace: &Path,
     state: &Session,
     inputs: &AdaptationInputs,
+    baseline: &[TranslationUnit],
     args: &Value,
     cancellation: &CancellationToken,
 ) -> Result<Value, EngineError> {
@@ -155,7 +156,7 @@ pub(super) fn run(
                 "最近补丁的译文快照中找不到所查文字。".into(),
             ));
         }
-        let info = sample_excerpts(&samples, query);
+        let info = sample_excerpts(&samples, query, baseline);
         (serde_json::to_vec(&samples)?, Some(info))
     } else {
         (
@@ -249,8 +250,12 @@ pub(super) fn patch_samples(
         .collect())
 }
 
-pub(super) fn sample_excerpts(samples: &BTreeMap<String, String>, query: &str) -> Value {
-    json!(
+pub(super) fn sample_excerpts(
+    samples: &BTreeMap<String, String>,
+    query: &str,
+    baseline: &[TranslationUnit],
+) -> Value {
+    Value::Array(
         samples
             .iter()
             .map(|(id, line)| {
@@ -261,9 +266,19 @@ pub(super) fn sample_excerpts(samples: &BTreeMap<String, String>, query: &str) -
                     .nth(39)
                     .map_or(0, |(i, _)| i);
                 let excerpt: String = line[start..].chars().take(200).collect();
-                json!({"id":id,"excerpt":excerpt})
+                let mut sample = json!({"id":id,"excerpt":excerpt});
+                if let Some((offset, unit)) =
+                    baseline.iter().enumerate().find(|(_, unit)| unit.id == *id)
+                {
+                    sample["baseline"] = json!({
+                        "offset":offset, "resourcePath":unit.resource_path, "kind":unit.kind,
+                        "locatorExcerpt":unit.locator.chars().take(200).collect::<String>(),
+                        "sourceExcerpt":unit.source_text.chars().take(120).collect::<String>()
+                    });
+                }
+                sample
             })
-            .collect::<Vec<_>>()
+            .collect(),
     )
 }
 
@@ -324,6 +339,7 @@ mod tests {
                 root.path(),
                 &Session::default(),
                 &AdaptationInputs::default(),
+                &[],
                 &args,
                 &CancellationToken::new(),
             )
@@ -349,6 +365,7 @@ mod tests {
                 root.path(),
                 &Session::default(),
                 &AdaptationInputs::default(),
+                &[],
                 &args,
                 &CancellationToken::new()
             )
@@ -384,6 +401,17 @@ mod tests {
             "line-120".into(),
             json!(format!("{}请中", "中".repeat(250))),
         );
+        lines.insert("line-121".into(), json!("请"));
+        let baseline = [TranslationUnit {
+            id: "line-120".into(),
+            resource_path: "scene.pack".into(),
+            locator: "opening/dialogue/7".into(),
+            source_text: "どうぞ".into(),
+            context: String::new(),
+            speaker: None,
+            kind: "dialogue".into(),
+            protected_tokens: None,
+        }];
         for legacy in [false, true] {
             let data = if legacy {
                 json!({"title":"请","texts":lines})
@@ -399,11 +427,21 @@ mod tests {
                 root.path(),
                 &state,
                 &inputs,
+                &baseline,
                 &args,
                 &CancellationToken::new(),
             )
             .unwrap();
             assert_eq!(result["patchSamples"][0]["id"], "line-120");
+            assert_eq!(
+                result["patchSamples"][0]["baseline"],
+                json!({"offset":0,"resourcePath":"scene.pack","kind":"dialogue",
+                    "locatorExcerpt":"opening/dialogue/7","sourceExcerpt":"どうぞ"})
+            );
+            assert_eq!(
+                result["patchSamples"][1],
+                json!({"id":"line-121","excerpt":"请"})
+            );
             assert!(
                 result["patchSamples"][0]["excerpt"]
                     .as_str()
@@ -418,6 +456,7 @@ mod tests {
                     root.path(),
                     &state,
                     &inputs,
+                    &baseline,
                     &missing_line,
                     &CancellationToken::new()
                 )
