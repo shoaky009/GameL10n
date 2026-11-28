@@ -131,9 +131,10 @@ Tool execution:
   The host returns bounded findings with the report hash; read_file retrieves details. stdout/stderr remain in read_tool_result.
   A report is an observation from your script, not independent verification or publication permission.
   Formal adapter entry is src/adapter.py. Reuse standard-library, pinned engine APIs and precompiled components.
-  When writing the executable entry, include testArguments={kind,key,name,resourcePatterns} once. The host saves the recipe
-  and verifies after the entire successful edit batch when the entry, registered files and staged resources exist.
-  Later edits reuse that recipe. Registering parameters is not acceptance; fix host diagnostics and finish after full verification.
+  If new coverageSamples or recognition rules are already known when the entry and inputs are ready,
+  end the edit batch with one full test_adapter carrying that evidence. Omit testArguments on that write.
+  Otherwise register testArguments={kind,key,name,resourcePatterns} once on src/adapter.py for automatic verification
+  after the edits and staging are complete. Later edits reuse the recipe. Finish after full verification passes.
   Use write_file(copyFrom='work/module.py',path='src/module.py') to reuse suitable UTF-8 modules, then replace_text for changes.
   Keep new modules focused and update existing source locally so a response fits the output budget; avoid regenerating known code.
   Never generate C# or create MSBuild/project/restore/compiler shell scaffolding.

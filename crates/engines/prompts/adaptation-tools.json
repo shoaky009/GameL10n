@@ -1292,7 +1292,7 @@
       "type": "function",
       "function": {
         "name": "write_file",
-        "description": "Write UTF-8 text under src/ or work/. Supply exactly one of content or copyFrom (an existing UTF-8 src/work file, <=512 KiB). Reuse suitable probes/modules with copyFrom, then make local changes with replace_text instead of regenerating source. New src/*.py auto-register as release source; tools use releaseRole/purpose. When writing src/adapter.py, include testArguments once to register full host verification after the complete edit batch and staged inputs are ready; registration is not acceptance. Temporary probes use run_engine_python(script, content, reportFile) to write and run in one call. Known edits can precede one run or test_adapter in a batch; failure skips dependent steps.",
+        "description": "Write UTF-8 text under src/ or work/. Supply exactly one of content or copyFrom (an existing UTF-8 src/work file, <=512 KiB). Reuse suitable probes/modules with copyFrom, then make local changes with replace_text instead of regenerating source. New src/*.py auto-register as release source. Tools use releaseRole/purpose. When verification inputs are ready, submit any new coverageSamples or recognition rules in a final test_adapter in the same edit batch. Otherwise src/adapter.py can register testArguments once for automatic verification. Temporary probes use run_engine_python(script, content, reportFile) to write and run in one call. Failure skips dependent steps.",
         "parameters": {
           "type": "object",
           "properties": {
