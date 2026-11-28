@@ -73,10 +73,10 @@ impl RepairIssue {
                 "\nRepair focus: game crash. Start with the reported launch route, failure stage and any actual error. Compare the affected original and patched inputs, loader dependencies, archive structure and script encoding. Narrow the change that explains the failure. Record runtime confirmation separately."
             }
             Self::Font => {
-                "\nRepair focus: font display. Start with the actual trial text in latestBuiltPatch and any reported or pictured characters. Trace their script bytes through the active font slot, game substitution rules, bitmap or system font, and launch route. Distinguish icons, missing glyphs and mismatched weight using evidence. An unspecified font problem does not establish a weight problem. Prefer verified native rendering capabilities across engine versions. Check the rebuilt field and its actual glyph resource."
+                "\nRepair focus: font display. Start with the actual trial text in repairPatch and any reported or pictured characters. Trace their script bytes through the active font slot, game substitution rules, bitmap or system font, and launch route. Distinguish icons, missing glyphs and mismatched weight using evidence. An unspecified font problem does not establish a weight problem. Prefer verified native rendering capabilities across engine versions. Check the rebuilt field and its actual glyph resource."
             }
             Self::PatchNotApplied => {
-                "\nRepair focus: patch has no visible effect. Follow a translated sample from latestBuiltPatch into the installed files and the resource the selected executable actually loads. Check installation, archive precedence, duplicate script members and the alternate or locale-emulated launch route. Verify the effective member contains the intended translation."
+                "\nRepair focus: patch has no visible effect. Follow a translated sample from repairPatch into the installed files and the resource the selected executable actually loads. Check installation, archive precedence, duplicate script members and the alternate or locale-emulated launch route. Verify the effective member contains the intended translation."
             }
             Self::Other => "",
         }
@@ -683,11 +683,11 @@ impl EngineService {
         state
             .extra
             .insert("modelPreparationComplete".into(), json!(false));
-        save_session(&path, &mut state).await?;
         state.extra.remove("repairPatch");
         if let Some(patch) = &request.inputs.repair_patch {
             state.extra.insert("repairPatch".into(), patch.clone());
         }
+        save_session(&path, &mut state).await?;
         let runtime_changed = !cancellation.is_cancelled()
             && self
                 .refresh_workspace_native_pin(&workspace, &path, &mut state)

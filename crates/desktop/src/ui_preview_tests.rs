@@ -270,7 +270,7 @@ fn render_desktop_preview_fixtures() {
         for (width, height) in [(1120, 720), (1420, 900)] {
             capture(&format!("workbench-unselected{suffix}"), width, height);
             if width == 1120 {
-                click(620.0, 235.0);
+                click(550.0, 139.0);
                 assert_eq!(app.get_modal(), "install");
                 capture(&format!("workbench-install{suffix}"), width, height);
                 app.set_modal("".into());
@@ -397,6 +397,15 @@ fn render_desktop_preview_fixtures() {
         app.set_shown(5);
         app.set_selected_texts(1);
         app.set_tab(0);
+        app.set_modal("patch-repair".into());
+        app.set_modal_title("反馈补丁问题".into());
+        app.set_modal_message("".into());
+        app.invoke_select_adaptation_objective(1);
+        app.set_repair_issue(0);
+        app.set_crash_stage(3);
+        capture(&format!("patch-crash-feedback{suffix}"), 1120, 720);
+        app.set_modal("".into());
+        app.invoke_select_adaptation_objective(0);
         let root = tempfile::tempdir().unwrap();
         let catalog = gamel10n_core::catalog::EngineCatalog::open(root.path()).unwrap();
         let project = serde_json::from_value(serde_json::json!({

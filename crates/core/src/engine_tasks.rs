@@ -128,6 +128,7 @@ enum PackageRegistration<'a> {
 }
 
 struct AdaptationStart {
+    resume_patch: Option<Value>,
     repair_issue: Option<RepairIssue>,
     objective: AdaptationObjective,
     inventory: Option<Inventory>,
@@ -236,6 +237,7 @@ pub(crate) struct SavedAdaptation {
     objective: Value,
     user_instruction: String,
     repair_issue: Option<RepairIssue>,
+    repair_patch: Option<Value>,
 }
 
 pub(crate) fn resumable_adaptation(
@@ -620,6 +622,7 @@ impl Application {
                         inventory: None,
                         require_model_analysis: false,
                         resume_session: false,
+                        resume_patch: None,
                     },
                     &cancellation,
                 ).await?;
@@ -636,6 +639,7 @@ impl Application {
                         inventory: None,
                         require_model_analysis: true,
                         resume_session: false,
+                        resume_patch: None,
                     },
                     &cancellation,
                 ).await?;
@@ -676,6 +680,7 @@ impl Application {
                         inventory: Some(recognized.inventory),
                         require_model_analysis: recognized.extracted.is_some(),
                         resume_session: false,
+                        resume_patch: None,
                     },
                     &cancellation,
                 )
@@ -1308,6 +1313,7 @@ impl Application {
                 inventory: None,
                 require_model_analysis: false,
                 resume_session: false,
+                resume_patch: None,
                 repair_issue,
             },
         )
@@ -1335,6 +1341,7 @@ impl Application {
                 inventory: None,
                 require_model_analysis: true,
                 resume_session: true,
+                resume_patch: saved.repair_patch,
                 repair_issue: saved.repair_issue,
             },
         )
@@ -1592,10 +1599,24 @@ impl Application {
                     serde_json::from_value(project.extra.get("repairIssue")?.clone()).ok()
                 })
             };
-            inputs.repair_patch = self
-                .repair_patch_evidence(id, baseline.as_deref(), &mut inputs.repair_translations)
-                .await
-                .unwrap_or_else(|error| Some(json!({"readError":error.to_string()})));
+            if let Some(saved) = start.resume_patch
+                && let Some(patch_id) = saved["patchId"].as_str()
+            {
+                inputs.repair_translations = self
+                    .patch_directory_by_id(id, patch_id)
+                    .ok()
+                    .and_then(|dir| Self::patch_text_source(&dir).ok());
+                inputs.repair_patch = Some(saved);
+            } else {
+                inputs.repair_patch = self
+                    .repair_patch_evidence(
+                        &project,
+                        baseline.as_deref(),
+                        &mut inputs.repair_translations,
+                    )
+                    .await
+                    .unwrap_or_else(|error| Some(json!({"readError":error.to_string()})));
+            }
             self.repair_predecessor(id).await?
         } else {
             None
@@ -2245,12 +2266,49 @@ impl Application {
 
     async fn repair_patch_evidence(
         &self,
-        id: &str,
+        project: &crate::GameProject,
         baseline: Option<&crate::application::CachedAnalysis>,
         translations: &mut Option<(PathBuf, bool)>,
     ) -> Result<Option<Value>, CoreError> {
-        let Some(patch) = self.latest_patch(id).await? else {
-            return Ok(None);
+        let id = &project.id;
+        let latest = self.latest_patch(id).await?;
+        let feedback = project.extra.get("adapterRepairFeedback").filter(|_| {
+            crate::adapter_feedback::current_adapter(&project.extra)
+                .is_some_and(|current| project.extra.get("adapterRepair") == Some(&json!(current)))
+        });
+        let reported = feedback.and_then(|value| value["patchId"].as_str());
+        let patch = match (latest, reported) {
+            (Some(latest), Some(reported))
+                if latest.patch_directory.file_name() != Some(reported.as_ref()) =>
+            {
+                self.patch_by_id(id, reported)?
+            }
+            (None, Some(reported)) => self.patch_by_id(id, reported)?,
+            (latest, _) => latest,
+        };
+        let Some(patch) = patch else {
+            return Ok(feedback.cloned().map(|mut value| {
+                value["sampleReadError"] = json!("Reported build is unavailable");
+                value
+            }));
+        };
+        let patch_id = patch
+            .patch_directory
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::to_owned);
+        let installation = if let Some(feedback) = feedback {
+            feedback["installation"].clone()
+        } else {
+            PatchInstaller::new(self.project_directory(id)?)
+                .read_journal(&project.game_directory)
+                .map(|j| j.installation_evidence(&patch.patch_directory))
+                .unwrap_or_else(|e| json!({"status":"unconfirmed","readError":e.to_string()}))
+        };
+        let runtime_status = if feedback.is_some() {
+            Some(TEST_STATUS_FAILED)
+        } else {
+            patch.validation.get("runtimeStatus").and_then(Value::as_str)
         };
         let mut samples = Vec::new();
         *translations = Self::patch_text_source(&patch.patch_directory).ok();
@@ -2274,12 +2332,39 @@ impl Application {
             }
         }
         Ok(Some(
-            json!({"adapter":patch.extra.get("adapterVersionRef"),"trial":patch.is_trial,
+            json!({"patchId":patch_id,"installation":installation,"reportedAt":feedback.map(|v| &v["reportedAt"]),
+            "adapter":patch.extra.get("adapterVersionRef"),"trial":patch.is_trial,
             "translatedUnits":patch.translated_units,"launchExecutable":patch.launch_executable,
-            "runtimeStatus":patch.validation.get("runtimeStatus"),"warnings":patch.warnings.iter()
+            "runtimeStatus":runtime_status,"warnings":patch.warnings.iter()
                 .take(MAX_REPAIR_WARNINGS).map(|s|s.chars().take(MAX_EVIDENCE_EXCERPT_CHARS).collect::<String>()).collect::<Vec<_>>(),
             "samples":samples,"sampleReadError":page.err().map(|e|e.to_string())}),
         ))
+    }
+
+    fn patch_directory_by_id(&self, id: &str, patch_id: &str) -> Result<PathBuf, CoreError> {
+        if Path::new(patch_id)
+            .file_name()
+            .and_then(|name| name.to_str())
+            != Some(patch_id)
+        {
+            return Err(CoreError::InvalidData("补丁标识无效。".into()));
+        }
+        resolve_relative(&self.project_directory(id)?.join(PATCHES_DIR), patch_id)
+    }
+
+    pub(crate) fn patch_by_id(
+        &self,
+        id: &str,
+        patch_id: &str,
+    ) -> Result<Option<PatchResult>, CoreError> {
+        let directory = self.patch_directory_by_id(id, patch_id)?;
+        let result = directory.with_file_name(format!("{patch_id}{PATCH_RESULT_SUFFIX}"));
+        if !directory.is_dir() || !result.is_file() {
+            return Ok(None);
+        }
+        let mut patch: PatchResult = read_json(&result)?;
+        patch.patch_directory = directory;
+        Ok(Some(patch))
     }
 
     pub async fn latest_patch(&self, id: &str) -> Result<Option<PatchResult>, CoreError> {
@@ -2755,6 +2840,97 @@ pub(crate) fn prepare_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn repair_feedback_keeps_the_tested_build_and_its_installation() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir(&game).unwrap();
+        let app = Application::open(root.path().join("data"), &crate::ToolPaths::new("missing"))
+            .await
+            .unwrap();
+        let mut project = app.add_project(&game).await.unwrap();
+        let id = &project.id;
+        let adapter = json!({"adapterId":"engine.fixture","version":"1"});
+        project.extra.insert(
+            "analysis".into(),
+            json!({"adapterId":"engine.fixture","adapterVersion":"1"}),
+        );
+        app.store.save(&project).await.unwrap();
+        let directory = app.project_directory(id).unwrap();
+        let installer = PatchInstaller::new(&directory);
+        for build in ["installed", "latest"] {
+            let patch = directory.join(PATCHES_DIR).join(build);
+            fs::create_dir_all(patch.join(PAYLOAD_DIRECTORY)).unwrap();
+            fs::write(patch.join(PAYLOAD_DIRECTORY).join("dialogue"), build).unwrap();
+            build_manifest(&patch, &BTreeMap::new()).unwrap();
+            let result = json!({"patchDirectory":patch,"adapterVersionRef":adapter});
+            write_json(&directory.join(LATEST_PATCH_RESULT_FILE), &result).unwrap();
+            write_json(
+                &patch.with_file_name(format!("{build}{PATCH_RESULT_SUFFIX}")),
+                &result,
+            )
+            .unwrap();
+            write_json(
+                &patch.with_file_name(format!("{build}{PATCH_TEXTS_SUFFIX}")),
+                &json!({"line":build}),
+            )
+            .unwrap();
+            if build == "installed" {
+                installer.install(&game, &patch).unwrap();
+            }
+        }
+        let installed = app.installed_feedback_patch(id).await.unwrap().unwrap();
+        let mut legacy = installer.read_journal(&game).unwrap();
+        legacy.installed_patch = None;
+        assert_eq!(
+            legacy.installation_evidence(&installed.patch_directory),
+            json!({"status":"journalMatchesPatchFiles"})
+        );
+        assert_eq!(
+            legacy.installation_evidence(&directory.join(PATCHES_DIR).join("latest"))["status"],
+            "unconfirmed"
+        );
+        legacy.extra.insert("launchPending".into(), json!(true));
+        assert_eq!(
+            legacy.installation_evidence(&installed.patch_directory)["status"],
+            "incomplete"
+        );
+        let notes = "游戏崩溃（进入剧情或显示对白时）";
+        assert!(
+            app.record_patch_feedback(id, &installed.patch_directory, TEST_STATUS_FAILED, notes)
+                .await
+                .unwrap()
+                .can_repair_current
+        );
+        let receipt = installer
+            .read_journal(&game)
+            .unwrap()
+            .installed_patch
+            .unwrap();
+        installer.restore(&game).unwrap();
+        assert!(app.installed_feedback_patch(id).await.unwrap().is_none());
+        let reported = app.store.get(id).await.unwrap();
+        let mut translations = None;
+        let evidence = app
+            .repair_patch_evidence(&reported, None, &mut translations)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reported.extra["adapterRepairNotes"], notes);
+        assert_eq!(evidence["patchId"], "installed");
+        assert_eq!(evidence["runtimeStatus"], TEST_STATUS_FAILED);
+        assert_eq!(
+            evidence["installation"]["installedAt"],
+            json!(receipt.installed_at)
+        );
+        assert_eq!(
+            translations.unwrap().0,
+            installed
+                .patch_directory
+                .with_file_name(format!("installed{PATCH_TEXTS_SUFFIX}"))
+        );
+    }
 
     fn baseline_analysis(project: &Path) -> StoredAnalysis {
         let source = project.join("sources/baseline");
@@ -4481,6 +4657,7 @@ mod tests {
                     inventory: None,
                     require_model_analysis: false,
                     resume_session: false,
+                    resume_patch: None,
                 },
                 &token,
             )

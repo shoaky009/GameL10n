@@ -317,12 +317,7 @@ impl Application {
         } else {
             (saved.detected, "识别结果")
         };
-        let pending = journal.extra.get("launchPending") == Some(&serde_json::Value::Bool(true));
-        let pending = pending
-            || journal
-                .entries
-                .iter()
-                .any(|entry| entry.pending_sha256.is_some() || entry.restoring);
+        let pending = journal.operation_pending();
         let reason = if pending {
             "上次补丁安装或恢复未完成，请先完成安装或恢复。".into()
         } else if let Some(configuration) = &configuration {

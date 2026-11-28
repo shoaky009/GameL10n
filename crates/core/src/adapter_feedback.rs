@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::{
     Application, CoreError,
     catalog::{AdapterVersion, EngineCatalog, VersionFeedback},
+    engine_tasks::PatchResult,
     patching::{PatchInstaller, TEST_STATUS_FAILED, TEST_STATUS_PASSED},
 };
 
@@ -51,6 +52,18 @@ fn saved<T: serde::de::DeserializeOwned>(
 }
 
 impl Application {
+    pub async fn installed_feedback_patch(
+        &self,
+        id: &str,
+    ) -> Result<Option<PatchResult>, CoreError> {
+        let game = self.store.get(id).await?.game_directory;
+        let journal = PatchInstaller::new(self.project_directory(id)?).read_journal(&game)?;
+        match journal.confirmed_installation() {
+            Some(receipt) => self.patch_by_id(id, &receipt.patch_id),
+            None => Ok(None),
+        }
+    }
+
     pub async fn record_patch_feedback(
         &self,
         id: &str,
@@ -72,23 +85,29 @@ impl Application {
                 "请先填写遇到的问题，例如乱码、字体重叠或遗漏文字。".into(),
             ));
         }
-        let patch = self
+        let latest = self
             .latest_patch(id)
             .await?
             .ok_or_else(|| CoreError::InvalidData("尚未生成补丁。".into()))?;
-        if patch.patch_directory != expected_patch {
+        let mut project = self.store.get(id).await?;
+        let installer = PatchInstaller::new(self.project_directory(id)?);
+        let journal = (status == TEST_STATUS_FAILED)
+            .then(|| installer.read_journal(&project.game_directory))
+            .transpose()?;
+        let patch = if latest.patch_directory == expected_patch {
+            latest
+        } else if let Some(receipt) = journal.as_ref().and_then(|j| j.confirmed_installation())
+            && let Some(installed) = self.patch_by_id(id, &receipt.patch_id)?
+            && installed.patch_directory == expected_patch
+        {
+            installed
+        } else {
             return Err(CoreError::InvalidData(
                 "当前补丁已变化，请刷新后确认实际试用的补丁。".into(),
             ));
-        }
-        let mut project = self.store.get(id).await?;
+        };
         let adapter: Option<AdapterVersion> = saved(&patch.extra, "adapterVersionRef")?;
-        let directory = self.project_directory(id)?;
-        PatchInstaller::new(directory).record_runtime_test(
-            &patch.patch_directory,
-            status,
-            notes,
-        )?;
+        let record = installer.record_runtime_test(&patch.patch_directory, status, notes)?;
         let Some(adapter) = adapter else {
             return Ok(PatchFeedbackResult {
                 message: "已保存补丁运行反馈。这份补丁未记录适配器版本；重新生成一次补丁后可关联引擎验证和自动替换。".into(),
@@ -121,11 +140,17 @@ impl Application {
                 project
                     .extra
                     .insert("adapterRepairNotes".into(), json!(notes.trim()));
+                project.extra.insert("adapterRepairFeedback".into(), json!({
+                    "patchId":patch.patch_directory.file_name().and_then(|name| name.to_str()),
+                    "reportedAt":record.tested_at,
+                    "installation":journal.as_ref().map(|j| j.installation_evidence(&patch.patch_directory)),
+                }));
             } else if saved::<AdapterVersion>(&project.extra, "adapterRepair")?.as_ref()
                 == Some(&adapter)
             {
                 project.extra.remove("adapterRepair");
                 project.extra.remove("adapterRepairNotes");
+                project.extra.remove("adapterRepairFeedback");
             }
             if registered
                 && status == TEST_STATUS_PASSED
@@ -230,6 +255,7 @@ impl Application {
             .insert("adapterRetirements".into(), json!(retirements));
         project.extra.remove("adapterRepair");
         project.extra.remove("adapterRepairNotes");
+        project.extra.remove("adapterRepairFeedback");
         self.store.save(&project).await
     }
 
@@ -344,6 +370,7 @@ impl Application {
             if recovered {
                 project.extra.remove("adapterRepair");
                 project.extra.remove("adapterRepairNotes");
+                project.extra.remove("adapterRepairFeedback");
             }
             if remaining.is_empty() {
                 project.extra.remove("adapterRetirements");

@@ -289,6 +289,9 @@ pub struct UiInput {
     pub instruction: String,
     pub adaptation_objective: i32,
     pub repair_issue: i32,
+    pub crash_stage: Option<String>,
+    pub feedback_patch: String,
+    pub feedback_manual_latest: bool,
     pub force_intelligent: bool,
     pub delete_files: bool,
     pub cleanup_categories: Vec<gamel10n_core::cleanup::CleanupCategory>,
@@ -400,6 +403,18 @@ impl UiInput {
             instruction: a.get_instruction().into(),
             adaptation_objective: a.get_adaptation_objective(),
             repair_issue: a.get_repair_issue(),
+            crash_stage: (a.get_crash_stage() > 0)
+                .then(|| a.get_crash_stages().row_data(a.get_crash_stage() as usize))
+                .flatten()
+                .map(String::from),
+            feedback_patch: if a.get_feedback_build_choice() == 0
+                && !a.get_feedback_installed_path().is_empty()
+            {
+                a.get_feedback_installed_path().into()
+            } else {
+                a.get_feedback_built_path().into()
+            },
+            feedback_manual_latest: a.get_feedback_build_choice() == 1,
             force_intelligent: a.get_force_intelligent(),
             delete_files: a.get_delete_files(),
             cleanup_categories: a
@@ -725,7 +740,7 @@ async fn dispatch(ctx: &Context, action: &str, input: &UiInput) -> Result<(), Co
                     "launch-save"
                 }
             }
-            modal::ADAPT => "adapt",
+            modal::ADAPT | modal::PATCH_REPAIR => "adapt",
             modal::FULL_TRANSLATE_PROMPT => {
                 confirmed.argument = "full-install".into();
                 "translate"

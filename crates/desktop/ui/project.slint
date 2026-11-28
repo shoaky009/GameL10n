@@ -440,10 +440,10 @@ export component PatchPage inherits ScrollView {
                 Label { text: App.runtime-check == "" ? "尚未记录游戏内显示结果；结构校验不代表译文显示已经验证。" : App.runtime-check; }
                 Caption { text: "运行备注"; }
                 TextEdit { text <=> App.runtime-note; height: 76px; }
-                Caption { text: "确认试用的是上方这份补丁后记录结果。有问题时先填写说明，再继续修复。"; }
+                Caption { text: "试用上方补丁后可记录效果。遇到问题可选择类型并补充现象。"; }
                 HorizontalLayout { spacing: 8px;
                     ActionButton { text: "效果正常"; icon: "check"; enabled: !App.busy && App.patch-path != ""; clicked => { App.action("runtime", "passed"); } }
-                    ActionButton { text: "有问题，继续修复"; icon: "wrench"; danger: true; enabled: !App.busy && App.patch-path != ""; clicked => { App.action("runtime", "failed"); } }
+                    ActionButton { text: "有问题，继续修复"; icon: "wrench"; danger: true; enabled: !App.busy && App.patch-path != ""; clicked => { App.action("patch-repair-dialog", ""); } }
                     Rectangle { horizontal-stretch: 1; }
                 }
             }

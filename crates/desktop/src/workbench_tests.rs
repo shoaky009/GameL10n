@@ -929,6 +929,24 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         .unwrap();
         invoke_action(&ui, &ctx, "refresh-project", "").await;
         assert!(!app.get_patch_path().is_empty());
+        app.set_runtime_note("".into());
+        invoke_action(&ui, &ctx, "patch-repair-dialog", "").await;
+        assert_eq!(app.get_modal(), "patch-repair");
+        let installer = gamel10n_core::patching::PatchInstaller::new(host.project_directory(&project.id).unwrap());
+        app.set_instruction(" \t ".into());
+        app.set_feedback_build_choice(1);
+        app.invoke_action("confirm".into(), "patch-repair".into());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while app.get_error().is_empty() { tokio::time::sleep(Duration::from_millis(1)).await; }
+        }).await.unwrap();
+        assert_eq!(app.get_modal(), "patch-repair");
+        assert!(app.get_error().contains("请先填写遇到的问题"));
+        assert!(installer.runtime_test(&patch_dir).unwrap().is_none());
+        app.set_feedback_build_choice(0);
+        app.set_repair_issue(0);
+        app.set_crash_stage(3);
+        invoke_action(&ui, &ctx, "confirm", "patch-repair").await;
+        assert_eq!(installer.runtime_test(&patch_dir).unwrap().unwrap().notes, "游戏崩溃（进入剧情或显示对白时）");
         invoke_action(&ui, &ctx, "runtime", "passed").await;
         assert_eq!(app.get_modal().as_str(), "full-translate-prompt");
         assert!(app.get_modal_message().contains("尚未翻译"));

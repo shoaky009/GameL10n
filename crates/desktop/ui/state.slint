@@ -236,6 +236,11 @@ export global App {
         }
     }
     in-out property <int> repair-issue: 3;
+    in property <[string]> crash-stages: ["未选择", "启动时", "标题或菜单时", "进入剧情或显示对白时", "读档时", "其他或说不清"];
+    in-out property <int> crash-stage: 0;
+    in-out property <string> feedback-built-path;
+    in-out property <string> feedback-installed-path;
+    in-out property <int> feedback-build-choice: 0;
     in-out property <bool> force-intelligent;
     in-out property <TokenDisplay> adaptation-usage;
     in-out property <string> review-summary;

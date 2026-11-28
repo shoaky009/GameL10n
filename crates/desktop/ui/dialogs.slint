@@ -151,22 +151,34 @@ export component DialogLayer inherits FocusScope {
                 }
                 if App.modal-message != "" && App.modal != "install" && App.modal != "api" && App.modal != "patch-texts" && App.modal != "engine-review" && App.modal != "feedback": Label { text: App.modal-message; }
                 if App.error != "" && App.modal != "engine-review" && App.modal != "feedback": ReportText { text: App.error; color: Theme.error; }
-                if App.modal == "adapt": ScrollView { height: min(adapt-fields.preferred-height, min(460px, root.height - 280px)); horizontal-scrollbar-policy: always-off; content-width: self.visible-width;
+                if App.modal == "adapt" || App.modal == "patch-repair": ScrollView { height: min(adapt-fields.preferred-height, min(460px, root.height - 280px)); horizontal-scrollbar-policy: always-off; content-width: self.visible-width;
                   adapt-fields := VerticalLayout { spacing: 8px; padding-right: 12px; alignment: start;
-                    Caption { text: "本次目标"; }
-                    ComboBox {
+                    if App.modal == "adapt": Caption { text: "本次目标"; }
+                    if App.modal == "adapt": ComboBox {
                         model: ["识别游戏", "修复现有问题", "补全遗漏文字"];
                         current-index: App.adaptation-objective;
                         selected => { App.select-adaptation-objective(self.current-index); }
+                    }
+                    if App.modal == "patch-repair" && App.feedback-installed-path != "" && App.feedback-installed-path != App.feedback-built-path: HorizontalLayout {
+                        spacing: 10px;
+                        Caption { text: "反馈对应的补丁"; vertical-alignment: center; }
+                        ComboBox { model: ["程序上次安装的补丁", "手动试用的最新补丁"]; current-index <=> App.feedback-build-choice; horizontal-stretch: 1; }
                     }
                     if App.adaptation-objective == 1: HorizontalLayout {
                         spacing: 10px;
                         Caption { text: "问题类型"; vertical-alignment: center; }
                         ComboBox { model: ["游戏崩溃", "字体显示异常", "补丁没效果", "其他"]; current-index <=> App.repair-issue; horizontal-stretch: 1; }
                     }
+                    if App.adaptation-objective == 1 && App.repair-issue == 0: HorizontalLayout {
+                        spacing: 10px;
+                        Caption { text: "什么时候崩溃（可选）"; vertical-alignment: center; }
+                        ComboBox { model: App.crash-stages; current-index <=> App.crash-stage; horizontal-stretch: 1; }
+                    }
                     if App.adaptation-objective == 0: CheckBox { text: "强制智能识别（跳过常规匹配）"; checked <=> App.force-intelligent; }
                     if App.adaptation-objective != 1: Caption { text: App.adaptation-objective == 2 ? "使用智能适配调查并补齐对白、菜单、界面等遗漏文字。请在下方说明尚未翻译的文本或其出现位置。" : App.force-intelligent ? "直接调用分析 API 检查游戏资源，复用已有源码和引擎经验；不会因常规解析器匹配成功而提前结束。" : "先进行常规适配；未找到可用适配器或提取不足 1,000 条文本时，自动继续智能检查。已有结果保留，缺少分析 API 配置时会提示错误。"; }
-                    Caption { text: App.adaptation-objective == 1 ? "补充现象或出错位置（可留空）" : "补充目标或遗漏文字的位置（可留空）"; } TextEdit { text <=> App.instruction; height: 140px; }
+                    Caption { text: App.modal == "patch-repair" && App.repair-issue == 3 ? "请描述遇到的问题（必填）"
+                        : App.adaptation-objective == 1 ? "补充现象或出错位置（可留空）" : "补充目标或遗漏文字的位置（可留空）"; }
+                    TextEdit { text <=> App.instruction; height: 140px; }
                     Caption { text: "本次智能适配 Token 预算（1,000–20,000,000）"; }
                     HorizontalLayout { spacing: 10px;
                         LineEdit { text <=> App.budget; input-type: number; horizontal-stretch: 1; }
@@ -287,6 +299,7 @@ export component DialogLayer inherits FocusScope {
                             : App.modal == "resume-translation" ? "继续上次翻译"
                             : App.modal == "full-translate-prompt" ? "开始全量翻译并安装补丁"
                             : App.modal == "install" ? "安装补丁"
+                            : App.modal == "patch-repair" ? "提交反馈并修复"
                             : App.modal == "install-overwrite" ? "覆盖并安装补丁"
                             : App.modal == "project-adapter" ? "执行并提取文本"
                             : App.modal == "cleanup" ? "清理所选文件"

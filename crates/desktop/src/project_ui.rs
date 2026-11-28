@@ -111,12 +111,17 @@ async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
     let app = ctx.app().await;
     let project = app.open_project(&input.project_id).await?;
     let reopen = || {
+        let modal = if input.argument == modal::PATCH_REPAIR {
+            modal::PATCH_REPAIR
+        } else {
+            modal::ADAPT
+        };
         let id = input.project_id.clone();
         let context = ctx.clone();
         ctx.update(move |ui| {
             let app = ui.global::<App>();
             if app.get_project_id().as_str() == id && context.is_requested_project(&id) {
-                app.set_modal(modal::ADAPT.into());
+                app.set_modal(modal.into());
             }
         });
     };
@@ -156,9 +161,69 @@ async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
                 REPAIR_ISSUE_PATCH_NOT_APPLIED => RepairIssue::PatchNotApplied,
                 _ => RepairIssue::Other,
             });
+        let from_patch = input.argument == modal::PATCH_REPAIR;
+        let mut instruction = input.instruction.trim().to_owned();
+        if let Some(issue) = repair_issue
+            && (issue != RepairIssue::Other || !instruction.is_empty())
+        {
+            let stage = input
+                .crash_stage
+                .as_deref()
+                .filter(|_| issue == RepairIssue::Crash);
+            if from_patch || stage.is_some() {
+                let category = match issue {
+                    RepairIssue::Crash => "游戏崩溃",
+                    RepairIssue::Font => "字体显示异常",
+                    RepairIssue::PatchNotApplied => "补丁没效果",
+                    RepairIssue::Other => "其他",
+                };
+                let summary = stage.map_or_else(
+                    || category.to_owned(),
+                    |when| format!("{category}（{when}）"),
+                );
+                if instruction.is_empty() {
+                    instruction = summary;
+                } else {
+                    instruction = format!("{summary}\n{instruction}");
+                }
+                if from_patch && input.feedback_manual_latest {
+                    instruction.push_str("\n手动试用的是最新生成的补丁。");
+                }
+            }
+        }
+        if from_patch {
+            let feedback = app
+                .record_patch_feedback(
+                    &input.project_id,
+                    input.feedback_patch.as_ref(),
+                    TEST_STATUS_FAILED,
+                    &instruction,
+                )
+                .await;
+            let feedback = match feedback {
+                Ok(feedback) => feedback,
+                Err(error) => {
+                    reopen();
+                    return Err(error);
+                }
+            };
+            *ctx.catalog.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            refresh_patch(ctx, &input.project_id).await?;
+            let id = input.project_id.clone();
+            ctx.update(move |ui| {
+                let app = ui.global::<App>();
+                if app.get_project_id().as_str() == id {
+                    app.set_error("".into());
+                    app.set_status(feedback.message.into());
+                }
+            });
+            if !feedback.can_repair_current {
+                return Ok(true);
+            }
+        }
         app.adapt_with_issue(
             &input.project_id,
-            input.instruction.clone(),
+            instruction,
             Some(objective),
             repair_issue,
         )
@@ -203,6 +268,7 @@ async fn handle_project_action(
         }
         "remove" => remove_projects(ctx, input).await?,
         "adapt-dialog" => show_adaptation_dialog(ctx, input).await?,
+        "patch-repair-dialog" => show_patch_repair_dialog(ctx, input).await?,
         "adapt-cancel" => {
             if let Ok(updates) = settings_ui::adaptation_budget_updates(input) {
                 ctx.app()
@@ -475,7 +541,7 @@ async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError>
         }
         if matches!(
             a.get_modal().as_str(),
-            modal::INSTALL | modal::ADAPT | modal::PROJECT_ADAPTER
+            modal::INSTALL | modal::ADAPT | modal::PATCH_REPAIR | modal::PROJECT_ADAPTER
         ) {
             a.set_modal("".into());
         }
@@ -692,6 +758,7 @@ async fn show_adaptation_dialog(ctx: &Context, input: &UiInput) -> Result<(), Co
             return;
         }
         app.set_force_intelligent(false);
+        app.set_crash_stage(0);
         app.set_repair_issue(match issue {
             Some(RepairIssue::Crash) => REPAIR_ISSUE_CRASH,
             Some(RepairIssue::Font) => REPAIR_ISSUE_FONT,
@@ -885,25 +952,44 @@ async fn record_runtime_feedback(ctx: &Context, input: &UiInput) -> Result<(), C
                 ),
             );
         }
-    } else if input.argument == TEST_STATUS_FAILED && feedback.can_repair_current {
-        settings_ui::refresh(ctx, Some(&input.project_id)).await?;
-        let notes = input.runtime_note.clone();
-        let id = input.project_id.clone();
-        let context = ctx.clone();
-        ctx.update(move |ui| {
-            let app = ui.global::<App>();
-            if app.get_project_id().as_str() != id || !context.is_requested_project(&id) {
-                return;
-            }
-            app.invoke_select_adaptation_objective(OBJECTIVE_REPAIR);
-            app.set_instruction(notes.into());
-            app.set_error("".into());
-            app.set_modal_title("修复游戏显示问题".into());
-            app.set_modal_message("修复当前补丁对应的适配器。确认新版补丁效果正常后，会自动清理未被其他项目使用的历史版本。".into());
-            app.set_modal(modal::ADAPT.into());
-        });
     }
 
+    Ok(())
+}
+
+async fn show_patch_repair_dialog(ctx: &Context, input: &UiInput) -> Result<(), CoreError> {
+    settings_ui::refresh(ctx, Some(&input.project_id)).await?;
+    let installed = ctx
+        .app()
+        .await
+        .installed_feedback_patch(&input.project_id)
+        .await?;
+    let notes = input.runtime_note.clone();
+    let built = input.patch_path.clone();
+    let id = input.project_id.clone();
+    let context = ctx.clone();
+    ctx.update(move |ui| {
+        let app = ui.global::<App>();
+        if app.get_project_id().as_str() != id || !context.is_requested_project(&id) {
+            return;
+        }
+        app.invoke_select_adaptation_objective(OBJECTIVE_REPAIR);
+        app.set_feedback_installed_path(
+            installed
+                .map(|patch| patch.patch_directory.display().to_string())
+                .unwrap_or_default()
+                .into(),
+        );
+        app.set_feedback_built_path(built.into());
+        app.set_feedback_build_choice(0);
+        app.set_repair_issue(REPAIR_ISSUE_OTHER);
+        app.set_crash_stage(0);
+        app.set_instruction(notes.into());
+        app.set_error("".into());
+        app.set_modal_title("反馈补丁问题".into());
+        app.set_modal_message("".into());
+        app.set_modal(modal::PATCH_REPAIR.into());
+    });
     Ok(())
 }
 

@@ -31,6 +31,7 @@ pub mod modal {
     pub const API_DELETE: &str = "api-delete";
     pub const LAUNCH: &str = "launch";
     pub const ADAPT: &str = "adapt";
+    pub const PATCH_REPAIR: &str = "patch-repair";
     pub const PROJECT_ADAPTER: &str = "project-adapter";
     pub const FULL_TRANSLATE_PROMPT: &str = "full-translate-prompt";
     pub const ADD_TERM: &str = "add-term";

@@ -96,10 +96,73 @@ pub struct InstallationJournal {
     #[serde(default)]
     pub game_directory: Option<PathBuf>,
     pub entries: Vec<InstallationEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_patch: Option<InstalledPatch>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub created_directories: Vec<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledPatch {
+    pub patch_id: String,
+    pub installed_at: DateTime<Utc>,
+}
+
+impl InstallationJournal {
+    pub(crate) fn operation_pending(&self) -> bool {
+        self.extra.get("launchPending") == Some(&Value::Bool(true))
+            || self
+                .entries
+                .iter()
+                .any(|entry| entry.pending_sha256.is_some() || entry.restoring)
+    }
+
+    pub fn confirmed_installation(&self) -> Option<&InstalledPatch> {
+        self.installed_patch
+            .as_ref()
+            .filter(|_| !self.operation_pending())
+    }
+
+    pub(crate) fn installation_evidence(&self, patch: &Path) -> Value {
+        if self.operation_pending() {
+            return serde_json::json!({"status":"incomplete"});
+        }
+        if let Some(receipt) = &self.installed_patch {
+            return serde_json::json!({"status":"recorded","patchId":receipt.patch_id,"installedAt":receipt.installed_at});
+        }
+        // Legacy journals identify installed file content but lack a build ID and timestamp.
+        if !self.entries.is_empty()
+            && let Ok(manifest) = read_manifest(patch)
+        {
+            let hashes: BTreeMap<_, _> = self
+                .entries
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.relative_path.to_lowercase(),
+                        entry.installed_sha256.as_deref(),
+                    )
+                })
+                .collect();
+            if manifest.files.len() == hashes.len()
+                && manifest.files.iter().all(|file| {
+                    same_hash(
+                        hashes
+                            .get(&file.relative_path.to_lowercase())
+                            .copied()
+                            .flatten(),
+                        Some(&file.sha256),
+                    )
+                })
+            {
+                return serde_json::json!({"status":"journalMatchesPatchFiles"});
+            }
+        }
+        serde_json::json!({"status":"unconfirmed"})
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -522,6 +585,14 @@ impl PatchInstaller {
             journal.extra.remove("launch");
             journal.extra.remove("launchPatch");
         }
+        journal.installed_patch =
+            patch
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(|id| InstalledPatch {
+                    patch_id: id.to_owned(),
+                    installed_at: Utc::now(),
+                });
         self.save_journal(&game, &journal)?;
         Ok(result)
     }
@@ -547,6 +618,7 @@ impl PatchInstaller {
         let mut journal = self.load_journal(&game, true)?;
         let result = self.restore_selected(&game, &mut journal, overwrite_modified, |_| true)?;
         if result.conflicts.is_empty() {
+            journal.installed_patch = None;
             journal.extra.remove("launch");
             journal.extra.remove("launchPatch");
             journal.extra.remove("launchPending");
@@ -845,6 +917,7 @@ impl PatchInstaller {
             schema_version: JOURNAL_SCHEMA_VERSION,
             game_directory: Some(game.to_path_buf()),
             entries: Vec::new(),
+            installed_patch: None,
             created_directories: Vec::new(),
             extra: BTreeMap::new(),
         });
@@ -1144,6 +1217,7 @@ impl PatchInstaller {
             }
         }
         journal.entries.remove(position);
+        journal.installed_patch = None;
         self.save_journal(game, journal)?;
         Ok(true)
     }
@@ -1861,6 +1935,7 @@ mod tests {
                         schema_version: 1,
                         game_directory: Some(self.game.clone()),
                         entries: vec![entry],
+                        installed_patch: None,
                         created_directories: Vec::new(),
                         extra: BTreeMap::new(),
                     },
