@@ -281,14 +281,24 @@
   {
     "id": "sjis-tunnel",
     "name": "VNTextProxy SJIS 隧道编码",
-    "scope": "VNTextProxy v0.0.41 的 3422 个扩展 BMP 字符映射；复用已有映射，严格编解码。引擎字符遍历、GDI 调用、字体、旁加载和转区须分别核对。不会修改 EXE、安装字体或下载运行文件。",
+    "scope": "VNTextProxy v0.0.41 的 3422 个扩展 BMP 字符映射；复用已有映射，严格编解码。可用试译句核对游戏字形缓存或图集的取字范围。引擎字符遍历、GDI 调用、字体、旁加载和转区须分别核对。不会修改 EXE、安装字体或下载运行文件。",
     "origin": "VNTextProxy v0.0.41 兼容映射算法（arcusmaximus，MIT）；在 Python 中提供独立编解码与容量检查。",
-    "api": "from tools.sjis_tunnel import Tunnel。Tunnel(existing_mapping_bytes).encode/decode/serialize 保持已有码位。JSON CLI 为 {operation:'check',texts:[...] ,mappingInput?:'work/sjis_ext.bin'}，只在内存检查容量和往返，不输出或写入完整映射。另用 inspect_pe_imports 核对候选调用，windows-font-metrics 检查字体；静态导入命中不代表游戏能使用隧道尾字节。",
+    "api": "from tools.sjis_tunnel import Tunnel。Tunnel(existing_mapping_bytes).encode/decode/serialize 保持已有码位。JSON CLI 为 {operation:'check',texts:[...],mappingInput?:'work/sjis_ext.bin'}，在内存检查容量和往返。发现游戏字库或字形缓存时，用 probeCall 对照实际取字范围与试译句的扩展字节对。已有补丁传 mappingInput 复用真实槽位，否则按样句顺序模拟分配。字体覆盖可用 windows-font-metrics 检查。",
     "example": "copy_adapter_components(ids=[\"sjis-tunnel\"])\nrun_engine_python(script=\"src/tools/sjis_tunnel.py\", stdin='{\"operation\":\"check\",\"texts\":[\"原文かな\",\"简体中文译文\"]}')\n# Collect ALL final translated and preserved text before serializing the map into patch output.\n# Use a hash-pinned VNTextProxy runtime with its license only after checking the actual character path.",
+    "probeCall": {
+      "tool": "run_engine_python",
+      "arguments": {"script":"work/probe_sjis_glyph_slots.py","stdin":"{\"text\":\"译文\"}"},
+      "inputs": "传一句含目标语言扩展字的译文。mappingInput 可选，指向该次构建的 sjis_ext.bin。slotRanges 可选，每项为十进制闭区间 [首字节最小值,首字节最大值,尾字节最小值,尾字节最大值]。使用读取原始字节对的取字路径已确认的边界，包含各分支；只确认尾字节限制时首字节填 0 到 255。仅有字库线索或首字节判定时省略。out-of-range 列出越界字；若游戏字库可写，可用 cp932-glyph-map 分配已确认空闲且可读的槽，并按原字库格式写回对应字形。unknown 返回待试译的代表字，in-range 仍需确认槽内字形。"
+    },
     "files": [
       {
         "name": "sjis_tunnel.py",
         "path": "src/tools/sjis_tunnel.py",
+        "binary": false
+      },
+      {
+        "name": "probe_sjis_glyph_slots.py",
+        "path": "work/probe_sjis_glyph_slots.py",
         "binary": false
       }
     ],
@@ -438,7 +448,7 @@
     "name": "CP932 字形映射",
     "scope": "确定性分配、保留原文码位、已有映射复用、严格编解码；不修改 EXE 或字体。调用者必须确认允许码位能被原引擎遍历、查字和显示。",
     "origin": "基于现有 QLIE / System4 适配器的映射流程整理；增加全补丁保留文本及严格往返检查。",
-    "api": "copy_adapter_components(ids=['cp932-glyph-map']) 后，通过 tools.gamel10n_host.component 调用已固定的原生宿主。glyph_plan 接受 texts、allowedSlots、preservedTexts、map，返回码位到实际字符的 map。allowedSlots 使用十进制整数，map 的键是十进制字符串，值是 Unicode 整数。glyph_encode 返回 base64 values，glyph_decode 返回 texts。",
+    "api": "copy_adapter_components(ids=['cp932-glyph-map']) 后，通过 tools.gamel10n_host.component 调用已固定的原生宿主。glyph_plan 接受 texts、allowedSlots、preservedTexts、map。对每个已确认空闲且可读的双字节槽 pair，先确认 pair.decode('cp932').encode('cp932') == pair，再将 ord(pair.decode('cp932')) 传入 allowedSlots。map 的键是该占位字符的十进制 Unicode 码位字符串，值是目标字符的 Unicode 码位。字库写回时用 chr(int(key)).encode('cp932') 还原字节对。glyph_encode 返回 base64 values，glyph_decode 返回 texts。",
     "example": "from tools.gamel10n_host import component\nmapping = component('glyph_plan', request, texts=all_output_texts, allowedSlots=verified_slots, preservedTexts=other_preserved_text, map=existing_slot_to_unicode)['map']\nencoded = component('glyph_encode', request, texts=output_texts, map=mapping)['values']\nlogical_texts = component('glyph_decode', request, values=encoded, map=mapping)['texts']\n# Plan for all output and preserved text. Persist the map with the fonts and rebuilt resources.",
     "files": [
       {

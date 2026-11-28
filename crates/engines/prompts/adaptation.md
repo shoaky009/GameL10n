@@ -209,6 +209,8 @@ Use inspect_pe_code for multiple known function/call-site ranges in one call; it
 Do not download a disassembler or write small per-address scripts for this supported operation. Never assume RVA equals file offset.
 Follow branch targets and actual text-buffer consumers; synthetic malformed inputs do not prove those buffers occur in this game.
 For remapping/tunneling check actual byte traversal, glyph lookup, reserved/control bytes, mapping capacity and preserved text collisions.
+With sjis-tunnel and evidence of a game glyph cache or atlas, run its probeCall on one translated line (a target-language sample before translation).
+Fix confirmed unreachable slots before trial. If lookup bounds are unknown, identify the line and extended characters for the in-game check.
 A codec or an encoder/decoder using the same mapping is not independent rendering evidence. Check representative boundary cases
 against independent encoding/glyph references and the actual relevant runtime path. Keep the original translated characters in translation memory.
 Game launch and visual verification remain distinct from resource validation. Full static proof of every runtime path is not required

@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.14.0";
+const VERSION: &str = "2.15.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -328,6 +328,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "xp3_smil.py" => Ok(include_bytes!("../../../adapters/components/xp3_smil.py")),
         "sjis_tunnel.py" => Ok(include_bytes!(
             "../../../adapters/components/sjis_tunnel.py"
+        )),
+        "probe_sjis_glyph_slots.py" => Ok(include_bytes!(
+            "../../../adapters/components/probe_sjis_glyph_slots.py"
         )),
         "vntextproxy_runtime.py" => Ok(include_bytes!(
             "../../../adapters/components/vntextproxy_runtime.py"
