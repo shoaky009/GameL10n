@@ -38,27 +38,57 @@ pub const FONT_SYMPTOMS: &[FontSymptom] = &[
     },
     FontSymptom {
         id: "missing",
-        label: "缺字/方框",
-        tooltip: "部分字显示为空白、方框或无法显示",
-        description: "部分字缺失，显示为空白或方框",
+        label: "字不显示",
+        tooltip: "译文里有这个字，游戏里看不到它，可能留下空位",
+        description: "译文中的字在游戏里没有显示",
+    },
+    FontSymptom {
+        id: "placeholder",
+        label: "方框等符号",
+        tooltip: "原字的位置出现了方框（□）、问号或替代符号（�）",
+        description: "应显示文字的位置出现了方框等占位符号",
     },
     FontSymptom {
         id: "garbled",
-        label: "乱码/错字",
-        tooltip: "显示成错误的汉字、日文或奇怪符号",
-        description: "乱码或错字，显示成其他字或符号",
+        label: "乱码",
+        tooltip: "一段译文变成了读不通的字符",
+        description: "一段译文在游戏里显示为乱码",
+    },
+    FontSymptom {
+        id: "wrong-char",
+        label: "显示成别的字",
+        tooltip: "译文里的某个字在游戏里变成了另一个可辨认的字",
+        description: "个别字在游戏里显示成了另一个字，与译文不一致",
+    },
+    FontSymptom {
+        id: "overlap",
+        label: "文字重叠",
+        tooltip: "相邻的字或上下两行叠在了一起",
+        description: "相邻文字在游戏中重叠",
     },
     FontSymptom {
         id: "spacing",
-        label: "重叠/裁切",
-        tooltip: "文字重叠、字距异常或被裁切",
-        description: "文字重叠、间距异常或被裁切",
+        label: "字距异常",
+        tooltip: "相邻字之间的距离过大或过小",
+        description: "相邻文字之间的间距异常",
+    },
+    FontSymptom {
+        id: "clipped",
+        label: "文字被裁切",
+        tooltip: "字只显示了一部分，笔画在边缘被截断",
+        description: "文字边缘被裁切，只显示了部分笔画",
     },
     FontSymptom {
         id: "thin-all",
-        label: "整体偏细/模糊",
-        tooltip: "整句字体都偏细、偏淡或发虚",
-        description: "整体字体偏细、偏淡或清晰度异常",
+        label: "整体偏细",
+        tooltip: "整句文字的笔画都比原版细",
+        description: "整句文字的笔画都比原版细",
+    },
+    FontSymptom {
+        id: "blurry",
+        label: "文字模糊",
+        tooltip: "文字的笔画边缘发虚，看不清轮廓",
+        description: "文字笔画的边缘模糊",
     },
 ];
 
@@ -674,13 +704,13 @@ mod tests {
         let text = format_font_instruction(
             false,
             false,
-            &["spacing".into(), "thin-some".into()],
+            &["spacing".into(), "placeholder".into()],
             &chars,
             "只在选项栏更明显",
         );
         assert_eq!(
             text,
-            "字体显示异常（部分字明显偏细，与同句其他字粗细不一致；文字重叠、间距异常或被裁切）\n异常字符：请、选\n示例译文：\n- 请问你今天还好吗？\n- 返回主菜单选项\n只在选项栏更明显"
+            "字体显示异常（应显示文字的位置出现了方框等占位符号；相邻文字之间的间距异常）\n异常字符：请、选\n示例译文：\n- 请问你今天还好吗？\n- 返回主菜单选项\n只在选项栏更明显"
         );
     }
 

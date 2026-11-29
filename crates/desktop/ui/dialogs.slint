@@ -208,8 +208,10 @@ export component DialogLayer inherits FocusScope {
                         HorizontalLayout {
                             spacing: 10px;
                             Caption { text: "常见现象"; vertical-alignment: center; }
-                            HorizontalLayout {
+                            FlexboxLayout {
                                 spacing: 6px;
+                                alignment: start;
+                                min-height: 2 * 28px + self.spacing;
                                 horizontal-stretch: 1;
                                 for symptom in App.font-symptoms: ActionButton {
                                     text: symptom.label;
@@ -218,7 +220,6 @@ export component DialogLayer inherits FocusScope {
                                     checked: symptom.selected;
                                     clicked => { App.toggle-font-symptom(symptom.id); }
                                 }
-                                Rectangle { horizontal-stretch: 1; }
                             }
                         }
                         Rectangle {

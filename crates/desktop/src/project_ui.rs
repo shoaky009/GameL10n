@@ -169,7 +169,10 @@ async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
         {
             if issue == RepairIssue::Font {
                 let font = crate::font_feedback_ui::capture_submission(ctx, &input.project_id);
-                let missing = font.symptoms.iter().any(|symptom| symptom == "missing");
+                let missing = font
+                    .symptoms
+                    .iter()
+                    .any(|s| matches!(s.as_str(), "missing" | "placeholder"));
                 if missing
                     || font.symptoms.is_empty()
                     || font

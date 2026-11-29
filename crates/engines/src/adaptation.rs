@@ -76,8 +76,10 @@ impl RepairIssue {
                 concat!(
                     "\nFor font feedback, locate a reported character in the tested patch or use a repairPatch sample. Use the pictured or reported display area when available. ",
                     "Follow it and a normal neighbor in the same style through decoding, substitutions and the effective glyph source under the reported launch route. ",
-                    "Use dialogueFontRepair for reported characters, or inspect_existing_text with patchTextQuery and missingGlyphs for blank glyphs or selectedGlyphs for visible small/thin glyphs. ",
-                    "Distinguish missing glyphs, icons, weight and spacing. When partial thinness or weight mismatch is reported, inspect primary font glyph coverage on the example line rather than assuming every unlisted character is normal, and apply the repair to characters sharing the affected path. ",
+                    "For invisible characters, locate where the character is dropped or its glyph draws no ink. For boxes or replacement symbols, check whether decoding produced the symbol or the renderer drew it for the intended character. ",
+                    "Use dialogueFontRepair when available. With inspect_existing_text and patchTextQuery, pass the intended characters as missingGlyphs for blanks or placeholders, or selectedGlyphs for visible small/thin characters. ",
+                    "For garbled runs check decoding, for a different legible character compare its stored code and glyph mapping. For partial thinness compare primary and fallback coverage on the line and repair the shared path. ",
+                    "For overall thinness check weight, for blur check rasterization and scaling. For overlap or spacing compare advances and line height, for clipping check glyph and text bounds. ",
                     "Compare the reported build with the rebuilt sample at the binding, slot or rendered glyph that explains the symptom. ",
                     "A change visible only in game belongs in runtimeChecks with the line and expected difference."
                 )
