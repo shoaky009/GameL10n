@@ -408,10 +408,11 @@ impl UiInput {
             instruction: a.get_instruction().into(),
             adaptation_objective: a.get_adaptation_objective(),
             repair_issue: a.get_repair_issue(),
-            crash_stage: (a.get_crash_stage() > 0)
-                .then(|| a.get_crash_stages().row_data(a.get_crash_stage() as usize))
-                .flatten()
-                .map(String::from),
+            crash_stage: a
+                .get_crash_stage_options()
+                .iter()
+                .find(|stage| stage.id == a.get_crash_stage())
+                .map(|stage| stage.description.to_string()),
             feedback_patch: if a.get_feedback_build_choice() == 0
                 && !a.get_feedback_installed_path().is_empty()
             {

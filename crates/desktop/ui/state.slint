@@ -9,6 +9,7 @@ export struct TermRow { source: string, target: string }
 export struct TermCandidateRow { source: string, target: string, category: string, count: int, existing: string, selected: bool }
 export struct TokenDisplay { text: string, exact: string }
 export struct CleanupRow { id: string, title: string, description: string, size: string, selected: bool }
+export struct CrashStageOption { id: int, label: string, tooltip: string, description: string }
 export struct FontSymptomRow { id: string, label: string, tooltip: string, selected: bool }
 export struct FontSampleLineRow { id: string, text: string, detail: string, selected: bool }
 export struct FontCharTile { ch: string, selected: bool }
@@ -246,7 +247,13 @@ export global App {
         }
     }
     in-out property <int> repair-issue: 3;
-    in property <[string]> crash-stages: ["未选择", "启动时", "标题或菜单时", "进入剧情或显示对白时", "读档时", "其他或说不清"];
+    in property <[CrashStageOption]> crash-stage-options: [
+        { id: 1, label: "启动时", tooltip: "启动后立刻闪退、无响应或报错", description: "启动时" },
+        { id: 2, label: "标题/菜单", tooltip: "进入标题画面、系统菜单或设置界面时", description: "标题/菜单时" },
+        { id: 3, label: "剧情/对白", tooltip: "进入剧情或显示译文对白时", description: "进入剧情或显示对白时" },
+        { id: 4, label: "存档/读档", tooltip: "保存或读取存档时", description: "存档/读档时" },
+        { id: 5, label: "动画/过场", tooltip: "播放片头动画、过场或切换演出时", description: "播放动画或过场时" },
+    ];
     in-out property <int> crash-stage: 0;
     in-out property <[FontSymptomRow]> font-symptoms;
     in-out property <string> font-sample-query;

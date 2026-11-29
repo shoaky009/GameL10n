@@ -200,8 +200,19 @@ export component DialogLayer inherits FocusScope {
                     }
                     if App.adaptation-objective == 1 && App.repair-issue == 0: HorizontalLayout {
                         spacing: 10px;
-                        Caption { text: "什么时候崩溃（可选）"; vertical-alignment: center; }
-                        ComboBox { model: App.crash-stages; current-index <=> App.crash-stage; horizontal-stretch: 1; }
+                        Caption { text: "崩溃时机"; vertical-alignment: center; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            horizontal-stretch: 1;
+                            for stage in App.crash-stage-options: ActionButton {
+                                text: stage.label;
+                                tooltip: stage.tooltip;
+                                compact: true;
+                                checked: App.crash-stage == stage.id;
+                                clicked => { App.crash-stage = App.crash-stage == stage.id ? 0 : stage.id; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
                     }
                     if App.adaptation-objective == 1 && App.repair-issue == 1: VerticalLayout {
                         spacing: 8px;
