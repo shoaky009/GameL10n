@@ -1369,9 +1369,10 @@ impl Application {
     async fn run_auto_install_after_adaptation(
         &self,
         id: &str,
-        adapt_op: &str,
+        adapt_op: &'static str,
         cancellation: &CancellationToken,
     ) -> (&'static str, Result<String, CoreError>) {
+        let _ = self.events.send(crate::AppEvent::OperationEnded(adapt_op));
         self.finish_metrics(id, adapt_op, Some(true)).await;
         let _ = self.events.send(crate::AppEvent::EngineLibraryChanged);
         let _ = self
@@ -4662,6 +4663,7 @@ mod tests {
         app.save_defaults(Some("local".into()), vec![], 500_000)
             .await
             .unwrap();
+        let mut events = app.subscribe();
         let result = app.recognize(&project.id).await.unwrap();
         let requests = server.await;
         assert_eq!(requests.len(), 5, "{result:?}");
@@ -4676,6 +4678,13 @@ mod tests {
         assert_eq!(
             result.status,
             gamel10n_engines::AdaptationStatus::BudgetExhausted
+        );
+        assert_eq!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .filter(|event| matches!(event, crate::AppEvent::TaskChanged(state)
+                    if !state.running && state.operation == task_op::ADAPT))
+                .count(),
+            1
         );
         assert!(result.adapter.is_none());
         let saved = app.open_project(&project.id).await.unwrap();

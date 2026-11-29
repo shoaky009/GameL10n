@@ -521,11 +521,15 @@ mod tests {
             "{first}"
         );
         let mut states = Vec::new();
+        let mut ended = Vec::new();
         while let Ok(event) = events.try_recv() {
-            if let crate::AppEvent::TaskChanged(state) = event {
-                states.push(state);
+            match event {
+                crate::AppEvent::TaskChanged(state) => states.push(state),
+                crate::AppEvent::OperationEnded(operation) => ended.push(operation),
+                _ => {}
             }
         }
+        assert_eq!(ended, [task_op::TRANSLATE]);
         assert!(
             states
                 .iter()
@@ -925,6 +929,7 @@ impl Application {
             }
             // A failed build/install must remain resumable even when every translation is already saved.
             if options.build_patch_after || options.install_patch_after {
+                let _ = self.events.send(crate::AppEvent::OperationEnded(operation));
                 final_operation = task_op::BUILD;
                 self.progress(
                     id,

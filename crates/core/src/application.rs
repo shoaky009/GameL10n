@@ -65,6 +65,8 @@ pub enum AppEvent {
     ProjectsChanged,
     EngineLibraryChanged,
     TaskChanged(TaskState),
+    /// A phase or parallel task ended independently of the project's main task.
+    OperationEnded(&'static str),
     PreviewChanged {
         project_id: String,
     },
@@ -1115,6 +1117,9 @@ impl Application {
             let Some(run) = tasks.get_mut(id).and_then(|entry| entry.translation.take()) else {
                 return Ok(());
             };
+            let _ = self
+                .events
+                .send(AppEvent::OperationEnded(task_op::PREVIEW_TRANSLATE));
             let _ = self.events.send(AppEvent::PreviewChanged {
                 project_id: id.into(),
             });

@@ -47,6 +47,7 @@ pub(super) async fn connect(ctx: Context) {
 
 fn dispatch(ctx: &Context, event: AppEvent) {
     match event {
+        AppEvent::OperationEnded(operation) => notify_task_end(operation),
         AppEvent::EngineLibraryChanged => {
             *ctx.catalog
                 .lock()
@@ -63,6 +64,9 @@ fn dispatch(ctx: &Context, event: AppEvent) {
                 .invoke_action("projects".into(), "".into());
         }),
         AppEvent::TaskChanged(state) => {
+            if !state.running {
+                notify_task_end(&state.operation);
+            }
             let catalog_changed = !state.running
                 && matches!(
                     state.operation.as_str(),
@@ -137,6 +141,28 @@ fn dispatch(ctx: &Context, event: AppEvent) {
                 app.set_error(line.into());
             }
         }),
+    }
+}
+
+fn notify_task_end(operation: &str) {
+    if !matches!(
+        operation,
+        task_op::RECOGNIZE
+            | task_op::ADAPT
+            | task_op::TRANSLATE
+            | task_op::PREVIEW_TRANSLATE
+            | task_op::RETRANSLATE
+            | task_op::CANDIDATE
+    ) {
+        return;
+    }
+    #[cfg(windows)]
+    if let Some(foreground) = winsafe::HWND::GetForegroundWindow() {
+        // A native file dialog also belongs to this desktop process.
+        let (_, process_id) = foreground.GetWindowThreadProcessId();
+        if process_id != 0 && process_id != std::process::id() {
+            let _ = winsafe::MessageBeep(winsafe::co::MBP::OK);
+        }
     }
 }
 
