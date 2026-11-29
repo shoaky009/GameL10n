@@ -3,6 +3,7 @@ use super::*;
 use std::io::Read;
 
 const MAX_FONT_FILE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CHARACTERS: usize = 100_000;
 
 fn bytes(workspace: &Path, state: &Session, path: &str) -> Result<Vec<u8>, EngineError> {
     if !["work/", "resources/", "src/"]
@@ -31,32 +32,40 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>, EngineError> {
     Ok(data)
 }
 
-fn characters(corpus: &Value) -> Result<BTreeSet<char>, EngineError> {
-    let texts: Vec<&Value> = match corpus {
-        Value::Array(items) => items.iter().collect(),
-        Value::Object(items) => items.values().collect(),
-        _ => {
-            return Err(EngineError::Protocol(
-                "译文文件须为字符串数组或 ID 到字符串的对象。".into(),
-            ));
-        }
-    };
+fn add_characters(characters: &mut BTreeSet<char>, text: &str) -> Result<(), EngineError> {
+    characters.extend(text.chars().filter(|ch| !ch.is_control()));
+    if characters.len() > MAX_CHARACTERS {
+        return Err(EngineError::Rejected(
+            "字体实验最多检查 100,000 个不同 Unicode 字符。".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn text_characters<'a>(
+    texts: impl Iterator<Item = &'a Value>,
+) -> Result<BTreeSet<char>, EngineError> {
     let mut characters = BTreeSet::new();
     for text in texts {
         let text = text.as_str().ok_or_else(|| {
             EngineError::Protocol("译文文件的每项必须是字符串，不能混入元数据。".into())
         })?;
-        characters.extend(text.chars().filter(|ch| !ch.is_control()));
-        if characters.len() > 100_000 {
-            return Err(EngineError::Rejected(
-                "字体实验最多检查 100,000 个不同 Unicode 字符。".into(),
-            ));
-        }
+        add_characters(&mut characters, text)?;
     }
     if characters.is_empty() {
         return Err(EngineError::Rejected("译文文件没有可检查字符。".into()));
     }
     Ok(characters)
+}
+
+fn characters(corpus: &Value) -> Result<BTreeSet<char>, EngineError> {
+    match corpus {
+        Value::Array(items) => text_characters(items.iter()),
+        Value::Object(items) => text_characters(items.values()),
+        _ => Err(EngineError::Protocol(
+            "文本文件须为字符串数组或 ID 到字符串的对象。".into(),
+        )),
+    }
 }
 
 fn codepoint(ch: char) -> String {
@@ -66,25 +75,29 @@ fn sequence_dependent(ch: char) -> bool {
     matches!(u32::from(ch), 0x200c..=0x200d | 0xfe00..=0xfe0f | 0xe0100..=0xe01ef)
 }
 
-fn inspect(
-    data: &[u8],
-    index: u32,
-    characters: &BTreeSet<char>,
-    cancellation: &CancellationToken,
-) -> Result<Value, EngineError> {
-    let face = match ttf_parser::Face::parse(data, index) {
-        Ok(face) => face,
-        Err(error) => {
-            return Ok(json!({"status":"unreadable","error":format!("{error:?}"),"coverage":null}));
-        }
-    };
+fn unicode_face(data: &[u8], index: u32) -> Result<ttf_parser::Face<'_>, Value> {
+    let face = ttf_parser::Face::parse(data, index).map_err(
+        |error| json!({"status":"unreadable","error":format!("{error:?}"),"coverage":null}),
+    )?;
     if !face
         .tables()
         .cmap
-        .is_some_and(|table| table.subtables.into_iter().any(|table| table.is_unicode()))
+        .is_some_and(|cmap| cmap.subtables.into_iter().any(|s| s.is_unicode()))
     {
-        return Ok(json!({"status":"no-unicode-cmap","coverage":null}));
+        return Err(json!({"status":"no-unicode-cmap","coverage":null}));
     }
+    Ok(face)
+}
+
+fn covers(face: &ttf_parser::Face<'_>, ch: char) -> bool {
+    face.glyph_index(ch).is_some_and(|glyph| glyph.0 != 0)
+}
+
+fn coverage(
+    face: &ttf_parser::Face<'_>,
+    characters: &BTreeSet<char>,
+    cancellation: &CancellationToken,
+) -> Result<Value, EngineError> {
     let mut missing = Vec::new();
     let mut contextual = Vec::new();
     for (position, &ch) in characters.iter().enumerate() {
@@ -93,14 +106,121 @@ fn inspect(
         }
         if sequence_dependent(ch) {
             contextual.push(codepoint(ch));
-        } else if face.glyph_index(ch).is_none_or(|glyph| glyph.0 == 0) {
+        } else if !covers(face, ch) {
             missing.push(codepoint(ch));
         }
     }
     let tested = characters.len() - contextual.len();
     Ok(
-        json!({"status":"inspected","tested":tested,"covered":tested-missing.len(),"missingCount":missing.len(),"missing":missing,"sequenceDependent":contextual,"glyphCount":face.number_of_glyphs(),"unitsPerEm":face.units_per_em(),"variable":face.is_variable()}),
+        json!({"tested":tested,"covered":tested-missing.len(),"missingCount":missing.len(),"missing":missing,"sequenceDependent":contextual}),
     )
+}
+
+fn face_index(font: &Value) -> Result<u32, EngineError> {
+    match font.get("faceIndex").filter(|v| !v.is_null()) {
+        None => Ok(0),
+        Some(index) => index
+            .as_u64()
+            .and_then(|n| n.try_into().ok())
+            .ok_or_else(|| EngineError::Protocol("faceIndex 必须是非负 32 位整数。".into())),
+    }
+}
+
+struct PreservedSource {
+    characters: BTreeSet<char>,
+    scoped_translations: Option<(BTreeSet<char>, String)>,
+    info: Value,
+}
+
+fn preserved_source(
+    workspace: &Path,
+    state: &Session,
+    inputs: &AdaptationInputs,
+    baseline: &[TranslationUnit],
+    scope: &Value,
+    has_translations_file: bool,
+    cancellation: &CancellationToken,
+) -> Result<PreservedSource, EngineError> {
+    let mut scoped_translations = None;
+    let (mut source, unit_count) = if let Some(file) =
+        scope.get("sourceTextsFile").filter(|v| !v.is_null())
+    {
+        if scope["resourcePath"] != Value::Null
+            || scope["kind"] != Value::Null
+            || !has_translations_file
+        {
+            return Err(EngineError::Protocol("自选字体文本范围请提供 sourceTextsFile 和 translationsFile，省略 resourcePath 和 kind。".into()));
+        }
+        let path = file
+            .as_str()
+            .ok_or_else(|| EngineError::Protocol("sourceTextsFile 必须是字符串。".into()))?;
+        let corpus = serde_json::from_slice(&bytes(workspace, state, path)?)?;
+        let chars = characters(&corpus)?;
+        let count = corpus
+            .as_array()
+            .map_or_else(|| corpus.as_object().map_or(0, |m| m.len()), Vec::len);
+        (chars, count)
+    } else {
+        let resource = text(scope, "resourcePath")?;
+        let kind = text(scope, "kind")?;
+        let snapshot = if has_translations_file {
+            None
+        } else {
+            let (path, legacy) = inputs.repair_translations.as_ref().ok_or_else(|| {
+                EngineError::Protocol(
+                    "当前没有补丁译文快照，请提供该字体范围的 translationsFile。".into(),
+                )
+            })?;
+            Some(patch_texts(path, *legacy)?)
+        };
+        let mut selected = BTreeMap::new();
+        let mut source = BTreeSet::new();
+        let mut count = 0;
+        for (n, unit) in baseline.iter().enumerate() {
+            if n % 1024 == 0 && cancellation.is_cancelled() {
+                return Err(EngineError::Cancelled);
+            }
+            if unit.kind != kind || unit.resource_path != resource {
+                continue;
+            }
+            count += 1;
+            add_characters(&mut source, &unit.source_text)?;
+            if let Some(value) = snapshot.as_ref().and_then(|texts| texts.get(&unit.id)) {
+                selected.insert(&unit.id, value);
+            }
+        }
+        if count == 0 {
+            return Err(EngineError::Rejected(
+                "已有提取中没有匹配该资源与类型的原文，请核对范围或提供 sourceTextsFile。".into(),
+            ));
+        }
+        if snapshot.is_some() {
+            if selected.is_empty() {
+                return Err(EngineError::Rejected(
+                    "补丁快照中没有该范围的译文，请提供 translationsFile。".into(),
+                ));
+            }
+            let chars = text_characters(selected.values().copied())?;
+            let mut hash = Sha256::new();
+            serde_json::to_writer(&mut hash, &selected)?;
+            scoped_translations = Some((chars, format!("{:x}", hash.finalize())));
+        }
+        (source, count)
+    };
+    let path = text(scope, "path")?;
+    let data = bytes(workspace, state, path)?;
+    let face = unicode_face(&data, face_index(scope)?).map_err(|reason| {
+        EngineError::Rejected(format!(
+            "无法确定原字体 {path} 的 Unicode 覆盖：{}",
+            reason["status"]
+        ))
+    })?;
+    source.retain(|&ch| sequence_dependent(ch) || covers(&face, ch));
+    Ok(PreservedSource {
+        characters: source,
+        scoped_translations,
+        info: json!({"scope":scope,"sourceUnits":unit_count,"sha256":gamel10n_translation::files::hash_bytes(&data)}),
+    })
 }
 
 pub(super) fn run(
@@ -113,13 +233,21 @@ pub(super) fn run(
 ) -> Result<Value, EngineError> {
     let corpus_path = args
         .get("translationsFile")
+        .filter(|v| !v.is_null())
         .map(|_| text(args, "translationsFile"))
         .transpose()?;
     let query = args
         .get("patchTextQuery")
+        .filter(|v| !v.is_null())
         .map(|_| text(args, "patchTextQuery"))
         .transpose()?;
-    if corpus_path.is_some() == query.is_some() {
+    let scope = args.get("preserveSource").filter(|v| !v.is_null());
+    if query.is_some() && scope.is_some() {
+        return Err(EngineError::Protocol(
+            "整套换字请使用范围内的译文，省略 patchTextQuery。".into(),
+        ));
+    }
+    if scope.is_none() && corpus_path.is_some() == query.is_some() {
         return Err(EngineError::Protocol(
             "请选择 translationsFile 或 patchTextQuery 之一。".into(),
         ));
@@ -144,41 +272,76 @@ pub(super) fn run(
                 || normalized(path) == normalized(report_path)
         })
         || corpus_path.is_some_and(|corpus| normalized(corpus) == normalized(report_path))
+        || scope.is_some_and(|s| {
+            ["path", "sourceTextsFile"]
+                .iter()
+                .filter_map(|key| s[key].as_str())
+                .any(|path| normalized(path) == normalized(report_path))
+        })
     {
         return Err(EngineError::Rejected(
             "实验报告不能覆盖译文或字体输入。".into(),
         ));
     }
-    let (corpus, sample_info) = if let Some(query) = query {
-        let samples = patch_samples(inputs, query)?;
-        if samples.is_empty() {
-            return Err(EngineError::Rejected(
-                "最近补丁的译文快照中找不到所查文字。".into(),
-            ));
-        }
-        let info = sample_excerpts(&samples, query, baseline);
-        (serde_json::to_vec(&samples)?, Some(info))
+    let mut preserved = scope
+        .map(|s| {
+            preserved_source(
+                workspace,
+                state,
+                inputs,
+                baseline,
+                s,
+                corpus_path.is_some(),
+                cancellation,
+            )
+        })
+        .transpose()?;
+    let mut sample_info = None;
+    let (characters, translations_hash) = if let Some(corpus) = preserved
+        .as_mut()
+        .and_then(|source| source.scoped_translations.take())
+    {
+        corpus
     } else {
+        let corpus = if let Some(query) = query {
+            let samples = patch_samples(inputs, query)?;
+            if samples.is_empty() {
+                return Err(EngineError::Rejected(
+                    "最近补丁的译文快照中找不到所查文字。".into(),
+                ));
+            }
+            sample_info = Some(sample_excerpts(&samples, query, baseline));
+            serde_json::to_vec(&samples)?
+        } else {
+            bytes(workspace, state, text(args, "translationsFile")?)?
+        };
         (
-            bytes(workspace, state, text(args, "translationsFile")?)?,
-            None,
+            characters(&serde_json::from_slice::<Value>(&corpus)?)?,
+            gamel10n_translation::files::hash_bytes(&corpus),
         )
     };
-    let characters = characters(&serde_json::from_slice::<Value>(&corpus)?)?;
     let mut results = Vec::new();
     for font in fonts {
         if cancellation.is_cancelled() {
             return Err(EngineError::Cancelled);
         }
         let path = text(font, "path")?;
-        let index = font.get("faceIndex").map_or(Ok(0), |index| {
-            index
-                .as_u64()
-                .and_then(|index| u32::try_from(index).ok())
-                .ok_or_else(|| EngineError::Protocol("faceIndex 必须是非负 32 位整数。".into()))
-        })?;
+        let index = face_index(font)?;
         let data = bytes(workspace, state, path)?;
-        let mut result = inspect(&data, index, &characters, cancellation)?;
+        let mut result = match unicode_face(&data, index) {
+            Ok(face) => {
+                let mut result = coverage(&face, &characters, cancellation)?;
+                result["status"] = json!("inspected");
+                result["glyphCount"] = json!(face.number_of_glyphs());
+                result["unitsPerEm"] = json!(face.units_per_em());
+                result["variable"] = json!(face.is_variable());
+                if let Some(source) = &preserved {
+                    result["preservedSource"] = coverage(&face, &source.characters, cancellation)?;
+                }
+                result
+            }
+            Err(status) => status,
+        };
         if let (Some(query), Some(missing)) = (query, result["missing"].as_array()) {
             let queried: BTreeSet<_> = query.chars().map(codepoint).collect();
             result["missingInQuery"] = json!(
@@ -194,7 +357,10 @@ pub(super) fn run(
         result["sha256"] = json!(gamel10n_translation::files::hash_bytes(&data));
         results.push(result);
     }
-    let mut full = json!({"schemaVersion":1,"source":"host-font-inspection","validation":false,"runtimeTested":false,"translationsFile":corpus_path,"translationsSha256":gamel10n_translation::files::hash_bytes(&corpus),"uniqueCodepoints":characters.len(),"fonts":results,"remainingChecks":["actual resource selection and font mapping","engine fallback, shaping and atlas behavior","representative in-game rendering"]});
+    let mut full = json!({"schemaVersion":1,"source":"host-font-inspection","validation":false,"runtimeTested":false,"translationsFile":corpus_path,"translationsSha256":translations_hash,"uniqueCodepoints":characters.len(),"fonts":results,"remainingChecks":["actual resource selection and font mapping","engine fallback, shaping and atlas behavior","representative in-game rendering"]});
+    if let Some(source) = preserved {
+        full["preserveSource"] = source.info;
+    }
     if let Some(samples) = sample_info {
         full["patchTextQuery"] = json!(query);
         full["patchSamples"] = samples;
@@ -209,6 +375,14 @@ pub(super) fn run(
         for font in fonts {
             if let Some(missing) = font["missing"].as_array_mut() {
                 missing.truncate(8);
+            }
+            if let Some(source) = font.get_mut("preservedSource") {
+                if let Some(missing) = source["missing"].as_array_mut() {
+                    missing.truncate(8);
+                }
+                if let Some(contextual) = source["sequenceDependent"].as_array_mut() {
+                    contextual.truncate(8);
+                }
             }
         }
     }
@@ -371,6 +545,10 @@ mod tests {
 
     // Minimal SFNT with a Unicode format 12 cmap: one BMP and one supplementary glyph.
     fn font() -> Vec<u8> {
+        font_with_bmp('中')
+    }
+
+    fn font_with_bmp(bmp: char) -> Vec<u8> {
         let mut head = vec![0u8; 54];
         head[18..20].copy_from_slice(&1000u16.to_be_bytes());
         let mut hhea = vec![0u8; 36];
@@ -380,7 +558,7 @@ mod tests {
         cmap.extend(40u32.to_be_bytes());
         cmap.extend(0u32.to_be_bytes());
         cmap.extend(2u32.to_be_bytes());
-        for (ch, glyph) in [(0x4e2du32, 1u32), (0x1f600, 2)] {
+        for (ch, glyph) in [(bmp as u32, 1u32), (0x1f600, 2)] {
             cmap.extend(ch.to_be_bytes());
             cmap.extend(ch.to_be_bytes());
             cmap.extend(glyph.to_be_bytes());
@@ -404,6 +582,77 @@ mod tests {
             data.extend(table);
         }
         data
+    }
+
+    #[test]
+    fn whole_face_compares_only_scoped_translations_and_previously_covered_source() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        fs::create_dir(&work).unwrap();
+        fs::write(work.join("original.ttf"), font_with_bmp('見')).unwrap();
+        fs::write(work.join("candidate.ttf"), font_with_bmp('请')).unwrap();
+        let snapshot = work.join("patch.json");
+        fs::write(
+            &snapshot,
+            r#"{"texts":{"d":"请","menu":"错","other":"错"}}"#,
+        )
+        .unwrap();
+        let inputs = AdaptationInputs {
+            repair_translations: Some((snapshot, true)),
+            ..Default::default()
+        };
+        let unit = |id: &str, kind: &str, resource: &str, source: &str| TranslationUnit {
+            id: id.into(),
+            kind: kind.into(),
+            resource_path: resource.into(),
+            source_text: source.into(),
+            context: String::new(),
+            locator: id.into(),
+            speaker: None,
+            protected_tokens: None,
+        };
+        let baseline = [
+            unit("d", "dialogue", "scripts", "未"),
+            unit("untranslated", "dialogue", "scripts", "見"),
+            unit("menu", "menu", "scripts", "😀"),
+            unit("other", "dialogue", "other", "😀"),
+        ];
+        let args = json!({"preserveSource":{"path":"work/original.ttf","resourcePath":"scripts","kind":"dialogue"},
+            "fonts":[{"path":"work/candidate.ttf"},{"path":"work/original.ttf"}],"reportFile":"work/result.json"});
+        let check = |args: &Value| {
+            run(
+                root.path(),
+                &Session::default(),
+                &inputs,
+                &baseline,
+                args,
+                &CancellationToken::new(),
+            )
+        };
+        let result = check(&args).unwrap();
+        assert_eq!(result["preserveSource"]["sourceUnits"], 2);
+        assert_eq!(result["fonts"][0]["missingCount"], 0);
+        assert_eq!(result["fonts"][0]["preservedSource"]["tested"], 1);
+        assert_eq!(
+            result["fonts"][0]["preservedSource"]["missing"],
+            json!(["U+898B"])
+        );
+        assert_eq!(result["fonts"][1]["missing"], json!(["U+8BF7"]));
+        assert_eq!(result["fonts"][1]["preservedSource"]["missingCount"], 0);
+
+        fs::write(work.join("source.json"), r#"["未見"]"#).unwrap();
+        fs::write(work.join("target.json"), r#"["请"]"#).unwrap();
+        let mut custom = args.clone();
+        custom["preserveSource"] =
+            json!({"path":"work/original.ttf","sourceTextsFile":"work/source.json"});
+        custom["translationsFile"] = json!("work/target.json");
+        assert_eq!(check(&custom).unwrap()["fonts"], result["fonts"]);
+        custom["reportFile"] = json!("work/source.json");
+        assert!(check(&custom).is_err());
+        assert_eq!(
+            fs::read_to_string(work.join("source.json")).unwrap(),
+            r#"["未見"]"#
+        );
     }
 
     #[test]
@@ -457,11 +706,15 @@ mod tests {
             .contains("不能覆盖")
         );
         assert!(
-            inspect(&font(), 0, &BTreeSet::from(['中']), &{
-                let token = CancellationToken::new();
-                token.cancel();
-                token
-            })
+            coverage(
+                &unicode_face(&font(), 0).unwrap(),
+                &BTreeSet::from(['中']),
+                &{
+                    let token = CancellationToken::new();
+                    token.cancel();
+                    token
+                }
+            )
             .is_err()
         );
     }

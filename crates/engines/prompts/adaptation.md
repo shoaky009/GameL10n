@@ -52,7 +52,9 @@ The host continues known verification after template composition or edits with s
 discovery/trial to full verification. Read the host result before planning another test; publication still uses finish.
 For a reported character, locate its line in the tested patch with patchTextQuery. Use inspect_font_coverage for a known
 SFNT/TTC face or inspect_existing_text for a bitmap, remapped slot or runtime-selected font. Follow the matching source locator.
-For a full local corpus and known faces, check coverage in one batch. Cmap results describe those faces only.
+For whole-face replacement with a known text scope, batch candidate fonts in inspect_font_coverage with preserveSource.
+Compare missing translated and preserved source characters before choosing a face. Cmap results describe those faces only.
+Submit a new font helper and its build-entry wiring in the same edit batch so verification exercises the replacement.
 Use host capabilityGaps and repair tickets to select the unresolved contract. Published package profiles provide a reusable
 verification recipe bound to executable code and resource conditions; copy_adapter may let the host verify it immediately.
 Profile availability and another game's success never prove the current game's compatibility.

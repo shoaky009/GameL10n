@@ -1455,6 +1455,19 @@
           "properties": {
             "translationsFile": {"type": "string", "description": "Workspace UTF-8 JSON: array of strings or ID-to-translation strings, up to 64 MiB."},
             "patchTextQuery": {"type": "string", "minLength": 1, "maxLength": 80, "description": "During repair, check up to three complete translations containing this literal in the reported patch. Returns IDs, excerpts, available baseline locations and missingInQuery per inspected face."},
+            "preserveSource": {
+              "type": "object",
+              "description": "For whole-face replacement, identify the original SFNT/TTC face and its confirmed text scope. resourcePath + kind selects baseline units and their patch translations by ID. translationsFile can supply scoped translations instead. For a custom scope or first extraction, supply sourceTextsFile and translationsFile. Omit patchTextQuery.",
+              "properties": {
+                "path": {"type":"string"},
+                "faceIndex": {"type":"integer","minimum":0},
+                "resourcePath": {"type":"string"},
+                "kind": {"type":"string"},
+                "sourceTextsFile": {"type":"string","description":"Workspace JSON in translationsFile format containing the visible source strings for this face."}
+              },
+              "required":["path"],
+              "additionalProperties":false
+            },
             "fonts": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type":"object", "properties":{"path":{"type":"string"},"faceIndex":{"type":"integer","minimum":0}},"required":["path"],"additionalProperties":false}},
             "reportFile": {"type": "string", "description": "Separate work/*.json report path."}
           },
