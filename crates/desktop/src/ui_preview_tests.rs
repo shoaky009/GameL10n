@@ -191,6 +191,12 @@ fn render_desktop_preview_fixtures() {
     app.set_patch_summary("已生成试译补丁 · 24 条译文 · 资源结构检查通过".into());
     app.set_patch_path("D:\\GameL10n Data\\games\\fixture\\patches\\current".into());
     app.set_launch_summary("Game.exe · 使用游戏目录作为工作目录".into());
+    app.set_project_launch_methods(ModelRc::new(VecModel::from(vec![
+        slint::SharedString::from("跟随全局设置"),
+        slint::SharedString::from("直接启动"),
+        slint::SharedString::from("Locale Emulator"),
+    ])));
+    app.set_project_launch_method(2);
     app.set_has_launch_path(true);
     app.set_launch_can_run(true);
     app.set_log_text(

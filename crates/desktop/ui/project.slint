@@ -434,15 +434,17 @@ export component PatchPage inherits ScrollView {
                 HorizontalLayout { spacing: 8px; alignment: start;
                     ActionButton { text: "启动游戏"; icon: "play"; enabled: App.has-launch-path; clicked => { App.action("launch-game", ""); } }
                     ActionButton { text: "配置启动入口…"; icon: "settings"; clicked => { App.action("launch-settings", ""); } }
-                }
-                HorizontalLayout { spacing: 8px;
+                    VerticalLayout { alignment: center; padding-left: 4px; padding-right: 4px;
+                        Rectangle { width: 1px; height: 18px; background: Theme.line; }
+                    }
                     Caption { text: "启动方式"; vertical-alignment: center; }
                     ComboBox {
+                        width: 176px;
+                        horizontal-stretch: 0;
                         model: App.project-launch-methods;
                         current-index: App.project-launch-method;
                         selected => { App.action("project-launch-method", "\{self.current-index}"); }
                     }
-                    Rectangle { horizontal-stretch: 1; }
                 }
                 if !App.launch-can-run && App.launch-reason != "": Caption { text: App.launch-reason; }
                 Divider {}
