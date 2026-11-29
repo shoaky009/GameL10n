@@ -9,9 +9,12 @@ use serde_json::json;
 
 use crate::{
     Application, CancellationToken, CoreError,
-    engine_tasks::{SOURCES_DIR, VALIDATION_DIR},
+    engine_tasks::{
+        PATCH_RESULT_SUFFIX, PATCH_TEXTS_SUFFIX, PATCH_VALIDATION_SUFFIX, SOURCES_DIR,
+        VALIDATION_DIR,
+    },
     logs::LOGS_DIR,
-    patching::{PATCHES_DIR, check_path},
+    patching::{PATCHES_DIR, PatchInstaller, check_path, safe_path},
     task_op,
 };
 
@@ -248,6 +251,80 @@ fn retained_patch(root: &Path, patch: Option<&Path>) -> Result<Option<PathBuf>, 
         ));
     }
     Ok(patch.is_dir().then(|| patch.to_path_buf()))
+}
+
+pub(crate) fn clean_confirmed_patch_history(
+    root: &Path,
+    game: &Path,
+    confirmed: &Path,
+    repair_patch: Option<&str>,
+) -> Result<usize, CoreError> {
+    validate_root(root, game)?;
+    let Some(confirmed) = retained_patch(root, Some(confirmed))? else {
+        return Ok(0);
+    };
+    let journal = PatchInstaller::new(root).read_journal(game)?;
+    if journal.operation_pending()
+        || (journal.installed_patch.is_none() && !journal.entries.is_empty())
+    {
+        return Err(CoreError::InvalidData(
+            "当前安装记录无法确定正在使用的补丁。".into(),
+        ));
+    }
+    let keep = [
+        confirmed.file_name().and_then(|name| name.to_str()),
+        journal
+            .installed_patch
+            .as_ref()
+            .map(|patch| patch.patch_id.as_str()),
+        repair_patch,
+    ];
+    let directory = root.join(PATCHES_DIR);
+    let cancellation = CancellationToken::new();
+    let mut removed = 0;
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(PATCH_RESULT_SUFFIX))
+        else {
+            continue;
+        };
+        if !entry.file_type()?.is_file()
+            || keep
+                .iter()
+                .flatten()
+                .any(|name| id.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        let patch = safe_path(&directory, id)?;
+        if patch.parent() != Some(directory.as_path()) {
+            return Err(CoreError::InvalidData(
+                "历史补丁不在项目的补丁目录中。".into(),
+            ));
+        }
+        check_path(&entry.path())?;
+        let record: crate::engine_tasks::PatchResult =
+            gamel10n_translation::files::read_json(&entry.path())?;
+        if root.join(record.patch_directory) != patch || patch.is_file() {
+            continue;
+        }
+        // The result record identifies a published build and stays available for retry until last.
+        process_paths(
+            &[
+                patch,
+                directory.join(format!("{id}{PATCH_TEXTS_SUFFIX}")),
+                directory.join(format!("{id}{PATCH_VALIDATION_SUFFIX}")),
+                entry.path(),
+            ],
+            true,
+            &cancellation,
+        )?;
+        removed += 1;
+    }
+    Ok(removed)
 }
 
 fn category_paths(

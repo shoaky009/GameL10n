@@ -108,74 +108,73 @@ impl Application {
         };
         let adapter: Option<AdapterVersion> = saved(&patch.extra, "adapterVersionRef")?;
         let record = installer.record_runtime_test(&patch.patch_directory, status, notes)?;
-        let Some(adapter) = adapter else {
-            return Ok(PatchFeedbackResult {
-                message: "已保存补丁运行反馈。这份补丁未记录适配器版本；重新生成一次补丁后可关联引擎验证和自动替换。".into(),
-                can_repair_current: false,
-            });
-        };
-        let is_current = current_adapter(&project.extra).as_ref() == Some(&adapter);
-        let catalog = EngineCatalog::open(self.data_directory())?;
-        let registered = catalog.record_version_feedback(
-            &adapter,
-            id,
-            VersionFeedback {
-                status: status.into(),
-                notes: notes.trim().into(),
-                patch_id: patch
-                    .patch_directory
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into(),
-                updated_at: chrono::Utc::now().to_rfc3339(),
-            },
-        )?;
-        if is_current {
-            if status == TEST_STATUS_FAILED {
-                project.extra.insert("adapterRepair".into(), json!(adapter));
-                project
-                    .extra
-                    .insert("adaptationObjective".into(), json!("Repair"));
-                project
-                    .extra
-                    .insert("adapterRepairNotes".into(), json!(notes.trim()));
-                project.extra.insert("adapterRepairFeedback".into(), json!({
-                    "patchId":patch.patch_directory.file_name().and_then(|name| name.to_str()),
-                    "reportedAt":record.tested_at,
-                    "installation":journal.as_ref().map(|j| j.installation_evidence(&patch.patch_directory)),
-                }));
-            } else if saved::<AdapterVersion>(&project.extra, "adapterRepair")?.as_ref()
-                == Some(&adapter)
-            {
-                project.extra.remove("adapterRepair");
-                project.extra.remove("adapterRepairNotes");
-                project.extra.remove("adapterRepairFeedback");
-            }
-            if registered
-                && status == TEST_STATUS_PASSED
-                && let Some(lifecycle) = catalog.version_lifecycle(&adapter)?
-                && let Some(predecessors) = lifecycle.replaces.get(id)
-                && !predecessors.is_empty()
-            {
-                let mut retirements: Vec<Retirement> =
-                    saved(&project.extra, "adapterRetirements")?.unwrap_or_default();
-                for previous in predecessors {
-                    let retirement = Retirement {
-                        previous: previous.clone(),
-                        replacement: adapter.clone(),
-                    };
-                    if !retirements.contains(&retirement) {
-                        retirements.push(retirement);
-                    }
+        let is_current = adapter.is_some() && current_adapter(&project.extra) == adapter;
+        let mut registered = false;
+        if let Some(adapter) = &adapter {
+            let catalog = EngineCatalog::open(self.data_directory())?;
+            registered = catalog.record_version_feedback(
+                adapter,
+                id,
+                VersionFeedback {
+                    status: status.into(),
+                    notes: notes.trim().into(),
+                    patch_id: patch
+                        .patch_directory
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into(),
+                    updated_at: chrono::Utc::now().to_rfc3339(),
+                },
+            )?;
+            if is_current {
+                if status == TEST_STATUS_FAILED {
+                    project.extra.insert("adapterRepair".into(), json!(adapter));
+                    project
+                        .extra
+                        .insert("adaptationObjective".into(), json!("Repair"));
+                    project
+                        .extra
+                        .insert("adapterRepairNotes".into(), json!(notes.trim()));
+                    project.extra.insert("adapterRepairFeedback".into(), json!({
+                        "patchId":patch.patch_directory.file_name().and_then(|name| name.to_str()),
+                        "reportedAt":record.tested_at,
+                        "installation":journal.as_ref().map(|j| j.installation_evidence(&patch.patch_directory)),
+                    }));
+                } else if saved::<AdapterVersion>(&project.extra, "adapterRepair")?.as_ref()
+                    == Some(adapter)
+                {
+                    project.extra.remove("adapterRepair");
+                    project.extra.remove("adapterRepairNotes");
+                    project.extra.remove("adapterRepairFeedback");
                 }
-                project
-                    .extra
-                    .insert("adapterRetirements".into(), json!(retirements));
+                if registered
+                    && status == TEST_STATUS_PASSED
+                    && let Some(lifecycle) = catalog.version_lifecycle(adapter)?
+                    && let Some(predecessors) = lifecycle.replaces.get(id)
+                    && !predecessors.is_empty()
+                {
+                    let mut retirements: Vec<Retirement> =
+                        saved(&project.extra, "adapterRetirements")?.unwrap_or_default();
+                    for previous in predecessors {
+                        let retirement = Retirement {
+                            previous: previous.clone(),
+                            replacement: adapter.clone(),
+                        };
+                        if !retirements.contains(&retirement) {
+                            retirements.push(retirement);
+                        }
+                    }
+                    project
+                        .extra
+                        .insert("adapterRetirements".into(), json!(retirements));
+                }
+                self.store.save(&project).await?;
             }
-            self.store.save(&project).await?;
         }
-        let message = if !registered {
+        let mut message = if adapter.is_none() {
+            "已保存补丁运行反馈。这份补丁未记录适配器版本；重新生成一次补丁后可关联引擎验证和自动替换。"
+        } else if !registered {
             "已保存运行反馈；此版本不在全局引擎库中，未重新创建记录。"
         } else if !is_current {
             "已记录这份补丁对应旧版本的运行反馈。项目已切换版本，请生成并试用当前版本的补丁。"
@@ -191,8 +190,30 @@ impl Application {
             "已记录问题。修复并确认新版效果正常后，会自动清理未被其他项目使用的历史版本。"
         }
         .to_string();
-        self.log(id, &message).await?;
         drop(_lifecycle);
+        if status == TEST_STATUS_PASSED {
+            let root = self.project_directory(id)?;
+            let repair_patch = project
+                .extra
+                .get("adapterRepairFeedback")
+                .and_then(|feedback| feedback["patchId"].as_str())
+                .map(str::to_owned);
+            let cleanup = tokio::task::spawn_blocking(move || {
+                crate::cleanup::clean_confirmed_patch_history(
+                    &root,
+                    &project.game_directory,
+                    &patch.patch_directory,
+                    repair_patch.as_deref(),
+                )
+            })
+            .await;
+            match cleanup.map_err(CoreError::from).and_then(|result| result) {
+                Ok(0) => {}
+                Ok(count) => message.push_str(&format!("已清理 {count} 份历史补丁。")),
+                Err(error) => message.push_str(&format!("历史补丁清理未完成：{error}")),
+            }
+        }
+        self.log(id, &message).await?;
         drop(_project);
         if registered
             && is_current
@@ -461,9 +482,11 @@ mod tests {
         let root = app.project_directory(id).unwrap();
         let patch = root.join("patches").join(version);
         fs::create_dir_all(&patch).unwrap();
+        let record = json!({"patchDirectory":patch,"adapterVersionRef":adapter(version)});
+        write_json(&root.join("latest-result.json"), &record).unwrap();
         write_json(
-            &root.join("latest-result.json"),
-            &json!({"patchDirectory":patch,"adapterVersionRef":adapter(version)}),
+            &patch.with_file_name(format!("{version}.result.json")),
+            &record,
         )
         .unwrap();
         patch
@@ -588,10 +611,9 @@ mod tests {
             newer.is_dir(),
             "confirmation must not delete newer releases"
         );
-        assert!(
-            old_patch.is_dir(),
-            "generated patches are independent of the library"
-        );
+        assert!(!old_patch.exists());
+        assert!(!old_patch.with_file_name("v1.result.json").exists());
+        assert!(patch.join("runtime-test.json").is_file());
         fs::remove_file(app.data_directory().join("extensions/library-index.json")).unwrap();
         let catalog = EngineCatalog::open(app.data_directory()).unwrap();
         assert!(catalog.version_lifecycle(&adapter("v1")).unwrap().is_none());
@@ -600,6 +622,55 @@ mod tests {
             .await
             .unwrap();
         assert!(newer.is_dir(), "repeated confirmation must remain safe");
+    }
+
+    #[tokio::test]
+    async fn patch_history_cleanup_keeps_the_installed_build_until_replaced() {
+        use crate::patching::{PAYLOAD_DIRECTORY, build_manifest};
+
+        let (_temp, app, id) = fixture().await;
+        let game = app.store.get(&id).await.unwrap().game_directory;
+        let installer = PatchInstaller::new(app.project_directory(&id).unwrap());
+        fs::write(game.join("dialogue"), "original").unwrap();
+        let mut builds = Vec::new();
+        for version in ["old", "installed", "latest"] {
+            let build = patch(&app, &id, version);
+            let payload = build.join(PAYLOAD_DIRECTORY);
+            fs::create_dir_all(&payload).unwrap();
+            fs::write(payload.join("dialogue"), version).unwrap();
+            build_manifest(&build, &BTreeMap::new()).unwrap();
+            write_json(
+                &build.with_file_name(format!("{version}.texts.json")),
+                &json!({"1":version}),
+            )
+            .unwrap();
+            if version == "installed" {
+                installer.install(&game, &build).unwrap();
+            }
+            builds.push(build);
+        }
+        let latest = &builds[2];
+        app.record_patch_feedback(&id, latest, "failed", "显示异常")
+            .await
+            .unwrap();
+        assert!(builds[0].is_dir());
+        app.record_patch_feedback(&id, latest, "passed", "")
+            .await
+            .unwrap();
+        assert!(!builds[0].exists());
+        assert!(!latest.with_file_name("old.texts.json").exists());
+        assert!(app.installed_feedback_patch(&id).await.unwrap().is_some());
+        assert!(latest.with_file_name("installed.texts.json").is_file());
+        assert!(latest.with_file_name("latest.texts.json").is_file());
+        assert_eq!(fs::read(game.join("dialogue")).unwrap(), b"installed");
+
+        installer.install(&game, latest).unwrap();
+        app.record_patch_feedback(&id, latest, "passed", "")
+            .await
+            .unwrap();
+        assert!(!builds[1].exists());
+        installer.restore(&game).unwrap();
+        assert_eq!(fs::read(game.join("dialogue")).unwrap(), b"original");
     }
 
     #[tokio::test]
@@ -818,10 +889,8 @@ mod tests {
         finished.unwrap();
         assert!(!old.exists());
         assert!(replacement.is_dir());
-        assert!(
-            old_patch.is_dir(),
-            "previously generated patches remain usable"
-        );
+        assert!(!old_patch.exists());
+        assert!(confirmed_patch.is_dir());
         assert!(
             !app.store
                 .get(&id)

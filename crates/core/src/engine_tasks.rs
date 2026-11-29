@@ -62,7 +62,7 @@ pub(crate) const PATCH_TEXTS_SUFFIX: &str = ".texts.json";
 pub(crate) const SOURCES_DIR: &str = "sources";
 pub(crate) const VALIDATION_DIR: &str = "validation";
 
-const PATCH_VALIDATION_SUFFIX: &str = ".validation.json";
+pub(crate) const PATCH_VALIDATION_SUFFIX: &str = ".validation.json";
 const PATCH_FINGERPRINT_VERSION: u32 = 3;
 const MAX_DIAGNOSTIC_CHARS: usize = 2_000;
 const MAX_DIAGNOSTICS_RETAINED: usize = 12;
