@@ -2179,18 +2179,22 @@ impl Application {
                 "已将译文同步到其他卷中内容完全相同的脚本，共 {copy_count} 个额外文本位置。"
             ));
         }
-        if built.mode == BuildMode::Overlay && built.files.is_empty() {
-            return Err(CoreError::InvalidData(
-                "所选译文没有产生需要写入的修改。".into(),
-            ));
-        }
-        request.operation = OP_VALIDATE.into();
-        built.set_output_context(&mut request);
-        let validation = service
-            .execute_with_hashes(&adapter, &request, Some(&hashes), None, cancellation)
-            .await?
-            .validation
-            .ok_or_else(|| CoreError::InvalidData("适配器未返回结构验证结果。".into()))?;
+        let validation = if built.files.is_empty() {
+            // With no output structure, the selected texts must match the originals below.
+            gamel10n_translation::ValidationResult {
+                passed: true,
+                issues: Vec::new(),
+                runtime_status: TEST_STATUS_NOT_TESTED.into(),
+            }
+        } else {
+            request.operation = OP_VALIDATE.into();
+            built.set_output_context(&mut request);
+            service
+                .execute_with_hashes(&adapter, &request, Some(&hashes), None, cancellation)
+                .await?
+                .validation
+                .ok_or_else(|| CoreError::InvalidData("适配器未返回结构验证结果。".into()))?
+        };
         if !validation.passed || !validation.issues.is_empty() {
             let report =
                 PathBuf::from(PATCHES_DIR).join(format!("{fingerprint}{PATCH_VALIDATION_SUFFIX}"));
@@ -2215,16 +2219,25 @@ impl Application {
         manifest
             .files
             .retain(|f| declared.contains(&f.relative_path.replace('\\', "/").to_lowercase()));
-        if manifest.files.is_empty() || manifest.files.len() != declared.len() {
+        if manifest.files.len() != declared.len() {
             return Err(CoreError::InvalidData(
                 "补丁文件与适配器声明不一致。".into(),
             ));
         }
         remove_unchanged_files(patch.path(), &mut manifest)?;
         if manifest.files.is_empty() {
-            return Err(CoreError::InvalidData(
-                "所选译文没有产生需要写入的修改。".into(),
-            ));
+            let matching_originals = units
+                .iter()
+                .filter(|unit| translations.get(&unit.id) == Some(&unit.source_text))
+                .count();
+            if matching_originals != translations.len() {
+                return Err(CoreError::InvalidData(
+                    "所选译文与原文有差异，但适配器没有生成相应的补丁文件。".into(),
+                ));
+            }
+            // An empty overlay installs the verified originals, including over a previous patch.
+            manifest.mode = BuildMode::Overlay;
+            manifest.required_sources.clone_from(&hashes);
         }
         if let Some(launch) = &manifest.launch
             && launch.location == gamel10n_engines::protocol::LaunchLocation::Game
@@ -3495,7 +3508,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replacement_patches_exclude_unchanged_resources_and_reject_unchanged_output() {
+    async fn replacement_patches_omit_unchanged_files_and_install_selected_originals() {
         let tools = crate::ToolPaths::development();
         if !tools.python().is_file() {
             return;
@@ -3510,6 +3523,7 @@ mod tests {
             .unwrap();
         let project = app.add_project(&game).await.unwrap();
         let script = include_str!("../../engines/tests/fixtures/json_adapter.py")
+            .replace("    changed = [", "    translations.pop('1', None)\n    changed = [")
             .replace(
                 "requiredFiles=['text.json']",
                 "requiredFiles=['text.json', 'Data/unchanged.bin']",
@@ -3547,6 +3561,9 @@ mod tests {
         app.save_translation_edit(&project.id, "0", "译文".into(), true)
             .await
             .unwrap();
+        app.save_translation_edit(&project.id, "1", "two".into(), true)
+            .await
+            .unwrap();
 
         let patch = app.generate_patch(&project.id, None, false).await.unwrap();
         let manifest = crate::patching::read_manifest(&patch).unwrap();
@@ -3572,12 +3589,64 @@ mod tests {
         app.save_translation_edit(&project.id, "0", "one".into(), true)
             .await
             .unwrap();
+        app.save_api_profile(
+            crate::settings::ApiProfile {
+                id: "unused".into(),
+                name: "Unused provider".into(),
+                endpoint: "http://127.0.0.1:9/v1".into(),
+                model: "unused".into(),
+                protocol: "ChatCompletions".into(),
+                ..Default::default()
+            },
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let result = app
+            .translate_project(
+                &project.id,
+                gamel10n_translation::execution::TranslationOptions {
+                    install_patch_after: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.cache_hits, 2);
+        assert!(
+            app.translation_scope(&project.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .completed
+        );
+        let original_patch = app.latest_patch(&project.id).await.unwrap().unwrap();
+        assert_eq!(original_patch.translated_units, 2);
+        let manifest = crate::patching::read_manifest(&original_patch.patch_directory).unwrap();
+        assert!(manifest.files.is_empty());
+        assert!(
+            !original_patch
+                .patch_directory
+                .join(PAYLOAD_DIRECTORY)
+                .join("text.json")
+                .exists()
+        );
+        assert_eq!(
+            fs::read(game.join("text.json")).unwrap(),
+            br#"["one","two"]"#
+        );
+        assert!(!game.join("text.json.bak").exists());
+
+        app.save_translation_edit(&project.id, "1", "漏写".into(), true)
+            .await
+            .unwrap();
         let error = app
             .generate_patch(&project.id, None, false)
             .await
             .unwrap_err();
         assert!(
-            error.to_string().contains("没有产生需要写入的修改"),
+            error.to_string().contains("所选译文与原文有差异"),
             "{error}"
         );
         assert_eq!(
@@ -3586,7 +3655,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .patch_directory,
-            patch
+            original_patch.patch_directory
         );
     }
 
@@ -3684,8 +3753,10 @@ mod tests {
             .await
             .unwrap();
         let project = app.add_project(&game).await.unwrap();
-        let script = include_str!("../../engines/tests/fixtures/overlay_adapter.py")
-            .replace("CASE = 'valid'", "CASE = 'nonempty-original'");
+        let script = include_str!("../../engines/tests/fixtures/overlay_adapter.py").replace(
+            "changed or CASE == 'nonempty-original'",
+            "changed or not translations",
+        );
         let package = register_json_adapter(&app, "fixture", &script);
         let adapter = PackageManifest::load(&package)
             .unwrap()
@@ -3788,6 +3859,24 @@ mod tests {
         );
         assert!(!game.join("text.json.001").exists());
         assert!(!game.join("text.json.bak").exists());
+        app.install_patch(&project.id).await.unwrap();
+        assert!(game.join("text.json.001").is_file());
+        app.save_translation_edit(&project.id, "0", "one".into(), true)
+            .await
+            .unwrap();
+        let patch = app
+            .generate_patch(&project.id, Some(vec!["0".into()]), false)
+            .await
+            .unwrap();
+        assert!(
+            crate::patching::read_manifest(&patch)
+                .unwrap()
+                .files
+                .is_empty()
+        );
+        app.install_patch(&project.id).await.unwrap();
+        assert_eq!(fs::read(game.join("text.json")).unwrap(), original);
+        assert!(!game.join("text.json.001").exists());
     }
 
     #[tokio::test]
