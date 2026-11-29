@@ -931,11 +931,23 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         let patch_dir = host.project_directory(&project.id).unwrap().join("patches/trial-1");
         std::fs::create_dir_all(&patch_dir).unwrap();
         write_json(
+            &host
+                .project_directory(&project.id)
+                .unwrap()
+                .join("patches/trial-1.texts.json"),
+            &serde_json::json!({
+                "line-000": "请问你今天还好吗？",
+                "line-001": "返回主菜单选项",
+                "line-002": "第一行\n这里显示正常"
+            }),
+        )
+        .unwrap();
+        write_json(
             &host.project_directory(&project.id).unwrap().join("latest-result.json"),
             &serde_json::json!({
                 "patchDirectory": "patches/trial-1",
                 "totalUnits": 150,
-                "translatedUnits": 1,
+                "translatedUnits": 3,
                 "isTrial": true,
                 "validation": {"passed": true},
                 "warnings": [],
@@ -958,6 +970,36 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         assert_eq!(app.get_modal(), "patch-repair");
         assert!(app.get_error().contains("请先填写遇到的问题"));
         assert!(installer.runtime_test(&patch_dir).unwrap().is_none());
+        // Font feedback lets users pick symptom tags and abnormal chars from patch translations without typing.
+        app.set_error("".into());
+        app.set_instruction("".into());
+        app.set_feedback_build_choice(0);
+        app.set_repair_issue(1);
+        invoke_action(&ui, &ctx, "font-sample-refresh", "").await;
+        assert!(app.get_font_sample_from_patch());
+        assert_eq!(app.get_font_sample_lines().row_count(), 3);
+        app.invoke_toggle_font_symptom("thin-some".into());
+        app.invoke_select_font_line(0);
+        app.invoke_toggle_font_char("请".into());
+        app.invoke_toggle_font_char("吗".into());
+        assert_eq!(app.get_font_selected_count(), 2);
+        assert_eq!(app.get_font_selected_lines(), 1);
+        app.invoke_remove_font_char("吗".into());
+        assert_eq!(app.get_font_selected_count(), 1);
+        app.invoke_toggle_font_char("吗".into());
+        assert_eq!(app.get_font_selected_count(), 2);
+        // Querying narrows visible lines without dropping already selected characters.
+        invoke_action(&ui, &ctx, "font-sample-query", "主菜单").await;
+        assert_eq!(app.get_font_sample_lines().row_count(), 1);
+        assert_eq!(app.get_font_selected_count(), 2);
+        invoke_action(&ui, &ctx, "confirm", "patch-repair").await;
+        assert_eq!(
+            installer.runtime_test(&patch_dir).unwrap().unwrap().notes,
+            "字体显示异常（部分字明显偏细，与同句其他字粗细不一致）\n异常字符：请、吗\n示例译文：请问你今天还好吗？"
+        );
+        app.set_runtime_note("".into());
+        invoke_action(&ui, &ctx, "patch-repair-dialog", "").await;
+        assert_eq!(app.get_font_selected_count(), 0);
         app.set_feedback_build_choice(0);
         app.set_repair_issue(0);
         app.set_crash_stage(3);

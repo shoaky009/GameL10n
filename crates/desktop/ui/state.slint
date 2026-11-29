@@ -9,6 +9,10 @@ export struct TermRow { source: string, target: string }
 export struct TermCandidateRow { source: string, target: string, category: string, count: int, existing: string, selected: bool }
 export struct TokenDisplay { text: string, exact: string }
 export struct CleanupRow { id: string, title: string, description: string, size: string, selected: bool }
+export struct FontSymptomRow { id: string, label: string, tooltip: string, selected: bool }
+export struct FontSampleLineRow { id: string, text: string, detail: string, selected: bool }
+export struct FontCharTile { ch: string, selected: bool }
+export struct FontCharRow { tiles: [FontCharTile] }
 export struct MetricGroupRow {
     label: string,
     detail: string,
@@ -244,6 +248,25 @@ export global App {
     in-out property <int> repair-issue: 3;
     in property <[string]> crash-stages: ["未选择", "启动时", "标题或菜单时", "进入剧情或显示对白时", "读档时", "其他或说不清"];
     in-out property <int> crash-stage: 0;
+    in-out property <[FontSymptomRow]> font-symptoms;
+    in-out property <string> font-sample-query;
+    in-out property <bool> font-sample-loading;
+    in-out property <bool> font-sample-from-patch;
+    in-out property <int> font-sample-offset;
+    in-out property <int> font-sample-total;
+    in-out property <int> font-sample-unfiltered-total;
+    in-out property <string> font-sample-page-label;
+    in-out property <[FontSampleLineRow]> font-sample-lines;
+    in-out property <[FontCharRow]> font-char-rows;
+    in-out property <bool> font-char-truncated;
+    in-out property <[FontCharRow]> font-selected-rows;
+    in-out property <int> font-selected-count;
+    in-out property <int> font-selected-lines;
+    callback toggle-font-symptom(string);
+    callback select-font-line(int);
+    callback toggle-font-char(string);
+    callback remove-font-char(string);
+    callback clear-font-chars();
     in-out property <string> feedback-built-path;
     in-out property <string> feedback-installed-path;
     in-out property <int> feedback-build-choice: 0;

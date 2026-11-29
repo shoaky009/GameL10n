@@ -40,6 +40,7 @@ impl Status {
     pub(super) fn matches(self, filter: &str) -> bool {
         match filter {
             "missing" => !self.translated,
+            "translated" => self.translated,
             "failed" => self.failed,
             "pending" => self.translated && !self.reviewed,
             "edited" => self.edited,

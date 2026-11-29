@@ -405,6 +405,52 @@ fn render_desktop_preview_fixtures() {
         app.set_repair_issue(0);
         app.set_crash_stage(3);
         capture(&format!("patch-crash-feedback{suffix}"), 1120, 720);
+        app.set_repair_issue(1);
+        let font_state = crate::font_feedback_ui::FontFeedbackState {
+            from_patch: true,
+            total: 18,
+            unfiltered_total: 18,
+            offset: 0,
+            active_row: 0,
+            selected_symptoms: vec!["thin-some".into()],
+            selected_chars: vec![
+                crate::font_feedback_ui::SelectedFontChar {
+                    ch: '请',
+                    unit_id: "u1".into(),
+                    line_text: "今天天气真好，请问你吃过早饭了吗？".into(),
+                },
+                crate::font_feedback_ui::SelectedFontChar {
+                    ch: '吗',
+                    unit_id: "u1".into(),
+                    line_text: "今天天气真好，请问你吃过早饭了吗？".into(),
+                },
+            ],
+            current_rows: vec![
+                gamel10n_core::FontSampleRow {
+                    unit_id: "u1".into(),
+                    text: "今天天气真好，请问你吃过早饭了吗？".into(),
+                    resource_path: "scn/001.ks".into(),
+                },
+                gamel10n_core::FontSampleRow {
+                    unit_id: "u2".into(),
+                    text: "这里是我们的小书店，欢迎随时过来看看。".into(),
+                    resource_path: "scn/001.ks".into(),
+                },
+                gamel10n_core::FontSampleRow {
+                    unit_id: "u3".into(),
+                    text: "确认要返回标题画面吗？未保存的进度将会丢失。".into(),
+                    resource_path: "ui/system.json".into(),
+                },
+                gamel10n_core::FontSampleRow {
+                    unit_id: "u4".into(),
+                    text: "继续上次的进度".into(),
+                    resource_path: "ui/title.json".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        crate::font_feedback_ui::apply_reset_view(&app, &font_state);
+        capture(&format!("patch-font-feedback{suffix}"), 1120, 720);
         app.set_modal("".into());
         app.invoke_select_adaptation_objective(0);
         let root = tempfile::tempdir().unwrap();

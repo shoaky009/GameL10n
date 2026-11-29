@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod catalog_ui;
 mod events;
+mod font_feedback_ui;
 mod launch_ui;
 mod log_ui;
 mod metrics_ui;
@@ -76,6 +77,7 @@ pub struct UiSession {
     project_list_query: String,
     pub text_selection: BTreeMap<String, Arc<Vec<String>>>,
     pub workbench_views: BTreeMap<String, workbench_ui::WorkbenchView>,
+    pub font_feedback: font_feedback_ui::FontFeedbackState,
 }
 
 #[derive(Clone)]
@@ -292,6 +294,7 @@ pub struct UiInput {
     pub crash_stage: Option<String>,
     pub feedback_patch: String,
     pub feedback_manual_latest: bool,
+    pub font_feedback_patch: Option<String>,
     pub force_intelligent: bool,
     pub delete_files: bool,
     pub cleanup_categories: Vec<gamel10n_core::cleanup::CleanupCategory>,
@@ -417,6 +420,15 @@ impl UiInput {
                 a.get_feedback_built_path().into()
             },
             feedback_manual_latest: a.get_feedback_build_choice() == 1,
+            font_feedback_patch: (a.get_modal().as_str() == modal::PATCH_REPAIR).then(|| {
+                if a.get_feedback_build_choice() == 0 && !a.get_feedback_installed_path().is_empty()
+                {
+                    a.get_feedback_installed_path().to_string()
+                } else {
+                    a.get_feedback_built_path().to_string()
+                }
+            })
+            .filter(|path| !path.is_empty()),
             force_intelligent: a.get_force_intelligent(),
             delete_files: a.get_delete_files(),
             cleanup_categories: a
@@ -591,6 +603,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn install_actions(ui: &MainWindow, context: &Context) {
+    font_feedback_ui::install_callbacks(ui, context);
     let ctx = context.clone();
     ui.global::<App>().on_action(move |action, argument| {
         if ctx.switching.load(Ordering::Acquire) {
@@ -790,6 +803,7 @@ async fn dispatch(ctx: &Context, action: &str, input: &UiInput) -> Result<(), Co
     if metrics_ui::handle(ctx, action, input).await?
         || launch_ui::handle(ctx, action, input).await?
         || terminology_ui::handle(ctx, action, input).await?
+        || font_feedback_ui::handle(ctx, action, input).await?
         || settings_ui::handle(ctx, action, input).await?
         || catalog_ui::handle(ctx, action, input).await?
         || workbench_ui::handle(ctx, action, input).await?

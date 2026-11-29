@@ -166,28 +166,39 @@ async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
         if let Some(issue) = repair_issue
             && (issue != RepairIssue::Other || !instruction.is_empty())
         {
-            let stage = input
-                .crash_stage
-                .as_deref()
-                .filter(|_| issue == RepairIssue::Crash);
-            if from_patch || stage.is_some() {
-                let category = match issue {
-                    RepairIssue::Crash => "游戏崩溃",
-                    RepairIssue::Font => "字体显示异常",
-                    RepairIssue::PatchNotApplied => "补丁没效果",
-                    RepairIssue::Other => "其他",
-                };
-                let summary = stage.map_or_else(
-                    || category.to_owned(),
-                    |when| format!("{category}（{when}）"),
+            if issue == RepairIssue::Font {
+                let font = crate::font_feedback_ui::capture_submission(ctx, &input.project_id);
+                instruction = crate::font_feedback_ui::format_font_instruction(
+                    from_patch,
+                    input.feedback_manual_latest,
+                    &font.symptoms,
+                    &font.selected_chars,
+                    &instruction,
                 );
-                if instruction.is_empty() {
-                    instruction = summary;
-                } else {
-                    instruction = format!("{summary}\n{instruction}");
-                }
-                if from_patch && input.feedback_manual_latest {
-                    instruction.push_str("\n手动试用的是最新生成的补丁。");
+            } else {
+                let stage = input
+                    .crash_stage
+                    .as_deref()
+                    .filter(|_| issue == RepairIssue::Crash);
+                if from_patch || stage.is_some() {
+                    let category = match issue {
+                        RepairIssue::Crash => "游戏崩溃",
+                        RepairIssue::Font => "字体显示异常",
+                        RepairIssue::PatchNotApplied => "补丁没效果",
+                        RepairIssue::Other => "其他",
+                    };
+                    let summary = stage.map_or_else(
+                        || category.to_owned(),
+                        |when| format!("{category}（{when}）"),
+                    );
+                    if instruction.is_empty() {
+                        instruction = summary;
+                    } else {
+                        instruction = format!("{summary}\n{instruction}");
+                    }
+                    if from_patch && input.feedback_manual_latest {
+                        instruction.push_str("\n手动试用的是最新生成的补丁。");
+                    }
                 }
             }
         }
@@ -753,6 +764,7 @@ async fn show_adaptation_dialog(ctx: &Context, input: &UiInput) -> Result<(), Co
         .and_then(|v| serde_json::from_value::<RepairIssue>(v.clone()).ok());
     let id = input.project_id.clone();
     let context = ctx.clone();
+    let font_reset = crate::font_feedback_ui::reset_session_state(ctx, &id, "");
     ctx.update(move |ui| {
         let app = ui.global::<App>();
         if app.get_project_id().as_str() != id || !context.is_requested_project(&id) {
@@ -766,6 +778,7 @@ async fn show_adaptation_dialog(ctx: &Context, input: &UiInput) -> Result<(), Co
             Some(RepairIssue::PatchNotApplied) => REPAIR_ISSUE_PATCH_NOT_APPLIED,
             _ => REPAIR_ISSUE_OTHER,
         });
+        crate::font_feedback_ui::apply_reset_view(&app, &font_reset);
         app.invoke_select_adaptation_objective(goal);
         app.set_modal_title("识别与适配".into());
         app.set_modal_message(
@@ -773,6 +786,18 @@ async fn show_adaptation_dialog(ctx: &Context, input: &UiInput) -> Result<(), Co
         );
         app.set_modal(modal::ADAPT.into());
     });
+    if goal == OBJECTIVE_REPAIR && issue == Some(RepairIssue::Font) {
+        crate::font_feedback_ui::load_samples(
+            ctx,
+            &input.project_id,
+            None,
+            (!input.editor_id.is_empty()).then_some(input.editor_id.as_str()),
+            "",
+            0,
+            false,
+        )
+        .await?;
+    }
 
     Ok(())
 }
@@ -967,24 +992,29 @@ async fn show_patch_repair_dialog(ctx: &Context, input: &UiInput) -> Result<(), 
         .await?;
     let notes = input.runtime_note.clone();
     let built = input.patch_path.clone();
+    let installed_path = installed
+        .map(|patch| patch.patch_directory.display().to_string())
+        .unwrap_or_default();
+    let initial_patch = if !installed_path.is_empty() {
+        installed_path.clone()
+    } else {
+        built.clone()
+    };
     let id = input.project_id.clone();
     let context = ctx.clone();
+    let font_reset = crate::font_feedback_ui::reset_session_state(ctx, &id, &initial_patch);
     ctx.update(move |ui| {
         let app = ui.global::<App>();
         if app.get_project_id().as_str() != id || !context.is_requested_project(&id) {
             return;
         }
         app.invoke_select_adaptation_objective(OBJECTIVE_REPAIR);
-        app.set_feedback_installed_path(
-            installed
-                .map(|patch| patch.patch_directory.display().to_string())
-                .unwrap_or_default()
-                .into(),
-        );
+        app.set_feedback_installed_path(installed_path.into());
         app.set_feedback_built_path(built.into());
         app.set_feedback_build_choice(0);
         app.set_repair_issue(REPAIR_ISSUE_OTHER);
         app.set_crash_stage(0);
+        crate::font_feedback_ui::apply_reset_view(&app, &font_reset);
         app.set_instruction(notes.into());
         app.set_error("".into());
         app.set_modal_title("反馈补丁问题".into());

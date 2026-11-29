@@ -76,7 +76,7 @@ impl RepairIssue {
                 concat!(
                     "\nFor font feedback, locate a reported character in the tested patch or use a repairPatch sample. Use the pictured or reported display area when available. ",
                     "Follow it and a normal neighbor in the same style through decoding, substitutions and the effective glyph source under the reported launch route. ",
-                    "Distinguish missing glyphs, icons, weight and spacing. Apply the repair to characters sharing the affected path. ",
+                    "Distinguish missing glyphs, icons, weight and spacing. When partial thinness or weight mismatch is reported, inspect primary font glyph coverage on the example line rather than assuming every unlisted character is normal, and apply the repair to characters sharing the affected path. ",
                     "Compare the reported build with the rebuilt sample at the binding, slot or rendered glyph that explains the symptom. ",
                     "A change visible only in game belongs in runtimeChecks with the line and expected difference."
                 )

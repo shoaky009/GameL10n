@@ -31,7 +31,7 @@ pub use application::{
 pub use engine_review::ReviewState;
 pub use gamel10n_engines::{CancellationToken, ToolPaths};
 pub use gamel10n_translation::TranslationUnit;
-pub use project_views::{PatchTextPage, ProjectSnapshot};
+pub use project_views::{FontSamplePage, FontSampleRow, PatchTextPage, ProjectSnapshot};
 pub use projects::{GameProject, ProjectSummary, default_data_directory};
 
 /// Default page size shared by desktop views, CLI pagination, and patch text previews.

@@ -1,5 +1,11 @@
 //! Saved project details shared by desktop and command-line callers.
-use std::{fmt, fs::File, io::BufReader};
+use std::{
+    collections::HashMap,
+    fmt,
+    fs::File,
+    io::BufReader,
+    path::{Path, PathBuf},
+};
 
 use gamel10n_translation::files::{FileError, io_error, read_json};
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor};
@@ -9,6 +15,7 @@ use crate::{
     Application, CoreError, DEFAULT_PAGE_SIZE, GameProject, TaskState,
     engine_review::ENGINE_REVIEW_RESULT_FILE,
     engine_tasks::{ADAPTATION_PROGRESS_FILE, ADAPTATION_RESULT_FILE, PATCH_TEXTS_SUFFIX},
+    workbench::WorkbenchFilter,
 };
 
 pub struct ProjectSnapshot {
@@ -28,10 +35,66 @@ pub struct ProjectSnapshot {
     pub warnings: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontSampleRow {
+    pub unit_id: String,
+    pub text: String,
+    pub resource_path: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontSamplePage {
+    pub from_patch: bool,
+    pub total: usize,
+    pub unfiltered_total: usize,
+    pub offset: usize,
+    pub rows: Vec<FontSampleRow>,
+}
+
 #[derive(Default)]
 pub struct PatchTextPage {
     pub texts: serde_json::Map<String, Value>,
     pub total: usize,
+}
+
+struct PatchTextMapReader {
+    legacy: bool,
+}
+
+impl<'de> DeserializeSeed<'de> for PatchTextMapReader {
+    type Value = HashMap<String, String>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for PatchTextMapReader {
+    type Value = HashMap<String, String>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an object containing patch translations")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut texts = HashMap::new();
+        while let Some(id) = map.next_key::<String>()? {
+            if self.legacy && id == "texts" {
+                texts = map.next_value_seed(Self { legacy: false })?;
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                return Ok(texts);
+            }
+            if let Value::String(text) = map.next_value::<Value>()?
+                && !text.trim().is_empty()
+            {
+                texts.insert(id, text);
+            }
+        }
+        Ok(texts)
+    }
 }
 
 struct PatchTextPageReader {
@@ -225,6 +288,177 @@ impl Application {
         })
         .await?
     }
+
+    /// Lists translated sample lines for font issue reporting.
+    ///
+    /// Prefers the selected/installed/latest patch snapshot in extraction order so opening lines
+    /// appear first, and falls back to translated workbench entries when no snapshot is available.
+    pub async fn font_feedback_samples(
+        &self,
+        id: &str,
+        patch_directory: Option<&Path>,
+        preferred_unit_id: Option<&str>,
+        query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<FontSamplePage, CoreError> {
+        let limit = limit.clamp(1, 50);
+        let query = query.trim().to_owned();
+        let preferred = preferred_unit_id
+            .map(str::trim)
+            .filter(|unit_id| !unit_id.is_empty())
+            .map(str::to_owned);
+        if let Some(patch_dir) = self.resolve_font_sample_patch(id, patch_directory).await?
+            && let Ok((path, legacy)) = Self::patch_text_source(&patch_dir)
+        {
+            let analysis = self.cached_analysis(id).await.ok().flatten();
+            let query_for_patch = query.clone();
+            let preferred_for_patch = preferred.clone();
+            let page = tokio::task::spawn_blocking(move || {
+                let file = File::open(&path).map_err(|error| io_error(&path, error))?;
+                let mut input = serde_json::Deserializer::from_reader(BufReader::new(file));
+                let mut texts = PatchTextMapReader { legacy }
+                    .deserialize(&mut input)
+                    .and_then(|map| {
+                        input.end()?;
+                        Ok(map)
+                    })
+                    .map_err(|source| FileError::Json {
+                        path: path.display().to_string(),
+                        source,
+                    })?;
+                let unfiltered_total = texts.len();
+                if unfiltered_total == 0 {
+                    return Ok::<_, CoreError>(FontSamplePage::default());
+                }
+                let needle = query_for_patch.to_lowercase();
+                let matches = |text: &str, resource: &str, source: &str, speaker: &str| {
+                    needle.is_empty()
+                        || text.to_lowercase().contains(&needle)
+                        || resource.to_lowercase().contains(&needle)
+                        || source.to_lowercase().contains(&needle)
+                        || speaker.to_lowercase().contains(&needle)
+                };
+                let mut rows = Vec::new();
+                if let Some(analysis) = analysis.as_deref() {
+                    for unit in &analysis.extraction().units {
+                        let Some(text) = texts.remove(&unit.id) else {
+                            continue;
+                        };
+                        let speaker = unit.speaker.as_deref().unwrap_or_default();
+                        if matches(&text, &unit.resource_path, &unit.source_text, speaker) {
+                            rows.push(FontSampleRow {
+                                unit_id: unit.id.clone(),
+                                text,
+                                resource_path: unit.resource_path.clone(),
+                            });
+                        }
+                    }
+                }
+                if !texts.is_empty() {
+                    let mut remaining: Vec<(String, String)> = texts.into_iter().collect();
+                    remaining.sort_by(|(a, _), (b, _)| a.cmp(b));
+                    for (unit_id, text) in remaining {
+                        if matches(&text, "", "", "") {
+                            rows.push(FontSampleRow {
+                                unit_id,
+                                text,
+                                resource_path: String::new(),
+                            });
+                        }
+                    }
+                }
+                if let Some(pref) = preferred_for_patch.as_deref()
+                    && let Some(pos) = rows.iter().position(|row| row.unit_id == pref)
+                    && pos > 0
+                {
+                    let item = rows.remove(pos);
+                    rows.insert(0, item);
+                }
+                let total = rows.len();
+                let effective_offset = clamp_page_offset(offset, total, limit);
+                let slice = rows
+                    .into_iter()
+                    .skip(effective_offset)
+                    .take(limit)
+                    .collect();
+                Ok(FontSamplePage {
+                    from_patch: true,
+                    total,
+                    unfiltered_total,
+                    offset: effective_offset,
+                    rows: slice,
+                })
+            })
+            .await??;
+            if page.unfiltered_total > 0 {
+                return Ok(page);
+            }
+        }
+
+        let filter = WorkbenchFilter {
+            query,
+            status: "translated".into(),
+            ..Default::default()
+        };
+        let mut page = self.workbench_page(id, &filter, offset, limit).await?;
+        if page.rows.is_empty() && page.total > 0 && offset >= page.total {
+            let clamped = clamp_page_offset(offset, page.total, limit);
+            page = self.workbench_page(id, &filter, clamped, limit).await?;
+        }
+        let rows = page
+            .rows
+            .into_iter()
+            .filter_map(|row| {
+                let text = row.text?;
+                if text.trim().is_empty() {
+                    return None;
+                }
+                Some(FontSampleRow {
+                    unit_id: row.unit.id,
+                    text,
+                    resource_path: row.unit.resource_path,
+                })
+            })
+            .collect();
+        Ok(FontSamplePage {
+            from_patch: false,
+            total: page.total,
+            unfiltered_total: page.summary.translated,
+            offset: page.offset,
+            rows,
+        })
+    }
+
+    async fn resolve_font_sample_patch(
+        &self,
+        id: &str,
+        expected_patch: Option<&Path>,
+    ) -> Result<Option<PathBuf>, CoreError> {
+        let installed = self.installed_feedback_patch(id).await.ok().flatten();
+        let latest = self.latest_patch(id).await.ok().flatten();
+        if let Some(expected) = expected_patch.filter(|path| !path.as_os_str().is_empty())
+            && (installed
+                .as_ref()
+                .is_some_and(|patch| patch.patch_directory == expected)
+                || latest
+                    .as_ref()
+                    .is_some_and(|patch| patch.patch_directory == expected))
+        {
+            return Ok(Some(expected.to_path_buf()));
+        }
+        Ok(installed.or(latest).map(|patch| patch.patch_directory))
+    }
+}
+
+fn clamp_page_offset(offset: usize, total: usize, limit: usize) -> usize {
+    if total == 0 {
+        0
+    } else if offset >= total {
+        ((total - 1) / limit) * limit
+    } else {
+        offset
+    }
 }
 
 #[cfg(test)]
@@ -323,5 +557,134 @@ mod tests {
         );
         app.store.save(&stored).await.unwrap();
         assert!(!app.project_snapshot(&project.id).await.unwrap().can_review_engine);
+    }
+
+    #[tokio::test]
+    async fn font_feedback_samples_orders_patch_snapshot_filters_and_falls_back_to_workbench() {
+        use gamel10n_engines::protocol::ExtractionResult;
+        use gamel10n_translation::{TranslationUnit, files::write_json};
+        use std::collections::BTreeMap;
+
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        std::fs::create_dir(&game).unwrap();
+        let app = Application::open(root.path().join("data"), &crate::ToolPaths::new("missing"))
+            .await
+            .unwrap();
+        let project = app.add_project(&game).await.unwrap();
+        let project_dir = app.project_directory(&project.id).unwrap();
+        let units = vec![
+            TranslationUnit {
+                id: "z-opening".into(),
+                resource_path: "scn/001.ks".into(),
+                locator: "0".into(),
+                source_text: "最初の一行".into(),
+                context: String::new(),
+                speaker: Some("主人公".into()),
+                kind: "dialogue".into(),
+                protected_tokens: None,
+            },
+            TranslationUnit {
+                id: "a-second".into(),
+                resource_path: "scn/002.ks".into(),
+                locator: "1".into(),
+                source_text: "二行目".into(),
+                context: String::new(),
+                speaker: None,
+                kind: "dialogue".into(),
+                protected_tokens: None,
+            },
+            TranslationUnit {
+                id: "m-untranslated".into(),
+                resource_path: "ui/menu.json".into(),
+                locator: "2".into(),
+                source_text: "未翻訳".into(),
+                context: String::new(),
+                speaker: None,
+                kind: "ui".into(),
+                protected_tokens: None,
+            },
+        ];
+        write_json(
+            &project_dir.join("extraction/native.json"),
+            &crate::StoredAnalysis {
+                schema_version: 1,
+                coverage_pending: false,
+                format: "test".into(),
+                source_directory: game,
+                resource_files: vec!["scn/001.ks".into(), "scn/002.ks".into()],
+                source_hashes: BTreeMap::new(),
+                extraction: ExtractionResult {
+                    units,
+                    warnings: Vec::new(),
+                },
+                adapter: None,
+                probe: None,
+            },
+        )
+        .unwrap();
+
+        // Without any patch snapshot, fall back to translated workbench rows only.
+        app.save_translation_edit(&project.id, "a-second", "第二句译文".into(), false)
+            .await
+            .unwrap();
+        let fallback = app
+            .font_feedback_samples(&project.id, None, None, "", 0, 4)
+            .await
+            .unwrap();
+        assert!(!fallback.from_patch);
+        assert_eq!(fallback.total, 1);
+        assert_eq!(fallback.unfiltered_total, 1);
+        assert_eq!(fallback.rows[0].unit_id, "a-second");
+        assert_eq!(fallback.rows[0].text, "第二句译文");
+
+        // With a patch snapshot, follow extraction order (z-opening before a-second) rather than ID order.
+        let patch_dir = project_dir.join("patches/trial-1");
+        std::fs::create_dir_all(&patch_dir).unwrap();
+        write_json(
+            &project_dir.join("latest-result.json"),
+            &serde_json::json!({
+                "patchDirectory": "patches/trial-1",
+                "totalUnits": 3,
+                "translatedUnits": 2,
+                "isTrial": true,
+                "validation": {"passed": true},
+                "warnings": [],
+                "sourceFingerprint": "fp"
+            }),
+        )
+        .unwrap();
+        write_json(
+            &project_dir.join(format!("patches/trial-1{PATCH_TEXTS_SUFFIX}")),
+            &serde_json::json!({
+                "a-second": "请确认存档。",
+                "z-opening": "今天天气真好吗？"
+            }),
+        )
+        .unwrap();
+        let from_patch = app
+            .font_feedback_samples(&project.id, Some(&patch_dir), None, "", 0, 4)
+            .await
+            .unwrap();
+        assert!(from_patch.from_patch);
+        assert_eq!(from_patch.total, 2);
+        assert_eq!(from_patch.rows[0].unit_id, "z-opening");
+        assert_eq!(from_patch.rows[0].resource_path, "scn/001.ks");
+        assert_eq!(from_patch.rows[1].unit_id, "a-second");
+
+        // Preferred workbench unit floats to index 0, and query matches resource paths too.
+        let preferred = app
+            .font_feedback_samples(&project.id, Some(&patch_dir), Some("a-second"), "", 0, 4)
+            .await
+            .unwrap();
+        assert_eq!(preferred.rows[0].unit_id, "a-second");
+
+        let filtered = app
+            .font_feedback_samples(&project.id, Some(&patch_dir), None, "002.ks", 0, 4)
+            .await
+            .unwrap();
+        assert_eq!(filtered.total, 1);
+        assert_eq!(filtered.unfiltered_total, 2);
+        assert_eq!(filtered.rows[0].unit_id, "a-second");
     }
 }
