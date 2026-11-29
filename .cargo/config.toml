@@ -1,0 +1,8 @@
+[build]
+target-dir = "target"
+
+[target.'cfg(windows)']
+runner = "scripts/run-dev.cmd"
+
+[target.'cfg(unix)']
+runner = "scripts/run-dev.sh"

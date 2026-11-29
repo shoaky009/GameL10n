@@ -857,7 +857,13 @@ impl PatchInstaller {
         } else {
             game.to_string_lossy().into_owned()
         };
-        let path = std::env::temp_dir().join(format!(
+        let temporary = std::env::temp_dir();
+        // Development launchers redirect scratch files. Real games must share the
+        // same installation lock with a separately launched desktop or CLI.
+        let lock_directory = std::env::var_os("GAMEL10N_INSTALL_LOCK_TEMP")
+            .filter(|_| !game.starts_with(&temporary))
+            .map_or(temporary, PathBuf::from);
+        let path = lock_directory.join(format!(
             "AvgTranslator-install-{}.lock",
             hash_text(&identity)
         ));

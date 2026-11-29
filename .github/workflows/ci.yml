@@ -75,10 +75,10 @@ jobs:
         run: cargo test --manifest-path tools/GameL10n.ToolRunner/Cargo.toml --target-dir target/tool-runner --locked
 
       - name: Test Python components
-        run: ./target/runtime/python/python.exe -I -X utf8 -m unittest discover -s crates/engines/python -p 'test_*.py'
+        run: ./scripts/run-dev.cmd .\target\runtime\python\python.exe -I -X utf8 -m unittest discover -s crates/engines/python -p 'test_*.py'
 
       - name: Test NativeAOT parser regressions
-        run: ./target/runtime/python/python.exe -I -X utf8 tools/GameL10n.VnTextPatch/tests/test_yuris.py --executable target/runtime/vntextpatch/GameL10n.VnTextPatch.exe
+        run: ./scripts/run-dev.cmd .\target\runtime\python\python.exe -I -X utf8 tools/GameL10n.VnTextPatch/tests/test_yuris.py --executable target/runtime/vntextpatch/GameL10n.VnTextPatch.exe
 
       - name: Test prepared desktop workflow
         run: cargo test -p gamel10n-core --test desktop_workflow --locked -- --ignored

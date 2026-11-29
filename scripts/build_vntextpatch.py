@@ -47,7 +47,9 @@ def verify(executable):
     code = invoke(executable, 'inspect', dict(operation='pe_code', path=str(executable), addressKind='rva',
                   ranges=[dict(address=str(entry_rva), length=64)], instructionLimit=12))
     assert code['status'] == 'completed' and code['ranges'][0]['decodedBytes'] > 0, code
-    with tempfile.TemporaryDirectory(prefix='gamel10n-inspector-') as directory:
+    scratch = Path(__file__).resolve().parents[1] / 'target' / 'tmp'
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='gamel10n-inspector-', dir=scratch) as directory:
         text = '独立中文锚点'.encode('utf-8')
         metadata = bytearray(24)
         struct.pack_into('<6I', metadata, 0, 0xFAB11BAF, 31, 24, 8, 32, len(text))

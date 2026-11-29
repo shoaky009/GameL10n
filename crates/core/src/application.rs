@@ -2258,6 +2258,9 @@ mod tests {
                 vec![ids[1].clone(), ids[2].clone(), ids[0].clone()],
             ]
         );
+        app.finish(&ids[1], "translate", Ok("finished".into()))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

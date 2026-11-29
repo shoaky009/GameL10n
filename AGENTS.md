@@ -8,6 +8,7 @@
 
 - `scripts/` 仅保存正式维护、可重复使用的项目脚本，例如构建、打包和诊断入口。
 - 一次性迁移、修复、排查脚本放在 `target/scripts/`，配套临时文件和运行产物也放在 `target/` 下。
+- 开发运行和测试的临时文件放在 `target/tmp/`。仓库内的 Cargo 命令自动配置运行环境；单独运行 Python、测试二进制或其他诊断命令时，通过 `scripts/run-dev.cmd`（Unix 下为 `scripts/run-dev.sh`）启动。
 - `target/` 已由 `.gitignore` 忽略，临时脚本不得强制加入版本管理，也不得作为正式文档或发行包的必需入口。
 
 # 文档目录约定
