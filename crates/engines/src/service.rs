@@ -2,6 +2,7 @@
 
 mod discover;
 mod display;
+pub(crate) mod glyph_repair;
 mod verification;
 
 pub(crate) const VERIFIER_REVISION: u32 = 25;

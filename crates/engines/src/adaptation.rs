@@ -76,6 +76,7 @@ impl RepairIssue {
                 concat!(
                     "\nFor font feedback, locate a reported character in the tested patch or use a repairPatch sample. Use the pictured or reported display area when available. ",
                     "Follow it and a normal neighbor in the same style through decoding, substitutions and the effective glyph source under the reported launch route. ",
+                    "For missing dialogue glyphs use dialogueFontRepair when present, or pass missingGlyphs with patchTextQuery to inspect_existing_text. The saved selection can override the initial font. ",
                     "Distinguish missing glyphs, icons, weight and spacing. When partial thinness or weight mismatch is reported, inspect primary font glyph coverage on the example line rather than assuming every unlisted character is normal, and apply the repair to characters sharing the affected path. ",
                     "Compare the reported build with the rebuilt sample at the binding, slot or rendered glyph that explains the symptom. ",
                     "A change visible only in game belongs in runtimeChecks with the line and expected difference."
@@ -690,8 +691,32 @@ impl EngineService {
             .extra
             .insert("modelPreparationComplete".into(), json!(false));
         state.extra.remove("repairPatch");
+        let prior_glyphs = state.extra.remove("dialogueFontRepair");
         if let Some(patch) = &request.inputs.repair_patch {
             state.extra.insert("repairPatch".into(), patch.clone());
+            let mut reported = patch
+                .get("missingGlyphs")
+                .filter(|v| v.is_object())
+                .map(|v| serde_json::from_value::<BTreeMap<String, String>>(v.clone()))
+                .transpose()?
+                .unwrap_or_default();
+            if reported.is_empty()
+                && request.resume_session
+                && let Some(prior) = prior_glyphs
+                && let Ok(check) =
+                    serde_json::from_value::<crate::service::glyph_repair::GlyphRepair>(prior)
+            {
+                for id in check.translations.keys() {
+                    reported.insert(id.clone(), check.characters.clone());
+                }
+            }
+            if let Some(check) =
+                font::prepare_repair(self, request, &reported, cancellation).await?
+            {
+                state
+                    .extra
+                    .insert("dialogueFontRepair".into(), json!(check));
+            }
         }
         save_session(&path, &mut state).await?;
         let runtime_changed = !cancellation.is_cancelled()
@@ -1065,7 +1090,30 @@ impl EngineService {
                 .await
             }
             "find_game_file" => tools::find_game_file(request, args),
-            "inspect_existing_text" => tools::inspect_existing_text(request, args),
+            "inspect_existing_text" => {
+                let mut result = tools::inspect_existing_text(request, args)?;
+                if let (Some(chars), Some(rows)) = (
+                    args["missingGlyphs"].as_str(),
+                    result["patchSamples"].as_array(),
+                ) && !chars.is_empty()
+                    && chars.chars().count() <= 24
+                    && state.extra.get("dialogueFontRepair").is_none()
+                {
+                    let reported = rows
+                        .iter()
+                        .filter_map(|row| Some((row["id"].as_str()?.to_owned(), chars.to_owned())))
+                        .collect();
+                    if let Some(check) =
+                        font::prepare_repair(self, request, &reported, cancellation).await?
+                    {
+                        result["selectedDialogueFont"] = check.binding.clone();
+                        state
+                            .extra
+                            .insert("dialogueFontRepair".into(), json!(check));
+                    }
+                }
+                Ok(result)
+            }
             "inspect_game_launch" => {
                 self.helper(
                     &json!({"operation":"inspect_game_launch","root":request.game_directory}),
@@ -2250,7 +2298,7 @@ impl EngineService {
             .extra
             .get("rustVerifiedContextFingerprint")
             .and_then(Value::as_str)
-            != Some(verification_context(request)?.as_str())
+            != Some(verification_context(request, state)?.as_str())
         {
             return Err(EngineError::Rejected(
                 "验收版本、适配目标或已有文本基线发生变化，请重新完整验收。".into(),
@@ -2963,13 +3011,19 @@ fn workspace_fingerprint(workspace: &Path, state: &Session) -> Result<String, En
         &json!({"hostRevision":2,"files":files,"selection":state.release_files,"patterns":state.resource_patterns,"recognition":state.recognition,"family":state.family}),
     )?))
 }
-fn verification_context(request: &AdaptationRequest<'_>) -> Result<String, EngineError> {
+fn verification_context(
+    request: &AdaptationRequest<'_>,
+    state: &Session,
+) -> Result<String, EngineError> {
     let mut hash = Sha256::new();
     let mut serializer = serde_json::Serializer::new(&mut hash);
-    let mut context = serializer.serialize_map(Some(3))?;
+    let mut context = serializer.serialize_map(None)?;
     context.serialize_entry("verifierRevision", &verification::VERIFIER_REVISION)?;
     context.serialize_entry("objective", &request.objective)?;
     context.serialize_entry("baseline", request.baseline_units)?;
+    if let Some(check) = state.extra.get("dialogueFontRepair") {
+        context.serialize_entry("dialogueFontRepair", check)?;
+    }
     context.end()?;
     Ok(format!("{:x}", hash.finalize()))
 }

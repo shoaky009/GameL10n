@@ -87,6 +87,7 @@ struct Verification<'a> {
     cancellation: &'a CancellationToken,
     progress: ProgressCallback<'a>,
     display_check: Option<&'a display::QlieDisplay>,
+    glyph_repair: Option<&'a glyph_repair::GlyphRepair>,
     result: VerificationResult,
     phase: &'static str,
     phase_started: Instant,
@@ -123,6 +124,7 @@ impl EngineService {
             expected_source_hashes,
             probe,
             preview,
+            None,
             false,
             cancellation,
             progress,
@@ -144,6 +146,7 @@ impl EngineService {
         coverage: &Value,
         expected_source_hashes: Option<&BTreeMap<String, String>>,
         probe: Option<&ProbeResult>,
+        glyph_repair: Option<&glyph_repair::GlyphRepair>,
         preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
         cancellation: &CancellationToken,
         progress: ProgressCallback<'_>,
@@ -158,6 +161,7 @@ impl EngineService {
             expected_source_hashes,
             probe,
             preview,
+            glyph_repair,
             true,
             cancellation,
             progress,
@@ -180,6 +184,7 @@ impl EngineService {
         expected_source_hashes: Option<&BTreeMap<String, String>>,
         probe: Option<&ProbeResult>,
         preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
+        glyph_repair: Option<&glyph_repair::GlyphRepair>,
         cleanup_stage_outputs: bool,
         cancellation: &CancellationToken,
         progress: ProgressCallback<'_>,
@@ -251,6 +256,7 @@ impl EngineService {
             cancellation,
             progress,
             display_check: display_check.as_ref(),
+            glyph_repair,
             result,
             phase: PHASE_INITIAL_EXTRACTION,
             phase_started,
@@ -409,7 +415,22 @@ impl Verification<'_> {
         let mut changed = BTreeMap::new();
         for stage in RoundtripStage::ALL {
             self.enter(stage.build_phase());
-            let translations = roundtrip_translations(stage, units, &mut changed)?;
+            let mut translations = roundtrip_translations(stage, units, &mut changed)?;
+            if let Some(check) = self.glyph_repair
+                && stage == glyph_repair_stage(check, units.len())
+            {
+                translations.extend(check.translations.clone());
+                // Keep an untouched control in the partial roundtrip whenever possible.
+                if translations.len() == units.len()
+                    && units.len() > 1
+                    && let Some(id) = translations
+                        .keys()
+                        .find(|id| !check.translations.contains_key(*id))
+                        .cloned()
+                {
+                    translations.remove(&id);
+                }
+            }
             self.roundtrip(
                 stage,
                 units,
@@ -598,6 +619,17 @@ impl Verification<'_> {
             .ok_or_else(|| EngineError::Protocol("缺少回填结果。".into()))?;
         let overlay = built.mode == BuildMode::Overlay;
         self.check_output_files(stage, &output, overlay)?;
+        if let Some(check) = self.glyph_repair
+            && stage == glyph_repair_stage(check, units.len())
+        {
+            self.enter(stage.display_phase());
+            if let Some(warning) = check
+                .readback(self.service, &output, &built, self.cancellation)
+                .await?
+            {
+                self.result.diagnostics.push(warning);
+            }
+        }
         if stage == RoundtripStage::Original && (!overlay || built.files.is_empty()) {
             self.result.original_roundtrip_passed = true;
             if self.cleanup_stage_outputs {
@@ -821,6 +853,14 @@ impl Verification<'_> {
             }
         }
         Ok(())
+    }
+}
+
+fn glyph_repair_stage(check: &glyph_repair::GlyphRepair, unit_count: usize) -> RoundtripStage {
+    if unit_count > 1 && check.translations.len() == unit_count {
+        RoundtripStage::Full
+    } else {
+        RoundtripStage::Partial
     }
 }
 

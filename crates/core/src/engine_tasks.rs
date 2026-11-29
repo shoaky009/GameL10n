@@ -128,6 +128,7 @@ enum PackageRegistration<'a> {
 }
 
 struct AdaptationStart {
+    missing_glyphs: BTreeMap<String, String>,
     resume_patch: Option<Value>,
     repair_issue: Option<RepairIssue>,
     objective: AdaptationObjective,
@@ -617,6 +618,7 @@ impl Application {
                     id,
                     instruction,
                     AdaptationStart {
+                        missing_glyphs: BTreeMap::new(),
                         repair_issue: None,
                         objective: self.recognition_objective(id).await?,
                         inventory: None,
@@ -634,6 +636,7 @@ impl Application {
                     id,
                     instruction,
                     AdaptationStart {
+                        missing_glyphs: BTreeMap::new(),
                         repair_issue: None,
                         objective: AdaptationObjective::Develop,
                         inventory: None,
@@ -675,6 +678,7 @@ impl Application {
                     id,
                     instruction,
                     AdaptationStart {
+                        missing_glyphs: BTreeMap::new(),
                         repair_issue: None,
                         objective,
                         inventory: Some(recognized.inventory),
@@ -1301,6 +1305,18 @@ impl Application {
         objective: Option<AdaptationObjective>,
         repair_issue: Option<RepairIssue>,
     ) -> Result<AdaptationResult, CoreError> {
+        self.adapt_with_glyph_feedback(id, instruction, objective, repair_issue, BTreeMap::new())
+            .await
+    }
+
+    pub async fn adapt_with_glyph_feedback(
+        &self,
+        id: &str,
+        instruction: String,
+        objective: Option<AdaptationObjective>,
+        repair_issue: Option<RepairIssue>,
+        missing_glyphs: BTreeMap<String, String>,
+    ) -> Result<AdaptationResult, CoreError> {
         let objective = match objective {
             Some(objective) => objective,
             None => self.adaptation_objective(id, &instruction).await?,
@@ -1309,6 +1325,7 @@ impl Application {
             id,
             instruction,
             AdaptationStart {
+                missing_glyphs,
                 objective,
                 inventory: None,
                 require_model_analysis: false,
@@ -1337,6 +1354,7 @@ impl Application {
             id,
             saved.user_instruction,
             AdaptationStart {
+                missing_glyphs: BTreeMap::new(),
                 objective,
                 inventory: None,
                 require_model_analysis: true,
@@ -1614,6 +1632,11 @@ impl Application {
                     )
                     .await
                     .unwrap_or_else(|error| Some(json!({"readError":error.to_string()})));
+            }
+            if !start.missing_glyphs.is_empty()
+                && let Some(patch) = &mut inputs.repair_patch
+            {
+                patch["missingGlyphs"] = json!(start.missing_glyphs);
             }
             self.repair_predecessor(id).await?
         } else {
@@ -4807,6 +4830,7 @@ mod tests {
                 &project.id,
                 String::new(),
                 AdaptationStart {
+                    missing_glyphs: BTreeMap::new(),
                     repair_issue: None,
                     objective: AdaptationObjective::ExpandCoverage,
                     inventory: None,

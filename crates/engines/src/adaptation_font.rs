@@ -231,15 +231,7 @@ pub(super) fn patch_samples(
         .repair_translations
         .as_ref()
         .ok_or_else(|| EngineError::Rejected("当前修复没有可读取的补丁译文快照。".into()))?;
-    let snapshot: Value = serde_json::from_slice(&read_bounded(path)?)?;
-    let texts = if *legacy && snapshot.get("texts").is_some() {
-        &snapshot["texts"]
-    } else {
-        &snapshot
-    };
-    let texts = texts
-        .as_object()
-        .ok_or_else(|| EngineError::Protocol("补丁译文快照缺少译文表。".into()))?;
+    let texts = patch_texts(path, *legacy)?;
     Ok(texts
         .iter()
         .filter_map(|(id, value)| {
@@ -248,6 +240,19 @@ pub(super) fn patch_samples(
         })
         .take(3)
         .collect())
+}
+
+fn patch_texts(path: &Path, legacy: bool) -> Result<serde_json::Map<String, Value>, EngineError> {
+    let mut snapshot: Value = serde_json::from_slice(&read_bounded(path)?)?;
+    let texts = if legacy && snapshot.get("texts").is_some() {
+        snapshot["texts"].take()
+    } else {
+        snapshot
+    };
+    match texts {
+        Value::Object(map) => Ok(map),
+        _ => Err(EngineError::Protocol("补丁译文快照缺少译文表。".into())),
+    }
 }
 
 pub(super) fn sample_excerpts(
@@ -280,6 +285,84 @@ pub(super) fn sample_excerpts(
             })
             .collect(),
     )
+}
+
+/// Bind reported dialogue glyphs to complete translations from the tested patch.
+pub(super) async fn prepare_repair(
+    service: &EngineService,
+    request: &AdaptationRequest<'_>,
+    reported: &BTreeMap<String, String>,
+    cancellation: &CancellationToken,
+) -> Result<Option<crate::service::glyph_repair::GlyphRepair>, EngineError> {
+    if request.inputs.repair_issue != Some(RepairIssue::Font) || reported.is_empty() {
+        return Ok(None);
+    }
+    let Some((path, legacy)) = &request.inputs.repair_translations else {
+        return Ok(None);
+    };
+    // A snapshot unavailable for replay still permits ordinary repair and verification.
+    if fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_FONT_FILE_BYTES as u64) {
+        return Ok(None);
+    }
+    let Ok(texts) = patch_texts(path, *legacy) else {
+        return Ok(None);
+    };
+    let mut resource = None;
+    let mut translations = BTreeMap::new();
+    let mut characters = BTreeSet::new();
+    for unit in request
+        .baseline_units
+        .iter()
+        .filter(|unit| unit.kind == "dialogue")
+    {
+        let (Some(glyphs), Some(text)) = (
+            reported.get(&unit.id),
+            texts.get(&unit.id).and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        if text == unit.source_text
+            || text.chars().count() > 2048
+            || resource.is_some_and(|r| r != &unit.resource_path)
+        {
+            continue;
+        }
+        let found: Vec<_> = glyphs
+            .chars()
+            .filter(|c| !c.is_whitespace() && text.contains(*c))
+            .take(24)
+            .collect();
+        if found.is_empty() {
+            continue;
+        }
+        resource = Some(&unit.resource_path);
+        translations.insert(unit.id.clone(), text.to_owned());
+        characters.extend(found);
+        if translations.len() == 3 {
+            break;
+        }
+    }
+    let Some(resource) = resource else {
+        return Ok(None);
+    };
+    let characters: String = characters.into_iter().collect();
+    let binding = service
+        .inspect_dialogue_font(
+            json!({
+                "gameDirectory": request.game_directory, "files": request.inputs.files,
+                "resource": resource, "characters": characters,
+            }),
+            cancellation,
+        )
+        .await?;
+    Ok(binding
+        .is_object()
+        .then(|| crate::service::glyph_repair::GlyphRepair {
+            resource: resource.clone(),
+            translations,
+            characters,
+            binding,
+        }))
 }
 
 #[cfg(test)]

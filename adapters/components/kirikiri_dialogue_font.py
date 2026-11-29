@@ -1,0 +1,155 @@
+"""Read a saved KAG dialogue face and its embedded font from indexed Hxv4 resources."""
+from io import BytesIO
+from pathlib import Path
+import hashlib
+import re
+import struct
+import zlib
+
+from python.archives.kirikiri_hxv4 import derive, name_hash, read_index
+from python.archives.kirikiri_hxv4_payload import Cipher, read_member
+from python.archives.kirikiri_hxv4_static import candidates
+from python.engines.kirikiri_simple_crypt import detect, unpack
+from python.engines.kirikiri_tjs_inspect import instructions, parse
+from .patch_font import coverage
+from .sfnt import _font_table
+
+
+ID = 'kirikiri-hxv4-embedded-dialogue'
+SETTINGS_LIMIT = 1 << 20
+FONT_LIMIT = 64 << 20
+QUOTED = r'"([^"\\\r\n]{1,255})"'
+FIELD = re.compile(QUOTED + r'\s*=>\s*' + QUOTED)
+
+
+def _text(data):
+    if detect(data) is not None:
+        data, _ = unpack(data, max_output_size=SETTINGS_LIMIT)
+    return data.decode('utf-16') if data.startswith((b'\xff\xfe', b'\xfe\xff')) else data.decode('utf-8-sig')
+
+
+def _saved_face(game):
+    path = game / 'savedata' / 'datasc.ksd'
+    if not path.is_file() or not path.resolve().is_relative_to(game.resolve()):
+        return None
+    with path.open('rb') as stream:
+        data = stream.read(SETTINGS_LIMIT + 1)
+    if len(data) > SETTINGS_LIMIT:
+        return None
+    matches = re.findall(r'^\s*"chDefaultFace"\s*=>\s*' + QUOTED + r'\s*,?\s*$', _text(data), re.M)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _font_entry(config, selection):
+    rows = []
+    for line in config.splitlines():
+        line = line.partition('//')[0].strip()
+        if not line or re.fullmatch(r'(?:\(const\)\[|\],?)', line):
+            continue
+        row = re.fullmatch(r'\(const\)%\[(.*)\]\s*(?:,\s*(?:\(const\)\[)?)?', line)
+        if not row:
+            return None
+        fields = {}
+        for pair in row[1].split(','):
+            field = FIELD.fullmatch(pair.strip())
+            if not field or field[1] in fields:
+                return None
+            fields[field[1]] = field[2]
+        if fields.get('name') == selection:
+            if not fields.keys() >= {'file', 'face'}:
+                return None
+            rows.append(fields)
+    return rows[0] if len(rows) == 1 else None
+
+
+def _uses_saved_dialogue_face(script):
+    # The KAG message-layer setter copies chDefaultFace into each layer's userFace.
+    for obj in parse(script)[1]:
+        if obj['name'] != 'setMessageLayerUserFont':
+            continue
+        ops = instructions(obj['code'])
+        constants = obj['constants']
+        for (_, read, src), (_, lookup, layer), (_, write, dest) in zip(ops, ops[1:], ops[2:]):
+            if (read == 'GPD' and lookup == 'GPI' and write in ('SPD', 'SPDE')
+                    and src[0] != layer[0] and dest[0] == layer[0] and dest[2] == src[0]
+                    and 0 <= src[2] < len(constants) and constants[src[2]] == 'chDefaultFace'
+                    and 0 <= dest[1] < len(constants) and constants[dest[1]] == 'userFace'):
+                return True
+    return False
+
+
+def _member(stream, entries, keys, name, limit):
+    matches = [e for e in entries if e.get('name_hash') == name_hash(name, 'xp3hnp')]
+    if len(matches) == 1 and matches[0]['size'] <= limit and sum(s[3] for s in matches[0]['segments']) <= limit:
+        return read_member(stream, matches[0], Cipher(keys), max_size=limit)
+    return None
+
+
+def _matches_face(data, face):
+    names = _font_table(BytesIO(data), 0, b'name')
+    if not names:
+        return False
+    _, count, start = struct.unpack_from('>3H', names)
+    for i in range(count):
+        platform, _, _, kind, size, offset = struct.unpack_from('>6H', names, 6 + i * 12)
+        if platform in (0, 3) and kind in (1, 4, 6, 16):
+            value = names[start + offset:start + offset + size].decode('utf-16be')
+            if value.casefold() == face.casefold():
+                return True
+    return False
+
+
+def inspect(request):
+    if request.get('mode', 'replace') != 'replace' or request.get('customLaunch'):
+        return None
+    resource = request['resource']
+    files = request['files']
+    archives = [path for path in files if path.lower().endswith('.xp3')]
+    executables = [path for path in files if path.lower().endswith('.exe')]
+    if archives != [resource] or len(executables) != 1 or len(files) != 2:
+        return None
+    archive, exe = Path(files[resource]), Path(files[executables[0]])
+    try:
+        binding = request.get('binding')
+        selection = binding['selection'] if binding else _saved_face(Path(request['gameDirectory']))
+        if not selection or exe.stat().st_size > 32 << 20:
+            return None
+        with archive.open('rb') as stream:
+            if stream.read(11) != b'XP3\r\n \n\x1a\x8bg\x01':
+                return None
+            executable = exe.read_bytes()
+            loader_digest = hashlib.sha256(executable).hexdigest()
+            if binding and binding.get('loaderSha256') != loader_digest:
+                return None
+            indexes = []
+            for package in candidates(executable):
+                keys = derive(package)
+                try:
+                    entries = read_index(stream, keys)['files']
+                except (ValueError, zlib.error):
+                    continue
+                indexes.append((entries, keys))
+            if len(indexes) != 1:
+                return None
+            entries, keys = indexes[0]
+            settings = _member(stream, entries, keys, 'config.tjs', SETTINGS_LIMIT)
+            if not settings or not re.search(r'^\s*;userFace\s*=\s*global\.MessageDefaultFontFace\s*;',
+                                             _text(settings), re.M):
+                return None
+            window = _member(stream, entries, keys, 'mainwindow.tjs', SETTINGS_LIMIT)
+            if not window or not _uses_saved_dialogue_face(window):
+                return None
+            config = _member(stream, entries, keys, 'embfontlist.tjs', SETTINGS_LIMIT)
+            row = _font_entry(_text(config), selection) if config else None
+            if not row:
+                return None
+            data = _member(stream, entries, keys, row['file'], FONT_LIMIT)
+            if not data or not _matches_face(data, row['face']):
+                return None
+            glyphs = coverage(data, request['characters'])
+            if not glyphs['tested'] or glyphs['sequenceDependent']:
+                return None
+            return dict(selection=selection, file=row['file'], face=row['face'], missing=glyphs['missing'],
+                        loaderSha256=loader_digest)
+    except (ValueError, OSError, KeyError, struct.error, zlib.error):
+        return None

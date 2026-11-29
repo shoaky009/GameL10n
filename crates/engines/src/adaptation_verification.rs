@@ -586,7 +586,7 @@ fn fingerprint(
     // Preserve the JSON field order used by saved fingerprints without materializing the baseline.
     let mut hash = Sha256::new();
     let mut serializer = serde_json::Serializer::new(&mut hash);
-    let mut inputs = serializer.serialize_map(Some(15))?;
+    let mut inputs = serializer.serialize_map(None)?;
     inputs.serialize_entry("cacheSchema", &4)?;
     inputs.serialize_entry("verifierRevision", &VERIFIER_REVISION)?;
     inputs.serialize_entry("host", "rust-python-v2")?;
@@ -610,6 +610,9 @@ fn fingerprint(
     inputs.serialize_entry("launchInspection", &state.extra.get("launchInspection"))?;
     inputs.serialize_entry("discoveryOnly", &discovery_only)?;
     inputs.serialize_entry("trialFiles", &trial)?;
+    if let Some(check) = state.extra.get("dialogueFontRepair") {
+        inputs.serialize_entry("dialogueFontRepair", check)?;
+    }
     inputs.end()?;
     let digest = format!("{:x}", hash.finalize());
     Ok(InputFingerprint {
@@ -650,7 +653,7 @@ fn accept(
     verification: VerificationResult,
     request: &AdaptationRequest<'_>,
 ) -> Result<(), EngineError> {
-    let context = verification_context(request)?;
+    let context = verification_context(request, state)?;
     state.verified_package = Some(package);
     state.verified_fingerprint = Some(implementation.into());
     state.verification = Some(verification);
@@ -1395,6 +1398,11 @@ impl AdapterTest<'_, '_> {
                 ..Default::default()
             });
         };
+        let glyph_repair = state
+            .extra
+            .get("dialogueFontRepair")
+            .map(|v| serde_json::from_value::<crate::service::glyph_repair::GlyphRepair>(v.clone()))
+            .transpose()?;
         let result = self
             .service
             .verify_with_coverage_cleanup(
@@ -1406,6 +1414,9 @@ impl AdapterTest<'_, '_> {
                 &coverage,
                 Some(staged_hashes),
                 self.probe.as_ref(),
+                glyph_repair
+                    .as_ref()
+                    .filter(|check| resources.contains(&check.resource)),
                 (self.scope.trial.is_none() && complete && self.callback.is_some())
                     .then_some(&publish_preview),
                 self.cancellation,

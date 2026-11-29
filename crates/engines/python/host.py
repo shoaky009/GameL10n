@@ -1386,6 +1386,10 @@ def decode_reference_html(request):
 
 def execute(request):
     operation = request['operation']
+    if operation == 'inspect_dialogue_font':
+        sys.path[:0] = [str(Path(request['components']).parent), request['library']]
+        from components import dialogue_font
+        return dialogue_font.inspect(request)
     if operation == 'list_files': return list_files(request)
     if operation == 'archive_component': return archive_component(request)
     if operation == 'archive_template_probe': return archive_template_probe(request)

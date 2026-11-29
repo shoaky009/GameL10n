@@ -162,12 +162,21 @@ async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
                 _ => RepairIssue::Other,
             });
         let from_patch = input.argument == modal::PATCH_REPAIR;
+        let mut missing_glyphs = std::collections::BTreeMap::<String, String>::new();
         let mut instruction = input.instruction.trim().to_owned();
         if let Some(issue) = repair_issue
             && (issue != RepairIssue::Other || !instruction.is_empty())
         {
             if issue == RepairIssue::Font {
                 let font = crate::font_feedback_ui::capture_submission(ctx, &input.project_id);
+                if font.symptoms.iter().any(|symptom| symptom == "missing") {
+                    for item in &font.selected_chars {
+                        missing_glyphs
+                            .entry(item.unit_id.clone())
+                            .or_default()
+                            .push(item.ch);
+                    }
+                }
                 instruction = crate::font_feedback_ui::format_font_instruction(
                     from_patch,
                     input.feedback_manual_latest,
@@ -232,11 +241,12 @@ async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
                 return Ok(true);
             }
         }
-        app.adapt_with_issue(
+        app.adapt_with_glyph_feedback(
             &input.project_id,
             instruction,
             Some(objective),
             repair_issue,
+            missing_glyphs,
         )
         .await?;
     }
