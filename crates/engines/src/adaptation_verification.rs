@@ -1620,6 +1620,7 @@ impl AdapterTest<'_, '_> {
             && let (Some(probe), Some(verification)) = (&probe, &verification)
             && let Some(opportunity) = components::partial_build_opportunity(
                 &package.parsed.package_files,
+                package.parsed.family["key"].as_str().unwrap_or_default(),
                 probe,
                 verification,
             )

@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.21.0";
+const VERSION: &str = "2.22.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -68,8 +68,16 @@ struct Component {
     search_aliases: Vec<String>,
     sample_check: Option<String>,
     probe_call: Option<Value>,
+    partial_build_match: Option<PartialBuildMatch>,
     #[serde(default)]
     native_tools: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PartialBuildMatch {
+    family_keys: Vec<String>,
+    component_file: String,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +87,19 @@ struct ComponentFile {
     path: String,
     binary: bool,
     partial_build_call: Option<String>,
+}
+
+impl ComponentFile {
+    fn matches_package(&self, files: &BTreeMap<String, String>) -> bool {
+        let Some(digest) = self
+            .path
+            .strip_prefix("src/")
+            .and_then(|path| files.get(path))
+        else {
+            return false;
+        };
+        source(&self.name).is_ok_and(|bytes| hash_bytes(bytes) == *digest)
+    }
 }
 
 #[derive(Deserialize)]
@@ -133,6 +154,7 @@ fn catalog() -> Result<Vec<Component>, EngineError> {
 
 pub(super) fn partial_build_opportunity(
     package_files: &BTreeMap<String, String>,
+    family_key: &str,
     probe: &crate::protocol::ProbeResult,
     verification: &crate::VerificationResult,
 ) -> Option<Value> {
@@ -145,16 +167,27 @@ pub(super) fn partial_build_opportunity(
         return None;
     }
     for component in catalog().ok()? {
+        let matches_reader = component
+            .partial_build_match
+            .as_ref()
+            .is_some_and(|registered| {
+                registered
+                    .family_keys
+                    .iter()
+                    .any(|key| key.eq_ignore_ascii_case(family_key))
+                    && component.files.iter().any(|f| {
+                        f.name == registered.component_file && f.matches_package(package_files)
+                    })
+            });
         let writer = component.files.iter().find_map(|file| {
             let call = file.partial_build_call.as_ref()?;
-            let digest = package_files.get(file.path.strip_prefix("src/")?)?;
-            (hash_bytes(source(&file.name).ok()?) == *digest).then_some(call)
+            (matches_reader || file.matches_package(package_files)).then_some(call)
         });
         if let Some(call) = writer {
             return Some(json!({
                 "component": component.id, "call": call,
                 "initialExtractionMs": extraction_ms, "partialBuildMs": build_ms,
-                "integration": "若该组件独立负责这些资源，可用 tools.patch_locations.run_with_patch_locations 注册局部和完整写入函数。旧版入口可在 probe.buildHints 声明 patchLocationsVersion=1，在 build 和 validate 的同一资源分支调用所列函数，返回 False 时走完整写入。伴随文件继续由适配器处理。"
+                "integration": "若该组件独立负责这些资源，可用 copy_adapter_components 获取写入器，用 tools.patch_locations.run_with_patch_locations 注册局部和完整写入函数。旧版入口可在 probe.buildHints 声明 patchLocationsVersion=1，在 build 和 validate 的同一资源分支调用所列函数，返回 False 时走完整写入。伴随文件继续由适配器处理。"
             }));
         }
     }
@@ -769,25 +802,37 @@ mod tests {
         let (id, writer) = registered_partial_writer();
         let path = writer.path.strip_prefix("src/").unwrap().to_owned();
         let mut files = BTreeMap::from([(path.clone(), "custom".into())]);
-        assert!(partial_build_opportunity(&files, &probe, &verification).is_none());
+        assert!(partial_build_opportunity(&files, "fixture", &probe, &verification).is_none());
+        let scene_reader = BTreeMap::from([(
+            "tools/kirikiri_scn_text.py".into(),
+            hash_bytes(source("kirikiri_scn_text.py").unwrap()),
+        )]);
+        assert!(
+            partial_build_opportunity(&scene_reader, "fixture", &probe, &verification).is_none()
+        );
+        assert_eq!(
+            partial_build_opportunity(&scene_reader, "kirikiri-hxv4-scn", &probe, &verification)
+                .unwrap()["component"],
+            "xp3-hxv4-scn"
+        );
         files.insert(path, hash_bytes(source(&writer.name).unwrap()));
         assert_eq!(
-            partial_build_opportunity(&files, &probe, &verification).unwrap()["component"],
+            partial_build_opportunity(&files, "fixture", &probe, &verification).unwrap()["component"],
             id
         );
         probe.build_hints.insert(
             crate::protocol::PATCH_LOCATIONS_VERSION_HINT.into(),
             json!(1),
         );
-        assert!(partial_build_opportunity(&files, &probe, &verification).is_none());
+        assert!(partial_build_opportunity(&files, "fixture", &probe, &verification).is_none());
         probe.build_hints.clear();
         for phase in ["initial-extraction", "partial-translation-build"] {
             verification.stage_timings_ms.insert(phase.into(), 9_999);
-            assert!(partial_build_opportunity(&files, &probe, &verification).is_none());
+            assert!(partial_build_opportunity(&files, "fixture", &probe, &verification).is_none());
             verification.stage_timings_ms.insert(phase.into(), 10_000);
         }
         verification.units = 1;
-        assert!(partial_build_opportunity(&files, &probe, &verification).is_none());
+        assert!(partial_build_opportunity(&files, "fixture", &probe, &verification).is_none());
     }
 
     #[tokio::test]

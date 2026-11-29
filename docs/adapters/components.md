@@ -37,7 +37,7 @@
 
 适配器接入局部回填时，可在入口调用 `run_with_patch_locations(request, adapter, partial=..., full=...)`。它在探测成功时登记位置能力，并给 `adapter(request, write_resources)` 提供一个供构建和校验共用的写入函数。位置齐全时尝试局部处理，位置缺失或组件返回 `False` 时执行完整处理。校验报错会向上传递。伴随文件继续由适配器负责。[局部回填接口](../../adapters/components/patch_locations.py)
 
-提供局部回填函数的组件可在目录中相应的源码文件上登记 `partialBuildCall`，注明调用方式。智能适配按发布包中的路径和源码摘要匹配该函数。[组件目录](../../crates/engines/prompts/adapter-components.json)
+提供局部回填函数的组件可登记 `partialBuildCall`。当提取和局部构建均较慢时，智能适配按发布包中的路径与源码摘要推荐写入器。组件也可用 `partialBuildMatch` 登记适用的引擎变体和已使用的读取组件，在适配器尚未接入写入器时提示一次。[组件目录](../../crates/engines/prompts/adapter-components.json)
 
 全量校验需要重复构建脚本的适配器可选用 `member-readback`。构建器核对译文、保留字段和全部选中 ID 后，将各输出卷中已修改成员的明文摘要随构建结果返回。校验器按实际加载顺序从最终封包读回记录中的每个成员，并核对索引、未改数据和伴随文件。Yuz CX 的 `write_scene_volumes` 已提供这条路径。其他格式可复用同一组件，提供自己的成员定位与完整性检查。[成员回读接口](../../adapters/components/member_readback.py)
 

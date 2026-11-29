@@ -301,6 +301,7 @@
   },
   {
     "id": "xp3-yuz-cx",
+    "partialBuildMatch": {"familyKeys":["kirikiri-yuz-cx","kirikiri-yuz-cx-scn"],"componentFile":"xp3_yuz.py"},
     "searchAliases": ["RiddleJoker", "RiddleCxCrypt", "Yuzusoft", "yuz:"],
     "name": "KiriKiri Yuz CX 场景读取与局部回填",
     "scope": "按 yuz: 名称表和固定 RiddleCxCrypt 配置读取具名 SCN，核对 Adler32 和对白字段。重复解析耗时明显时可按已有台词位置局部回填。普通 CX 和 Steam 配置另行核对。",
@@ -321,6 +322,7 @@
   },
   {
     "id": "xp3-hxv4-scn",
+    "partialBuildMatch": {"familyKeys":["kirikiri-hxv4","kirikiri-hxv4-scn","hxv4"],"componentFile":"kirikiri_scn_text.py"},
     "searchAliases": ["Hxv4", "HxCrypt"],
     "name": "KiriKiri Hxv4 SCN 局部回填",
     "scope": "已认证 Hxv4 成员 ID、可写 SCN 和经过验证的追加式原卷替换。仅在重复解密场景开销明显时接入。",

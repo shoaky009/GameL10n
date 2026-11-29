@@ -1,5 +1,7 @@
 """Selective SCN edits for an authenticated Hxv4 archive with an append-only writer."""
+import shutil
 import struct
+import zlib
 from pathlib import Path
 
 from python.archives.kirikiri_hxv4 import read_index
@@ -94,8 +96,10 @@ def _verify(source, output, keys, cipher, changes):
         _compare_range(source, output, 0, size)
         return
 
-    old, _, _, _, _ = xp3.read_index_data(source)
+    old, _, old_header_end, _, _ = xp3.read_index_data(source)
     new, out_size, header_end, index_at, index_end = xp3.read_index_data(output)
+    if header_end != old_header_end:
+        raise ValueError('Hxv4 archive index pointer moved')
     pointer = header_end - 8
     _compare_range(source, output, 0, pointer)
     _compare_range(source, output, pointer + 8, size)
@@ -140,7 +144,7 @@ def patch_scene_archive(request, archive, translations, keys, unit_for_field, re
         try:
             xp3.read_index_data(source)
             entries = read_index(source, keys)['files']
-        except (ValueError, KeyError, IndexError, struct.error):
+        except (ValueError, KeyError, IndexError, struct.error, zlib.error):
             return False
         changes = _selected_changes(source, entries, cipher, archive, rows[archive],
                                     translations, unit_for_field, scene_type)
@@ -153,5 +157,8 @@ def patch_scene_archive(request, archive, translations, keys, unit_for_field, re
                 _verify(source, output, keys, cipher, changes)
         else:
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            rebuild(source_path, output_path, keys, changes)
+            if changes:
+                rebuild(source_path, output_path, keys, changes)
+            else:
+                shutil.copyfile(source_path, output_path)
     return True
