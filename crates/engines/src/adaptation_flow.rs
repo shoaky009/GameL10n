@@ -1046,7 +1046,11 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
                 set_number(state, "lastEfficiencyReviewTurn", state.total_turns);
             }
             if verification_review {
-                review.push_str("验证进展检查：已有较长时间未推进 test_adapter 的已通过阶段。连续修改源码、checkpoint、报告进度和重复失败的测试不会刷新此记录。请用现有资源与已保存的发布清单尽快运行 test_adapter；已有失败时先修复明确的 diagnostics，再验证修正。不要反复测试未变化的失败实现。若仍有具体阻碍，简短说明决定下一步的实验或实现判据并继续操作。不降低原文、中文回填及发布验收要求；完整验收通过且当前目标完成后直接 finish。无需为此提示额外调用模型或写总结文件。\n");
+                if state.objective.eq_ignore_ascii_case("repair") {
+                    review.push_str("修复进展检查：调查期间用反馈中的样本检验修法。若只是复制了候选工具或准备了素材，继续接入实际补丁。修复涉及的代码、配置或资源已用于补丁后，再用 test_adapter 完整验收。已有验收失败时先处理具体 diagnostics。\n");
+                } else {
+                    review.push_str("验证进展检查：已有较长时间未推进 test_adapter 的已通过阶段。连续修改源码、checkpoint、报告进度和重复失败的测试不会刷新此记录。请用现有资源与已保存的发布清单尽快运行 test_adapter；已有失败时先修复明确的 diagnostics，再验证修正。不要反复测试未变化的失败实现。若仍有具体阻碍，简短说明决定下一步的实验或实现判据并继续操作。不降低原文、中文回填及发布验收要求；完整验收通过且当前目标完成后直接 finish。无需为此提示额外调用模型或写总结文件。\n");
+                }
                 set_number(state, "lastVerificationReviewTurn", state.total_turns);
             }
             review.push_str(objective_context(&state.objective));

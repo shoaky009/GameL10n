@@ -38,7 +38,7 @@ const EXCLUDED: &[&str] = &[
 pub(crate) const KIRIKIRI_SUMMARY: &str = concat!(
     "Kirikiri KS/SOC 内置解析器可读 CP932、带 BOM 的 UTF-8/UTF-16，修改后写 UTF-16；先用 try_builtin_adapter 验证少量解包样本，再 copy_adapter 复用。",
     "运行时是否接受 Unicode 须沿实际脚本加载路径确认，未搜到 BOM 常量不能排除支持。不要用 CP932/CP936 混写加私有注释标记代替游戏端解码支持；小样须逐条比较译文与未修改项，编码失败必须明确失败。",
-    "首次试译前，用代表性译文核对实际对白字体的字形覆盖。原字体缺字时，用 windows-font-metrics 比较候选的笔画粗细，",
+    "首次试译优先用已定位的对白字体核对译文字形。索引与样式配置仍无法定位且无异常证据时，记录样句供实机确认。发现缺字时比较候选的笔画粗细，",
     "沿对白图层核对测宽、绘制及存档恢复后的字体。按名称换系统字体时核对当前启动环境可识别的家族名，详见 reference/Kirikiri_text_encoding.md。",
 );
 pub(crate) const BSSCRIPT_GUIDANCE: &str = concat!(

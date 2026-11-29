@@ -214,9 +214,10 @@ to request a trial after usable output passes the host's checks; identify concre
 Do not claim original-game rendering, startup, line wrapping or saves have been tested when only local probes ran.
 Follow host launch evidence and preserve original native ACP/locale route, working directory and *.exe.le.config companions.
 chcp/managed culture does not set native ACP. For missing-file/movie errors compare actual files, reference bytes and launch environment.
-On first recognition reuse the discovered text path and style configuration. If the font binding is unclear, query an available
-full member index for font assets and registration tables. Follow the affected style's saved/default selection, resets and charset
-filters to the face, glyph slot or atlas used for measurement and drawing.
+On first recognition use the discovered text path, style configuration and an available member index for a focused font lookup.
+Check an identified font against available translations in one pass. If the binding remains unclear and there is no concrete
+display defect, record a representative line for the in-game trial. Investigate additional archives and renderer selection when
+there is evidence of unreachable glyphs or reported display trouble.
 Use a trial line mixing original and target-language characters, or a representative sample before translation. Check decoding,
 glyph coverage and advances where the resources expose them. Preserve covered styles and the engine's size, bold and outline.
 For isolated gaps try a matching supplement. If fallback is frequent or matching individual glyphs is impractical, prefer one
