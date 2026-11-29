@@ -308,6 +308,22 @@
     "engineFamilies": ["kirikiri"]
   },
   {
+    "id": "xp3-hxv4-scn",
+    "searchAliases": ["Hxv4", "HxCrypt"],
+    "name": "KiriKiri Hxv4 SCN 局部回填",
+    "scope": "已认证 Hxv4 成员 ID、可写 SCN 和经过验证的追加式原卷替换。仅在重复解密场景开销明显时接入。",
+    "origin": "固定 Python 参考库 Hxv4 索引、成员读取和 SCN 语义组件。",
+    "api": "use_engine_reference 固定依赖。首次提取沿用文本 ID，locator 为十进制成员 ID/字段路径。在 build 与 validate 的场景分支调用同一个 write_resources(archive, translations, keys, unit_for_field, rebuild, scene_type=...)。keys 为原卷已认证的 derive 结果，只读取密钥和索引。unit_for_field(archive,entry,field) 与全量提取共用。scene_type 与原提取的语言槽、部分支持模式一致。rebuild(original_path,output_path,keys,changes) 复制原卷并按原顺序追加修改的成员与新索引，changes 按 alias 映射到 (entry,明文)。同卷有其他改写、卷间覆盖关系不确定时走完整路径。伴随文件由适配器处理。",
+    "example": "from tools.patch_locations import run_with_patch_locations\nfrom tools.xp3_hxv4_patch import patch_scene_archive\nresponse = run_with_patch_locations(request, dispatch, partial=patch_scene_archive, full=write_all)",
+    "files": [
+      {"name":"xp3_hxv4_patch.py","path":"src/tools/xp3_hxv4_patch.py","binary":false,"partialBuildCall":"tools.xp3_hxv4_patch.patch_scene_archive(request, archive, translations, keys, unit_for_field, rebuild, scene_type=...)"},
+      {"name":"patch_locations.py","path":"src/tools/patch_locations.py","binary":false},
+      {"name":"xp3_adler.py","path":"src/tools/xp3_adler.py","binary":false},
+      {"name":"kirikiri_scn_text.py","path":"src/tools/kirikiri_scn_text.py","binary":false}
+    ],
+    "engineFamilies": ["kirikiri"]
+  },
+  {
     "id": "sjis-tunnel",
     "name": "VNTextProxy SJIS 隧道编码",
     "scope": "VNTextProxy v0.0.41 的 3422 个扩展 BMP 字符映射；复用已有映射，严格编解码。可用试译句核对游戏字形缓存或图集的取字范围。引擎字符遍历、GDI 调用、字体、旁加载和转区须分别核对。不会修改 EXE、安装字体或下载运行文件。",

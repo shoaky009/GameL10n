@@ -291,7 +291,7 @@ def reference_limit(text, maximum):
 
 def kirikiri_scn_support():
     return dict(component='kirikiri-scn-text',
-                condition='已解密 PSB v2/v3 的 KAGEX SCN。XP3 含 yuz: 名称段时可用 xp3-yuz-cx 验证所选场景；Hxv4、SMIL 等过滤变体按各自条件确认。',
+                condition='已解密 PSB v2/v3 的 KAGEX SCN。yuz: 名称段可用 xp3-yuz-cx。已认证 Hxv4 且回填反复解密大量场景时可用 xp3-hxv4-scn。',
                 next='inspect_adapter_component(id=kirikiri-scn-text)，copy_adapter_components 后直接 run_engine_python 运行组件的 verify JSON CLI，先验证一个原始解包样本。',
                 semanticLayer='正文、显示名、选项才是独立译文；朗读/搜索缓存与可见长度由现成 kirikiri_scn writer 同步重算，禁止对它们独立翻译。未知布局要报告具体不兼容项，只扩展该层。',
                 existingApis=['python.engines.kirikiri_hxv4_text', 'python.engines.kirikiri_scn', 'python.engines.kirikiri_psb'],

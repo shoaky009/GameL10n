@@ -43,6 +43,8 @@
 
 带 `yuz:` 名称段、使用随附 RiddleCxCrypt 配置的 XP3 可用 `xp3-yuz-cx` 读取具名 SCN。适配器提供已确认的卷加载顺序和提取函数后，`patch_scene_volumes` 可按本次译文定位并追加受影响的场景，回读译文和保留字段，核对原封包字节、索引和名称表。位置失效时返回完整处理路径。涉及同卷内的字体或其他资源改写时，由适配器统一重建和校验该卷。[场景读取接口](../../adapters/components/xp3_yuz.py) · [局部回填接口](../../adapters/components/xp3_yuz_patch.py)
 
+Hxv4 适配器若已确认成员 ID、SCN 字段及原卷的追加写入方式，可用 `xp3-hxv4-scn` 只解析选中的场景。组件复用适配器的提取规则与封包写入函数，回读修改后的场景并核对原卷字节与索引。位置失效时执行完整处理。伴随文件及同卷的其他修改仍由适配器负责。[Hxv4 局部回填接口](../../adapters/components/xp3_hxv4_patch.py)
+
 排查缺字时，`xp3-member-index` 的 `list_members` 可以按通配符搜索完整 XP3 索引中的字体、注册脚本和配置，只读取索引。按游戏的注册关系找到该样式实际使用的字体，用试译或全量译文检查字符覆盖。成员名称只用于定位，读取和回填仍使用该封包已验证的过滤器。
 
 CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应覆盖译文及未修改原文，并沿用已有槽位。复提通过后仍须确认运行时按同一路径读到字形。[编码助手](../../adapters/components/gamel10n_host.py) · [VNTextProxy 准备](components/vntextproxy-runtime.md)

@@ -4573,13 +4573,23 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (service, request, workspace, mut state) = fixture(root.path());
         let cancellation = CancellationToken::new();
-        for (tool, args) in [
+        for (tool, args, component) in [
             (
                 "search_repositories",
                 json!({"query":"Riddle Joker xp3 extract", "localGap":"unknown variant"}),
+                "xp3-yuz-cx",
             ),
-            ("search_repositories", json!({"query":"RiddleJoker extraction"})),
-            ("list_adapters", json!({"query":"yuzusoft xp3 extractor"})),
+            (
+                "search_repositories",
+                json!({"query":"RiddleJoker extraction"}),
+                "xp3-yuz-cx",
+            ),
+            (
+                "list_adapters",
+                json!({"query":"yuzusoft xp3 extractor"}),
+                "xp3-yuz-cx",
+            ),
+            ("list_adapters", json!({"query":"Hxv4"}), "xp3-hxv4-scn"),
         ] {
             let result = service
                 .adaptation_tool(
@@ -4593,7 +4603,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(result["components"][0]["id"], "xp3-yuz-cx");
+            assert_eq!(result["components"][0]["id"], component);
             if tool == "search_repositories" {
                 assert_eq!(result["networkUsed"], false);
             }

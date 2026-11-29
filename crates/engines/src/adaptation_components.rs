@@ -381,6 +381,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         )),
         "xp3_smil.py" => Ok(include_bytes!("../../../adapters/components/xp3_smil.py")),
         "xp3_yuz.py" => Ok(include_bytes!("../../../adapters/components/xp3_yuz.py")),
+        "xp3_hxv4_patch.py" => Ok(include_bytes!(
+            "../../../adapters/components/xp3_hxv4_patch.py"
+        )),
         "xp3_yuz_patch.py" => Ok(include_bytes!(
             "../../../adapters/components/xp3_yuz_patch.py"
         )),
@@ -890,6 +893,7 @@ mod tests {
                 "xp3-member-index",
                 "xp3-smil",
                 "xp3-yuz-cx",
+                "xp3-hxv4-scn",
                 "kirikiri-scn-text",
                 "kirikiri-puppet-dialogue-font",
                 "kirikiri-tft",
