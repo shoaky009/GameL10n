@@ -397,6 +397,7 @@
           "properties": {
             "patchTextQuery": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Find up to three matching IDs and excerpts in the reported patch. Matching baseline units include their offset, resource, kind, locator and source excerpts."},
             "missingGlyphs": {"type":"string","minLength":1,"maxLength":24,"description":"With patchTextQuery for missing dialogue glyphs, supply the reported characters to resolve the selected font and replay the line during verification."},
+            "selectedGlyphs": {"type":"string","minLength":1,"maxLength":24,"description":"With patchTextQuery for dialogue characters reported as visible but small/thin, inspect the reported build and replay the line. Use missingGlyphs for blank glyphs."},
             "resourcePath": {
               "type": "string"
             },

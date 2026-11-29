@@ -390,7 +390,8 @@ def compare_ink(reference, candidate):
     height = max(1, reference[0]["textMetrics"]["emHeight"])
     differences = []
     for key, field in (("inkMassRatio", "inkMass"), ("horizontalStrokeRatio", "horizontalStroke"),
-                       ("verticalStrokeRatio", "verticalStroke"), ("advanceRatio", "measuredAdvance")):
+                       ("verticalStrokeRatio", "verticalStroke"), ("advanceRatio", "measuredAdvance"),
+                       ("inkWidthRatio", "inkWidth"), ("inkHeightRatio", "inkHeight")):
         ratios = [b[field] / a[field] for a, b in pairs if a.get(field) and b.get(field)]
         result[key] = round(median(ratios), 4) if ratios else None
         if ratios:
@@ -402,7 +403,8 @@ def compare_ink(reference, candidate):
         strokes = [pair[index] for pair in pairs if pair[index].get("horizontalStroke") and pair[index].get("verticalStroke")]
         result[name] = round(median(g["verticalStroke"] / g["horizontalStroke"] for g in strokes), 3) if strokes else None
     # Very small samples or nearly invisible masks cannot support a style ranking.
-    if len(pairs) >= 4 and len(differences) == 5:
+    if len(pairs) >= 4 and all(result[key] is not None for key in
+                               ("inkMassRatio", "horizontalStrokeRatio", "verticalStrokeRatio", "advanceRatio")):
         result["distance"] = round(sum(differences) / len(differences), 5)
     return result
 

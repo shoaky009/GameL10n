@@ -157,7 +157,11 @@ pub(super) fn inspect_existing_text(
             ));
         }
         let query = text(args, "patchTextQuery")?;
-        let samples = font::patch_samples(&request.inputs, query)?;
+        let dialogue = args["missingGlyphs"]
+            .as_str()
+            .or_else(|| args["selectedGlyphs"].as_str())
+            .map(|_| request.baseline_units);
+        let samples = font::patch_samples(&request.inputs, query, dialogue)?;
         let excerpts = font::sample_excerpts(&samples, query, request.baseline_units);
         return Ok(json!({"available":true,"patchSamples":excerpts}));
     }

@@ -31,6 +31,12 @@ pub const FONT_SYMPTOMS: &[FontSymptom] = &[
         description: "部分字明显偏细，与同句其他字粗细不一致",
     },
     FontSymptom {
+        id: "small-some",
+        label: "部分字偏小",
+        tooltip: "同一句话里只有部分字看起来比周围的字小",
+        description: "部分字可见，但实际字形比同句其他字小",
+    },
+    FontSymptom {
         id: "missing",
         label: "缺字/方框",
         tooltip: "部分字显示为空白、方框或无法显示",

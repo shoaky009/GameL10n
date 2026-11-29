@@ -13,6 +13,15 @@ SPEC.loader.exec_module(METRICS)
 
 
 class FontComparisonTest(unittest.TestCase):
+    def test_ranking_accounts_for_visible_size_at_the_same_advance_and_weight(self):
+        metrics = dict(textMetrics=dict(emHeight=20))
+        sample = [dict(character=c, inkMass=10, measuredAdvance=20, inkWidth=16, inkHeight=16,
+                       horizontalStroke=1, verticalStroke=1, inkCenterY=10) for c in '日月中田']
+        smaller = [dict(g, inkWidth=12, inkHeight=12) for g in sample]
+        same = METRICS.compare_ink((metrics, sample), (metrics, sample))
+        small = METRICS.compare_ink((metrics, sample), (metrics, smaller))
+        self.assertGreater(small['distance'], same['distance'])
+
     def test_bitmap_mass_and_center_preserve_antialiasing_and_baseline(self):
         self.assertEqual(METRICS.bitmap_metrics([bytes(2)], -1), {})
         ink = METRICS.bitmap_metrics([[64, 64], [32, 0]], -2)

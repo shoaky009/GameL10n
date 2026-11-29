@@ -15,6 +15,8 @@ pub struct AdaptationInputs {
     pub repair_patch: Option<Value>,
     /// Immutable patch text snapshot and whether the map uses the legacy "texts" wrapper.
     pub repair_translations: Option<(PathBuf, bool)>,
+    /// Effective replacement files for the reported build, including unchanged source companions.
+    pub repair_font_files: Option<BTreeMap<String, PathBuf>>,
     pub repair_issue: Option<RepairIssue>,
 }
 

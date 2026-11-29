@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import sys
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,22 +12,48 @@ REFERENCES = ROOT / 'third_party/engine-tools'
 REVISION = json.loads((REFERENCES / 'current.json').read_bytes())['revision']
 sys.path[:0] = [str(ROOT), str(REFERENCES / 'references' / REVISION / 'library.zip')]
 
-from adapters.components import dialogue_font, kirikiri_dialogue_font as reader, sfnt
+from adapters.components import dialogue_font, kirikiri_dialogue_font as reader, patch_font, sfnt
 from adapters.components.qlie_sfnt import build_cmap
 from crates.engines.python.test_patch_font import variable_font
 from python.engines.kirikiri_tjs_inspect import OPS
 
 
 class DialogueFontTest(unittest.TestCase):
+    def test_font_in_subdirectory_and_second_collection_face(self):
+        source = variable_font()
+        tables = sfnt.read_tables(patch_font.derive(source, 'Second Face'))
+        tables[b'cmap'] = build_cmap({ord('请'): 1})
+        second = sfnt.write_tables(source[:4], tables)
+        data = bytearray(struct.pack('>4sIIII', b'ttcf', 0x10000, 2, 20, 20 + len(source)))
+        for font in (source, second):
+            base = len(data)
+            data.extend(font)
+            for i in range(struct.unpack_from('>H', font, 4)[0]):
+                pos = 12 + i * 16 + 8
+                struct.pack_into('>I', data, base + pos, base + struct.unpack_from('>I', font, pos)[0])
+        index = reader._face_index(data, 'Second Face')
+        self.assertEqual(index, 1)
+        self.assertEqual(patch_font.coverage(data, '请', face_index=index)['missing'], [])
+        self.assertEqual(patch_font.coverage(data, '请')['missing'], ['请'])
+        entries = [dict(name_hash=reader.name_hash('face.ttc'), path_hash=reader.path_hash(d),
+                        size=len(data), segments=[]) for d in ('fonts', 'other')]
+        with patch.object(reader, 'Cipher'), patch.object(reader, 'read_member', return_value=data) as read:
+            self.assertIs(reader._member(None, entries, {}, 'fonts/face.ttc', len(data)), data)
+            self.assertIs(read.call_args.args[1], entries[0])
+
     def test_rebuilt_archive_must_cover_glyph_in_the_saved_dialogue_face(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / 'savedata').mkdir()
-            (root / 'savedata/datasc.ksd').write_text('"chDefaultFace" => "Bold",', encoding='utf-16')
+            (root / 'savedata/datasc.ksd').write_text('// 日本語\n"chDefaultFace" => "Bold",', encoding='cp932')
             archive, exe = root / 'scene.xp3', root / 'game.exe'
             archive.write_bytes(b'XP3\r\n \n\x1a\x8bg\x01')
             exe.touch()
-            request = dict(files={archive.name: archive, exe.name: exe}, resource=archive.name, characters='请中')
+            config = root / 'game.cf'
+            config.write_text(r'datapath="\x24(exepath)/savedata"', encoding='ascii')
+            files = {archive.name: archive, exe.name: exe, config.name: config,
+                     'game.exe.le.config': root / 'game.exe.le.config', 'NotoSansSC-OFL.txt': root / 'NotoSansSC-OFL.txt'}
+            request = dict(files=files, resource=archive.name, characters='请中')
             table = ('(const)[\n'
                      '(const)%[ "name"=>"Regular", "file"=>"regular.ttf", "face"=>"Original Thin" ],\n'
                      '(const)%[ "name"=>"Bold", "file"=>"bold.ttf", "face"=>"Original Thin" ]\n]')
@@ -46,6 +73,11 @@ class DialogueFontTest(unittest.TestCase):
                   patch.object(reader, 'parse', return_value=(0, [setter]))):
                 binding = dialogue_font.inspect(dict(request, gameDirectory=root))
                 self.assertEqual((binding['file'], binding['missing']), ('bold.ttf', ['请']))
+                for extra in ('patch.xp3', 'startup.tjs', 'other.exe.le.config', 'patch.txt', 'fonts/f.ttf'):
+                    self.assertIsNone(dialogue_font.inspect(dict(request, files={**files, extra: root / extra}, binding=binding)))
+                config.write_text('datapath="elsewhere"', encoding='ascii')
+                self.assertIsNone(dialogue_font.inspect(dict(request, binding=binding)))
+                config.write_text('datapath="$(exepath)/savedata"', encoding='ascii')
                 self.assertEqual(dialogue_font.inspect(dict(request, binding=binding))['missing'], ['请'])
                 members['bold.ttf'] = covered
                 self.assertEqual(dialogue_font.inspect(dict(request, binding=binding))['missing'], [])

@@ -6,7 +6,7 @@ import re
 import struct
 import zlib
 
-from python.archives.kirikiri_hxv4 import derive, name_hash, read_index
+from python.archives.kirikiri_hxv4 import derive, name_hash, path_hash, read_index
 from python.archives.kirikiri_hxv4_payload import Cipher, read_member
 from python.archives.kirikiri_hxv4_static import candidates
 from python.engines.kirikiri_simple_crypt import detect, unpack
@@ -25,7 +25,12 @@ FIELD = re.compile(QUOTED + r'\s*=>\s*' + QUOTED)
 def _text(data):
     if detect(data) is not None:
         data, _ = unpack(data, max_output_size=SETTINGS_LIMIT)
-    return data.decode('utf-16') if data.startswith((b'\xff\xfe', b'\xfe\xff')) else data.decode('utf-8-sig')
+    if data.startswith((b'\xff\xfe', b'\xfe\xff')):
+        return data.decode('utf-16')
+    try:
+        return data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return data.decode('cp932')
 
 
 def _saved_face(game):
@@ -79,24 +84,59 @@ def _uses_saved_dialogue_face(script):
 
 
 def _member(stream, entries, keys, name, limit):
-    matches = [e for e in entries if e.get('name_hash') == name_hash(name, 'xp3hnp')]
+    directory, _, filename = name.replace('\\', '/').rpartition('/')
+    filename_hash = name_hash(filename)
+    matches = [e for e in entries if e.get('name_hash') == filename_hash]
+    if directory:
+        directory_hash = path_hash(directory)
+        matches = [e for e in matches if e.get('path_hash') == directory_hash]
     if len(matches) == 1 and matches[0]['size'] <= limit and sum(s[3] for s in matches[0]['segments']) <= limit:
         return read_member(stream, matches[0], Cipher(keys), max_size=limit)
     return None
 
 
-def _matches_face(data, face):
-    names = _font_table(BytesIO(data), 0, b'name')
+def _matches_face(stream, index, face):
+    names = _font_table(stream, index, b'name')
     if not names:
         return False
     _, count, start = struct.unpack_from('>3H', names)
+    if not 6 + 12 * count <= start <= len(names):
+        return False
     for i in range(count):
         platform, _, _, kind, size, offset = struct.unpack_from('>6H', names, 6 + i * 12)
-        if platform in (0, 3) and kind in (1, 4, 6, 16):
-            value = names[start + offset:start + offset + size].decode('utf-16be')
+        if platform in (0, 3) and kind in (1, 4, 6, 16) and start + offset + size <= len(names):
+            try:
+                value = names[start + offset:start + offset + size].decode('utf-16be')
+            except UnicodeDecodeError:
+                continue
             if value.casefold() == face.casefold():
                 return True
     return False
+
+
+def _face_index(data, face):
+    count = struct.unpack_from('>I', data, 8)[0] if data.startswith(b'ttcf') else 1
+    if not 1 <= count <= 256:
+        return None
+    stream = BytesIO(data)
+    matches = [index for index in range(count) if _matches_face(stream, index, face)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _companion(name, path, executable):
+    name = name.replace('\\', '/').lower()
+    if name == executable.replace('\\', '/').lower() + '.le.config':
+        return True
+    if name == executable.replace('\\', '/').lower()[:-4] + '.cf':
+        # This startup setting explicitly selects the save directory used by _saved_face.
+        with Path(path).open('rb') as stream:
+            data = stream.read(1025)
+        if len(data) > 1024:
+            return False
+        value = re.fullmatch(r'\s*datapath\s*=\s*"((?:[^"\\]|\\x[0-9a-fA-F]{2})*)"\s*', _text(data))
+        return bool(value and re.sub(r'\\x([0-9a-fA-F]{2})', lambda m: chr(int(m[1], 16)), value[1])
+                    == '$(exepath)/savedata')
+    return bool(re.fullmatch(r'(?:license|licence|ofl|[\w.-]+[-_]ofl)(?:\.txt)?', name))
 
 
 def inspect(request):
@@ -106,10 +146,12 @@ def inspect(request):
     files = request['files']
     archives = [path for path in files if path.lower().endswith('.xp3')]
     executables = [path for path in files if path.lower().endswith('.exe')]
-    if archives != [resource] or len(executables) != 1 or len(files) != 2:
+    if archives != [resource] or len(executables) != 1:
         return None
     archive, exe = Path(files[resource]), Path(files[executables[0]])
     try:
+        if any(not _companion(name, files[name], executables[0]) for name in files.keys() - {resource, executables[0]}):
+            return None
         binding = request.get('binding')
         selection = binding['selection'] if binding else _saved_face(Path(request['gameDirectory']))
         if not selection or exe.stat().st_size > 32 << 20:
@@ -144,9 +186,10 @@ def inspect(request):
             if not row:
                 return None
             data = _member(stream, entries, keys, row['file'], FONT_LIMIT)
-            if not data or not _matches_face(data, row['face']):
+            index = _face_index(data, row['face']) if data else None
+            if index is None:
                 return None
-            glyphs = coverage(data, request['characters'])
+            glyphs = coverage(data, request['characters'], face_index=index)
             if not glyphs['tested'] or glyphs['sequenceDependent']:
                 return None
             return dict(selection=selection, file=row['file'], face=row['face'], missing=glyphs['missing'],

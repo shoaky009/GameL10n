@@ -227,6 +227,9 @@ glyph coverage and advances where the resources expose them. Preserve covered st
 For isolated gaps try a matching supplement. If fallback is frequent or matching individual glyphs is impractical, prefer one
 compatible face for that style's target script. Use the target language's common characters (the fixed probe for Simplified Chinese)
 to choose a stable policy. Reuse it across trial and full builds and check each style's actual translations.
+Keep a working fallback for remaining glyphs when the renderer supports it. A visible glyph with a size mismatch is preferable
+to a blank. For small glyphs compare ink height and width at the game's size with a normal neighbor and shared characters.
+Retain the original size for unaffected text. Bitmap engines need a reachable glyph in their own atlas or font slots.
 Compare only plausible candidates on a small sample before full verification. For GDI, use windows-font-metrics at the actual
 signed size, weight and raster mode. Compare shared glyphs (e.g. 日月中田 for Han) for ink, stroke width, baseline and advance.
 For a bitmap supplement, redraw a few existing characters through the actual writer on a scratch copy. Decode both versions at

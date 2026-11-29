@@ -461,7 +461,8 @@ fn snapshot(
         "objective":state.objective,"userInstruction":state.user_instruction,
         "repairPatch":state.extra.get("repairPatch"),
         "dialogueFontRepair":state.extra.get("dialogueFontRepair").map(|check| json!({
-            "resource":check["resource"], "characters":check["characters"], "binding":check["binding"]
+            "resource":check["resource"], "characters":check["characters"], "binding":check["binding"],
+            "fallbackCharacters":check["fallbackCharacters"]
         })),
         "problem":state.decision.current_problem,"modelHypotheses":state.decision.hypotheses,
         "objectiveGuidance":flow::objective_context(&state.objective),

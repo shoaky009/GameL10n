@@ -127,8 +127,31 @@ enum PackageRegistration<'a> {
     Trial(Option<&'a AdapterVersion>),
 }
 
+#[derive(Default)]
+pub struct FontGlyphFeedback {
+    pub characters: BTreeMap<String, String>,
+    pub symptom: GlyphSymptom,
+}
+
+#[derive(Default)]
+pub enum GlyphSymptom {
+    #[default]
+    Missing,
+    Visible,
+    Unspecified,
+}
+
+impl From<BTreeMap<String, String>> for FontGlyphFeedback {
+    fn from(characters: BTreeMap<String, String>) -> Self {
+        Self {
+            characters,
+            symptom: GlyphSymptom::Missing,
+        }
+    }
+}
+
 struct AdaptationStart {
-    missing_glyphs: BTreeMap<String, String>,
+    glyph_feedback: FontGlyphFeedback,
     resume_patch: Option<Value>,
     repair_issue: Option<RepairIssue>,
     objective: AdaptationObjective,
@@ -618,7 +641,7 @@ impl Application {
                     id,
                     instruction,
                     AdaptationStart {
-                        missing_glyphs: BTreeMap::new(),
+                        glyph_feedback: FontGlyphFeedback::default(),
                         repair_issue: None,
                         objective: self.recognition_objective(id).await?,
                         inventory: None,
@@ -636,7 +659,7 @@ impl Application {
                     id,
                     instruction,
                     AdaptationStart {
-                        missing_glyphs: BTreeMap::new(),
+                        glyph_feedback: FontGlyphFeedback::default(),
                         repair_issue: None,
                         objective: AdaptationObjective::Develop,
                         inventory: None,
@@ -678,7 +701,7 @@ impl Application {
                     id,
                     instruction,
                     AdaptationStart {
-                        missing_glyphs: BTreeMap::new(),
+                        glyph_feedback: FontGlyphFeedback::default(),
                         repair_issue: None,
                         objective,
                         inventory: Some(recognized.inventory),
@@ -1315,7 +1338,7 @@ impl Application {
         instruction: String,
         objective: Option<AdaptationObjective>,
         repair_issue: Option<RepairIssue>,
-        missing_glyphs: BTreeMap<String, String>,
+        glyph_feedback: impl Into<FontGlyphFeedback>,
     ) -> Result<AdaptationResult, CoreError> {
         let objective = match objective {
             Some(objective) => objective,
@@ -1325,7 +1348,7 @@ impl Application {
             id,
             instruction,
             AdaptationStart {
-                missing_glyphs,
+                glyph_feedback: glyph_feedback.into(),
                 objective,
                 inventory: None,
                 require_model_analysis: false,
@@ -1354,7 +1377,7 @@ impl Application {
             id,
             saved.user_instruction,
             AdaptationStart {
-                missing_glyphs: BTreeMap::new(),
+                glyph_feedback: FontGlyphFeedback::default(),
                 objective,
                 inventory: None,
                 require_model_analysis: true,
@@ -1634,10 +1657,20 @@ impl Application {
                     .await
                     .unwrap_or_else(|error| Some(json!({"readError":error.to_string()})));
             }
-            if !start.missing_glyphs.is_empty()
+            if inputs.repair_issue == Some(RepairIssue::Font)
+                && let Some(patch) = &inputs.repair_patch
+            {
+                inputs.repair_font_files = self.reported_font_files(id, patch, &inputs.files);
+            }
+            if !start.glyph_feedback.characters.is_empty()
                 && let Some(patch) = &mut inputs.repair_patch
             {
-                patch["missingGlyphs"] = json!(start.missing_glyphs);
+                let key = match start.glyph_feedback.symptom {
+                    GlyphSymptom::Missing => "missingGlyphs",
+                    GlyphSymptom::Visible => "visibleGlyphs",
+                    GlyphSymptom::Unspecified => "selectedGlyphs",
+                };
+                patch[key] = json!(start.glyph_feedback.characters);
             }
             self.repair_predecessor(id).await?
         } else {
@@ -2406,6 +2439,43 @@ impl Application {
         resolve_relative(&self.project_directory(id)?.join(PATCHES_DIR), patch_id)
     }
 
+    fn reported_font_files(
+        &self,
+        id: &str,
+        patch: &Value,
+        originals: &BTreeMap<String, PathBuf>,
+    ) -> Option<BTreeMap<String, PathBuf>> {
+        let directory = self
+            .patch_directory_by_id(id, patch["patchId"].as_str()?)
+            .ok()?;
+        let manifest = crate::patching::read_manifest(&directory).ok()?;
+        if manifest.mode != BuildMode::Replace
+            || manifest.launch.is_some()
+            || patch["launchExecutable"].is_string()
+        {
+            return None;
+        }
+        let payload = resolve_relative(&directory, PAYLOAD_DIRECTORY).ok()?;
+        let mut changed = BTreeMap::new();
+        for file in manifest.files {
+            let path = resolve_relative(&payload, &file.relative_path).ok()?;
+            changed.insert(
+                file.relative_path.replace('\\', "/").to_lowercase(),
+                (file.relative_path, path),
+            );
+        }
+        // The installer removes byte-identical companions from a replacement payload.
+        let mut files = originals.clone();
+        for (name, path) in &mut files {
+            if let Some((_, replacement)) = changed.remove(&name.replace('\\', "/").to_lowercase())
+            {
+                *path = replacement;
+            }
+        }
+        files.extend(changed.into_values());
+        Some(files)
+    }
+
     pub(crate) fn patch_by_id(
         &self,
         id: &str,
@@ -2983,6 +3053,13 @@ mod tests {
             .unwrap();
         assert_eq!(reported.extra["adapterRepairNotes"], notes);
         assert_eq!(evidence["patchId"], "installed");
+        let originals = BTreeMap::from([
+            ("Dialogue".into(), game.join("original-dialogue")),
+            ("game.exe".into(), game.join("game.exe")),
+        ]);
+        let files = app.reported_font_files(id, &evidence, &originals).unwrap();
+        assert_eq!(fs::read_to_string(&files["Dialogue"]).unwrap(), "installed");
+        assert_eq!(files["game.exe"], originals["game.exe"]);
         assert_eq!(evidence["runtimeStatus"], TEST_STATUS_FAILED);
         assert_eq!(
             evidence["installation"]["installedAt"],
@@ -4839,7 +4916,7 @@ mod tests {
                 &project.id,
                 String::new(),
                 AdaptationStart {
-                    missing_glyphs: BTreeMap::new(),
+                    glyph_feedback: FontGlyphFeedback::default(),
                     repair_issue: None,
                     objective: AdaptationObjective::ExpandCoverage,
                     inventory: None,

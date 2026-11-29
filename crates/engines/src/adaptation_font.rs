@@ -161,7 +161,7 @@ fn preserved_source(
             .map_or_else(|| corpus.as_object().map_or(0, |m| m.len()), Vec::len);
         (chars, count)
     } else {
-        let resource = text(scope, "resourcePath")?;
+        let resource = text(scope, "resourcePath")?.replace('\\', "/");
         let kind = text(scope, "kind")?;
         let snapshot = if has_translations_file {
             None
@@ -180,7 +180,12 @@ fn preserved_source(
             if n % 1024 == 0 && cancellation.is_cancelled() {
                 return Err(EngineError::Cancelled);
             }
-            if unit.kind != kind || unit.resource_path != resource {
+            if unit.kind != kind
+                || !unit
+                    .resource_path
+                    .replace('\\', "/")
+                    .eq_ignore_ascii_case(&resource)
+            {
                 continue;
             }
             count += 1;
@@ -304,7 +309,7 @@ pub(super) fn run(
         corpus
     } else {
         let corpus = if let Some(query) = query {
-            let samples = patch_samples(inputs, query)?;
+            let samples = patch_samples(inputs, query, None)?;
             if samples.is_empty() {
                 return Err(EngineError::Rejected(
                     "最近补丁的译文快照中找不到所查文字。".into(),
@@ -373,8 +378,10 @@ pub(super) fn run(
     let mut summary = full;
     if let Some(fonts) = summary["fonts"].as_array_mut() {
         for font in fonts {
-            if let Some(missing) = font["missing"].as_array_mut() {
-                missing.truncate(8);
+            for key in ["missing", "sequenceDependent"] {
+                if let Some(items) = font[key].as_array_mut() {
+                    items.truncate(8);
+                }
             }
             if let Some(source) = font.get_mut("preservedSource") {
                 if let Some(missing) = source["missing"].as_array_mut() {
@@ -395,6 +402,7 @@ pub(super) fn run(
 pub(super) fn patch_samples(
     inputs: &AdaptationInputs,
     query: &str,
+    dialogue: Option<&[TranslationUnit]>,
 ) -> Result<BTreeMap<String, String>, EngineError> {
     if query.trim().is_empty() || query.chars().count() > 80 {
         return Err(EngineError::Protocol(
@@ -406,6 +414,18 @@ pub(super) fn patch_samples(
         .as_ref()
         .ok_or_else(|| EngineError::Rejected("当前修复没有可读取的补丁译文快照。".into()))?;
     let texts = patch_texts(path, *legacy)?;
+    if let Some(units) = dialogue {
+        return Ok(units
+            .iter()
+            .filter(|unit| unit.kind == "dialogue")
+            .filter_map(|unit| {
+                let line = texts.get(&unit.id)?.as_str()?;
+                (line.contains(query) && replayable(unit, line))
+                    .then(|| (unit.id.clone(), line.to_owned()))
+            })
+            .take(3)
+            .collect());
+    }
     Ok(texts
         .iter()
         .filter_map(|(id, value)| {
@@ -414,6 +434,12 @@ pub(super) fn patch_samples(
         })
         .take(3)
         .collect())
+}
+
+fn replayable(unit: &TranslationUnit, line: &str) -> bool {
+    line != unit.source_text
+        && line.chars().count() <= 2048
+        && gamel10n_translation::text::validate(unit, line).is_empty()
 }
 
 fn patch_texts(path: &Path, legacy: bool) -> Result<serde_json::Map<String, Value>, EngineError> {
@@ -466,11 +492,18 @@ pub(super) async fn prepare_repair(
     service: &EngineService,
     request: &AdaptationRequest<'_>,
     reported: &BTreeMap<String, String>,
+    appearance_only: bool,
+    prior: Option<&crate::service::glyph_repair::GlyphRepair>,
     cancellation: &CancellationToken,
 ) -> Result<Option<crate::service::glyph_repair::GlyphRepair>, EngineError> {
-    if request.inputs.repair_issue != Some(RepairIssue::Font) || reported.is_empty() {
+    if request.inputs.repair_issue != Some(RepairIssue::Font)
+        || (reported.is_empty() && prior.is_none())
+    {
         return Ok(None);
     }
+    let Some(files) = &request.inputs.repair_font_files else {
+        return Ok(None);
+    };
     let Some((path, legacy)) = &request.inputs.repair_translations else {
         return Ok(None);
     };
@@ -481,49 +514,73 @@ pub(super) async fn prepare_repair(
     let Ok(texts) = patch_texts(path, *legacy) else {
         return Ok(None);
     };
-    let mut resource = None;
-    let mut translations = BTreeMap::new();
-    let mut characters = BTreeSet::new();
-    for unit in request
+    let previous = prior.map(|check| &check.translations);
+    let units: BTreeMap<_, _> = request
         .baseline_units
         .iter()
-        .filter(|unit| unit.kind == "dialogue")
+        .filter(|unit| {
+            unit.kind == "dialogue"
+                && (reported.contains_key(&unit.id)
+                    || previous.is_some_and(|rows| rows.contains_key(&unit.id)))
+        })
+        .map(|unit| (&unit.id, unit))
+        .collect();
+    let mut resource = prior.map(|check| &check.resource);
+    let mut translations = BTreeMap::new();
+    let mut characters = BTreeSet::new();
+    let mut required = BTreeSet::new();
+    // Give the previously bound lines priority when adding a report to a full sample.
+    for id in previous
+        .into_iter()
+        .flat_map(|rows| rows.keys())
+        .chain(reported.keys())
     {
-        let (Some(glyphs), Some(text)) = (
-            reported.get(&unit.id),
-            texts.get(&unit.id).and_then(Value::as_str),
-        ) else {
+        if translations.contains_key(id) || translations.len() == 3 {
+            continue;
+        }
+        let (Some(unit), Some(text)) = (units.get(id), texts.get(id).and_then(Value::as_str))
+        else {
             continue;
         };
-        if text == unit.source_text
-            || text.chars().count() > 2048
-            || resource.is_some_and(|r| r != &unit.resource_path)
-        {
+        if resource.is_some_and(|r| r != &unit.resource_path) || !replayable(unit, text) {
             continue;
         }
-        let found: Vec<_> = glyphs
-            .chars()
-            .filter(|c| !c.is_whitespace() && text.contains(*c))
-            .take(24)
-            .collect();
-        if found.is_empty() {
-            continue;
-        }
-        resource = Some(&unit.resource_path);
-        translations.insert(unit.id.clone(), text.to_owned());
-        characters.extend(found);
-        if translations.len() == 3 {
-            break;
+        let old = prior.filter(|p| p.translations.contains_key(id));
+        let existing = old.into_iter().flat_map(|p| {
+            p.characters
+                .chars()
+                .map(|c| (c, !p.fallback_characters.contains(c)))
+        });
+        let new = reported
+            .get(id)
+            .into_iter()
+            .flat_map(|s| s.chars())
+            .map(|c| (c, !appearance_only));
+        for (ch, must_cover) in existing.chain(new) {
+            if ch.is_whitespace()
+                || !text.contains(ch)
+                || (characters.len() == 24 && !characters.contains(&ch))
+            {
+                continue;
+            }
+            characters.insert(ch);
+            if must_cover {
+                required.insert(ch);
+            }
+            resource = Some(&unit.resource_path);
+            translations
+                .entry(id.clone())
+                .or_insert_with(|| text.to_owned());
         }
     }
-    let Some(resource) = resource else {
+    let Some(resource) = resource.filter(|_| !characters.is_empty()) else {
         return Ok(None);
     };
     let characters: String = characters.into_iter().collect();
     let binding = service
         .inspect_dialogue_font(
             json!({
-                "gameDirectory": request.game_directory, "files": request.inputs.files,
+                "gameDirectory": request.game_directory, "files": files,
                 "resource": resource, "characters": characters,
             }),
             cancellation,
@@ -535,6 +592,14 @@ pub(super) async fn prepare_repair(
             resource: resource.clone(),
             translations,
             characters,
+            fallback_characters: binding["missing"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .flat_map(str::chars)
+                .filter(|c| !required.contains(c))
+                .collect(),
             binding,
         }))
 }
@@ -612,12 +677,12 @@ mod tests {
             protected_tokens: None,
         };
         let baseline = [
-            unit("d", "dialogue", "scripts", "未"),
-            unit("untranslated", "dialogue", "scripts", "見"),
-            unit("menu", "menu", "scripts", "😀"),
+            unit("d", "dialogue", "game/scripts", "未"),
+            unit("untranslated", "dialogue", "game/scripts", "見"),
+            unit("menu", "menu", "game/scripts", "😀"),
             unit("other", "dialogue", "other", "😀"),
         ];
-        let args = json!({"preserveSource":{"path":"work/original.ttf","resourcePath":"scripts","kind":"dialogue"},
+        let args = json!({"preserveSource":{"path":"work/original.ttf","resourcePath":"Game\\Scripts","kind":"dialogue"},
             "fonts":[{"path":"work/candidate.ttf"},{"path":"work/original.ttf"}],"reportFile":"work/result.json"});
         let check = |args: &Value| {
             run(
@@ -717,6 +782,46 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn dialogue_query_selects_replayable_lines_before_limiting_results() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, mut request, _, _) = super::super::tests::fixture(root.path());
+        let mut lines = BTreeMap::new();
+        let mut units = Vec::new();
+        for (id, kind) in [
+            ("1", "menu"),
+            ("2", "choice"),
+            ("3", "ui"),
+            ("4", "dialogue"),
+            ("5", "dialogue"),
+        ] {
+            let mut unit: TranslationUnit =
+                serde_json::from_value(json!({"id":id, "resourcePath":"scene",
+                "locator":id, "kind":kind, "sourceText":"台詞", "context":""}))
+                .unwrap();
+            if id == "4" {
+                unit.source_text.push_str("{name}");
+                unit.protected_tokens = Some(vec!["{name}".into()]);
+            }
+            units.push(unit);
+            lines.insert(id, "请");
+        }
+        let snapshot = root.path().join("patch.json");
+        fs::write(&snapshot, serde_json::to_vec(&lines).unwrap()).unwrap();
+        request.inputs.repair_translations = Some((snapshot, false));
+        let request = AdaptationRequest {
+            baseline_units: &units,
+            ..request
+        };
+        let samples = super::super::tools::inspect_existing_text(
+            &request,
+            &json!({"patchTextQuery":"请", "selectedGlyphs":"请"}),
+        )
+        .unwrap();
+        assert_eq!(samples["patchSamples"].as_array().unwrap().len(), 1);
+        assert_eq!(samples["patchSamples"][0]["id"], "5");
     }
 
     #[test]

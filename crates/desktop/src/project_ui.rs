@@ -162,16 +162,32 @@ async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
                 _ => RepairIssue::Other,
             });
         let from_patch = input.argument == modal::PATCH_REPAIR;
-        let mut missing_glyphs = std::collections::BTreeMap::<String, String>::new();
+        let mut glyph_feedback = gamel10n_core::engine_tasks::FontGlyphFeedback::default();
         let mut instruction = input.instruction.trim().to_owned();
         if let Some(issue) = repair_issue
             && (issue != RepairIssue::Other || !instruction.is_empty())
         {
             if issue == RepairIssue::Font {
                 let font = crate::font_feedback_ui::capture_submission(ctx, &input.project_id);
-                if font.symptoms.iter().any(|symptom| symptom == "missing") {
+                let missing = font.symptoms.iter().any(|symptom| symptom == "missing");
+                if missing
+                    || font.symptoms.is_empty()
+                    || font
+                        .symptoms
+                        .iter()
+                        .any(|s| matches!(s.as_str(), "thin-some" | "small-some"))
+                {
+                    use gamel10n_core::engine_tasks::GlyphSymptom;
+                    glyph_feedback.symptom = if missing {
+                        GlyphSymptom::Missing
+                    } else if font.symptoms.is_empty() {
+                        GlyphSymptom::Unspecified
+                    } else {
+                        GlyphSymptom::Visible
+                    };
                     for item in &font.selected_chars {
-                        missing_glyphs
+                        glyph_feedback
+                            .characters
                             .entry(item.unit_id.clone())
                             .or_default()
                             .push(item.ch);
@@ -246,7 +262,7 @@ async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
             instruction,
             Some(objective),
             repair_issue,
-            missing_glyphs,
+            glyph_feedback,
         )
         .await?;
     }

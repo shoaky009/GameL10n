@@ -76,7 +76,7 @@ impl RepairIssue {
                 concat!(
                     "\nFor font feedback, locate a reported character in the tested patch or use a repairPatch sample. Use the pictured or reported display area when available. ",
                     "Follow it and a normal neighbor in the same style through decoding, substitutions and the effective glyph source under the reported launch route. ",
-                    "For missing dialogue glyphs use dialogueFontRepair when present, or pass missingGlyphs with patchTextQuery to inspect_existing_text. The saved selection can override the initial font. ",
+                    "Use dialogueFontRepair for reported characters, or inspect_existing_text with patchTextQuery and missingGlyphs for blank glyphs or selectedGlyphs for visible small/thin glyphs. ",
                     "Distinguish missing glyphs, icons, weight and spacing. When partial thinness or weight mismatch is reported, inspect primary font glyph coverage on the example line rather than assuming every unlisted character is normal, and apply the repair to characters sharing the affected path. ",
                     "Compare the reported build with the rebuilt sample at the binding, slot or rendered glyph that explains the symptom. ",
                     "A change visible only in game belongs in runtimeChecks with the line and expected difference."
@@ -694,24 +694,26 @@ impl EngineService {
         let prior_glyphs = state.extra.remove("dialogueFontRepair");
         if let Some(patch) = &request.inputs.repair_patch {
             state.extra.insert("repairPatch".into(), patch.clone());
-            let mut reported = patch
-                .get("missingGlyphs")
-                .filter(|v| v.is_object())
+            let report_key = ["missingGlyphs", "visibleGlyphs", "selectedGlyphs"]
+                .into_iter()
+                .find(|key| patch[*key].is_object());
+            let reported = report_key
+                .and_then(|key| patch.get(key))
                 .map(|v| serde_json::from_value::<BTreeMap<String, String>>(v.clone()))
                 .transpose()?
                 .unwrap_or_default();
-            if reported.is_empty()
-                && request.resume_session
-                && let Some(prior) = prior_glyphs
-                && let Ok(check) =
-                    serde_json::from_value::<crate::service::glyph_repair::GlyphRepair>(prior)
-            {
-                for id in check.translations.keys() {
-                    reported.insert(id.clone(), check.characters.clone());
-                }
-            }
-            if let Some(check) =
-                font::prepare_repair(self, request, &reported, cancellation).await?
+            let prior = prior_glyphs
+                .filter(|_| request.resume_session)
+                .and_then(|v| serde_json::from_value(v).ok());
+            if let Some(check) = font::prepare_repair(
+                self,
+                request,
+                &reported,
+                report_key == Some("visibleGlyphs"),
+                prior.as_ref(),
+                cancellation,
+            )
+            .await?
             {
                 state
                     .extra
@@ -1092,19 +1094,54 @@ impl EngineService {
             "find_game_file" => tools::find_game_file(request, args),
             "inspect_existing_text" => {
                 let mut result = tools::inspect_existing_text(request, args)?;
+                let missing = args["missingGlyphs"].as_str();
                 if let (Some(chars), Some(rows)) = (
-                    args["missingGlyphs"].as_str(),
+                    missing.or_else(|| args["selectedGlyphs"].as_str()),
                     result["patchSamples"].as_array(),
                 ) && !chars.is_empty()
                     && chars.chars().count() <= 24
-                    && state.extra.get("dialogueFontRepair").is_none()
+                    && !rows.is_empty()
                 {
+                    let prior: Option<crate::service::glyph_repair::GlyphRepair> = state
+                        .extra
+                        .get("dialogueFontRepair")
+                        .map(|v| serde_json::from_value(v.clone()))
+                        .transpose()?;
+                    if let Some(check) = &prior
+                        && rows.iter().all(|row| {
+                            row["baseline"]["resourcePath"].as_str()
+                                != Some(check.resource.as_str())
+                        })
+                    {
+                        return Ok(result);
+                    }
+                    if let Some(check) = &prior
+                        && rows.iter().any(|row| {
+                            row["id"]
+                                .as_str()
+                                .is_some_and(|id| check.translations.contains_key(id))
+                        })
+                        && chars.chars().all(|c| {
+                            check.characters.contains(c)
+                                && (missing.is_none() || !check.fallback_characters.contains(c))
+                        })
+                    {
+                        result["selectedDialogueFont"] = check.binding.clone();
+                        return Ok(result);
+                    }
                     let reported = rows
                         .iter()
                         .filter_map(|row| Some((row["id"].as_str()?.to_owned(), chars.to_owned())))
                         .collect();
-                    if let Some(check) =
-                        font::prepare_repair(self, request, &reported, cancellation).await?
+                    if let Some(check) = font::prepare_repair(
+                        self,
+                        request,
+                        &reported,
+                        missing.is_none(),
+                        prior.as_ref(),
+                        cancellation,
+                    )
+                    .await?
                     {
                         result["selectedDialogueFont"] = check.binding.clone();
                         state

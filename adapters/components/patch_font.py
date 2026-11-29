@@ -103,13 +103,13 @@ def derive(source, family, line_metrics=None):
         raise ValueError("incomplete or unrepresentable SFNT font tables: " + str(error)) from error
 
 
-def coverage(font, texts):
+def coverage(font, texts, *, face_index=0):
     """Check distinct display characters in a string or iterable of translated strings."""
-    return coverage_stream(io.BytesIO(font), texts)
+    return coverage_stream(io.BytesIO(font), texts, face_index=face_index)
 
 
-def coverage_stream(stream, texts):
-    """Read only the first face's cmap from an open SFNT/TTC stream."""
+def coverage_stream(stream, texts, *, face_index=0):
+    """Read the selected face's cmap from an open SFNT/TTC stream."""
     chars = set()
     for line in (texts,) if isinstance(texts, str) else texts:
         chars.update(line)
@@ -117,7 +117,7 @@ def coverage_stream(stream, texts):
     contextual = {cp for cp in points if cp in (0x200c, 0x200d) or
                   0xfe00 <= cp <= 0xfe0f or 0xe0100 <= cp <= 0xe01ef}
     points -= contextual
-    cmap = _font_table(stream, 0, b"cmap")
+    cmap = _font_table(stream, face_index, b"cmap")
     if not cmap:
         raise ValueError("font has no cmap")
     covered = _cmap_contains(cmap, points)
