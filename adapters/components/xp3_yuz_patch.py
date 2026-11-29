@@ -1,4 +1,4 @@
-"""Selective replace-mode build and readback for append-only Yuz CX scene volumes."""
+"""Replace-mode build and readback for append-only Yuz CX scene volumes."""
 from contextlib import nullcontext
 from collections import Counter
 import shutil
@@ -7,6 +7,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
+from .member_readback import build_readback, expected_members, record_members, verify_member
 from .patch_locations import patch_locations
 from .xp3_yuz import Cipher, SceneText, _archive_index, read_scene, xp3
 
@@ -25,7 +26,12 @@ def _check_name_mapping(index, checksums):
     counts = Counter(updates.get(i, struct.unpack_from('<I', body)[0])
                      for i, (_, body) in enumerate(index.names))
     if any(counts[checksum] != 1 for checksum in checksums.values()):
-        raise _FullBuildRequired()
+        raise _FullBuildRequired('translated scene checksum does not identify a unique Yuz member')
+
+
+def _known_file_sections(index, name):
+    record = index.records[index.file_positions[name]][1]
+    return all(tag in (b'info', b'adlr', b'segm', b'time') for tag, _ in xp3._chunks(record))
 
 
 def _replace_record(index, records, names, entry):
@@ -87,13 +93,14 @@ def _compare_range(source, output, start, stop):
         start += count
 
 
-def _verify_scenes(source, output, original, changes, cipher):
+def _verify_scenes(source, output, original, changes, cipher, *, digests=False):
     try:
         actual = _archive_index(output, cipher)
     except ValueError:
         # Fall back only for ambiguity predicted from the source and translations.
         # A damaged output from a supported edit must fail validation.
-        _check_name_mapping(original, {name: zlib.adler32(data) for name, data in changes})
+        if not digests:
+            _check_name_mapping(original, {name: zlib.adler32(data) for name, data in changes})
         raise
     if (actual.pointer != original.pointer or actual.file_positions != original.file_positions
             or actual.name_positions != original.name_positions or actual.section_position != original.section_position):
@@ -102,7 +109,12 @@ def _verify_scenes(source, output, original, changes, cipher):
     end = original.size
     for name, expected in changes:
         entry = actual.entries[name]
-        if entry.flags != original.entries[name].flags or read_scene(output, entry, cipher) != expected:
+        data = read_scene(output, entry, cipher)
+        if entry.flags != original.entries[name].flags:
+            raise ValueError(f'SCN flags changed: {name}')
+        if digests:
+            verify_member(name, data, expected)
+        elif data != expected:
             raise ValueError(f'SCN readback mismatch: {name}')
         for segment in entry.segments:
             if segment.offset != end:
@@ -123,6 +135,87 @@ def _verify_scenes(source, output, original, changes, cipher):
         raise ValueError('XP3 file records or name mappings changed outside selected scenes')
     _compare_range(source, output, 0, original.pointer)
     _compare_range(source, output, original.pointer + 8, original.size)
+
+
+def _translated_scenes(source, index, owners, volume, translations, seen, unit_for_field, scene_type, cipher):
+    if not translations:
+        return
+    known_index = all(tag in (b'File', b'yuz:') for tag, _ in index.records)
+    for name, entry in index.entries.items():
+        if owners[name.lower()] != (volume, name):
+            continue
+        scene = scene_type(read_scene(source, entry, cipher))
+        edits = {}
+        for field in scene.fields:
+            unit = unit_for_field(volume, name, field)
+            if unit is None or unit['id'] not in translations:
+                continue
+            key = unit['id']
+            if key in seen:
+                raise ValueError(f'duplicate selected text identity: {key}')
+            seen.add(key)
+            if translations[key] != field[1]:
+                edits[field[0]] = translations[key]
+        if edits:
+            if not known_index or not _known_file_sections(index, name):
+                raise ValueError(f'unsupported Yuz index extension for translated scene: {name}')
+            yield name, scene.build(edits)
+
+
+def write_scene_volumes(request, volumes, translations, unit_for_field, *, scene_type=SceneText):
+    """Full writer for replace-mode SCN volumes ordered by increasing load priority.
+
+    Return the optional build response fields. The adapter handles companion resources.
+    scene_type.build must verify translated and preserved fields before returning plaintext.
+    """
+    volumes = list(volumes)
+    root, out = Path(request['sourceDirectory']), Path(request['outputDirectory'])
+    verifying = request['operation'] == 'validate'
+    if (request['operation'] not in ('build', 'validate') or len(set(volumes)) != len(volumes)
+            or set(volumes) - set(request['resourceFiles'])
+            or request.get('buildMode', 'replace') != 'replace'):
+        raise ValueError('invalid Yuz scene volume selection')
+    if verifying and set(volumes) - set(request['outputFiles']):
+        raise ValueError('build omitted a scene volume')
+    cipher = Cipher()
+    indexes, owners = {}, {}
+    for volume in volumes:
+        with (root / volume).open('rb') as source:
+            index = _archive_index(source, cipher)
+        indexes[volume] = index
+        for name in index.entries:
+            key = name.lower()
+            if key in owners and owners[key][0] == volume:
+                raise ValueError('ambiguous Yuz scene identity within a volume')
+            owners[key] = (volume, name)
+
+    expected = expected_members(request, translations, volumes) if verifying else None
+    recorded = {volume: {} for volume in volumes}
+    seen = set()
+    for volume, index in indexes.items():
+        target = out / volume
+        with (root / volume).open('rb') as source:
+            if expected is not None:
+                members = expected[volume]
+                if any(owners.get(name.lower()) != (volume, name) for name in members):
+                    raise ValueError('recorded Yuz scene does not belong to the effective volume')
+                ordered = sorted(members, key=index.file_positions.__getitem__)
+                with target.open('rb') as output:
+                    changes = ((name, members[name]) for name in ordered)
+                    _verify_scenes(source, output, index, changes, cipher, digests=True)
+                continue
+            changes = _translated_scenes(source, index, owners, volume, translations, seen,
+                                        unit_for_field, scene_type, cipher)
+            if verifying:
+                with target.open('rb') as output:
+                    _verify_scenes(source, output, index, changes, cipher)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open('wb') as output:
+                    _append_scenes(source, output, index, record_members(changes, recorded[volume]), cipher)
+    if expected is None and seen != translations.keys():
+        raise ValueError('translation ID does not belong to the effective scenes')
+    return {} if verifying else build_readback(request, translations, recorded)
 
 
 def _changed_scenes(source, index, groups, volume, translations, unit_for_field, scene_type, cipher):
@@ -194,8 +287,7 @@ def patch_scene_volumes(request, volumes, translations, unit_for_field, *, scene
             if any(tag not in (b'File', b'yuz:') for tag, _ in index.records):
                 return False
             for name in groups[volume].keys() & index.entries.keys():
-                record = index.records[index.file_positions[name]][1]
-                if any(tag not in (b'info', b'adlr', b'segm', b'time') for tag, _ in xp3._chunks(record)):
+                if not _known_file_sections(index, name):
                     return False
             indexes[volume] = index
     if any(owners.get(name.lower()) != (volume, name) for volume in groups for name in groups[volume]):

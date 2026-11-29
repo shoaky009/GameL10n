@@ -91,6 +91,9 @@ translated builds must also preserve every source resource path.
 Original-text verification supplies source strings as translations. Compare the supplied text with the source before re-encoding or repacking a member.
 Declare generated companions (e.g. encoding maps) in build.files even when absent from original inputs.
 Validation receives buildMode and outputFiles from build.mode/files in both replace and overlay modes.
+For archive writers that already verify decoded edits, the optional member-readback component carries build.memberReadback
+to the paired validate request. Read the final effective members, check their digests and preserve archive/companion checks.
+Missing or stale records select ordinary validation. Publication still independently re-extracts translated output.
 For costly repeated parsing with verifiable edit scope, probe.buildHints.patchLocationsVersion:1 opts partial builds and
 validation into patchLocationsFile (original units for the selected IDs). See the optional patch-locations component.
 Replace-mode verification re-extraction receives validated build.files as resourceFiles, with sourceDirectory set to the build output.

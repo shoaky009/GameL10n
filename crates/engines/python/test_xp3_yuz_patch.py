@@ -13,6 +13,7 @@ REVISION = json.loads((REFERENCES / 'current.json').read_bytes())['revision']
 sys.path[:0] = [str(ROOT), str(ROOT / 'crates/engines/tests/fixtures'),
                 str(REFERENCES / 'references' / REVISION / 'library.zip')]
 from adapters.components import xp3_yuz_patch as adapter
+from adapters.components.patch_locations import run_with_patch_locations
 from kirikiri_scn_fixture import psb
 
 
@@ -69,6 +70,42 @@ class ScenePatchTest(unittest.TestCase):
 
     def run_operation(self, request):
         return adapter.patch_scene_volumes(request, self.volumes, self.translations, unit)
+
+    def test_full_readback_uses_effective_volume_and_rebuilds_only_for_stale_inputs(self):
+        record = adapter.write_scene_volumes(self.build, self.volumes, self.translations, unit)
+        request = dict(self.validate, **json.loads(json.dumps(record, sort_keys=True)))
+        self.assertEqual(request['memberReadback']['members']['base.xp3'], {})
+        self.assertEqual(set(request['memberReadback']['members']['update.xp3']), {'same.scn'})
+        with patch.object(adapter.SceneText, 'build', side_effect=AssertionError('unexpected rebuild')):
+            adapter.write_scene_volumes(request, self.volumes, self.translations, unit)
+            with self.assertRaisesRegex(AssertionError, 'unexpected rebuild'):
+                adapter.write_scene_volumes(request, self.volumes, {self.row['id']: 'Other'}, unit)
+        (self.output / 'update.xp3').write_bytes((self.source / 'update.xp3').read_bytes())
+        with self.assertRaisesRegex(ValueError, 'readback mismatch'):
+            adapter.write_scene_volumes(request, self.volumes, self.translations, unit)
+
+    def test_full_writer_propagates_readback_for_translations_equal_to_source(self):
+        translations = {self.row['id']: self.row['sourceText']}
+
+        def dispatch(request, writer):
+            fields = writer(self.volumes, translations, unit)
+            return {'build': {'files': self.volumes, **(fields or {})}} if request['operation'] == 'build' else {}
+
+        def run(request):
+            return run_with_patch_locations(request, dispatch, partial=adapter.patch_scene_volumes,
+                                            full=adapter.write_scene_volumes)
+
+        build = dict(self.build, patchLocationsFile=None)
+        record = run(build)['build']['memberReadback']
+        self.assertEqual(record['members'], dict.fromkeys(self.volumes, {}))
+        validate = dict(self.validate, patchLocationsFile=None, memberReadback=record)
+        with patch.object(adapter, 'read_scene', side_effect=AssertionError('unexpected scene parse')):
+            run(validate)
+            with (self.output / 'update.xp3').open('r+b') as stream:
+                stream.seek(19)
+                stream.write(b'X')
+            with self.assertRaisesRegex(ValueError, 'original XP3 bytes changed'):
+                run(validate)
 
     def test_selective_readback_rejects_damage_to_an_untranslated_member(self):
         self.assertTrue(self.run_operation(self.build))

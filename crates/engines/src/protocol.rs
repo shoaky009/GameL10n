@@ -143,6 +143,9 @@ pub struct ExtractionResult {
 #[serde(rename_all = "camelCase")]
 pub struct BuildResult {
     pub files: Vec<String>,
+    /// Optional member digests from this build, forwarded only to its validator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_readback: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "BuildMode::is_replace")]
     pub mode: BuildMode,
     #[serde(default)]
@@ -251,6 +254,14 @@ impl BuildResult {
             }))
     }
     pub fn set_output_context(&self, request: &mut AdapterRequest) {
+        request.extra.remove("memberReadback");
+        if request.operation == OP_VALIDATE
+            && let Some(record) = &self.member_readback
+        {
+            request
+                .extra
+                .insert("memberReadback".into(), record.clone());
+        }
         request
             .extra
             .insert("buildMode".into(), serde_json::json!(self.mode));
@@ -375,6 +386,7 @@ mod tests {
         ] {
             let build = BuildResult {
                 files: files.into_iter().map(str::to_owned).collect(),
+                member_readback: Some(serde_json::json!({"version": 1})),
                 mode,
                 warnings: Vec::new(),
                 launch_executable: None,
@@ -385,6 +397,13 @@ mod tests {
             build.set_output_context(&mut request);
             assert_eq!(request.extra["buildMode"], serde_json::json!(mode));
             assert_eq!(request.extra["outputFiles"], serde_json::json!(build.files));
+            assert_eq!(
+                request.extra["memberReadback"],
+                serde_json::json!({"version": 1})
+            );
+            let extract =
+                build.extraction_request("source".as_ref(), "patch".as_ref(), &build.files);
+            assert!(!extract.extra.contains_key("memberReadback"));
             assert_eq!(request.resource_files.unwrap(), ["text.dat"]);
         }
     }

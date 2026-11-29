@@ -390,6 +390,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "patch_locations.py" => Ok(include_bytes!(
             "../../../adapters/components/patch_locations.py"
         )),
+        "member_readback.py" => Ok(include_bytes!(
+            "../../../adapters/components/member_readback.py"
+        )),
         "xp3_yuz_profile.json" => Ok(include_bytes!(
             "../../../third_party/msg-tool/xp3_yuz_profile.json"
         )),

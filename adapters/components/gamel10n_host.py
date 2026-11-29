@@ -17,7 +17,7 @@ def invoke(kind, request):
     if parser_command:
         paths["vnTextPatchCommand"] = parser_command
     payload = dict(request, protocolVersion=1, toolPaths=paths)
-    for key in ("validationContextFile", "patchLocationsFile", "buildMode", "outputFiles", "buildHints"):
+    for key in ("validationContextFile", "patchLocationsFile", "memberReadback", "buildMode", "outputFiles", "buildHints"):
         payload.pop(key, None)
     process = subprocess.run([*command, kind], input=json.dumps(payload, ensure_ascii=False),
                              encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -45,7 +45,7 @@ def parser(request, format, **changes):
     # An inner tool must not overwrite the outer adapter's response file.
     payload.pop("responseFile", None)
     # This context belongs to outer resource paths and IDs, not unpacked scripts.
-    for key in ("validationContextFile", "patchLocationsFile", "buildMode", "outputFiles", "buildHints"):
+    for key in ("validationContextFile", "patchLocationsFile", "memberReadback", "buildMode", "outputFiles", "buildHints"):
         payload.pop(key, None)
     # Container adapters translate their public IDs to the inner script's IDs.
     if "translations" in changes:

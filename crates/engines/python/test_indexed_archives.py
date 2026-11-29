@@ -14,6 +14,7 @@ PIN = json.loads((TOOLS / "current.json").read_text(encoding="utf-8"))
 sys.path[:0] = [str(ROOT), str(TOOLS / "references" / PIN["revision"] / "library.zip")]
 
 from adapters.components import engine_archive as archive, willplus_wsc
+from adapters.components.member_readback import build_readback, expected_members, record_members, verify_member
 from python.archives import bgi, bgi_writer, pfs, yuris_482
 from python.engines.bgi import MAGIC as BGI_SCRIPT_MAGIC
 
@@ -205,3 +206,37 @@ class IndexedArchivesTest(unittest.TestCase):
         self.assertTrue(report["allContentsVerified"])
         self.assertEqual((extracted / "scripts/scene.ast").read_bytes(), patched_bytes)
         self.assertEqual((extracted / "media/bg.png").read_bytes(), b"untouched-media")
+
+    def test_member_readback_checks_named_pfs_outputs_and_preserved_data(self):
+        volume = 'scripts.pfs'
+        original = {'one.ast': b'one', 'two.ast': b'two', 'bg.bin': b'media'}
+        self.source.write_bytes(pfs.build(list(original.items())))
+        translated = {'one.ast': b'first', 'two.ast': b'other'}
+        request = dict(resourceFiles=[volume], targetLanguage='en')
+        digests = {}
+        changes = dict(record_members(translated.items(), digests))
+        translations = {k: v.decode() for k, v in translated.items()}
+        record = build_readback(request, translations, {volume: digests})
+        validate = dict(request, operation='validate', outputFiles=[volume], **record)
+        expected = expected_members(validate, translations, [volume])[volume]
+
+        def check(output):
+            archive.check_pfs8_replacement(self.source, output, set(expected))
+            with output.open('rb') as stream:
+                index = archive.pfs8_index(stream)
+                entries = {entry.name: entry for entry in index.entries}
+                for member, digest in expected.items():
+                    data = pfs.read_member(stream, index, entries[member], max_stored_size=4096).data
+                    verify_member(member, data, digest)
+
+        for name, contents in [('valid', changes), ('missing', {'one.ast': b'first'}),
+                               ('swapped', {'one.ast': b'other', 'two.ast': b'first'}),
+                               ('damaged', changes | {'bg.bin': b'lost'})]:
+            with self.subTest(name=name):
+                output = self.root / (name + '.pfs')
+                archive.rebuild_pfs8(self.source, output, contents)
+                if name == 'valid':
+                    check(output)
+                else:
+                    with self.assertRaises(ValueError):
+                        check(output)

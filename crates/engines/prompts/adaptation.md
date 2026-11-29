@@ -87,6 +87,8 @@ Map each member to its set of observed features, such as root type, choice or di
 Use information from the current bounded probe. Keep inputs with unfamiliar structures eligible and use the existing sample budget.
 Use the returned stage results to reuse working layers and investigate only the failing step; sample success still requires full test_adapter.
 Reuse returned parser evidence or component entries and implement only the evidenced gap; file signatures alone do not prove full decryption.
+When implementing or repairing a writer whose full validation repeats expensive member rebuilds, reuse member-readback
+if the build already verifies the intended edits. Use existing timings; a performance improvement alone need not reopen a passed release.
 For archives, inspect_engine_component / run_engine_component call fixed bounded entry points directly on staged copies;
 prefer these to writing another Python wrapper. Inspect/extract/rebuild results are structural evidence, not runtime acceptance.
 When list_adapters.templates has a matching container/script combination, compose_adapter_template supplies the complete

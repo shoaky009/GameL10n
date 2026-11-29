@@ -951,6 +951,17 @@ impl EngineService {
         } else {
             None
         };
+        // Only the paired validator may reuse build-time proofs. Source hashes are already
+        // available for resource integrity, including for replace-mode builds.
+        let readback_scope = || json!([adapter, source_hashes, request.output_directory]);
+        if let Some(mut bound) = request.extra.remove("memberReadback")
+            && request.operation == OP_VALIDATE
+            && source_hashes.is_some()
+            && bound.get("scope") == Some(&readback_scope())
+            && let Some(record) = bound.get_mut("record")
+        {
+            request.extra.insert("memberReadback".into(), record.take());
+        }
         let response = match adapter {
             AdapterHandle::Native { format } => {
                 request.format = Some(format.clone());
@@ -1058,6 +1069,12 @@ impl EngineService {
             }
         }
         let mut response = response?;
+        if let Some(build) = response.build.as_mut()
+            && let Some(record) = build.member_readback.take()
+            && source_hashes.is_some()
+        {
+            build.member_readback = Some(json!({"scope": readback_scope(), "record": record}));
+        }
         // A script may report its implementation version; project pins use the immutable package version.
         if let (
             AdapterHandle::Python {
@@ -2710,6 +2727,56 @@ Path(r['responseFile']).write_text(json.dumps(dict(protocolVersion=1,success=Fal
             .expect_err("source mutation is fatal even when extraction is rejected");
         assert!(error.to_string().contains("read-only"), "{error}");
         assert_eq!(fs::read(source.join("scripts.dat")).unwrap(), b"original");
+    }
+
+    #[tokio::test]
+    async fn member_readback_reaches_only_the_matching_build_validator() {
+        let Some(service) = service() else { return };
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let output = root.path().join("output");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&output).unwrap();
+        fs::write(source.join("scene"), b"source").unwrap();
+        let entry = root.path().join("adapter.py");
+        fs::write(
+            &entry,
+            r#"import json, sys
+from pathlib import Path
+r = json.load(sys.stdin)
+if r['operation'] == 'build':
+    (Path(r['outputDirectory']) / 'scene').write_bytes(b'patch')
+    result = dict(build=dict(files=['scene'], memberReadback={'version': 1}))
+else:
+    assert (r.get('memberReadback') == {'version': 1}) == r['expectRecord']
+    result = dict(validation=dict(passed=True, issues=[], runtimeStatus='not-tested'))
+Path(r['responseFile']).write_text(json.dumps(dict(protocolVersion=1, success=True, **result)))
+"#,
+        )
+        .unwrap();
+        let adapter = AdapterHandle::Python {
+            entry,
+            package_directory: None,
+            id: "engine.fixture".into(),
+            version: "1".into(),
+        };
+        let mut request = AdapterRequest::new("build", &source);
+        request.resource_files = Some(vec!["scene".into()]);
+        request.output_directory = Some(output);
+        let token = CancellationToken::new();
+        let build = service
+            .execute(&adapter, &request, &token)
+            .await
+            .unwrap()
+            .build
+            .unwrap();
+        request.operation = OP_VALIDATE.into();
+        build.set_output_context(&mut request);
+        request.extra.insert("expectRecord".into(), json!(true));
+        service.execute(&adapter, &request, &token).await.unwrap();
+        fs::write(source.join("scene"), b"new source").unwrap();
+        request.extra.insert("expectRecord".into(), json!(false));
+        service.execute(&adapter, &request, &token).await.unwrap();
     }
 
     #[tokio::test]

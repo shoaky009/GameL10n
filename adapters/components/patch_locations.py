@@ -19,7 +19,7 @@ def run_with_patch_locations(request, adapter, *, partial, full):
             and partial(request, *args, **kwargs)
         ):
             return
-        full(request, *args, **kwargs)
+        return full(request, *args, **kwargs)
 
     response = adapter(request, write_resources)
     probe = response.get("probe")

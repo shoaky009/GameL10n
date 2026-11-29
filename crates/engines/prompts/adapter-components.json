@@ -289,14 +289,26 @@
     "engineFamilies": []
   },
   {
+    "id": "member-readback",
+    "name": "按成员回读已验证的补丁内容",
+    "searchAliases": ["全量校验", "full validation", "member digest"],
+    "scope": "适用于能按稳定身份回读成员，构建已核对译文和保留字段，且全量校验重复重建脚本开销明显的封包。",
+    "origin": "GameL10n 构建与校验协议。",
+    "api": "record_members(changes, digests) 流式登记已验证的 (成员身份, 明文) 并交给写入器。所有选中 ID 都已处理后，通过 build_readback(request, translations, {输出卷:digests}) 扩展 build 响应，包含空改动卷。validate 调用 expected_members(request, translations, 同序输出卷)，返回 None 时走原完整校验。否则按索引从实际生效卷读取每个成员，用 verify_member(member, plaintext, digest) 核对，并检查完整成员集合、索引、未改数据和伴随文件。",
+    "example": "from tools.member_readback import record_members, build_readback, expected_members, verify_member\n# In build, pass record_members(verified_changes, digests) to the archive writer.\n# After all selected translations are accounted for, merge build_readback(...) into build.",
+    "files": [{"name":"member_readback.py","path":"src/tools/member_readback.py","binary":false}],
+    "engineFamilies": []
+  },
+  {
     "id": "xp3-yuz-cx",
     "searchAliases": ["RiddleJoker", "RiddleCxCrypt", "Yuzusoft", "yuz:"],
     "name": "KiriKiri Yuz CX 场景读取与局部回填",
     "scope": "按 yuz: 名称表和固定 RiddleCxCrypt 配置读取具名 SCN，核对 Adler32 和对白字段。重复解析耗时明显时可按已有台词位置局部回填。普通 CX 和 Steam 配置另行核对。",
     "origin": "msg-tool 固定配置、控制表及名称表格式，配合固定 GalTransl CX 表达式解释器与 SCN 语义解析器。配置文件含来源提交，附 GPL-3.0-or-later 许可。",
-    "api": "tools.xp3_yuz 提供 probe(stream, member=None)、scene_index(stream,cipher) 和 read_scene(stream,entry,cipher)。解析多个场景耗时明显且加载顺序已确认时，用 tools.patch_locations.run_with_patch_locations 注册 partial=patch_scene_volumes 和 full=完整处理函数。适配器的 build 和 validate 均调用 write_resources(volumes, translations, unit_for_field)。卷按优先级从低到高排列，unit_for_field(volume,member,field) 复用提取函数，locator 为 member:字段路径，可传 scene_type 指定语言槽。继续处理伴随文件和字体。其他修改也写同一卷时使用完整处理函数。",
+    "api": "tools.xp3_yuz 提供 probe(stream, member=None)、scene_index(stream,cipher) 和 read_scene(stream,entry,cipher)。多场景解析耗时明显时，tools.patch_locations.run_with_patch_locations 可注册 tools.xp3_yuz_patch 的 partial=patch_scene_volumes、full=write_scene_volumes。卷按加载优先级从低到高排列，unit_for_field(volume,member,field) 复用提取函数，locator 为 member:字段路径，可用 scene_type 指定语言槽。build 合入 **(write_resources(volumes,translations,unit_for_field) or {})，validate 调用同一写入入口，按明文摘要回读已验证的完整场景。伴随文件和字体由适配器负责，其他修改也写同一卷时使用适配器自己的完整写入函数。",
     "example": "copy_adapter_components(ids=['xp3-yuz-cx']) 后使用 run_engine_python(script='work/yuz_probe.py', content=下列源码)，按实际资源名选卷。\nfrom tools.xp3_yuz import probe\nwith resource_paths['scn.xp3'].open('rb') as stream:\n    print(probe(stream))\n正式适配器使用 use_engine_reference 固定 Python 依赖。",
     "files": [
+      {"name":"member_readback.py","path":"src/tools/member_readback.py","binary":false},
       {"name":"xp3_yuz.py","path":"src/tools/xp3_yuz.py","binary":false},
       {"name":"xp3_yuz_patch.py","path":"src/tools/xp3_yuz_patch.py","binary":false,"partialBuildCall":"tools.xp3_yuz_patch.patch_scene_volumes(request, volumes, translations, unit_for_field)"},
       {"name":"patch_locations.py","path":"src/tools/patch_locations.py","binary":false},

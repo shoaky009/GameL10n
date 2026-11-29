@@ -37,6 +37,8 @@
 
 提供局部回填函数的组件可在目录中相应的源码文件上登记 `partialBuildCall`，注明调用方式。智能适配按发布包中的路径和源码摘要匹配该函数。[组件目录](../../crates/engines/prompts/adapter-components.json)
 
+全量校验需要重复构建脚本的适配器可选用 `member-readback`。构建器核对译文、保留字段和全部选中 ID 后，将各输出卷中已修改成员的明文摘要随构建结果返回。校验器按实际加载顺序从最终封包读回记录中的每个成员，并核对索引、未改数据和伴随文件。Yuz CX 的 `write_scene_volumes` 已提供这条路径。其他格式可复用同一组件，提供自己的成员定位与完整性检查。[成员回读接口](../../adapters/components/member_readback.py)
+
 ## 结构与编码检测
 
 封包签名只用于初筛。XP3 过滤器须以成员内容和校验确认。SMIL 适配保留原始成员别名，回填按该身份定位。[SMIL 支持范围](engines/kirikiri-smil-smile.md)
