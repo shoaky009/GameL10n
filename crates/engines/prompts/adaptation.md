@@ -234,8 +234,9 @@ weight and one real translated line, including shared Han when comparing Han str
 GDI faces in one call. If the reference selectedFace differs, confirm an alias or correct the reference before using
 its stroke ratios. Start with the source line metrics. Change them only for a measured layout mismatch. Build with the
 same derive parameters and check final text with coverage(font, texts). Its sources include pinned Noto SC fonts and licenses.
-For VNTextProxy use vntextproxy-runtime's documented file selection and face naming. Investigate the loader further if
-the observed files or font selection disagree with those rules.
+For VNTextProxy with GDI dialogue and SJIS tunneling, check a line containing tunnel characters with the runtime component's
+probeCall before the first trial. If the original face lacks target glyphs and the dialogue uses the proxy's font slot,
+verify a style-matched private font and include it and its license in translated builds using the proxy's face naming rules.
 Use player-available fonts or licensed bundled assets. Check a line near the text box width in the game for wrapping.
 Resolve inconsistent advances in the font selection, measurement or drawing path. Preserve text spacing and global pitch.
 An independent GDI probe is not evidence of original-game font selection under Locale Emulator or GDI+ font creation.

@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.20.0";
+const VERSION: &str = "2.21.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -1222,13 +1222,20 @@ mod tests {
         let workspace = root.path().join("workspace");
         fs::create_dir_all(&workspace).expect("workspace");
         let mut state = Session::default();
-        copy(
+        let copied = copy(
             &service,
             &workspace,
             &mut state,
             &json!({"ids":["vntextproxy-runtime"],"preparedAsset":null}),
         )
         .expect("copy");
+        let probe = copied["components"][0]["probeCall"]["arguments"]["script"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            fs::read(workspace.join(probe)).unwrap(),
+            include_bytes!("../../../adapters/components/windows_font_metrics.py")
+        );
         assert!(workspace.join("src/tools/vntextproxy_runtime.py").is_file());
         let notice = fs::read_to_string(workspace.join("src/tools/VNTextProxy-LICENSE.txt"))
             .expect("licenses");
@@ -1282,7 +1289,7 @@ mod tests {
         let mut state = Session::default();
         let mut args = json!({"ids":["vntextproxy-runtime"]});
         copy(&service, workspace, &mut state, &args).unwrap();
-        fs::create_dir(workspace.join("work")).unwrap();
+        fs::create_dir_all(workspace.join("work")).unwrap();
         fs::copy(
             std::env::var_os("GAMEL10N_VNTEXTPROXY_ARCHIVE").unwrap(),
             workspace.join("work/official.zip"),
