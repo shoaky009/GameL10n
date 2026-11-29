@@ -420,15 +420,26 @@ impl Application {
     }
 
     pub async fn detect_launch(&self, id: &str) -> Result<(), CoreError> {
+        self.refresh_launch_candidates(id, true).await
+    }
+
+    pub async fn ensure_launch_candidates(&self, id: &str) -> Result<(), CoreError> {
+        self.refresh_launch_candidates(id, false).await
+    }
+
+    async fn refresh_launch_candidates(&self, id: &str, force: bool) -> Result<(), CoreError> {
         let _guard = self.lock_project(id).await?;
         let _lifecycle = self.project_lifecycle.lock().await;
+        let mut project = self.store.get(id).await?;
+        if !force && !preferences(&project)?.candidates.is_empty() {
+            return Ok(());
+        }
         if self.installing_or_restoring(id).await {
             return Err(CoreError::InvalidData(
                 "补丁正在安装或恢复，请在操作结束后检测启动入口。".into(),
             ));
         }
         self.ensure_writable().await?;
-        let mut project = self.store.get(id).await?;
         let probe = self.cached_analysis(id).await?.and_then(|analysis| {
             analysis
                 .native()

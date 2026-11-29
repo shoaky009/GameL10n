@@ -854,7 +854,7 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         std::fs::write(game_directory.join("Config.exe"), "configuration fixture").unwrap();
         invoke_action(&ui, &ctx, "launch-settings", "").await;
         assert_eq!(app.get_modal(), "launch");
-        invoke_action(&ui, &ctx, "launch-detect", "").await;
+        assert_eq!(app.get_launch_candidates().row_count(), 2);
         assert_eq!(app.get_launch_executable(), "game.exe");
         assert!(app.get_launch_can_run());
         app.set_launch_arguments("--name \"空格 参数\" \"\"".into());

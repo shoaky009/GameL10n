@@ -8,7 +8,7 @@ use gamel10n_core::{
     launch::{LaunchMethod, LaunchView},
     settings::project_settings_keys,
 };
-use gamel10n_engines::protocol::{EXE_EXTENSION, GAME_ROOT_DIR, LaunchConfiguration};
+use gamel10n_engines::protocol::{GAME_ROOT_DIR, LaunchConfiguration};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 pub const METHODS: [LaunchMethod; 2] = [LaunchMethod::Direct, LaunchMethod::LocaleEmulator];
@@ -109,13 +109,18 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             result?;
         }
         "launch-settings" => {
+            let detection = ctx
+                .app()
+                .await
+                .ensure_launch_candidates(&input.project_id)
+                .await;
             refresh(ctx, &input.project_id, true).await?;
             let id = input.project_id.clone();
             ctx.update(move |ui| {
                 let app = ui.global::<App>();
                 if app.get_project_id().as_str() == id {
                     app.set_modal(modal::LAUNCH.into());
-                    app.set_error("".into());
+                    app.set_error(detection.err().map_or_else(String::new, |e| e.to_string()).into());
                 }
             });
         }
@@ -124,7 +129,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             let selected = rfd::AsyncFileDialog::new()
                 .set_title("选择游戏或启动器")
                 .set_directory(&project.game_directory)
-                .add_filter("可执行程序", &[EXE_EXTENSION])
+                .add_filter("可执行程序", &["exe"])
                 .pick_file()
                 .await;
             if let Some(selected) = selected {
