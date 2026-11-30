@@ -241,6 +241,9 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     .map(|unit| unit.memory_key.as_str())
             })
             .collect();
+        if uncertain.is_empty() {
+            return Ok(groups);
+        }
         let mut blocked = Vec::new();
         groups.retain(|group| {
             if uncertain.contains(memory_key(group[0], policy).as_str()) {
