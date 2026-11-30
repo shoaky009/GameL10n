@@ -203,10 +203,11 @@ async fn change_selection(ctx: &Context, action: &str, input: &UiInput) -> Resul
         .cloned()
         .collect();
     match action {
-        "toggle-text" => {
-            if !selected.remove(&input.argument) {
-                selected.insert(input.argument.clone());
-            }
+        "select-text" => {
+            selected.insert(input.argument.clone());
+        }
+        "deselect-text" => {
+            selected.remove(&input.argument);
         }
         "select-clear" => selected.clear(),
         "select-page" => selected.extend(input.visible_text_ids.iter().cloned()),
@@ -223,7 +224,7 @@ async fn change_selection(ctx: &Context, action: &str, input: &UiInput) -> Resul
 pub(crate) fn selection_action(action: &str) -> bool {
     matches!(
         action,
-        "toggle-text" | "select-page" | "select-matching" | "select-clear"
+        "select-text" | "deselect-text" | "select-page" | "select-matching" | "select-clear"
     )
 }
 
@@ -247,8 +248,10 @@ fn refresh_selection(ctx: &Context, id: &str) {
         let rows = app.get_texts();
         for (index, mut row) in rows.iter().enumerate() {
             let selected = selection.contains(row.id.as_str());
-            row.selected = selected;
-            rows.set_row_data(index, row);
+            if row.selected != selected {
+                row.selected = selected;
+                rows.set_row_data(index, row);
+            }
         }
         drop(saved);
         app.set_selection_busy(false);
@@ -724,7 +727,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             });
         }
         "texts" => texts(ctx, input).await?,
-        "toggle-text" | "select-page" | "select-matching" | "select-clear" => {
+        "select-text" | "deselect-text" | "select-page" | "select-matching" | "select-clear" => {
             let result = change_selection(ctx, action, input).await;
             refresh_selection(ctx, &input.project_id);
             result?;

@@ -361,6 +361,29 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         assert_eq!(app.get_text_total(), 221);
         assert_eq!(app.get_texts().row_count(), 100);
 
+        // Slint exposes the live widget tree when compiled with SLINT_EMIT_DEBUG_INFO.
+        if option_env!("SLINT_EMIT_DEBUG_INFO").is_some() {
+            ui.show().unwrap();
+            ui.window().set_size(slint::PhysicalSize::new(1420, 900));
+            let first_checkbox = || {
+                i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "选择原文 Source line 000")
+                    .next().expect("first text checkbox")
+            };
+            first_checkbox().invoke_accessible_default_action();
+            wait_for_actions(&ui, &ctx, "check first text").await;
+            assert_eq!(app.get_selected_texts(), 1);
+            assert_eq!(first_checkbox().accessible_checked(), Some(true));
+            invoke_action(&ui, &ctx, "select-clear", "").await;
+            assert_eq!(first_checkbox().accessible_checked(), Some(false));
+            first_checkbox().invoke_accessible_default_action();
+            wait_for_actions(&ui, &ctx, "reselect first text").await;
+            first_checkbox().invoke_accessible_default_action();
+            wait_for_actions(&ui, &ctx, "uncheck first text").await;
+            assert_eq!(first_checkbox().accessible_checked(), Some(false));
+            assert_eq!(app.get_selected_texts(), 0);
+            assert!(ctx.app().await.load_text_selection(&project.id).await.unwrap().is_empty());
+        }
+
         app.set_text_query("STORY-A".into());
         invoke_action(&ui, &ctx, "texts", "0").await;
         assert_eq!(app.get_text_total(), 120);
@@ -380,7 +403,8 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         invoke_action(&ui, &ctx, "texts", "next").await;
         assert_eq!(app.get_offset(), 100);
         assert!(app.get_texts().iter().all(|row| !row.selected));
-        invoke_action(&ui, &ctx, "toggle-text", "line-100").await;
+        invoke_action(&ui, &ctx, "select-text", "line-100").await;
+        invoke_action(&ui, &ctx, "select-text", "line-100").await;
         assert_eq!(app.get_selected_texts(), 101);
         assert!(app.get_texts().row_data(0).unwrap().selected);
         assert!(app.get_texts().iter().skip(1).all(|row| !row.selected));
@@ -435,7 +459,7 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         invoke_action(&ui, &ctx, "select-page", "").await;
         app.set_only_selected(true);
         invoke_action(&ui, &ctx, "texts", "0").await;
-        invoke_action(&ui, &ctx, "toggle-text", "line-000").await;
+        invoke_action(&ui, &ctx, "deselect-text", "line-000").await;
         assert_eq!(app.get_selected_texts(), 99);
         assert_eq!(app.get_text_total(), 99);
         assert_eq!(app.get_texts().row_count(), 99);
@@ -844,7 +868,7 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         assert_eq!(host.workbench_row(&project.id, &editor_id).await.unwrap().text.as_deref(), Some("试译生成后的新修改"));
 
         std::fs::write(project_dir.join("translation-scope.json"), b"incomplete JSON").unwrap();
-        invoke_action(&ui, &ctx, "toggle-text", editor_id.as_str()).await;
+        invoke_action(&ui, &ctx, "select-text", editor_id.as_str()).await;
         invoke_action(&ui, &ctx, "translate", "selected").await;
         let scope = host.translation_scope(&project.id).await.unwrap().unwrap();
         assert!(scope.completed);

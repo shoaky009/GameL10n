@@ -191,7 +191,12 @@ export component Workbench inherits FocusScope {
                         width: text-list.visible-width; height: 132px; background: row.id == App.editor-id ? Theme.tint : Theme.surface;
                         if row.id == App.editor-id: Rectangle { x: 0px; y: 8px; width: 3px; height: parent.height - 16px; background: Theme.accent; }
                         HorizontalLayout { padding: 8px; spacing: 8px;
-                            CheckBox { width: 18px; checked: row.selected; enabled: root.selection-enabled; toggled => { App.action("toggle-text", row.id); } }
+                            CheckBox {
+                                width: 18px; accessible-label: "选择原文 " + row.source;
+                                checked <=> row.selected;
+                                enabled: root.selection-enabled;
+                                toggled => { App.action(self.checked ? "select-text" : "deselect-text", row.id); }
+                            }
                             Rectangle { horizontal-stretch: 1; min-width: 0px;
                                 VerticalLayout { spacing: 3px;
                                     Rectangle { height: 18px;
