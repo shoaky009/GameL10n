@@ -1388,6 +1388,8 @@ def execute(request):
     operation = request['operation']
     if operation == 'inspect_patch_font':
         from importlib import import_module
+        import struct
+        import zlib
         sys.path[:0] = [str(Path(request['components']).parent), request['library']]
         from components.sfnt import CHINESE_PROBE
         characters = request['characters']
@@ -1397,8 +1399,15 @@ def execute(request):
                             'chinese (simplified)', 'zh-cn', 'zh-sg', 'zh-hans') and not lang.startswith('zh-hans-'):
                 return None
             characters = CHINESE_PROBE
-        reader = import_module('components.' + request['reader'])
-        return reader.inspect(Path(request['resource']), request['files'], characters)
+        for candidate in request['candidates']:
+            reader = import_module('components.' + candidate['reader'])
+            try:
+                report = reader.inspect(Path(candidate['path']), request['files'], characters)
+            except (ValueError, OSError, struct.error, zlib.error):
+                continue
+            if report:
+                return dict(report, resource=candidate['name'])
+        return None
     if operation == 'inspect_dialogue_font':
         sys.path[:0] = [str(Path(request['components']).parent), request['library']]
         from components import dialogue_font

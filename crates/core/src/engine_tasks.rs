@@ -2268,7 +2268,7 @@ impl Application {
         }
         let mut manifest = build_manifest(patch.path(), &hashes)?;
         if let Some(warning) = service
-            .patch_font_warning(&request, &built, units, None, cancellation)
+            .patch_font_warning(&request, &built, units, cancellation)
             .await
         {
             built.warnings.push(warning);

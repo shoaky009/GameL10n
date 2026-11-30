@@ -5,6 +5,39 @@ use std::io::Read;
 const MAX_FONT_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CHARACTERS: usize = 100_000;
 
+pub(super) async fn staged_advice(
+    service: &EngineService,
+    request: &AdaptationRequest<'_>,
+    workspace: &Path,
+    state: &mut Session,
+    cancellation: &CancellationToken,
+) -> Option<Value> {
+    let language = request.inputs.font_probe_language.as_deref()?;
+    if state.extra.contains_key("fontProbeAttempted") || cancellation.is_cancelled() {
+        return None;
+    }
+    let files = state.extra.get("resourceHashes")?.as_object()?;
+    let candidates: Vec<_> = files
+        .keys()
+        .filter_map(|name| {
+            let reader = crate::service::font_advice::reader_for(name)?;
+            let path = resources::file(workspace, state, &format!("resources/{name}")).ok()?;
+            Some(json!({"reader":reader, "name":name, "path":path}))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    // Reserve the single attempt before reading the resources so a resumed session can skip it.
+    state.extra.insert("fontProbeAttempted".into(), json!(true));
+    save_session(&workspace.join("session.json"), state)
+        .await
+        .ok()?;
+    service
+        .inspect_font_advice(&candidates, &[], Some(language), "", cancellation)
+        .await
+}
+
 fn bytes(workspace: &Path, state: &Session, path: &str) -> Result<Vec<u8>, EngineError> {
     if !["work/", "resources/", "src/"]
         .iter()
@@ -607,6 +640,38 @@ pub(super) async fn prepare_repair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn staging_reserves_one_nonblocking_probe_across_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, mut request, workspace, mut state) =
+            super::super::tests::fixture(root.path());
+        request.inputs.font_probe_language = Some("简体中文".into());
+        let token = CancellationToken::new();
+        fs::write(request.game_directory.join("unknown.xp3"), b"unsupported").unwrap();
+        for file in ["text.json", "unknown.xp3", "unknown.xp3"] {
+            let staged = service
+                .adaptation_tool(
+                    &request,
+                    &workspace,
+                    &mut state,
+                    "stage_resources",
+                    &json!({"files":[file]}),
+                    &token,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(staged["staged"], json!([file]));
+            assert!(staged.get("fontAdvice").is_none());
+            if file == "text.json" {
+                assert!(!state.extra.contains_key("fontProbeAttempted"));
+            } else {
+                state = load_session(&workspace.join("session.json")).unwrap();
+                assert_eq!(state.extra["fontProbeAttempted"], true);
+            }
+        }
+    }
 
     // Minimal SFNT with a Unicode format 12 cmap: one BMP and one supplementary glyph.
     fn font() -> Vec<u8> {

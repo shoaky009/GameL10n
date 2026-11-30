@@ -605,9 +605,6 @@ fn fingerprint(
             .collect::<BTreeMap<_, _>>(),
     )?;
     inputs.serialize_entry("objective", &request.objective)?;
-    if let Some(language) = &request.inputs.font_probe_language {
-        inputs.serialize_entry("fontProbeLanguage", language)?;
-    }
     inputs.serialize_entry("baseline", &baseline)?;
     inputs.serialize_entry("coverage", &samples(&coverage))?;
     inputs.serialize_entry("launchInspection", &state.extra.get("launchInspection"))?;
@@ -1385,28 +1382,6 @@ impl AdapterTest<'_, '_> {
             self.cancellation,
         )?;
         let started = Instant::now();
-        let mut probe_language = self
-            .request
-            .inputs
-            .font_probe_language
-            .as_deref()
-            .filter(|_| {
-                self.scope.trial.is_none()
-                    && !state.extra.contains_key("fontProbeAttempted")
-                    && resources
-                        .iter()
-                        .any(|p| crate::service::font_advice::reader_for(p).is_some())
-            });
-        if probe_language.is_some() {
-            // Reserve the single attempt across interruptions, including cancellation during full validation.
-            state.extra.insert("fontProbeAttempted".into(), json!(true));
-            if save_session(&self.workspace.join("session.json"), state)
-                .await
-                .is_err()
-            {
-                probe_language = None;
-            }
-        }
         let forward = |event| {
             if let Some(callback) = self.callback {
                 callback(state.progress(event));
@@ -1442,7 +1417,6 @@ impl AdapterTest<'_, '_> {
                 glyph_repair
                     .as_ref()
                     .filter(|check| resources.contains(&check.resource)),
-                probe_language,
                 (self.scope.trial.is_none() && complete && self.callback.is_some())
                     .then_some(&publish_preview),
                 self.cancellation,
@@ -1450,13 +1424,6 @@ impl AdapterTest<'_, '_> {
             )
             .await?;
         self.verification_ms = started.elapsed().as_millis();
-        if probe_language.is_some()
-            && !result
-                .stage_timings_ms
-                .contains_key(crate::service::PHASE_FONT_PROBE)
-        {
-            state.extra.remove("fontProbeAttempted");
-        }
         self.cacheable &= result.cacheable;
         if self.scope.trial.is_none() {
             if result.original_roundtrip_passed {
@@ -1727,58 +1694,6 @@ mod tests {
 
     fn arguments() -> Value {
         json!({"kind":"engine","key":"fixture","name":"Fixture","resourcePatterns":["*.json","*.bin"]})
-    }
-
-    #[tokio::test]
-    async fn unreadable_font_layout_allows_publication_and_is_probed_only_once() {
-        let root = tempfile::tempdir().unwrap();
-        let (service, mut request, workspace, mut state) = fixture(root.path());
-        if !service.tools.python().is_file() {
-            return;
-        }
-        request.inputs.font_probe_language = Some("简体中文".into());
-        for dir in [&request.game_directory, &workspace.join("resources")] {
-            fs::rename(dir.join("text.json"), dir.join("text.xp3")).unwrap();
-        }
-        let entry = workspace.join("src/adapter.py");
-        fs::write(
-            &entry,
-            fs::read_to_string(&entry)
-                .unwrap()
-                .replace("text.json", "text.xp3")
-                .replace("endswith('.json')", "endswith('.xp3')"),
-        )
-        .unwrap();
-        let hash = hash_file(&request.game_directory.join("text.xp3")).unwrap();
-        state
-            .extra
-            .insert("resourceHashes".into(), json!({"text.xp3":hash}));
-        let mut args = arguments();
-        args["resourcePatterns"] = json!(["*.xp3"]);
-        for first in [true, false] {
-            state.extra.remove("verificationCache");
-            let report = service
-                .test_adapter(
-                    &request,
-                    &workspace,
-                    &mut state,
-                    &args,
-                    &CancellationToken::new(),
-                    None,
-                )
-                .await
-                .unwrap();
-            assert_eq!(report["passed"], true, "{report}");
-            assert_eq!(report["reused"], false);
-            let saved: Value = read_json(&workspace.join("session.json")).unwrap();
-            assert_eq!(saved["fontProbeAttempted"], true);
-            assert_eq!(
-                report["verificationStagesMs"]
-                    .get(crate::service::PHASE_FONT_PROBE)
-                    .is_some(),
-                first
-            );
-        }
     }
 
     #[tokio::test]

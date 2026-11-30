@@ -15,6 +15,7 @@ sys.path[:0] = [str(ROOT), str(REFERENCES / 'references' / REVISION / 'library.z
 from adapters.components import dialogue_font, kirikiri_dialogue_font as reader, kirikiri_message_font, patch_font, sfnt
 from python.archives import kirikiri_filtered
 from adapters.components.qlie_sfnt import build_cmap
+from crates.engines.python.host import execute
 from crates.engines.python.test_patch_font import variable_font
 from python.engines.kirikiri_tjs_inspect import OPS
 
@@ -38,6 +39,20 @@ class DialogueFontTest(unittest.TestCase):
                     ], {'algorithm': 'none'}))
                     report = kirikiri_message_font.inspect(archive, [archive.name], '请中')
                     self.assertEqual(report and report['missing'], missing)
+                    if report:
+                        self.assertEqual(report['registrationScript'], 'system/GameConfig.tjs')
+                        self.assertEqual(report['dialogueScript'], 'system/FlagsInitialize.tjs')
+                        unreadable = Path(folder) / 'other.xp3'
+                        unreadable.write_bytes(b'unknown index')
+                        candidates = [dict(reader='kirikiri_message_font', name=p.name, path=str(p))
+                                      for p in (unreadable, archive)]
+                        with patch.object(sys, 'path', list(sys.path)):
+                            advice = execute(dict(operation='inspect_patch_font', candidates=candidates,
+                                                  components=str(ROOT / 'adapters/components'), files=[],
+                                                  library=str(REFERENCES / 'references' / REVISION / 'library.zip'),
+                                                  probeLanguage='简体中文', characters=''))
+                        self.assertEqual(advice['resource'], archive.name)
+                        self.assertGreater(advice['missingCount'], 0)
                     self.assertIsNone(kirikiri_message_font.inspect(archive, [archive.name], '中'))
 
     def test_font_in_subdirectory_and_second_collection_face(self):

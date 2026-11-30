@@ -980,13 +980,18 @@ impl EngineService {
         if state.messages.is_empty() && preparation_inventory.is_none() {
             preparation_inventory = Some(adaptation_inventory(request)?);
         }
-        let continuation = flow::continuation(
+        let mut continuation = flow::continuation(
             &state,
             &workspace,
             preparation_inventory.as_deref(),
             request.baseline_units.len(),
             &self.disabled_families,
         )?;
+        if let Some(advice) =
+            font::staged_advice(self, request, &workspace, &mut state, cancellation).await
+        {
+            continuation.push_str(&format!("\n暂存资源的对白字体：{advice}"));
+        }
         state
             .extra
             .insert("modelPreparationComplete".into(), json!(true));
@@ -1182,7 +1187,7 @@ impl EngineService {
             }
             "stage_resources" => {
                 let files = strings(args, "files")?;
-                resources::stage(
+                let mut result = resources::stage(
                     request,
                     workspace,
                     state,
@@ -1190,7 +1195,13 @@ impl EngineService {
                     boolean(args, "replace", false)?,
                     cancellation,
                     progress,
-                )
+                )?;
+                if let Some(advice) =
+                    font::staged_advice(self, request, workspace, state, cancellation).await
+                {
+                    result["fontAdvice"] = advice;
+                }
+                Ok(result)
             }
             "write_file" => editor::write_file(workspace, state, args),
             "replace_text" => editor::replace_text(workspace, state, args),
@@ -3059,9 +3070,6 @@ fn verification_context(
     let mut context = serializer.serialize_map(None)?;
     context.serialize_entry("verifierRevision", &verification::VERIFIER_REVISION)?;
     context.serialize_entry("objective", &request.objective)?;
-    if let Some(language) = &request.inputs.font_probe_language {
-        context.serialize_entry("fontProbeLanguage", language)?;
-    }
     context.serialize_entry("baseline", request.baseline_units)?;
     if let Some(check) = state.extra.get("dialogueFontRepair") {
         context.serialize_entry("dialogueFontRepair", check)?;

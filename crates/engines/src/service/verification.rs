@@ -6,7 +6,6 @@ use std::borrow::Cow;
 const PHASE_ORIGINAL_RESOURCE_CHECK: &str = "original-resource-check";
 const PHASE_INITIAL_EXTRACTION: &str = "initial-extraction";
 const PHASE_PARTIAL_REEXTRACTION: &str = "partial-translation-re-extraction";
-pub(crate) const PHASE_FONT_PROBE: &str = "dialogue-font-probe";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RoundtripStage {
@@ -89,7 +88,6 @@ struct Verification<'a> {
     progress: ProgressCallback<'a>,
     display_check: Option<&'a display::QlieDisplay>,
     glyph_repair: Option<&'a glyph_repair::GlyphRepair>,
-    font_probe_language: Option<&'a str>,
     result: VerificationResult,
     phase: &'static str,
     phase_started: Instant,
@@ -127,7 +125,6 @@ impl EngineService {
             probe,
             preview,
             None,
-            None,
             false,
             cancellation,
             progress,
@@ -150,7 +147,6 @@ impl EngineService {
         expected_source_hashes: Option<&BTreeMap<String, String>>,
         probe: Option<&ProbeResult>,
         glyph_repair: Option<&glyph_repair::GlyphRepair>,
-        font_probe_language: Option<&str>,
         preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
         cancellation: &CancellationToken,
         progress: ProgressCallback<'_>,
@@ -166,7 +162,6 @@ impl EngineService {
             probe,
             preview,
             glyph_repair,
-            font_probe_language,
             true,
             cancellation,
             progress,
@@ -190,7 +185,6 @@ impl EngineService {
         probe: Option<&ProbeResult>,
         preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
         glyph_repair: Option<&glyph_repair::GlyphRepair>,
-        font_probe_language: Option<&str>,
         cleanup_stage_outputs: bool,
         cancellation: &CancellationToken,
         progress: ProgressCallback<'_>,
@@ -263,7 +257,6 @@ impl EngineService {
             progress,
             display_check: display_check.as_ref(),
             glyph_repair,
-            font_probe_language,
             result,
             phase: PHASE_INITIAL_EXTRACTION,
             phase_started,
@@ -736,18 +729,6 @@ impl Verification<'_> {
         }
         if stage == RoundtripStage::Original {
             self.result.original_roundtrip_passed = true;
-        }
-        if stage == RoundtripStage::Partial
-            && let Some(language) = self.font_probe_language
-        {
-            self.enter(PHASE_FONT_PROBE);
-            if let Some(warning) = self
-                .service
-                .patch_font_warning(&validate, &built, units, Some(language), self.cancellation)
-                .await
-            {
-                self.result.diagnostics.push(warning);
-            }
         }
         if self.cleanup_stage_outputs {
             let _ = fs::remove_dir_all(&output);

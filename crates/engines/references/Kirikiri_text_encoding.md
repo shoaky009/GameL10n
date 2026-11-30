@@ -20,7 +20,7 @@ PE 中出现 MultiByteToWideChar/GetACP，不代表所有 KS/TJS 都按当前宿
 
 Unicode 脚本可读写不等于原日文字体覆盖中文。检查实际 userFace/defaultFace、System.addFont、mapPrerenderedFont 及 font/reset/restore 路径；先用 windows-font-metrics 在同高度/宽度/charset 下比较原字体和覆盖中文的候选字体。缺字时 getTextWidth 与 drawText 可能使用不同回退或度量，造成个别字重叠；需让测宽和绘制使用同一套已覆盖的字形。优先使用引擎已有字体配置或集中字体选择点，保留原字号、风格及正常日文/符号/ASCII；不要插空格、改译文、全局加 pitch、缩小全文或套 QLIE 专用度量。核对 chDefaultFace 等系统设置及读档恢复是否覆盖新配置，不删除用户存档；必要时只迁移已确认的原字体值。原文构建仍须逐字节一致；中文构建才按已确认条件修改字体配置，并独立核对配置已写入实际生效资源。预渲染字库/GDI 以外后端须单独检查；独立测量通过仍需试译确认游戏内排版。
 
-针对单卷替换式 XP3，首次验收可从 GameConfig.tjs 的 System.addFont 和 FlagsInitialize.tjs 的对白默认字体设置对应到内嵌字体的名称表。验收结果中的缺字提示描述该默认字体的覆盖，系统回退和玩家设置仍以实际显示为准，可继续试译。
+对含 GameConfig.tjs 和 FlagsInitialize.tjs 的 XP3，暂存后的 fontAdvice 可定位 System.addFont 注册的内嵌字体与 deffont 选择的对白字体，并指出默认字体缺少的代表字。构建译文补丁时优先保留原字形并为缺字补充同风格字体；需要更换整套字体时核对未译原文的覆盖。实际使用的系统回退和玩家设置由实机确认。
 
 inspect_adapter_component(id="windows-font-metrics") 后复制该组件，直接用 run_engine_python 运行 work/windows_font_metrics.py。
 从实际归档仅提取所用字体和配置；不需解包媒体，也不为测字宽编写或编译 C#。
