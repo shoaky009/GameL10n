@@ -1742,6 +1742,10 @@ impl Application {
             .map(|candidate| candidate.directory)
             .collect();
         let references = catalog.adaptation_reference_directories()?;
+        if objective == AdaptationObjective::Develop {
+            inputs.font_probe_language =
+                Some(crate::workbench::policy(&project.settings).target_language);
+        }
         let request = AdaptationRequest {
             game_id: id.into(),
             game_directory: project.game_directory.clone(),
@@ -2263,6 +2267,12 @@ impl Application {
             )));
         }
         let mut manifest = build_manifest(patch.path(), &hashes)?;
+        if let Some(warning) = service
+            .patch_font_warning(&request, &built, units, None, cancellation)
+            .await
+        {
+            built.warnings.push(warning);
+        }
         manifest.launch = built.launch_target()?;
         if built.mode == BuildMode::Overlay {
             manifest.mode = built.mode;

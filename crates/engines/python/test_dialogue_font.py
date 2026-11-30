@@ -12,13 +12,34 @@ REFERENCES = ROOT / 'third_party/engine-tools'
 REVISION = json.loads((REFERENCES / 'current.json').read_bytes())['revision']
 sys.path[:0] = [str(ROOT), str(REFERENCES / 'references' / REVISION / 'library.zip')]
 
-from adapters.components import dialogue_font, kirikiri_dialogue_font as reader, patch_font, sfnt
+from adapters.components import dialogue_font, kirikiri_dialogue_font as reader, kirikiri_message_font, patch_font, sfnt
+from python.archives import kirikiri_filtered
 from adapters.components.qlie_sfnt import build_cmap
 from crates.engines.python.test_patch_font import variable_font
 from python.engines.kirikiri_tjs_inspect import OPS
 
 
 class DialogueFontTest(unittest.TestCase):
+    def test_registered_message_face_reports_only_missing_probe_characters(self):
+        with tempfile.TemporaryDirectory() as folder:
+            archive = Path(folder) / 'script.xp3'
+            settings = b'kag.tagHandlers.deffont(%[face:sf.MessageFontFace]);'
+            for selection, missing in [
+                (b'sf.MessageFontFace = "Original Thin";', '请'),
+                (b'// sf.MessageFontFace = "Original Thin";', None),
+                (b'sf.MessageFontFace = savedFace;', None),
+                (b'sf.MessageFontFace = "Other";', None),
+            ]:
+                with self.subTest(selection=selection):
+                    archive.write_bytes(kirikiri_filtered.build([
+                        ('system/GameConfig.tjs', b'System.addFont("dialogue.ttf", true);'),
+                        ('system/FlagsInitialize.tjs', selection + b'\n' + settings),
+                        ('font/dialogue.ttf', variable_font()),
+                    ], {'algorithm': 'none'}))
+                    report = kirikiri_message_font.inspect(archive, [archive.name], '请中')
+                    self.assertEqual(report and report['missing'], missing)
+                    self.assertIsNone(kirikiri_message_font.inspect(archive, [archive.name], '中'))
+
     def test_font_in_subdirectory_and_second_collection_face(self):
         source = variable_font()
         tables = sfnt.read_tables(patch_font.derive(source, 'Second Face'))

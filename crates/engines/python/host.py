@@ -1386,6 +1386,19 @@ def decode_reference_html(request):
 
 def execute(request):
     operation = request['operation']
+    if operation == 'inspect_patch_font':
+        from importlib import import_module
+        sys.path[:0] = [str(Path(request['components']).parent), request['library']]
+        from components.sfnt import CHINESE_PROBE
+        characters = request['characters']
+        if request.get('probeLanguage') is not None:
+            lang = request['probeLanguage'].strip().casefold().replace('_', '-')
+            if lang not in ('简体中文', '中文（简体）', '中文(简体)', 'simplified chinese',
+                            'chinese (simplified)', 'zh-cn', 'zh-sg', 'zh-hans') and not lang.startswith('zh-hans-'):
+                return None
+            characters = CHINESE_PROBE
+        reader = import_module('components.' + request['reader'])
+        return reader.inspect(Path(request['resource']), request['files'], characters)
     if operation == 'inspect_dialogue_font':
         sys.path[:0] = [str(Path(request['components']).parent), request['library']]
         from components import dialogue_font

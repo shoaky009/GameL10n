@@ -2,8 +2,10 @@
 
 mod discover;
 mod display;
+pub(crate) mod font_advice;
 pub(crate) mod glyph_repair;
 mod verification;
+pub(crate) use verification::PHASE_FONT_PROBE;
 
 pub(crate) const VERIFIER_REVISION: u32 = 25;
 

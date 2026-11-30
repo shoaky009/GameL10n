@@ -3059,6 +3059,9 @@ fn verification_context(
     let mut context = serializer.serialize_map(None)?;
     context.serialize_entry("verifierRevision", &verification::VERIFIER_REVISION)?;
     context.serialize_entry("objective", &request.objective)?;
+    if let Some(language) = &request.inputs.font_probe_language {
+        context.serialize_entry("fontProbeLanguage", language)?;
+    }
     context.serialize_entry("baseline", request.baseline_units)?;
     if let Some(check) = state.extra.get("dialogueFontRepair") {
         context.serialize_entry("dialogueFontRepair", check)?;

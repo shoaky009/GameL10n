@@ -7,6 +7,8 @@ use std::io;
 /// Files outside this map still resolve in the game directory unless explicitly excluded.
 #[derive(Clone, Debug, Default)]
 pub struct AdaptationInputs {
+    /// Language used for optional font coverage advice before translations exist.
+    pub font_probe_language: Option<String>,
     pub files: BTreeMap<String, PathBuf>,
     /// Digests checked by the host when binding these inputs for the current run.
     pub hashes: BTreeMap<String, String>,
