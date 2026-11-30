@@ -274,6 +274,7 @@ export global App {
     callback toggle-font-char(string);
     callback remove-font-char(string);
     callback clear-font-chars();
+    callback release-font-samples();
     in-out property <string> feedback-built-path;
     in-out property <string> feedback-installed-path;
     in-out property <int> feedback-build-choice: 0;
@@ -398,6 +399,8 @@ export global App {
     in-out property <bool> knowledge-enabled;
     in-out property <string> compatible-query;
     in-out property <string> modal;
+    private property <bool> font-dialog-open: self.modal == "adapt" || self.modal == "patch-repair";
+    changed font-dialog-open => { if !self.font-dialog-open { self.release-font-samples(); } }
     in-out property <string> modal-title;
     in-out property <string> modal-message;
     in-out property <int> patch-text-offset;

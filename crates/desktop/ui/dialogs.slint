@@ -274,10 +274,21 @@ export component DialogLayer inherits FocusScope {
                                         }
                                     }
                                 }
-                                if App.font-sample-unfiltered-total > 4 || App.font-sample-query != "": LineEdit {
-                                    text <=> App.font-sample-query;
-                                    placeholder-text: "可选：输入同句里的常见词或文件名筛选";
-                                    edited(value) => { App.action("font-sample-query", value); }
+                                if App.font-sample-unfiltered-total > 4 || App.font-sample-query != "": VerticalLayout {
+                                    property <bool> search-pending;
+                                    LineEdit {
+                                        text <=> App.font-sample-query;
+                                        placeholder-text: "可选：输入同句里的常见词或文件名筛选";
+                                        edited => { parent.search-pending = true; search-delay.restart(); }
+                                    }
+                                    search-delay := Timer {
+                                        interval: 180ms;
+                                        running: parent.search-pending;
+                                        triggered => {
+                                            parent.search-pending = false;
+                                            App.action("font-sample-query", App.font-sample-query);
+                                        }
+                                    }
                                 }
                                 if App.font-sample-loading && App.font-sample-lines.length == 0: Caption {
                                     text: "正在读取可选译文…";

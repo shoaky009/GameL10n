@@ -4,9 +4,10 @@ use crate::{
         App, FontCharRow, FontCharTile, FontSampleLineRow, FontSymptomRow, MainWindow,
     },
 };
-use gamel10n_core::{CoreError, FontSampleRow};
+use gamel10n_core::{CoreError, FontSampleRow, PatchFontSamples};
 use slint::{ComponentHandle, ModelRc, VecModel};
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::BTreeSet, path::Path, sync::Arc};
+use tokio::sync::OnceCell;
 
 pub const PAGE_SIZE: usize = 4;
 const CHARS_PER_ROW: usize = 14;
@@ -99,11 +100,12 @@ pub struct SelectedFontChar {
     pub line_text: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct FontFeedbackState {
     pub project_id: String,
     pub patch_key: String,
     pub loaded: bool,
+    pub(crate) samples: Arc<OnceCell<Option<Arc<PatchFontSamples>>>>,
     pub request_seq: u64,
     pub selected_symptoms: Vec<String>,
     pub selected_chars: Vec<SelectedFontChar>,
@@ -124,6 +126,16 @@ pub struct FontFeedbackSubmission {
 
 pub fn install_callbacks(ui: &MainWindow, context: &Context) {
     let app = ui.global::<App>();
+    {
+        let ctx = context.clone();
+        app.on_release_font_samples(move || {
+            let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
+            let state = &mut session.font_feedback;
+            state.samples = Arc::default();
+            state.loaded = false;
+            state.request_seq = state.request_seq.wrapping_add(1);
+        });
+    }
     {
         let ctx = context.clone();
         app.on_toggle_font_symptom(move |id| {
@@ -344,9 +356,12 @@ pub async fn load_samples(
     clear_selected_chars: bool,
 ) -> Result<(), CoreError> {
     let patch_key = patch_directory.unwrap_or_default().to_owned();
-    let seq = {
+    let (seq, samples) = {
         let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
         let state = &mut session.font_feedback;
+        if state.project_id != project_id || state.patch_key != patch_key {
+            state.samples = Arc::default();
+        }
         if state.project_id != project_id {
             state.selected_symptoms.clear();
             state.selected_chars.clear();
@@ -359,7 +374,7 @@ pub async fn load_samples(
         state.query = query.to_owned();
         state.offset = offset;
         state.request_seq = state.request_seq.wrapping_add(1);
-        state.request_seq
+        (state.request_seq, Arc::clone(&state.samples))
     };
     let loading_project = project_id.to_owned();
     let query_owned = query.to_owned();
@@ -377,18 +392,23 @@ pub async fn load_samples(
     let patch_path = patch_directory
         .filter(|path| !path.is_empty())
         .map(Path::new);
-    let page = ctx
-        .app()
+    let app = ctx.app().await;
+    let page = match samples
+        .get_or_try_init(|| app.patch_font_samples(project_id, patch_path))
         .await
-        .font_feedback_samples(
-            project_id,
-            patch_path,
-            preferred_unit_id,
-            query,
-            offset,
-            PAGE_SIZE,
-        )
-        .await;
+    {
+        Ok(Some(samples)) => {
+            samples
+                .page(preferred_unit_id, query, offset, PAGE_SIZE)
+                .await
+        }
+        Ok(None) => {
+            app.workbench_font_samples(project_id, query, offset, PAGE_SIZE)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    drop(app);
 
     let snapshot = {
         let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());

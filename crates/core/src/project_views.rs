@@ -5,6 +5,7 @@ use std::{
     fs::File,
     io::BufReader,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 use gamel10n_translation::files::{FileError, io_error, read_json};
@@ -49,6 +50,108 @@ pub struct FontSamplePage {
     pub unfiltered_total: usize,
     pub offset: usize,
     pub rows: Vec<FontSampleRow>,
+}
+
+/// Browses an immutable patch snapshot in extraction order.
+pub struct PatchFontSamples(Mutex<FontSampleIndex>);
+
+struct FontSampleIndex {
+    analysis: Option<Arc<crate::application::CachedAnalysis>>,
+    entries: Vec<SampleEntry>,
+    filter: Option<(String, String)>,
+    matches: Vec<usize>,
+}
+
+struct SampleEntry {
+    id: String,
+    text: String,
+    unit_index: Option<usize>,
+}
+
+impl FontSampleIndex {
+    fn unit(&self, entry: &SampleEntry) -> Option<&crate::TranslationUnit> {
+        self.analysis
+            .as_ref()?
+            .extraction()
+            .units
+            .get(entry.unit_index?)
+    }
+
+    fn page(&mut self, filter: (String, String), offset: usize, limit: usize) -> FontSamplePage {
+        if self.filter.as_ref() != Some(&filter) {
+            let (query, preferred) = &filter;
+            let contains = |text: &str| text.to_lowercase().contains(query);
+            let mut matches = Vec::new();
+            let mut preferred_index = None;
+            for (index, entry) in self.entries.iter().enumerate() {
+                if query.is_empty()
+                    || contains(&entry.text)
+                    || self.unit(entry).is_some_and(|unit| {
+                        contains(&unit.resource_path)
+                            || contains(&unit.source_text)
+                            || unit.speaker.as_deref().is_some_and(contains)
+                    })
+                {
+                    if entry.id == *preferred {
+                        preferred_index = Some(matches.len());
+                    }
+                    matches.push(index);
+                }
+            }
+            if let Some(index) = preferred_index {
+                matches[..=index].rotate_right(1);
+            }
+            self.filter = Some(filter);
+            self.matches = matches;
+        }
+        let total = self.matches.len();
+        let offset = clamp_page_offset(offset, total, limit);
+        let rows = self.matches[offset..total.min(offset + limit)]
+            .iter()
+            .map(|&index| {
+                let entry = &self.entries[index];
+                FontSampleRow {
+                    unit_id: entry.id.clone(),
+                    text: entry.text.clone(),
+                    resource_path: self
+                        .unit(entry)
+                        .map(|u| u.resource_path.clone())
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+        FontSamplePage {
+            from_patch: true,
+            total,
+            unfiltered_total: self.entries.len(),
+            offset,
+            rows,
+        }
+    }
+}
+
+impl PatchFontSamples {
+    pub async fn page(
+        self: &Arc<Self>,
+        preferred: Option<&str>,
+        query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<FontSamplePage, CoreError> {
+        let samples = Arc::clone(self);
+        let filter = (
+            query.trim().to_lowercase(),
+            preferred.unwrap_or_default().trim().to_owned(),
+        );
+        Ok(tokio::task::spawn_blocking(move || {
+            samples.0.lock().unwrap_or_else(|e| e.into_inner()).page(
+                filter,
+                offset,
+                limit.clamp(1, 50),
+            )
+        })
+        .await?)
+    }
 }
 
 #[derive(Default)]
@@ -302,102 +405,80 @@ impl Application {
         offset: usize,
         limit: usize,
     ) -> Result<FontSamplePage, CoreError> {
-        let limit = limit.clamp(1, 50);
-        let query = query.trim().to_owned();
-        let preferred = preferred_unit_id
-            .map(str::trim)
-            .filter(|unit_id| !unit_id.is_empty())
-            .map(str::to_owned);
-        if let Some(patch_dir) = self.resolve_font_sample_patch(id, patch_directory).await?
-            && let Ok((path, legacy)) = Self::patch_text_source(&patch_dir)
-        {
-            let analysis = self.cached_analysis(id).await.ok().flatten();
-            let query_for_patch = query.clone();
-            let preferred_for_patch = preferred.clone();
-            let page = tokio::task::spawn_blocking(move || {
-                let file = File::open(&path).map_err(|error| io_error(&path, error))?;
-                let mut input = serde_json::Deserializer::from_reader(BufReader::new(file));
-                let mut texts = PatchTextMapReader { legacy }
-                    .deserialize(&mut input)
-                    .and_then(|map| {
-                        input.end()?;
-                        Ok(map)
-                    })
-                    .map_err(|source| FileError::Json {
-                        path: path.display().to_string(),
-                        source,
-                    })?;
-                let unfiltered_total = texts.len();
-                if unfiltered_total == 0 {
-                    return Ok::<_, CoreError>(FontSamplePage::default());
-                }
-                let needle = query_for_patch.to_lowercase();
-                let matches = |text: &str, resource: &str, source: &str, speaker: &str| {
-                    needle.is_empty()
-                        || text.to_lowercase().contains(&needle)
-                        || resource.to_lowercase().contains(&needle)
-                        || source.to_lowercase().contains(&needle)
-                        || speaker.to_lowercase().contains(&needle)
-                };
-                let mut rows = Vec::new();
-                if let Some(analysis) = analysis.as_deref() {
-                    for unit in &analysis.extraction().units {
-                        let Some(text) = texts.remove(&unit.id) else {
-                            continue;
-                        };
-                        let speaker = unit.speaker.as_deref().unwrap_or_default();
-                        if matches(&text, &unit.resource_path, &unit.source_text, speaker) {
-                            rows.push(FontSampleRow {
-                                unit_id: unit.id.clone(),
-                                text,
-                                resource_path: unit.resource_path.clone(),
-                            });
-                        }
-                    }
-                }
-                if !texts.is_empty() {
-                    let mut remaining: Vec<(String, String)> = texts.into_iter().collect();
-                    remaining.sort_by(|(a, _), (b, _)| a.cmp(b));
-                    for (unit_id, text) in remaining {
-                        if matches(&text, "", "", "") {
-                            rows.push(FontSampleRow {
-                                unit_id,
-                                text,
-                                resource_path: String::new(),
-                            });
-                        }
-                    }
-                }
-                if let Some(pref) = preferred_for_patch.as_deref()
-                    && let Some(pos) = rows.iter().position(|row| row.unit_id == pref)
-                    && pos > 0
-                {
-                    let item = rows.remove(pos);
-                    rows.insert(0, item);
-                }
-                let total = rows.len();
-                let effective_offset = clamp_page_offset(offset, total, limit);
-                let slice = rows
-                    .into_iter()
-                    .skip(effective_offset)
-                    .take(limit)
-                    .collect();
-                Ok(FontSamplePage {
-                    from_patch: true,
-                    total,
-                    unfiltered_total,
-                    offset: effective_offset,
-                    rows: slice,
-                })
-            })
-            .await??;
-            if page.unfiltered_total > 0 {
-                return Ok(page);
-            }
+        if let Some(samples) = self.patch_font_samples(id, patch_directory).await? {
+            return samples.page(preferred_unit_id, query, offset, limit).await;
         }
+        self.workbench_font_samples(id, query, offset, limit).await
+    }
 
+    pub async fn patch_font_samples(
+        &self,
+        id: &str,
+        patch_directory: Option<&Path>,
+    ) -> Result<Option<Arc<PatchFontSamples>>, CoreError> {
+        let Some(directory) = self.resolve_font_sample_patch(id, patch_directory).await? else {
+            return Ok(None);
+        };
+        let Ok((path, legacy)) = Self::patch_text_source(&directory) else {
+            return Ok(None);
+        };
+        let analysis = self.cached_analysis(id).await.ok().flatten();
+        tokio::task::spawn_blocking(move || {
+            let file = File::open(&path).map_err(|error| io_error(&path, error))?;
+            let mut input = serde_json::Deserializer::from_reader(BufReader::new(file));
+            let mut texts = PatchTextMapReader { legacy }
+                .deserialize(&mut input)
+                .and_then(|map| {
+                    input.end()?;
+                    Ok(map)
+                })
+                .map_err(|source| FileError::Json {
+                    path: path.display().to_string(),
+                    source,
+                })?;
+            if texts.is_empty() {
+                return Ok(None);
+            }
+            let mut entries = Vec::with_capacity(texts.len());
+            if let Some(analysis) = &analysis {
+                for (index, unit) in analysis.extraction().units.iter().enumerate() {
+                    if let Some((id, text)) = texts.remove_entry(&unit.id) {
+                        entries.push(SampleEntry {
+                            id,
+                            text,
+                            unit_index: Some(index),
+                        });
+                    }
+                }
+            }
+            let known = entries.len();
+            entries.extend(texts.into_iter().map(|(id, text)| SampleEntry {
+                id,
+                text,
+                unit_index: None,
+            }));
+            entries[known..].sort_unstable_by(|a, b| a.id.cmp(&b.id));
+            let index = FontSampleIndex {
+                analysis,
+                entries,
+                filter: None,
+                matches: Vec::new(),
+            };
+            Ok(Some(Arc::new(PatchFontSamples(Mutex::new(index)))))
+        })
+        .await?
+    }
+
+    pub async fn workbench_font_samples(
+        &self,
+        id: &str,
+        query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<FontSamplePage, CoreError> {
+        let limit = limit.clamp(1, 50);
         let filter = WorkbenchFilter {
-            query,
+            query: query.trim().to_owned(),
             status: "translated".into(),
             ..Default::default()
         };
@@ -672,17 +753,20 @@ mod tests {
         assert_eq!(from_patch.rows[0].resource_path, "scn/001.ks");
         assert_eq!(from_patch.rows[1].unit_id, "a-second");
 
-        // Preferred workbench unit floats to index 0, and query matches resource paths too.
-        let preferred = app
-            .font_feedback_samples(&project.id, Some(&patch_dir), Some("a-second"), "", 0, 4)
+        let snapshot = app
+            .patch_font_samples(&project.id, Some(&patch_dir))
             .await
+            .unwrap()
             .unwrap();
+        std::fs::remove_file(project_dir.join(format!("patches/trial-1{PATCH_TEXTS_SUFFIX}")))
+            .unwrap();
+        // Preferred workbench unit floats to index 0, and query matches resource paths too.
+        let preferred = snapshot.page(Some("a-second"), "", 0, 1).await.unwrap();
         assert_eq!(preferred.rows[0].unit_id, "a-second");
 
-        let filtered = app
-            .font_feedback_samples(&project.id, Some(&patch_dir), None, "002.ks", 0, 4)
-            .await
-            .unwrap();
+        let next = snapshot.page(Some("a-second"), "", 1, 1).await.unwrap();
+        assert_eq!(next.rows[0].unit_id, "z-opening");
+        let filtered = snapshot.page(None, "002.ks", 0, 4).await.unwrap();
         assert_eq!(filtered.total, 1);
         assert_eq!(filtered.unfiltered_total, 2);
         assert_eq!(filtered.rows[0].unit_id, "a-second");
