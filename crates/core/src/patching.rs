@@ -1,7 +1,7 @@
 //! Verified patch manifests and recoverable installation with originals kept beside game files.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, FileTimes, OpenOptions},
     io::{self, Write},
     path::{Component, Path, PathBuf},
@@ -392,41 +392,55 @@ impl PatchInstaller {
                 }
             }
         }
+        let mut originals_to_restore = HashSet::new();
+        if !manifest.required_sources.is_empty() {
+            let previous: HashMap<_, _> = journal
+                .entries
+                .iter()
+                .map(|entry| (entry.relative_path.to_ascii_lowercase(), entry))
+                .collect();
+            for (relative, expected) in &manifest.required_sources {
+                self.check_cancelled()?;
+                let target = safe_path(&game, relative)?;
+                self.report_file("正在校验补丁所需原资源", &target, relative);
+                let current = hash_if_present(&target)?;
+                let key = relative.to_ascii_lowercase();
+                let original_present = same_hash(current.as_deref(), Some(expected));
+                if let Some(entry) = previous.get(&key)
+                    && same_hash(entry.original_sha256.as_deref(), Some(expected))
+                {
+                    if !original_present {
+                        if self.find_original_backup(&game, entry)?.is_none() {
+                            return Err(missing_original(entry));
+                        }
+                        if !overwrite_modified
+                            && !same_hash(current.as_deref(), entry.installed_sha256.as_deref())
+                        {
+                            modified.push(relative.clone());
+                        }
+                    }
+                    originals_to_restore.insert(key);
+                } else if !original_present || previous.contains_key(&key) {
+                    return Err(invalid(format!(
+                        "补丁所需原资源与当前游戏不一致：{relative}"
+                    )));
+                }
+            }
+        }
         if !modified.is_empty() {
             return Err(CoreError::ModifiedInstalledFiles(modified));
         }
-        for (relative, expected) in &manifest.required_sources {
-            let target = safe_path(&game, relative)?;
-            self.report_file("正在校验覆盖包原资源", &target, relative);
-            let current = hash_if_present(&target)?;
-            if same_hash(current.as_deref(), Some(expected)) {
-                continue;
-            }
-            let previous = journal
-                .entries
-                .iter()
-                .find(|entry| same_relative(&entry.relative_path, relative));
-            if !previous.is_some_and(|entry| {
-                same_hash(entry.original_sha256.as_deref(), Some(expected))
-                    && same_hash(current.as_deref(), entry.installed_sha256.as_deref())
-            }) {
-                return Err(invalid(format!(
-                    "覆盖包所需原资源与当前游戏不一致：{relative}"
-                )));
-            }
-            if let Some(entry) = previous
-                && self.find_original_backup(&game, entry)?.is_none()
-            {
-                return Err(missing_original(entry));
-            }
-        }
-        // A patch verified against originals must not inherit an older replacement or overlay.
-        if manifest.mode == BuildMode::Overlay
-            || journal.extra.get("patchMode").and_then(Value::as_str) == Some("overlay")
-        {
-            let restored = self.restore_selected(&game, &mut journal, overwrite_modified, |entry| {
-                !targets.contains(&entry.relative_path.to_lowercase())
-            })?;
+        let switching_overlay = manifest.mode == BuildMode::Overlay
+            || journal.extra.get("patchMode").and_then(Value::as_str) == Some("overlay");
+        if switching_overlay || !originals_to_restore.is_empty() {
+            let restored =
+                self.restore_selected(&game, &mut journal, overwrite_modified, |entry| {
+                    if switching_overlay {
+                        !targets.contains(&entry.relative_path.to_lowercase())
+                    } else {
+                        originals_to_restore.contains(&entry.relative_path.to_ascii_lowercase())
+                    }
+                })?;
             if !restored.conflicts.is_empty() {
                 return Err(invalid(format!(
                     "旧补丁文件发生变化，未安装新补丁：{}",
@@ -1424,9 +1438,6 @@ fn validate_manifest(manifest: &mut PatchManifest) -> Result<(), CoreError> {
     if manifest.mode == BuildMode::Overlay && manifest.required_sources.is_empty() {
         return Err(invalid("覆盖包缺少原资源版本信息。"));
     }
-    if manifest.mode == BuildMode::Replace && !manifest.required_sources.is_empty() {
-        return Err(invalid("仅覆盖包使用独立的原资源版本清单。"));
-    }
     let mut sources = BTreeMap::new();
     let mut source_paths = HashSet::new();
     for (relative, hash) in std::mem::take(&mut manifest.required_sources) {
@@ -1434,7 +1445,7 @@ fn validate_manifest(manifest: &mut PatchManifest) -> Result<(), CoreError> {
         validate_hash(&hash)?;
         let normalized = relative.to_lowercase();
         if !source_paths.insert(normalized.clone()) || paths.contains(&normalized) {
-            return Err(invalid("覆盖包原资源重复或与输出路径重叠。"));
+            return Err(invalid("补丁所需原资源重复或与输出路径重叠。"));
         }
         sources.insert(relative, hash.to_ascii_lowercase());
     }
@@ -2004,6 +2015,54 @@ mod tests {
         assert_eq!(
             fs::read(fixture.payload.join("renamed.bin")).unwrap(),
             b"original"
+        );
+    }
+
+    #[test]
+    fn replacement_update_restores_only_required_originals() {
+        let fixture = Fixture::new();
+        fixture.prepare();
+        for path in ["reverted.ks", "unselected.ks"] {
+            fs::write(fixture.game.join(path), b"original").unwrap();
+            fs::write(fixture.payload.join(path), b"translated").unwrap();
+        }
+        build_manifest(&fixture.patch, &BTreeMap::new()).unwrap();
+        fixture
+            .installer
+            .install(&fixture.game, &fixture.patch)
+            .unwrap();
+
+        for path in ["reverted.ks", "unselected.ks"] {
+            fs::remove_file(fixture.payload.join(path)).unwrap();
+        }
+        fs::write(fixture.payload.join("data.bin"), b"revised").unwrap();
+        let mut manifest = build_manifest(&fixture.patch, &BTreeMap::new()).unwrap();
+        manifest
+            .required_sources
+            .insert("reverted.ks".into(), hash_text("original"));
+        write_json(&fixture.patch.join(MANIFEST_FILENAME), &manifest).unwrap();
+
+        fs::write(fixture.game.join("reverted.ks"), b"external change").unwrap();
+        assert!(
+            matches!(fixture.installer.install(&fixture.game, &fixture.patch),
+            Err(CoreError::ModifiedInstalledFiles(paths)) if paths == ["reverted.ks"])
+        );
+        assert_eq!(
+            fs::read(fixture.game.join("data.bin")).unwrap(),
+            b"translated"
+        );
+        fixture
+            .installer
+            .install_overwriting_modified(&fixture.game, &fixture.patch)
+            .unwrap();
+        assert_eq!(fs::read(fixture.game.join("data.bin")).unwrap(), b"revised");
+        assert_eq!(
+            fs::read(fixture.game.join("reverted.ks")).unwrap(),
+            b"original"
+        );
+        assert_eq!(
+            fs::read(fixture.game.join("unselected.ks")).unwrap(),
+            b"translated"
         );
     }
 

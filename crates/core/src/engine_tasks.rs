@@ -63,7 +63,7 @@ pub(crate) const SOURCES_DIR: &str = "sources";
 pub(crate) const VALIDATION_DIR: &str = "validation";
 
 pub(crate) const PATCH_VALIDATION_SUFFIX: &str = ".validation.json";
-const PATCH_FINGERPRINT_VERSION: u32 = 3;
+const PATCH_FINGERPRINT_VERSION: u32 = 4;
 const MAX_DIAGNOSTIC_CHARS: usize = 2_000;
 const MAX_DIAGNOSTICS_RETAINED: usize = 12;
 const MAX_REUSE_FAILURES: usize = 6;
@@ -2295,6 +2295,30 @@ impl Application {
             // An empty overlay installs the verified originals, including over a previous patch.
             manifest.mode = BuildMode::Overlay;
             manifest.required_sources.clone_from(&hashes);
+        } else if manifest.mode == BuildMode::Replace {
+            // Some adapters omit original files entirely, others emit byte-identical copies.
+            let mut selected_sources = BTreeMap::new();
+            for unit in units {
+                if let Some(text) = translations.get(&unit.id) {
+                    let original = selected_sources
+                        .entry(unit.resource_path.as_str())
+                        .or_insert(true);
+                    *original &= text == &unit.source_text;
+                }
+            }
+            let path_key = |path: &str| path.replace('\\', "/").to_ascii_lowercase();
+            let mut originals = BTreeMap::new();
+            for (path, original) in selected_sources {
+                *originals.entry(path_key(path)).or_insert(true) &= original;
+            }
+            for file in &manifest.files {
+                originals.remove(&path_key(&file.relative_path));
+            }
+            manifest.required_sources = hashes
+                .iter()
+                .filter(|(path, _)| originals.get(&path_key(path)) == Some(&true))
+                .map(|(path, hash)| (path.clone(), hash.clone()))
+                .collect();
         }
         if let Some(launch) = &manifest.launch
             && launch.location == gamel10n_engines::protocol::LaunchLocation::Game
