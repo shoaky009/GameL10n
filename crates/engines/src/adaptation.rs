@@ -55,6 +55,7 @@ mod verification;
 mod workflow;
 
 pub use failure::{AdaptationFailure, AdaptationFailureCategory};
+pub use decision::visit_repair_reports;
 pub use resources::AdaptationInputs;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

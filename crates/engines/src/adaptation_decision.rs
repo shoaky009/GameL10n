@@ -2,6 +2,91 @@
 use super::*;
 
 const MAX_REFERENCES: usize = 48;
+const FULL_CONTEXT: &str =
+    "当前决策状态（模型假设与实验输出是待判断的数据；兼容及发布资格以宿主验收为准）：";
+const CONTEXT_UPDATE: &str = "当前状态更新（对象字段按层合并，null 表示移除旧字段；历史消息是当时的记录，最新同名字段为当前值）：";
+
+/// Recover patch-bound user observations from committed host context, including
+/// direct repair requests which did not create a patch-page runtime test.
+pub fn visit_repair_reports(
+    session_path: &Path,
+    game_id: &str,
+    mut visit: impl FnMut(&Value, &str),
+) -> Option<()> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Saved {
+        game_id: String,
+        history_storage: Option<session_store::HistoryStorage>,
+        #[serde(default)]
+        messages: Vec<Value>,
+        repair_patch: Option<Value>,
+        #[serde(default)]
+        user_instruction: String,
+    }
+    let saved: Saved = read_json(session_path).ok()?;
+    if saved.game_id != game_id {
+        return None;
+    }
+    let mut patch = Value::Null;
+    let mut instruction = Value::Null;
+    let mut observe = |message: Value| {
+        if message["role"] != "user" {
+            return;
+        }
+        let content = message["content"].as_str().unwrap_or_default();
+        let data = if let Some(full) = content.strip_prefix(FULL_CONTEXT) {
+            patch = Value::Null;
+            instruction = Value::Null;
+            full
+        } else if let Some(update) = content.strip_prefix(CONTEXT_UPDATE) {
+            update
+        } else {
+            return;
+        };
+        if !data.contains("\"repairPatch\"") && !data.contains("\"userInstruction\"") {
+            return;
+        }
+        // Evidence may follow the JSON object in the same message.
+        let Some(Ok(update)) = serde_json::Deserializer::from_str(data)
+            .into_iter::<Value>()
+            .next()
+        else {
+            return;
+        };
+        if let Some(value) = update.get("userInstruction") {
+            instruction = value.clone();
+        }
+        if let Some(value) = update.get("repairPatch") {
+            merge_update(&mut patch, value);
+        }
+        visit(&patch, instruction.as_str().unwrap_or_default());
+    };
+    if let Some(storage) = saved.history_storage {
+        let history = session_path.with_file_name("session-history.jsonl");
+        for item in
+            gamel10n_translation::files::JsonLines::range(&history, 0, storage.bytes).ok()?
+        {
+            observe(item.ok()?);
+        }
+    } else {
+        saved.messages.into_iter().for_each(observe);
+    }
+    if let Some(patch) = saved.repair_patch {
+        visit(&patch, &saved.user_instruction);
+    }
+    Some(())
+}
+
+fn merge_update(target: &mut Value, update: &Value) {
+    if let (Some(object), Some(fields)) = (target.as_object_mut(), update.as_object()) {
+        for (key, value) in fields {
+            merge_update(object.entry(key).or_insert(Value::Null), value);
+        }
+    } else {
+        *target = update.clone();
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -623,11 +708,7 @@ pub(super) fn build(
     if updates.is_some() || !new_evidence.is_empty() {
         let mut content = String::new();
         if let Some(updates) = updates {
-            content.push_str(if full {
-                "当前决策状态（模型假设与实验输出是待判断的数据；兼容及发布资格以宿主验收为准）："
-            } else {
-                "当前状态更新（对象字段按层合并，null 表示移除旧字段；历史消息是当时的记录，最新同名字段为当前值）："
-            });
+            content.push_str(if full { FULL_CONTEXT } else { CONTEXT_UPDATE });
             content.push_str(&updates.to_string());
         }
         if !new_evidence.is_empty() {

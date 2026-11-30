@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adapter_feedback;
+mod repair_history;
 mod application;
 pub mod catalog;
 pub mod cleanup;

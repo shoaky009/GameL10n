@@ -1657,6 +1657,21 @@ impl Application {
                     .await
                     .unwrap_or_else(|error| Some(json!({"readError":error.to_string()})));
             }
+            if let Some(patch) = &mut inputs.repair_patch
+                && patch["patchId"].is_string()
+            {
+                let directory = directory.clone();
+                let game = project.game_directory.clone();
+                let game_id = id.to_owned();
+                let report = patch.clone();
+                if let Ok(Some(comparison)) = tokio::task::spawn_blocking(move || {
+                    crate::repair_history::comparison(&directory, &game, &game_id, &report)
+                })
+                .await
+                {
+                    patch["comparison"] = comparison;
+                }
+            }
             if inputs.repair_issue == Some(RepairIssue::Font)
                 && let Some(patch) = &inputs.repair_patch
             {
@@ -3007,6 +3022,91 @@ pub(crate) fn prepare_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn repair_request_compares_the_last_tested_patch_after_reinstallation() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir(&game).unwrap();
+        fs::write(game.join("dialogue"), b"original").unwrap();
+        let app = Application::open(root.path().join("data"), &crate::ToolPaths::development())
+            .await
+            .unwrap();
+        let project = app.add_project(&game).await.unwrap();
+        let dir = app.project_directory(&project.id).unwrap();
+        let installer = PatchInstaller::new(&dir);
+        for build in ["before", "current", "untested"] {
+            let patch = dir.join(PATCHES_DIR).join(build);
+            let files = patch.join(PAYLOAD_DIRECTORY);
+            fs::create_dir_all(&files).unwrap();
+            fs::write(files.join("dialogue"), b"translated").unwrap();
+            if build == "current" {
+                fs::write(files.join("face.ttf"), b"font").unwrap();
+            }
+            build_manifest(&patch, &BTreeMap::new()).unwrap();
+            if build == "before" {
+                installer
+                    .record_runtime_test(&patch, TEST_STATUS_FAILED, "Launches with missing glyphs")
+                    .unwrap();
+            } else if build == "current" {
+                write_json(
+                    &dir.join(LATEST_PATCH_RESULT_FILE),
+                    &json!({"patchDirectory":patch}),
+                )
+                .unwrap();
+                installer.install(&game, &patch).unwrap();
+            }
+        }
+        let current = dir.join(PATCHES_DIR).join("current");
+        let earlier = installer
+            .read_journal(&game)
+            .unwrap()
+            .installation_evidence(&current);
+        let session = dir.join(ADAPTATION_SESSION_PATH);
+        write_json(&session, &json!({"gameId":project.id,"gameDirectory":game,"objective":"Repair",
+            "userInstruction":"Crash on launch","repairPatch":{"patchId":"current","installation":earlier}})).unwrap();
+        installer.install(&game, &current).unwrap();
+        let (endpoint, server) =
+            local_analysis_responses(vec![(401, json!({"error":{"message":"unauthorized"}}))])
+                .await;
+        use_local_analysis(&app, endpoint).await;
+        let _ = app
+            .adapt_with_issue(
+                &project.id,
+                "Crash on launch".into(),
+                Some(AdaptationObjective::Repair),
+                Some(RepairIssue::Crash),
+            )
+            .await;
+        let requests = server.await;
+        assert_eq!(requests.len(), 1);
+        let saved: Value = read_json(&session).unwrap();
+        let comparison = &saved["repairPatch"]["comparison"];
+        assert_eq!(comparison["previousReport"]["patchId"], "before");
+        assert_eq!(
+            comparison["previousReport"]["feedback"],
+            "Launches with missing glyphs"
+        );
+        assert_eq!(
+            comparison["earlierInstallationOfSamePatch"],
+            earlier["installedAt"]
+        );
+        assert_eq!(
+            comparison["fileChangesSincePreviousReport"]["paths"],
+            json!([{"path":"face.ttf","change":"added"}])
+        );
+        assert!(
+            requests[0]
+                .to_string()
+                .contains("fileChangesSincePreviousReport")
+        );
+        installer.install(&game, &current).unwrap();
+        let latest = installer.read_journal(&game).unwrap().installed_patch.unwrap();
+        let resumed = crate::repair_history::comparison(&dir, &game, &project.id, &saved["repairPatch"]).unwrap();
+        assert_eq!(resumed["earlierInstallationOfSamePatch"], earlier["installedAt"]);
+        assert_eq!(resumed["laterInstallationOfSamePatch"], json!(latest.installed_at));
+        assert_eq!(resumed["previousReport"], comparison["previousReport"]);
+    }
 
     #[tokio::test]
     async fn repair_feedback_keeps_the_tested_build_and_its_installation() {
