@@ -1361,13 +1361,17 @@ pub fn build_manifest(
         required_sources: BTreeMap::new(),
         launch: None,
     };
+    let mut original_hashes = HashMap::with_capacity(originals.len());
+    for (path, hash) in originals {
+        // Legacy inputs may spell the same path twice. The first BTreeMap entry takes precedence.
+        original_hashes.entry(relative_path_key(path)).or_insert(hash);
+    }
     for relative in paths {
         manifest.files.push(PatchFile {
             sha256: hash_file(&safe_path(&payload, &relative)?)?,
-            expected_original_sha256: originals
-                .iter()
-                .find(|(path, _)| same_relative(path, &relative))
-                .map(|(_, hash)| hash.clone()),
+            expected_original_sha256: original_hashes
+                .get(&relative_path_key(&relative))
+                .map(|&hash| hash.clone()),
             relative_path: relative,
         });
     }
@@ -1653,6 +1657,12 @@ fn same_hash(left: Option<&str>, right: Option<&str>) -> bool {
         _ => false,
     }
 }
+pub(crate) fn relative_path_key(path: &str) -> String {
+    let mut key = path.replace('\\', "/");
+    key.make_ascii_lowercase();
+    key
+}
+
 fn same_relative(left: &str, right: &str) -> bool {
     left.replace('\\', "/")
         .eq_ignore_ascii_case(&right.replace('\\', "/"))
@@ -1991,7 +2001,8 @@ mod tests {
         fs::write(fixture.payload.join("renamed.bin"), b"original").unwrap();
         let originals = BTreeMap::from([
             ("data.bin".into(), hash_text("original")),
-            ("data/UNCHANGED.bin".into(), hash_text("original")),
+            ("DATA\\UNCHANGED.bin".into(), hash_text("original")),
+            ("data/unchanged.bin".into(), hash_text("other")),
             ("empty.bin".into(), hash_text("")),
         ]);
         let mut manifest = build_manifest(&fixture.patch, &originals).unwrap();

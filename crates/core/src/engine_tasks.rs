@@ -16,7 +16,7 @@ use crate::{
     },
     patching::{
         MANIFEST_FILENAME, PATCHES_DIR, PAYLOAD_DIRECTORY, PatchInstaller, TEST_STATUS_FAILED,
-        TEST_STATUS_NOT_TESTED, TEST_STATUS_PASSED, build_manifest, remove_unchanged_files,
+        TEST_STATUS_NOT_TESTED, TEST_STATUS_PASSED, build_manifest, relative_path_key, remove_unchanged_files,
     },
     settings::{PROTOCOL_RESPONSES, project_settings_keys},
     task_op,
@@ -2306,17 +2306,16 @@ impl Application {
                     *original &= text == &unit.source_text;
                 }
             }
-            let path_key = |path: &str| path.replace('\\', "/").to_ascii_lowercase();
             let mut originals = BTreeMap::new();
             for (path, original) in selected_sources {
-                *originals.entry(path_key(path)).or_insert(true) &= original;
+                *originals.entry(relative_path_key(path)).or_insert(true) &= original;
             }
             for file in &manifest.files {
-                originals.remove(&path_key(&file.relative_path));
+                originals.remove(&relative_path_key(&file.relative_path));
             }
             manifest.required_sources = hashes
                 .iter()
-                .filter(|(path, _)| originals.get(&path_key(path)) == Some(&true))
+                .filter(|(path, _)| originals.get(&relative_path_key(path)) == Some(&true))
                 .map(|(path, hash)| (path.clone(), hash.clone()))
                 .collect();
         }
