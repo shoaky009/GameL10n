@@ -215,8 +215,9 @@ mod tests {
             assert!(failure.message.contains(reason), "{}", failure.message);
             assert_eq!(completed.diagnostics, ["非致命执行诊断"]);
             assert_eq!(completed.verification["diagnostics"][0], "中文回填尚未通过");
-            assert_eq!(completed.next_action, session.next_action);
-            assert!(completed.next_action.contains("继续适配"));
+            assert!(!failure.next_action.is_empty());
+            assert_eq!(completed.next_action, failure.next_action);
+            assert_eq!(session.next_action, failure.next_action);
         }
     }
 }

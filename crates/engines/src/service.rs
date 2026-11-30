@@ -1913,7 +1913,7 @@ else:
         let root = tempfile::tempdir().expect("fixture");
         let source = root.path().join("source");
         fs::create_dir_all(&source).expect("source");
-        let original = b"[\"one\",\"two\",\"three\",\"four\"]";
+        let original = r#"["日本語","two","three","four"]"#.as_bytes();
         fs::write(source.join("text.json"), original).expect("resource");
         let resources = ["text.json".into()];
         let mut expected = hashes(&source, &resources).expect("hash");
@@ -1930,7 +1930,7 @@ else:
         let cancellation = CancellationToken::new();
         fs::write(
             source.join("text.json"),
-            b"[\"ONE\",\"two\",\"three\",\"four\"]",
+            r#"["日本語","TWO","three","four"]"#.as_bytes(),
         )
         .expect("same-length mutation before copying");
         let error = service
@@ -1977,6 +1977,7 @@ else:
             .expect("verification diagnostics");
         assert!(result.passed, "{:?}", result.diagnostics);
         assert!(result.original_roundtrip_passed);
+        assert!(!result.runtime_tested);
         assert!(!verification.join("sources").exists());
         assert_eq!(fs::read(source.join("text.json")).unwrap(), original);
         assert_eq!(result.resource_hashes.len(), 1);

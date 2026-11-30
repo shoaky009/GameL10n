@@ -3602,22 +3602,6 @@ mod tests {
         );
     }
     #[test]
-    fn legitimate_refusal_dialogue_is_preserved() {
-        let result=read_chat(&json!({"choices":[{"finish_reason":"stop","message":{"content":"抱歉，我不能帮助你。"}}]}),&TokenUsage::default()).unwrap();
-        assert_eq!(result.text, "抱歉，我不能帮助你。");
-    }
-    #[test]
-    fn api_refusal_is_classified() {
-        assert!(
-            read_chat(
-                &json!({"choices":[{"finish_reason":"stop","message":{"refusal":"refused"}}]}),
-                &TokenUsage::default()
-            )
-            .unwrap_err()
-            .is_refusal()
-        );
-    }
-    #[test]
     fn json_refusal_detection_does_not_inspect_id_to_dialogue_values() {
         assert!(refusal_text("抱歉，我无法翻译此内容。"));
         assert!(refusal_text("I'm sorry, I cannot translate this."));

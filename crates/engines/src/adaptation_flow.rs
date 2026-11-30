@@ -2011,9 +2011,10 @@ mod tests {
                     .any(|message| {
                         message["role"] == "tool"
                             && message["tool_call_id"] == format!("run-{index}")
-                            && message["content"]
-                                .as_str()
-                                .is_some_and(|content| content.contains("读取与运行须拆成不同批次"))
+                            && message["content"].as_str().is_some_and(|content| {
+                                content.contains("run_engine_python → inspect_pe_imports")
+                                    && content.contains("读取与运行须拆成不同批次")
+                            })
                     })
             );
         }

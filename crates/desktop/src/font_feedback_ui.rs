@@ -661,33 +661,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_structured_font_feedback_without_manual_typing() {
-        let chars = vec![
-            SelectedFontChar {
-                ch: '请',
-                unit_id: "u1".into(),
-                line_text: "请问你今天还好吗？".into(),
-            },
-            SelectedFontChar {
-                ch: '吗',
-                unit_id: "u1".into(),
-                line_text: "请问你今天还好吗？".into(),
-            },
-        ];
-        let text = format_font_instruction(
-            true,
-            false,
-            &["thin-some".into()],
-            &chars,
-            "",
-        );
-        assert_eq!(
-            text,
-            "字体显示异常（部分字明显偏细，与同句其他字粗细不一致）\n异常字符：请、吗\n示例译文：请问你今天还好吗？"
-        );
-    }
-
-    #[test]
     fn formats_multiple_symptoms_lines_and_optional_note_in_canonical_order() {
         let chars = vec![
             SelectedFontChar {

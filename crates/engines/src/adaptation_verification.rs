@@ -2288,33 +2288,17 @@ mod tests {
     }
 
     #[test]
-    fn discovery_fingerprint_avoids_hashing_selected_archive_bodies() {
+    fn discovery_fingerprint_tracks_metadata_without_hashing_archive_bodies() {
         let root = tempfile::tempdir().expect("fixture");
         let (request, workspace, state, discovery) = archive_fixture(root.path());
         let mut stats = FingerprintStats::default();
-        let input = fingerprint(
+        let first = fingerprint(
             &request, &workspace, &state, true, None, &discovery, &mut stats,
         )
-        .expect("discovery fingerprint");
+        .expect("first fingerprint");
         assert_eq!((stats.hashed_files, stats.hashed_bytes), (0, 0));
         assert_eq!(stats.identity_files, 2);
-        assert!(input.staged_hashes.is_empty());
-    }
-
-    #[test]
-    fn discovery_fingerprint_changes_when_file_metadata_changes() {
-        let root = tempfile::tempdir().expect("fixture");
-        let (request, workspace, state, discovery) = archive_fixture(root.path());
-        let first = fingerprint(
-            &request,
-            &workspace,
-            &state,
-            true,
-            None,
-            &discovery,
-            &mut FingerprintStats::default(),
-        )
-        .expect("first fingerprint");
+        assert!(first.staged_hashes.is_empty());
         let file = OpenOptions::new()
             .write(true)
             .open(request.game_directory.join("archive.bin"))

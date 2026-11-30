@@ -5,22 +5,6 @@ use gamel10n_translation::files::{read_json, write_json};
 use serde_json::json;
 
 #[tokio::test]
-async fn opening_a_project_does_not_require_tools_or_start_recognition() {
-    let temporary = tempfile::tempdir().unwrap();
-    let game = temporary.path().join("game");
-    fs::create_dir(&game).unwrap();
-    let app = Application::open(
-        temporary.path().join("data"),
-        &ToolPaths::new("tools-do-not-exist"),
-    )
-    .await
-    .unwrap();
-    let project = app.add_project(&game).await.unwrap();
-    app.open_project(&project.id).await.unwrap();
-    assert!(app.task_state(&project.id).await.is_none());
-}
-
-#[tokio::test]
 async fn indexed_projects_remain_usable_without_their_metadata() {
     for missing_directory in [false, true] {
         let temporary = tempfile::tempdir().unwrap();
@@ -272,6 +256,7 @@ async fn settings_changes_update_project_order_but_opening_and_noop_saves_do_not
         ids.push(app.add_project(&game).await.unwrap().id);
     }
     let original = app.open_project(&ids[0]).await.unwrap();
+    assert!(app.task_state(&ids[0]).await.is_none());
     app.save_project_settings(&ids[0], json!({})).await.unwrap();
     assert_eq!(app.list_projects("").await[0].id, ids[1]);
     assert_eq!(

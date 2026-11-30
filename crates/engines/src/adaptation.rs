@@ -5166,13 +5166,6 @@ else:
     }
 
     #[test]
-    fn rejected_batches_identify_the_conflicting_tool_order() {
-        let error = validate_batch(&batch_calls(&["read_file", "run_engine_python"])).unwrap_err();
-        assert!(error.contains("read_file → run_engine_python"));
-        assert!(error.contains("读取与运行须拆成不同批次"));
-    }
-
-    #[test]
     fn write_batches_count_the_final_run_or_verification_toward_eight_operations() {
         for run in ["run_engine_python", "run_tool", "test_adapter"] {
             let mut names = vec!["write_file"; 7];
@@ -5187,6 +5180,7 @@ else:
     #[test]
     fn dependent_reads_publication_and_checkpoints_cannot_mix_with_writes() {
         for names in [
+            vec!["read_file", "run_engine_python"],
             vec!["write_file", "read_file"],
             vec!["run_engine_python", "write_file"],
             vec!["write_file", "run_engine_python", "run_tool"],
@@ -5694,25 +5688,58 @@ else:
         let source = fs::read_to_string(&entry).expect("fixture source");
         fs::write(&entry,source.replace("requiredFiles=['text.json']","requiredFiles=['text.json']+(['extra.json'] if (root / 'extra.json').is_file() else [])")).expect("discovery fixture");
         let args = json!({"kind":"engine","key":"fixture","name":"Fixture","resourcePatterns":["*.json"],"coverageSamples":[{"resourcePath":"text.json","locator":"0","sourceText":"原文"}]});
+        let mut trial_args = args.clone();
+        trial_args["trialFiles"] = json!(["text.json"]);
+        let cancellation = CancellationToken::new();
+        let trial = service
+            .test_adapter(
+                &request,
+                &workspace,
+                &mut session,
+                &trial_args,
+                &cancellation,
+                None,
+            )
+            .await
+            .expect("trial verification");
+        assert_eq!(trial["passed"], true, "{trial}");
+        assert_eq!(trial["stage"], "trial");
+        let publication = json!({
+            "summary": "静态验收通过；游戏显示未测试。",
+            "smallGameEvidence": "text.json is the only text resource and contains four entries; no other scripts or archives are present."
+        });
+        assert!(
+            service
+                .finish_adapter(
+                    &request,
+                    &workspace,
+                    &mut session,
+                    &publication,
+                    &cancellation
+                )
+                .await
+                .is_err()
+        );
         let verified = service
             .test_adapter(
                 &request,
                 &workspace,
                 &mut session,
                 &args,
-                &CancellationToken::new(),
+                &cancellation,
                 None,
             )
             .await
             .expect("full verification");
         assert_eq!(verified["passed"], true, "{verified}");
+        assert_eq!(verified["stage"], "finish-ready");
         let published = service
             .finish_adapter(
                 &request,
                 &workspace,
                 &mut session,
-                &json!({"summary":"静态验收通过；游戏显示未测试。","smallGameEvidence":"text.json is the only text resource and contains four entries; no other scripts or archives are present."}),
-                &CancellationToken::new(),
+                &publication,
+                &cancellation,
             )
             .await
             .expect("publish");
@@ -5723,8 +5750,8 @@ else:
                 &request,
                 &workspace,
                 &mut session,
-                &json!({"summary":"stale discovery","smallGameEvidence":"text.json is the only text resource, with four original entries and no other scripts."}),
-                &CancellationToken::new(),
+                &publication,
+                &cancellation,
             )
             .await
             .expect_err("discovery changed");
@@ -5739,8 +5766,8 @@ else:
                     &changed_request,
                     &workspace,
                     &mut session,
-                    &json!({"summary":"changed objective","smallGameEvidence":"text.json is the only text resource, with four original entries and no other scripts."}),
-                    &CancellationToken::new(),
+                    &publication,
+                    &cancellation,
                 )
                 .await
                 .expect_err("changed objective requires verification")
@@ -5767,8 +5794,8 @@ else:
                     &changed_request,
                     &workspace,
                     &mut session,
-                    &json!({"summary":"changed baseline","smallGameEvidence":"text.json is the only text resource, with four original entries and no other scripts."}),
-                    &CancellationToken::new(),
+                    &publication,
+                    &cancellation,
                 )
                 .await
                 .expect_err("changed baseline requires verification")
@@ -5782,49 +5809,12 @@ else:
                     &request,
                     &workspace,
                     &mut session,
-                    &json!({"summary":"stale","smallGameEvidence":"text.json is the only text resource, with four original entries and no other scripts."}),
-                    &CancellationToken::new(),
+                    &publication,
+                    &cancellation,
                 )
                 .await
                 .is_err()
         );
-    }
-
-    #[tokio::test]
-    async fn trial_validation_cannot_be_reused_as_full_publication() {
-        let root = tempfile::tempdir().expect("fixture");
-        let (service, request, workspace, mut session) = fixture(root.path());
-        if !service.tools.python().is_file() || !service.tools.vntextpatch().is_file() {
-            return;
-        }
-        let trial = json!({"kind":"engine","key":"fixture","name":"Fixture","resourcePatterns":["*.json"],"trialFiles":["text.json"]});
-        let result = service
-            .test_adapter(
-                &request,
-                &workspace,
-                &mut session,
-                &trial,
-                &CancellationToken::new(),
-                None,
-            )
-            .await
-            .expect("trial");
-        assert_eq!(result["stage"], "trial");
-        assert!(
-            service
-                .finish_adapter(
-                    &request,
-                    &workspace,
-                    &mut session,
-                    &json!({"summary":"trial"}),
-                    &CancellationToken::new(),
-                )
-                .await
-                .is_err()
-        );
-        let result=service.test_adapter(&request,&workspace,&mut session,&json!({"kind":"engine","key":"fixture","name":"Fixture","resourcePatterns":["*.json"]}),&CancellationToken::new(),None).await.expect("full");
-        assert_eq!(result["stage"], "finish-ready");
-        assert_eq!(result["passed"], true);
     }
 
     #[test]

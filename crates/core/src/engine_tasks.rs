@@ -4049,7 +4049,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn regular_recognition_tries_next_candidate_after_original_roundtrip_mismatch() {
+    async fn regular_recognition_skips_incompatible_candidates_and_records_each_failure() {
         let tools = crate::ToolPaths::development();
         if !tools.python().is_file() {
             return;
@@ -4068,7 +4068,12 @@ mod tests {
             "(root / 'text.json').read_bytes() if changed == data else json.dumps(changed, ensure_ascii=False).encode('utf8')",
             "b'[]'",
         );
-        register_json_adapter(&app, "fixture-a-invalid", &broken);
+        let rejected = fixture.replace(
+            "elif r['operation'] == 'extract':",
+            "elif r['operation'] == 'extract':\n    out.update(success=False, error='unsupported XP3 info/name layout')",
+        );
+        register_json_adapter(&app, "fixture-a-extract", &rejected);
+        register_json_adapter(&app, "fixture-b-roundtrip", &broken);
         register_json_adapter(&app, "fixture-z-valid", fixture);
         assert!(matches!(
             app.recognize(&project.id).await.unwrap(),
@@ -4079,58 +4084,24 @@ mod tests {
             saved.extra["analysis"]["adapterId"],
             "engine.fixture-z-valid"
         );
+        let failures = saved.extra["discovery"]["reuseFailures"]
+            .as_array()
+            .unwrap();
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        assert_eq!(failures[0]["id"], "engine.fixture-a-extract");
+        assert_eq!(failures[0]["failedStage"], "extraction");
         assert_eq!(
-            saved.extra["discovery"]["reuseFailures"][0]["id"],
-            "engine.fixture-a-invalid"
+            failures[0]["evidence"][0],
+            "unsupported XP3 info/name layout"
         );
-        assert_eq!(
-            saved.extra["discovery"]["reuseFailures"][0]["failedStage"],
-            "original-roundtrip"
-        );
+        assert_eq!(failures[1]["id"], "engine.fixture-b-roundtrip");
+        assert_eq!(failures[1]["failedStage"], "original-roundtrip");
         assert!(
             !app.project_directory(&project.id)
                 .unwrap()
                 .join("adaptation")
                 .exists()
         );
-        assert_eq!(fs::read(game.join("text.json")).unwrap(), original);
-    }
-
-    #[tokio::test]
-    async fn regular_recognition_tries_next_candidate_after_extraction_is_rejected() {
-        let tools = crate::ToolPaths::development();
-        if !tools.python().is_file() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let game = root.path().join("game");
-        fs::create_dir(&game).unwrap();
-        let original = serde_json::to_vec(&vec!["line"; SMALL_EXTRACTION_THRESHOLD]).unwrap();
-        fs::write(game.join("text.json"), &original).unwrap();
-        let app = Application::open(root.path().join("data"), &tools)
-            .await
-            .unwrap();
-        let project = app.add_project(&game).await.unwrap();
-        let fixture = include_str!("../../engines/tests/fixtures/json_adapter.py");
-        let rejected = fixture.replace(
-            "elif r['operation'] == 'extract':",
-            "elif r['operation'] == 'extract':\n    out.update(success=False, error='unsupported XP3 info/name layout')",
-        );
-        register_json_adapter(&app, "fixture-a-invalid", &rejected);
-        register_json_adapter(&app, "fixture-z-valid", fixture);
-        assert!(matches!(
-            app.recognize(&project.id).await.unwrap(),
-            RecognitionResult::Extracted(SMALL_EXTRACTION_THRESHOLD)
-        ));
-        let saved = app.store.get(&project.id).await.unwrap();
-        assert_eq!(
-            saved.extra["analysis"]["adapterId"],
-            "engine.fixture-z-valid"
-        );
-        let failure = &saved.extra["discovery"]["reuseFailures"][0];
-        assert_eq!(failure["id"], "engine.fixture-a-invalid");
-        assert_eq!(failure["failedStage"], "extraction");
-        assert_eq!(failure["evidence"][0], "unsupported XP3 info/name layout");
         assert_eq!(fs::read(game.join("text.json")).unwrap(), original);
     }
 

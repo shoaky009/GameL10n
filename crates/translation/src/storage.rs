@@ -547,18 +547,6 @@ mod tests {
             "e7222a0c4862a9f7e1c277d8f976d5ac759da7275898e5814b63bb5d975bce2a"
         );
     }
-    #[test]
-    fn memory_key_matches_dotnet_fixture() {
-        let policy = TranslationPolicy {
-            style: "natural".into(),
-            ..Default::default()
-        };
-        assert_eq!(
-            memory_key(&unit("hello", "scene"), &policy),
-            "e8fcbdd30f06267f147df4305bb2e15db671a429d9b977ff5fa8b1677887ffe8"
-        );
-    }
-
     fn memory_entry(unit: &TranslationUnit, translation: &str) -> MemoryEntry {
         MemoryEntry {
             key: None,
@@ -679,9 +667,9 @@ mod tests {
             style: "natural".into(),
             ..Default::default()
         };
-        let key = memory_key(&unit, &policy);
+        let key = "e8fcbdd30f06267f147df4305bb2e15db671a429d9b977ff5fa8b1677887ffe8";
         let entry = MemoryEntry {
-            key: Some(key.clone()),
+            key: Some(key.into()),
             source_text: unit.source_text.clone(),
             context: unit.context.clone(),
             translation: "你好".into(),
@@ -695,7 +683,7 @@ mod tests {
                 .join(format!("{}.json", &key[..2])),
             &MemoryShard {
                 schema_version: 1,
-                entries: BTreeMap::from([(key, entry)]),
+                entries: BTreeMap::from([(key.into(), entry)]),
             },
         )
         .unwrap();

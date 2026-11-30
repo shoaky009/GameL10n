@@ -884,72 +884,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plain_text_fallback_does_not_limit_json_batch_size() {
-        let reply = |text: Value| {
-            (
-                200,
-                json!({"choices":[{"finish_reason":"stop","message":{"content":text.to_string()}}]}),
-            )
-        };
-        let server = mock_sequence(vec![
-            reply(json!({"0":"你好", "1":"再见"})),
-            reply(json!({"0":"谢谢"})),
-        ]);
-        let providers = [
-            local_provider(server.0),
-            local_provider_with_format(
-                "http://127.0.0.1:1/v1".into(),
-                TranslationFormat::PlainText,
-            ),
-        ];
-        let directory = tempfile::tempdir().unwrap();
-        let units = [
-            unit("hello", "Hello"),
-            unit("bye", "Goodbye"),
-            unit("thanks", "Thank you"),
-            unit("duplicate", "Hello"),
-        ];
-        let cancellation = CancellationToken::new();
-        let result = TranslationEngine::new(directory.path().into(), None)
-            .run(
-                &units,
-                &providers,
-                &TranslationPolicy::default(),
-                &TranslationOptions {
-                    batch_size: 2,
-                    ..Default::default()
-                },
-                &cancellation,
-                |update| {
-                    if update.stage == "等待重试" {
-                        cancellation.cancel();
-                    }
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            (result.completed, result.failed, result.cache_hits),
-            (4, 0, 1)
-        );
-        assert_eq!(result.translations["duplicate"], "你好");
-        let requests: Vec<_> = server.1.try_iter().collect();
-        let sizes: Vec<_> = requests
-            .iter()
-            .map(|request| {
-                serde_json::from_str::<Value>(request["messages"][1]["content"].as_str().unwrap())
-                    .unwrap()["items"]
-                    .as_object()
-                    .unwrap()
-                    .len()
-            })
-            .collect();
-        assert_eq!(sizes, [2, 1]);
-        assert_eq!(providers[1].request_count(), 0);
-        server.2.join().unwrap();
-    }
-
-    #[tokio::test]
     async fn refused_json_batch_splits_only_at_plain_text_fallback() {
         let first = mock_sequence(vec![
             (
@@ -1015,14 +949,16 @@ mod tests {
         assert_eq!(result.translations["thanks"], "谢谢");
         assert_eq!(result.translations["duplicate"], "你好");
         let first_requests: Vec<_> = first.1.try_iter().collect();
-        assert_eq!(first_requests.len(), 2);
-        let first_batch: Value = serde_json::from_str(
-            first_requests[0]["messages"][1]["content"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(first_batch["items"].as_object().unwrap().len(), 2);
+        let batch_sizes: Vec<_> = first_requests
+            .iter()
+            .map(|request| {
+                let batch: Value =
+                    serde_json::from_str(request["messages"][1]["content"].as_str().unwrap())
+                        .unwrap();
+                batch["items"].as_object().unwrap().len()
+            })
+            .collect();
+        assert_eq!(batch_sizes, [2, 1]);
         let plain_sources: Vec<_> = second
             .1
             .try_iter()

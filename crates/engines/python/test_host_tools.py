@@ -117,6 +117,9 @@ print('original')
                               workingDirectory='work/nested', arguments=['arg'], stdin='译文')
         self.assertTrue(result['success'])
         self.assertEqual(result['stdout'].strip(), 'nested arg 译文')
+        self.assertTrue(result['executionSucceeded'])
+        self.assertNotIn('reportError', result)
+        self.assertNotIn('reportContract', result)
         with self.assertRaises(ValueError):
             self.execute('run', script='work/probe.py', module='python.engines.example')
 
@@ -265,14 +268,6 @@ print(os.environ['GAMEL10N_QUESTION_ID'])
         self.assertEqual(missing['reportContract']['file'], 'work/absent.json')
         self.assertIn('write_report', missing['nextAction'])
         self.assertIn('省略 reportFile', missing['nextAction'])
-
-    def test_stdout_only_probe_needs_no_report(self):
-        result = self.execute('run', script='work/stdout.py', content="print('PAC analysis results')")
-        self.assertTrue(result['success'])
-        self.assertTrue(result['executionSucceeded'])
-        self.assertEqual(result['stdout'].strip(), 'PAC analysis results')
-        self.assertNotIn('reportError', result)
-        self.assertNotIn('reportContract', result)
 
     def test_report_helper_writes_actual_findings_without_imports_from_nested_directory(self):
         result = self.execute('run', script='work/report-helper.py', reportFile='work/reports/helper.json',

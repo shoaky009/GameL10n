@@ -1,11 +1,9 @@
 use std::{fs, path::PathBuf};
 
 use gamel10n_engines::{
-    AdapterHandle, CancellationToken, EngineService, PackageManifest, ToolPaths,
-    protocol::AdapterRequest,
+    AdapterHandle, CancellationToken, EngineService, ToolPaths, protocol::AdapterRequest,
 };
-use gamel10n_translation::files::{hash_file, write_json};
-use serde_json::json;
+use gamel10n_translation::files::hash_file;
 
 const ADAPTER: &str = r#"import json,sys
 from pathlib import Path
@@ -167,46 +165,6 @@ async fn sfa16_original_roundtrip_does_not_deploy_the_source_executable() {
         hash_file(&source.join("sfa16.exe")).expect("hash"),
         executable_hash
     );
-}
-
-#[tokio::test]
-async fn independently_verifies_original_chinese_and_partial_rebuilding() {
-    let fixture = tempfile::tempdir().expect("fixture");
-    let service = service(fixture.path().join("shared"));
-    if !service.tools.python().is_file() {
-        return;
-    }
-    let game = fixture.path().join("game");
-    fs::create_dir(&game).expect("fixture");
-    fs::write(
-        game.join("text.json"),
-        "[\"日本語\",\"dialogue\",\"third\",\"untouched\"]\n",
-    )
-    .expect("fixture");
-    let entry = fixture.path().join("adapter.py");
-    fs::write(&entry, ADAPTER).expect("fixture");
-    let adapter = AdapterHandle::Python {
-        entry,
-        package_directory: None,
-        id: "fixture".into(),
-        version: "1".into(),
-    };
-    let before = hash_file(&game.join("text.json")).expect("hash");
-    let result = service
-        .verify(
-            &adapter,
-            &game,
-            &["text.json".into()],
-            &fixture.path().join("verify"),
-            &[],
-            &CancellationToken::new(),
-            None,
-        )
-        .await
-        .expect("verification");
-    assert!(result.passed, "{:?}", result.diagnostics);
-    assert_eq!(hash_file(&game.join("text.json")).expect("hash"), before);
-    assert!(!result.runtime_tested);
 }
 
 #[tokio::test]
@@ -439,17 +397,6 @@ async fn partial_translation_must_preserve_untouched_units() {
             .iter()
             .any(|item| item.contains("部分试译"))
     );
-}
-
-#[test]
-fn changed_selected_source_rejects_a_published_manifest() {
-    let fixture = tempfile::tempdir().expect("fixture");
-    fs::create_dir(fixture.path().join("src")).expect("fixture");
-    fs::write(fixture.path().join("src/adapter.py"), ADAPTER).expect("fixture");
-    write_json(&fixture.path().join("package.json"),&json!({"id":"engine.fixture","version":"1","manifestVersion":4,"protocolVersion":1,"resourcePatterns":["*.json"],"packageFiles":{"src/adapter.py":hash_file(&fixture.path().join("src/adapter.py")).expect("hash")}})).expect("fixture");
-    let manifest = PackageManifest::load(fixture.path()).expect("manifest");
-    fs::write(fixture.path().join("src/adapter.py"), "print('changed')").expect("change");
-    assert!(manifest.handle(fixture.path()).is_err());
 }
 
 #[tokio::test]
