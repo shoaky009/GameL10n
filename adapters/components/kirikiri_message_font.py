@@ -54,9 +54,12 @@ def inspect(archive, files, characters):
         if missing:
             return dict(face=face[1], file=entry.name, missingCount=len(missing), missing=''.join(missing[:16]),
                         registrationScript=config.name, dialogueScript=initializer.name,
-                        buildAdvice='在译文 build 中处理该对白样式：System.addFont 注册字体，'
-                                    'sf.MessageFontFace 经 deffont 选中默认字面。优先保留已有字形，'
-                                    '为缺字选可用的同风格备用字体。若需整套换字，用 inspect_font_coverage '
-                                    '的 preserveSource 核对原文符号、假名和译文覆盖；sfnt-patch-font '
-                                    '可准备私有字体。原文回填保留原资源。系统回退的实际效果待实机确认。')
+                        buildAdvice='首次编写译文 build 时，把字体和台词放入同一次封包写入。使用覆盖该样式原文与译文的字体，'
+                                    '让 registrationScript 中的 System.addFont 加载它，并让 dialogueScript 中的 '
+                                    'sf.MessageFontFace 选中它的实际家族名。KAG 的逗号列表优先选择存在的字体，'
+                                    '原字库存在时不能据此保证逐字补缺。随补丁输出许可，原文回填沿用原字节。',
+                        componentCall=dict(tool='copy_adapter_components',
+                                           arguments=dict(ids=['sfnt-patch-font'],
+                                                          sourceBundle='NotoSansSC')),
+                        componentChoice='简体黑体可直接使用此调用，宋体可选 NotoSerifSC。')
         return None

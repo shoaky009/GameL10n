@@ -785,6 +785,10 @@
             "preparedAsset": {
               "type": ["string", "null"],
               "description": "Optional work/ path to a file prepared by a selected component, such as work/vntextproxy/winmm.dll. The host checks the component's pinned filename and SHA-256 and registers tools/<filename> for release."
+            },
+            "sourceBundle": {
+              "type": ["string", "null"],
+              "description": "Optional named source bundle from one selected component. Copies its pinned asset and matching license into src/tools and registers both for build-time use."
             }
           },
           "required": [

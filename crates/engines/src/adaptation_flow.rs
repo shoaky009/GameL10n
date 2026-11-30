@@ -53,7 +53,7 @@ pub(super) fn objective_context(objective: &str) -> &'static str {
     } else if objective.eq_ignore_ascii_case("expandcoverage") {
         "当前任务目标：扩展文字覆盖（ExpandCoverage）。沿用现有解析、字体和回填方案，按实际证据补齐玩家可见文字。保留已有单位的 ID、上下文、speaker、kind 和 protectedTokens。优先处理当前已知遗漏，未调查类别不等于已知缺失；完整验收后收敛发布，运行效果待验证放在 runtimeChecks。"
     } else {
-        "当前任务目标：开发可用适配器（Develop）。按用户要求和实际证据实现提取与中文回填，复用已有源码和调查结论。先完成可验证的实现；完整 test_adapter 通过后收敛发布，明确披露已知遗漏与运行效果待验证项，不为假设的类别无限扩展。"
+        "当前任务目标：开发可用适配器（Develop）。实现提取和目标语言回填。已定位对白字体且确认缺字时，把可覆盖译文的字体接入首次译文构建，并保留未译原文的字形。字体来源尚不明确时可继续试译。复用已有源码及调查结论，完整 test_adapter 通过后收敛发布，披露已知遗漏与运行效果待验证项。"
     }
 }
 

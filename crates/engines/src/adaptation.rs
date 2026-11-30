@@ -1213,7 +1213,9 @@ impl EngineService {
                     .await
             }
             "inspect_adapter_component" => self.inspect_component(args, cancellation).await,
-            "copy_adapter_components" => self.copy_components(workspace, state, args),
+            "copy_adapter_components" => {
+                components::copy_selected(self, workspace, state, args, cancellation).await
+            }
             "search_engine_references" | "inspect_engine_reference" => {
                 let result =
                     tools::query_engine_reference(self, workspace, state, name, args, cancellation)
@@ -1974,15 +1976,6 @@ impl EngineService {
         cancellation: &CancellationToken,
     ) -> Result<Value, EngineError> {
         components::inspect(self, args, cancellation)
-    }
-
-    fn copy_components(
-        &self,
-        workspace: &Path,
-        state: &mut Session,
-        args: &Value,
-    ) -> Result<Value, EngineError> {
-        components::copy(self, workspace, state, args)
     }
 
     async fn run_component(
@@ -4785,7 +4778,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (service, request, workspace, mut state) = fixture(root.path());
         let cancellation = CancellationToken::new();
-        service.copy_components(&workspace, &mut state, &json!({"ids":["xp3-yuz-cx"]})).unwrap();
+        components::copy(&service, &workspace, &mut state, &json!({"ids":["xp3-yuz-cx"]})).unwrap();
         assert!(state.release_files.iter().any(|f| f.path == "tools/msg-tool-LICENSE.txt" && f.role == "license"));
         let content = r#"
 from io import BytesIO

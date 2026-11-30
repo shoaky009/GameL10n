@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.22.0";
+const VERSION: &str = "2.23.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -63,6 +63,8 @@ struct Component {
     files: Vec<ComponentFile>,
     #[serde(default)]
     prepared_assets: BTreeMap<String, PinnedAsset>,
+    #[serde(default)]
+    source_bundles: BTreeMap<String, SourceBundle>,
     engine_families: Vec<String>,
     #[serde(default)]
     search_aliases: Vec<String>,
@@ -106,6 +108,12 @@ impl ComponentFile {
 struct PinnedAsset {
     size: u64,
     sha256: String,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct SourceBundle {
+    asset: String,
+    license: String,
 }
 
 pub(super) fn is_release_source(path: &str) -> bool {
@@ -227,15 +235,18 @@ pub(super) fn matches_shipped_dependency(
         return Ok(hash_bytes(content) == sha256);
     }
     let components = catalog()?;
-    if let Some(name) = path.strip_prefix("src/tools/")
-        && components.iter().any(|component| {
-            component
-                .prepared_assets
-                .get(name)
-                .is_some_and(|pin| pin.sha256 == sha256)
-        })
-    {
-        return Ok(true);
+    if let Some(name) = path.strip_prefix("src/tools/") {
+        for component in &components {
+            if component.prepared_assets.get(name).is_some_and(|pin| pin.sha256 == sha256) {
+                return Ok(true);
+            }
+            if component.source_bundles.values().any(|bundle| bundle.asset == name || bundle.license == name)
+                && let Some(sources) = crate::adapter_assets::sources(&component.id)?
+                && sources.get(name).is_some_and(|pin| pin.sha256 == sha256)
+            {
+                return Ok(true);
+            }
+        }
     }
     let file = components
         .into_iter()
@@ -360,6 +371,9 @@ fn describe(component: &Component, service: &EngineService) -> Value {
     });
     if let Some(call) = &component.probe_call {
         description["probeCall"] = call.clone();
+    }
+    if !component.source_bundles.is_empty() {
+        description["sourceBundles"] = json!(component.source_bundles);
     }
     description
 }
@@ -580,6 +594,59 @@ pub(super) fn copy(
     state: &mut Session,
     args: &Value,
 ) -> Result<Value, EngineError> {
+    copy_files(service, workspace, state, args, Vec::new(), None)
+}
+
+pub(super) async fn copy_selected(
+    service: &EngineService,
+    workspace: &Path,
+    state: &mut Session,
+    args: &Value,
+    cancellation: &CancellationToken,
+) -> Result<Value, EngineError> {
+    if args["sourceBundle"].is_null() {
+        return copy(service, workspace, state, args);
+    }
+    let bundle_name = text(args, "sourceBundle")?;
+    let selections = strings(args, "ids")?;
+    let [id] = selections.as_slice() else {
+        return Err(EngineError::Protocol("选择素材包时只需指定其所属组件。".into()));
+    };
+    let catalog = catalog()?;
+    let component = find(&catalog, id)?;
+    let bundle = component
+        .source_bundles
+        .get(bundle_name)
+        .ok_or_else(|| EngineError::Protocol("组件未登记此素材包。".into()))?;
+    let required = crate::protocol::RequiredAssets {
+        catalog: component.id.clone(),
+        files: vec![bundle.asset.clone(), bundle.license.clone()],
+    };
+    let paths = crate::adapter_assets::resolve(service, &required, cancellation).await?;
+    let pins = crate::adapter_assets::sources(&component.id)?.unwrap_or_default();
+    let mut files = Vec::new();
+    for (name, path) in paths {
+        if cancellation.is_cancelled() {
+            return Err(EngineError::Cancelled);
+        }
+        let bytes = fs::read(&path)?;
+        if pins.get(&name).is_none_or(|pin| pin.sha256 != hash_bytes(&bytes)) {
+            return Err(EngineError::Rejected(format!("素材缓存内容已变化：{name}")));
+        }
+        files.push((format!("src/tools/{name}"), bytes));
+    }
+    let license = format!("src/tools/{}", bundle.license);
+    copy_files(service, workspace, state, args, files, Some(&license))
+}
+
+fn copy_files(
+    service: &EngineService,
+    workspace: &Path,
+    state: &mut Session,
+    args: &Value,
+    mut files: Vec<(String, Vec<u8>)>,
+    source_license: Option<&str>,
+) -> Result<Value, EngineError> {
     let ids = strings(args, "ids")?;
     if ids.is_empty() || ids.len() > 4 {
         return Err(EngineError::Protocol("每次选择 1 到 4 个组件。".into()));
@@ -592,7 +659,6 @@ pub(super) fn copy(
             selected.push(find(&components, &id)?);
         }
     }
-    let mut files = Vec::new();
     let mut destinations = BTreeSet::new();
     for component in &selected {
         for file in &component.files {
@@ -688,7 +754,8 @@ pub(super) fn copy(
             &mut selection,
             ReleaseFile {
                 path: relative.trim_start_matches("src/").into(),
-                role: if is_release_source(relative)
+                role: if source_license == Some(relative.as_str())
+                    || is_release_source(relative)
                     || relative.ends_with("/VNTextProxy-LICENSE.txt")
                     || relative.ends_with("/msg-tool-LICENSE.txt")
                     || relative.ends_with("/GameL10n.FontBridge.LICENSE")
@@ -1167,6 +1234,15 @@ mod tests {
         )
         .unwrap();
         assert!(description["sources"]["NotoSerifSC-OFL.txt"]["sha256"].is_string());
+        for bundle in description["sourceBundles"].as_object().unwrap().values() {
+            for key in ["asset", "license"] {
+                let name = bundle[key].as_str().unwrap();
+                let path = format!("src/tools/{name}");
+                let hash = description["sources"][name]["sha256"].as_str().unwrap();
+                assert!(matches_shipped_dependency(&service, &path, hash).unwrap());
+                assert!(!matches_shipped_dependency(&service, &path, "different").unwrap());
+            }
+        }
         let mut state = Session::default();
         copy(
             &service,

@@ -22,7 +22,7 @@ struct PinnedFile {
 #[derive(Serialize)]
 pub(crate) struct PublicSource {
     url: String,
-    sha256: String,
+    pub(crate) sha256: String,
 }
 
 pub(crate) fn sources(

@@ -185,11 +185,15 @@
   },
   {
     "id": "sfnt-patch-font",
+    "sourceBundles": {
+      "NotoSansSC": {"asset":"NotoSansSC-VF.ttf","license":"NotoSansSC-OFL.txt"},
+      "NotoSerifSC": {"asset":"NotoSerifSC-VF.ttf","license":"NotoSerifSC-OFL.txt"}
+    },
     "name": "补丁字体生成、译文覆盖与笔画对照",
     "scope": "为使用独立 TTF/OTF 字体的样式生成私有名称的字体文件，支持静态与可变字体。沿用源字体字形、字重和字宽。可用 Windows GDI 对照原版字号下的笔宽、墨量、基线及实际选中的 face。",
     "origin": "GameL10n 内置 Python 标准库组件，sources 提供可按需取用的 Noto Sans SC、Noto Serif SC 和 OFL 许可。",
     "api": "from tools.patch_font import derive, coverage。derive(source_bytes, family, line_metrics=None) 返回字体文件内容，默认沿用源字体行度量。只有实测行高需要修正时才传 {ascent,descent,lineGap}（源字体单位，descent 为非负数）。coverage(font_bytes, translations.values()) 按不同字符检查 Unicode cmap 4/12，返回 tested、missing 和需按序列验证的 sequenceDependent。work 探针接受独立 family、work/ 输出路径和游戏实际的 reference LOGFONT，如使用 GDI+ 可加 renderer='gdiplus'。text 同时放共同汉字和真实译句，最多 512 字符。原字体允许缺翻译字。written 表示候选文件已通过样本覆盖和 GDI 名称检查并写入。字重与间距按 comparison 判读，runtimeTested 始终为 false。",
-    "example": "copy_adapter_components(ids=[\"sfnt-patch-font\"])\n# Run probeCall with the actual font request and a real line first. For VNTextProxy use the family as the filename stem.\nfrom tools.patch_font import derive, coverage\nfont = derive(source_bytes, family)\nchecked = coverage(font, translations.values())\nif checked['missing']:\n    raise ValueError('字体缺字：' + ''.join(checked['missing'][:32]))\n# Write font to the confirmed engine slot and include the source font license.",
+    "example": "copy_adapter_components(ids=[\"sfnt-patch-font\"],sourceBundle=\"NotoSansSC\")\n# Omit sourceBundle to use an existing licensed source. For a confirmed embedded slot in a translated build:\nfrom tools.patch_font import derive, coverage\nsource = adapter_directory / 'tools' / 'NotoSansSC-VF.ttf'\nfont = derive(source.read_bytes(), family)\nchecked = coverage(font, texts_for_this_face)\n# Select a covered face or an available fallback. Write it to the registered font slot, select its family for dialogue, and include tools/NotoSansSC-OFL.txt in the patch.",
     "probeCall": {
       "tool": "run_engine_python",
       "arguments": {
