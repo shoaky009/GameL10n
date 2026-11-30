@@ -84,7 +84,64 @@ fn append_failure(state: &mut Session, call: &ToolCall, reason: &str) {
     state.messages.push(json!({"role":"tool","tool_call_id":call.id,"content":json!({"success":false,"error":reason}).to_string()}));
 }
 
+fn retain_repair_reply(state: &mut Session, request: &AdaptationRequest<'_>) {
+    let previous_patch = state
+        .extra
+        .get("repairPatch")
+        .and_then(|p| p["patchId"].as_str());
+    let patch = request
+        .inputs
+        .repair_patch
+        .as_ref()
+        .and_then(|p| p["patchId"].as_str());
+    if !request.objective.eq_ignore_ascii_case("repair")
+        || !state.objective.eq_ignore_ascii_case("repair")
+        || previous_patch.is_none()
+        || previous_patch != patch
+        || state.repair_issue != request.inputs.repair_issue
+    {
+        state.extra.remove("repairReplies");
+        return;
+    }
+    let reply = request.user_instruction.trim();
+    if request.resume_session
+        || reply.is_empty()
+        || state.last_status != AdaptationStatus::WaitingForUser
+    {
+        return;
+    }
+    let Some(question) = state
+        .extra
+        .get("blocker")
+        .filter(|blocker| blocker["kind"] == "needs_input")
+        .and_then(|blocker| blocker["nextAction"].as_str())
+    else {
+        return;
+    };
+    let excerpt = |value: &str| {
+        let mut chars = value.chars();
+        let mut text: String = chars.by_ref().take(480).collect();
+        if chars.next().is_some() {
+            text.push('…');
+        }
+        text
+    };
+    let pair = json!({"request":excerpt(question),"reply":excerpt(reply)});
+    let replies = state
+        .extra
+        .entry("repairReplies".to_owned())
+        .or_insert_with(|| json!([]));
+    if let Some(replies) = replies.as_array_mut() {
+        replies.retain(|prior| *prior != pair);
+        replies.push(pair);
+        if replies.len() > 3 {
+            replies.remove(0);
+        }
+    }
+}
+
 pub(super) fn recover(state: &mut Session, request: &AdaptationRequest<'_>, identity: &str) {
+    retain_repair_reply(state, request);
     workflow::recover(state);
     if let Some(interrupted) = state.running_tool_id.take() {
         for ticket in &mut state.repairs {
@@ -2809,6 +2866,60 @@ mod tests {
         let resume =
             continuation(&state, &workspace, Some(&inventory), 0, &BTreeSet::new()).unwrap();
         assert!(resume.contains(&state.repairs[0].id));
+    }
+
+    #[tokio::test]
+    async fn repair_reply_keeps_the_test_conditions_in_the_next_model_request() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, mut request, workspace, mut state) = fixture(root.path());
+        request.objective = "Repair".into();
+        request.inputs.repair_issue = Some(RepairIssue::PatchNotApplied);
+        request.inputs.repair_patch = Some(json!({"patchId":"trial"}));
+        state.objective.clone_from(&request.objective);
+        state.repair_issue = request.inputs.repair_issue;
+        state.last_status = AdaptationStatus::WaitingForUser;
+        state
+            .extra
+            .insert("repairPatch".into(), json!({"patchId":"trial"}));
+        let question = "Return to the scene from an earlier save. Which text appeared?";
+        state.extra.insert(
+            "blocker".into(),
+            json!({"kind":"needs_input","nextAction":question}),
+        );
+        request.user_instruction = "No change".into();
+        request.resume_session = true;
+        recover(&mut state, &request, "one");
+        assert!(!state.extra.contains_key("repairReplies"));
+        request.resume_session = false;
+        recover(&mut state, &request, "two");
+        let (provider, server) = model(vec![input_required_response("clarify")]);
+        run(
+            &service,
+            &request,
+            &provider,
+            &workspace,
+            &workspace.join("session.json"),
+            &mut state,
+            "Continue".into(),
+            &CancellationToken::new(),
+            None,
+            &|_| Ok(()),
+        )
+        .await
+        .unwrap();
+        let requests = server.join().unwrap();
+        let prompt = requests[0]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|message| message["content"].as_str())
+            .collect::<String>();
+        assert!(prompt.contains(&json!({"request":question,"reply":"No change"}).to_string()));
+
+        state.last_status = AdaptationStatus::WaitingForUser;
+        request.inputs.repair_patch = Some(json!({"patchId":"another-trial"}));
+        recover(&mut state, &request, "two");
+        assert!(!state.extra.contains_key("repairReplies"));
     }
 
     #[tokio::test]
