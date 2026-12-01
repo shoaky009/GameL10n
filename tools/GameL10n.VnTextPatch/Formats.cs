@@ -21,7 +21,7 @@ using VNTextPatch.Shared.Scripts.Yuris;
 namespace GameL10n.VnTextPatch;
 
 internal sealed record Format(string Key, Func<IScript> Create, string[] Extensions, string[] Companions,
-    Func<string, bool>? ProbeFile = null)
+    Func<string, bool>? ProbeFile = null, Func<Encoding, Encoding, IScript>? CreateWithEncoding = null)
 {
     public bool Matches(string path) => Extensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
     public static Format Get(string key) => All.FirstOrDefault(x => x.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
@@ -43,7 +43,8 @@ internal sealed record Format(string Key, Func<IScript> Create, string[] Extensi
             path => MatchesTxtSyntax(path, @"(?m)(?:^\s*@(?:iscript|jump|s|p|l|r|cm|eval|font)\b|\[(?:iscript|jump|p|l|r|cm|eval|font)(?:\s|\]))")),
         new("KirikiriSoc", () => new KirikiriSocScript(), [".soc"], []),
         new("KirikiriTjs", () => new KirikiriTjsScript(), [".tjs"], []),
-        new("Majiro", () => new MajiroScript(), [".mjo"], []),
+        new("Majiro", () => new MajiroScript(), [".mjo"], [],
+            CreateWithEncoding: (source, output) => new MajiroScript(source, output)),
         new("Musica", () => new MusicaScript(), [".sc"], []),
         new("Mware", () => new MwareScript(), [".nut"], []),
         new("Propeller", () => new PropellerScript(), [".msc"], []),
@@ -59,7 +60,8 @@ internal sealed record Format(string Key, Func<IScript> Create, string[] Extensi
         new("TmrHiroAdvSystemCode", () => new TmrHiroAdvSystemCodeScript(), [".srp"], []),
         new("TmrHiroAdvSystemText", () => new TmrHiroAdvSystemTextScript(), ["", ".dat", ".txt"], []),
         new("Whale", () => new WhaleScript(), [".txt", ""], [], WhaleScript.HasScriptEvidence),
-        new("Yuris", () => new YurisScript(), [".ybn"], ["ysc.ybn"])
+        new("Yuris", () => new YurisScript(), [".ybn"], ["ysc.ybn"],
+            CreateWithEncoding: (source, output) => new YurisScript(source, output))
     ];
 
     private static bool MatchesTxtSyntax(string path, string pattern)

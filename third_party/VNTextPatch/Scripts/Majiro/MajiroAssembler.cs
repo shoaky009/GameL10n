@@ -4,7 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using VNTextPatch.Shared.Util;
 
 namespace VNTextPatch.Shared.Scripts.Majiro
 {
@@ -12,9 +11,11 @@ namespace VNTextPatch.Shared.Scripts.Majiro
     {
         private readonly MemoryStream _stream;
         private readonly BinaryWriter _writer;
+        private readonly Encoding _encoding;
 
-        public MajiroAssembler()
+        public MajiroAssembler(Encoding encoding)
         {
+            _encoding = encoding;
             _stream = new MemoryStream();
             _writer = new BinaryWriter(_stream);
         }
@@ -42,9 +43,9 @@ namespace VNTextPatch.Shared.Scripts.Majiro
 
                     case 's':
                         string str = (string)operands[i];
-                        byte[] bytes = StringUtil.SjisTunnelEncoding.GetBytes(str);
+                        byte[] bytes = _encoding.GetBytes(str);
 
-                        _writer.Write((ushort)(bytes.Length + 1));
+                        _writer.Write(checked((ushort)(bytes.Length + 1)));
                         _writer.Write(bytes);
                         _writer.Write((byte)0);
                         break;

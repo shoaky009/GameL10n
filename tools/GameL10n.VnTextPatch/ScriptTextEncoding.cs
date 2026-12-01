@@ -6,30 +6,34 @@ using VNTextPatch.Shared.Util;
 namespace GameL10n.VnTextPatch;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed record YurisEncodingOptions(string Source = "cp932", string Output = "cp932", string? Mapping = null);
+internal sealed record ScriptEncodingOptions(string Source = "cp932", string Output = "cp932", string? Mapping = null);
 
-internal sealed record YurisTextCodecs(Encoding Source, Encoding Output)
+internal sealed record ScriptTextCodecs(Encoding Source, Encoding Output)
 {
-    public static YurisTextCodecs? Create(string format, YurisEncodingOptions? options)
+    public static ScriptTextCodecs? Create(string format, Request request)
     {
+        if (request.YurisEncoding is not null && format != "Yuris")
+            throw new InvalidDataException("yurisEncoding 仅适用于 YU-RIS。");
+        if (request.MajiroEncoding is not null && format != "Majiro")
+            throw new InvalidDataException("majiroEncoding 仅适用于 Majiro。");
+        var options = request.YurisEncoding ?? request.MajiroEncoding;
         if (options is null) return null;
-        if (format != "Yuris") throw new InvalidDataException("yurisEncoding 仅适用于 YU-RIS。");
         if (options.Source is not ("cp932" or "sjis-tunnel") || options.Output is not ("cp932" or "sjis-tunnel"))
-            throw new InvalidDataException("yurisEncoding.source/output 必须是 cp932 或 sjis-tunnel。");
+            throw new InvalidDataException($"{format} 的 source/output 编码必须是 cp932 或 sjis-tunnel。");
         bool tunnel = options.Source == "sjis-tunnel" || options.Output == "sjis-tunnel";
         if (!tunnel && !string.IsNullOrEmpty(options.Mapping))
             throw new InvalidDataException("CP932 输入及输出不能配置 SJIS tunnel mapping。");
         if (tunnel && options.Mapping is null)
             throw new InvalidDataException("SJIS tunnel 必须显式提供有序 mapping；工具不会新增或重排映射。");
         Encoding strict = StringUtil.SjisEncoding;
-        Encoding codec = tunnel ? new YurisTextEncoding(options.Mapping!) : strict;
+        Encoding codec = tunnel ? new FixedSjisTunnelEncoding(options.Mapping!) : strict;
         return new(options.Source == "sjis-tunnel" ? codec : strict, options.Output == "sjis-tunnel" ? codec : strict);
     }
 }
 
 // VNTextProxy v0.0.41 wire format. The caller owns sjis_ext.bin and runtime support.
 // This request-local codec consumes a fixed mapping and never allocates new slots.
-internal sealed class YurisTextEncoding : Encoding
+internal sealed class FixedSjisTunnelEncoding : Encoding
 {
     private const int Capacity = 59 * 58;
     private static readonly byte[] Avoid = [9, 10, 13, 32, 44];
@@ -38,7 +42,7 @@ internal sealed class YurisTextEncoding : Encoding
     private readonly Dictionary<char, ushort> _encoded = [];
     private readonly Encoding _cp932 = StringUtil.SjisEncoding;
 
-    public YurisTextEncoding(string mapping)
+    public FixedSjisTunnelEncoding(string mapping)
     {
         if (mapping.Length > Capacity)
             throw new InvalidDataException("SJIS tunnel mapping 超过 3422 个字符。");

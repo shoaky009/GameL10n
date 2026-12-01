@@ -15,7 +15,7 @@ def bundle_sources(repo, output):
     files = [('vendor/' + path.relative_to(repo / 'third_party/VNTextPatch').as_posix(), path)
              for path in (repo / 'third_party/VNTextPatch').rglob('*.cs')]
     files += [('worker/' + name, repo / 'tools/GameL10n.VnTextPatch' / name)
-              for name in ('Worker.cs', 'Formats.cs', 'Protocol.cs', 'YurisTextEncoding.cs', 'Serialization/VnTextPatchJson.cs')]
+              for name in ('Worker.cs', 'Formats.cs', 'Protocol.cs', 'ScriptTextEncoding.cs', 'Serialization/VnTextPatchJson.cs')]
     with zipfile.ZipFile(output / 'sources.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         for name, path in sorted(files):
             info = zipfile.ZipInfo(name, (2000, 1, 1, 0, 0, 0))

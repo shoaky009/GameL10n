@@ -22,7 +22,7 @@
 | Kirikiri KS | `KirikiriKs` | `.ks`、`.txt` | 回填 UTF-16；运行时需接受该编码并配置中文字体；角色名标签依游戏而异。自动识别会排除属于 TyranoScript 运行时的 data 目录。 |
 | Kirikiri SOC | `KirikiriSoc` | `.soc` | 同 KS 文本处理；运行时需接受 UTF-16 |
 | Kirikiri 编译 TJS | `KirikiriTjs` | `.tjs` | UTF-16 字符串、Unicode 字体；仅 `TJS2100` 编译格式，不含任意 TJS 源码 |
-| Majiro | `Majiro` | `.mjo` | SJIS；对应的 MJO 字节码版本 |
+| Majiro | `Majiro` | `.mjo` | MJO V1/X1 的对白、静态菜单文字和注音。运行时计算的参数保留在原指令中。默认严格 CP932，可显式读写固定 SJIS 隧道映射。 |
 | Musica | `Musica` | `.sc` | SJIS；对应的文本命令格式 |
 | Mware | `Mware` | `.nut` | Squirrel v2 编译脚本；按文件编码需要 SJIS或 Unicode 字体 |
 | Propeller／Stuff Script Engine | `Propeller` | `.msc` | SJIS；对应的 MSC 指令版本 |
@@ -47,5 +47,7 @@
 保留原目录层次及伴随文件，尤其 Softpal 三类文件和 YU-RIS 命令表。先完成原文回填，再选段试译，确认显示、选项、控制标签与换行后全量翻译。
 
 未修改资源保留原字节，修改后由解析器更新文本、长度、偏移和指令。编码构建失败仍保留译文，可在补足运行支持后复用。
+
+Majiro 使用 VNTextProxy 时，先在适配器内为各剧本统一规划字符映射，复用已有 `sjis_ext.bin` 的槽位顺序。原版构建和校验传 `majiroEncoding={"source":"cp932","output":"sjis-tunnel","mapping":"…"}`，其中 `mapping` 为按槽位顺序排列的实际字符。单独提取已生成的补丁时，输入编码选 `sjis-tunnel` 并传入相同映射。适配器负责输出映射和匹配的运行组件。[VNTextProxy 运行组件](../components/vntextproxy-runtime.md)
 
 PSB SCN 使用独立组件，相关格式见 [SCN 组件](../components.md#scn-文本语义)。

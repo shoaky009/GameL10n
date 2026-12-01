@@ -12,6 +12,17 @@ namespace VNTextPatch.Shared.Scripts.Majiro
     {
         public string Extension => ".mjo";
 
+        private readonly Encoding _sourceEncoding;
+        private readonly Encoding _outputEncoding;
+
+        public MajiroScript() : this(StringUtil.SjisEncoding, StringUtil.SjisEncoding) { }
+
+        public MajiroScript(Encoding sourceEncoding, Encoding outputEncoding)
+        {
+            _sourceEncoding = sourceEncoding;
+            _outputEncoding = outputEncoding;
+        }
+
         private byte[] _data = [];
         private int _codeOffset;
         private int _codeSize;
@@ -20,7 +31,7 @@ namespace VNTextPatch.Shared.Scripts.Majiro
         private readonly List<int> _absoluteAddressOffsets = new List<int>();
         private readonly List<int> _relativeAddressOffsets = new List<int>();
         private readonly List<MajiroTextCodeRange> _textCodeRanges = new List<MajiroTextCodeRange>();
-        private int _numInlineLineMarkers;
+        private readonly List<int> _lineMarkers = new();
 
         public void Load(ScriptLocation location)
         {
@@ -29,7 +40,7 @@ namespace VNTextPatch.Shared.Scripts.Majiro
             _absoluteAddressOffsets.Clear();
             _relativeAddressOffsets.Clear();
             _textCodeRanges.Clear();
-            _numInlineLineMarkers = 0;
+            _lineMarkers.Clear();
 
             Stream stream = new MemoryStream(_data);
             ReadHeader(stream, out bool encrypted);
@@ -108,188 +119,173 @@ namespace VNTextPatch.Shared.Scripts.Majiro
 
         private void ReadCode(Stream stream)
         {
-            List<int> remainingAddresses = new List<int>();
-            remainingAddresses.Add(_entryPointAddr);
-            remainingAddresses.AddRange(_functionAddrs);
-            while (true)
+            // A branch may enter an argument list or a ruby expression from either direction.
+            // Identify those boundaries before combining instructions into editable text.
+            var entries = new SortedSet<int>(_functionAddrs) { _entryPointAddr };
+            var blockStarts = entries.Select(address => _codeOffset + address).ToHashSet();
+            var instructions = new List<(int Start, int End, short Opcode, List<object> Operands)>();
+            var disassembler = new MajiroDisassembler(stream, _sourceEncoding);
+            disassembler.RelativeAddressEncountered += offset =>
             {
-                int currentAddr = (int)stream.Position - _codeOffset;
-                remainingAddresses.RemoveAll(a => a < currentAddr);
-                if (remainingAddresses.Count == 0)
-                    break;
+                _relativeAddressOffsets.Add(offset);
+                int target = offset + 4 + BitConverter.ToInt32(_data, offset);
+                blockStarts.Add(target);
+                entries.Add(target - _codeOffset);
+            };
 
-                ReadCodeUntilRet(stream, remainingAddresses.Min(), remainingAddresses);
-            }
-        }
-
-        private void ReadCodeUntilRet(Stream stream, int addr, List<int> remainingAddresses)
-        {
-            stream.Position = _codeOffset + addr;
-            MajiroDisassembler disassembler = new MajiroDisassembler(stream);
-            disassembler.RelativeAddressEncountered +=
-                offset =>
+            while (entries.Count != 0)
+            {
+                int address = entries.Min;
+                entries.Remove(address);
+                if (address < stream.Position - _codeOffset)
+                    continue;
+                stream.Position = _codeOffset + address;
+                while (stream.Position < stream.Length)
                 {
-                    _relativeAddressOffsets.Add(offset);
+                    int start = (int)stream.Position;
+                    var (opcode, operands) = disassembler.ReadInstruction();
+                    instructions.Add((start, (int)stream.Position, opcode, operands));
+                    if (opcode == MajiroOpcodes.Ret)
+                        break;
+                }
+            }
 
-                    int distance = BitConverter.ToInt32(_data, offset);
-                    int targetAddr = (offset - _codeOffset) + 4 + distance;
-                    remainingAddresses.Add(targetAddr);
-                };
-
-            Stack<MajiroTextCodeRange> ldstrRanges = new Stack<MajiroTextCodeRange>();
-            int textStartOffset = -1;
+            // Track direct argument pushes in stack order. A null is a known argument
+            // position whose value is calculated at runtime or is not a literal string.
+            var arguments = new List<MajiroTextCodeRange?>();
             string? currentText = null;
-            while (stream.Position < stream.Length)
-            {
-                int instrOffset = (int)stream.Position;
-                (short opcode, List<object> operands) = disassembler.ReadInstruction();
+            int textStart = 0;
+            int textEnd = 0;
 
+            void FinishText()
+            {
+                if (!string.IsNullOrWhiteSpace(currentText))
+                    _textCodeRanges.Add(new MajiroTextCodeRange(textStart, textEnd - textStart, currentText.Trim(), MajiroTextCodeType.Text));
+                currentText = null;
+            }
+
+            void AppendText(int start, int end, string value)
+            {
+                if (currentText != null && textEnd != start)
+                    FinishText();
+                if (currentText == null)
+                    textStart = start;
+                currentText += value;
+                textEnd = end;
+            }
+
+            foreach (var (start, end, opcode, operands) in instructions)
+            {
+                if (blockStarts.Contains(start))
+                {
+                    FinishText();
+                    arguments.Clear();
+                }
                 switch (opcode)
                 {
-                    case MajiroOpcodes.LdcI:
+                    case MajiroOpcodes.Ldstr:
+                        arguments.Add(new MajiroTextCodeRange(start, end - start, (string)operands[0], MajiroTextCodeType.Ldstr));
                         break;
 
-                    case MajiroOpcodes.Ldstr:
-                        ldstrRanges.Push(new MajiroTextCodeRange(instrOffset, (int)stream.Position - instrOffset, (string)operands[0], MajiroTextCodeType.Ldstr));
+                    case MajiroOpcodes.LdcI:
+                    case MajiroOpcodes.Ld:
+                    case MajiroOpcodes.LdcR:
+                        FinishText();
+                        arguments.Add(null);
                         break;
 
                     case MajiroOpcodes.Text:
-                        if (textStartOffset < 0)
-                            textStartOffset = instrOffset;
-
-                        currentText += operands[0];
-                        break;
-
-                    case MajiroOpcodes.Proc:
+                        arguments.Clear();
+                        AppendText(start, end, (string)operands[0]);
                         break;
 
                     case MajiroOpcodes.Line:
-                        if (currentText != null)
-                            _numInlineLineMarkers++;
+                        _lineMarkers.Add(start);
+                        if (currentText != null && textEnd == start)
+                            textEnd = end;
+                        break;
 
+                    case MajiroOpcodes.Proc:
+                        if (currentText != null && textEnd == start)
+                            textEnd = end;
                         break;
 
                     case MajiroOpcodes.Ctrl when (string)operands[0] == "n":
-                        if (textStartOffset < 0)
-                            textStartOffset = instrOffset;
-
-                        currentText += "\r\n";
+                        arguments.Clear();
+                        AppendText(start, end, "\r\n");
                         break;
 
-                    case MajiroOpcodes.Ctrl when (string)operands[0] == "d" && ldstrRanges.Count > 0:
-                        if (textStartOffset < 0)
-                            textStartOffset = ldstrRanges.Peek().Offset;
-
-                        string append = ldstrRanges.Pop().Text;
-                        currentText += append;
+                    case MajiroOpcodes.Ctrl when (string)operands[0] == "d" && arguments.Count > 0
+                             && arguments[^1] is { } literal && literal.Offset + literal.Length == start:
+                        AppendText(literal.Offset, end, literal.Text);
+                        arguments.Clear();
                         break;
 
-                    case MajiroOpcodes.Callp when (int)operands[0] == MajiroSyscalls.Ruby:
-                        string rubyText = ldstrRanges.Pop().Text;
-
-                        if (textStartOffset < 0)
-                            textStartOffset = ldstrRanges.Peek().Offset;
-                        
-                        string baseText = ldstrRanges.Pop().Text;
-                        currentText += $"[{baseText}/{rubyText}]";
+                    case MajiroOpcodes.Callp when (int)operands[0] == MajiroSyscalls.Ruby && (int)operands[2] == 2
+                             && arguments.Count >= 2 && arguments[^2] is { } baseText && arguments[^1] is { } reading
+                             && baseText.Offset + baseText.Length == reading.Offset && reading.Offset + reading.Length == start:
+                        AppendText(baseText.Offset, end, $"[{baseText.Text}/{reading.Text}]");
+                        arguments.Clear();
                         break;
-
-                    case MajiroOpcodes.Ret:
-                        return;
 
                     default:
-                        if (!string.IsNullOrWhiteSpace(currentText))
-                        {
-                            int textEndOffset = instrOffset;
-                            while (ldstrRanges.Count > 0)
-                            {
-                                MajiroTextCodeRange prevRange = ldstrRanges.Pop();
-                                textEndOffset = prevRange.Offset;
-                            }
-
-                            _textCodeRanges.Add(new MajiroTextCodeRange(textStartOffset, textEndOffset - textStartOffset, currentText.Trim(), MajiroTextCodeType.Text));
-                        }
-
+                        FinishText();
                         if (opcode == MajiroOpcodes.Call || opcode == MajiroOpcodes.Callp)
-                            ReadSyscall((int)operands[0], (int)operands[2], ldstrRanges);
-
-                        textStartOffset = -1;
-                        currentText = null;
-                        ldstrRanges.Clear();
+                            ReadLiteralArguments((int)operands[0], (int)operands[2], arguments);
+                        arguments.Clear();
                         break;
                 }
             }
+            FinishText();
         }
 
-        private void ReadSyscall(int nameHash, int numArgs, Stack<MajiroTextCodeRange> ldstrRanges)
+        private void ReadLiteralArguments(int function, int count, List<MajiroTextCodeRange?> arguments)
         {
-            switch (nameHash)
+            // Only the known suffix can be assigned argument positions after a branch or
+            // unrecognised expression. SelectMenu takes alternating conditions and labels.
+            int known = Math.Min(count, arguments.Count);
+            for (int i = count - known; i < count; i++)
             {
-                case MajiroSyscalls.Select1:
+                if (arguments[arguments.Count - count + i] is not { } literal)
+                    continue;
+                bool displayed = function switch
                 {
-                    List<MajiroTextCodeRange> choices = new List<MajiroTextCodeRange>();
-                    for (int i = 0; i < numArgs; i++)
-                    {
-                        choices.Add(ldstrRanges.Pop());
-                    }
-                    choices.Reverse();
-                    _textCodeRanges.AddRange(choices);
-                    break;
-                }
-
-                case MajiroSyscalls.Select2:
-                {
-                    ldstrRanges.Pop();
-                    ldstrRanges.Pop();
-
-                    int numChoices = numArgs - 2;
-                    List<MajiroTextCodeRange> choices = new List<MajiroTextCodeRange>();
-                    for (int i = 0; i < numChoices; i++)
-                    {
-                        choices.Add(ldstrRanges.Pop());
-                    }
-                    choices.Reverse();
-                    _textCodeRanges.AddRange(choices);
-                    break;
-                }
-
-                case MajiroSyscalls.SelectMenu:
-                {
-                    List<MajiroTextCodeRange> choices = new List<MajiroTextCodeRange>();
-                    for (int i = 0; i < numArgs / 2; i++)
-                    {
-                        choices.Add(ldstrRanges.Pop());
-                    }
-                    choices.Reverse();
-                    _textCodeRanges.AddRange(choices);
-                    break;
-                }
-
-                case MajiroSyscalls.OkMessageBox:
-                case MajiroSyscalls.YesNoMessageBox:
-                    _textCodeRanges.Add(ldstrRanges.Pop());
-                    break;
+                    MajiroSyscalls.Select1 => true,
+                    MajiroSyscalls.Select2 => i < count - 2,
+                    MajiroSyscalls.SelectMenu => count % 2 == 0 && i % 2 == 1,
+                    MajiroSyscalls.OkMessageBox or MajiroSyscalls.YesNoMessageBox => i == count - 1,
+                    MajiroSyscalls.Ruby => count == 2,
+                    _ => false,
+                };
+                if (displayed)
+                    _textCodeRanges.Add(literal);
             }
         }
 
         public void WritePatched(IEnumerable<ScriptString> strings, ScriptLocation location)
         {
             using Stream inputStream = new MemoryStream(_data);
-            using Stream outputStream = File.Open(location.ToFilePath(), FileMode.Create, FileAccess.Write);
+            using MemoryStream outputStream = new MemoryStream(_data.Length);
             BinaryPatcher patcher = new BinaryPatcher(inputStream, outputStream, a => _codeOffset + a, o => o - _codeOffset);
 
-            WriteStrings(patcher, strings);
-            PatchHeader(patcher);
+            int removedLines = WriteStrings(patcher, strings);
+            PatchHeader(patcher, removedLines);
             PatchAddresses(patcher);
+            if (_data[9] == (byte)'X')
+                BinaryUtil.Xor(outputStream.GetBuffer(), _codeOffset, checked((int)outputStream.Length) - _codeOffset, GetEncryptionTable());
+            using Stream destination = File.Create(location.ToFilePath());
+            outputStream.WriteTo(destination);
         }
 
-        private void WriteStrings(BinaryPatcher patcher, IEnumerable<ScriptString> strings)
+        private int WriteStrings(BinaryPatcher patcher, IEnumerable<ScriptString> strings)
         {
+            int removedLines = 0;
             Regex rubyRegex = new Regex(@"\[(.+?)\]");
             using IEnumerator<ScriptString> stringEnumerator = strings.GetEnumerator();
             foreach (MajiroTextCodeRange range in _textCodeRanges)
             {
                 string? newText = null;
+                bool changed = false;
                 foreach (ScriptString origString in GetScriptStrings(range))
                 {
                     if (!stringEnumerator.MoveNext())
@@ -298,6 +294,7 @@ namespace VNTextPatch.Shared.Scripts.Majiro
                     ScriptString newString = stringEnumerator.Current;
                     if (newString.Type != origString.Type)
                         throw new InvalidDataException("Translation string type doesn't match original");
+                    changed |= newString.Text != origString.Text;
 
                     switch (newString.Type)
                     {
@@ -318,6 +315,9 @@ namespace VNTextPatch.Shared.Scripts.Majiro
                     }
                 }
 
+                if (!changed)
+                    continue;
+                removedLines += LineIndex(range.Offset + range.Length) - LineIndex(range.Offset);
                 patcher.CopyUpTo(range.Offset);
 
                 byte[] newCode = range.Type switch
@@ -334,18 +334,25 @@ namespace VNTextPatch.Shared.Scripts.Majiro
                 throw new InvalidDataException("Too many strings in translation");
 
             patcher.CopyUpTo(_data.Length);
+            return removedLines;
         }
 
-        private static byte[] AssembleLdstr(string text)
+        private int LineIndex(int offset)
         {
-            MajiroAssembler assembler = new MajiroAssembler();
+            int index = _lineMarkers.BinarySearch(offset);
+            return index >= 0 ? index : ~index;
+        }
+
+        private byte[] AssembleLdstr(string text)
+        {
+            MajiroAssembler assembler = new MajiroAssembler(_outputEncoding);
             assembler.Write(MajiroOpcodes.Ldstr, text);
             return assembler.GetResult();
         }
 
-        private static byte[] AssembleText(string text)
+        private byte[] AssembleText(string text)
         {
-            MajiroAssembler assembler = new MajiroAssembler();
+            MajiroAssembler assembler = new MajiroAssembler(_outputEncoding);
 
             string[] lines = text.Split(new[] { "\r\n" }, StringSplitOptions.None);
             for (int i = 0; i < lines.Length; i++)
@@ -380,10 +387,10 @@ namespace VNTextPatch.Shared.Scripts.Majiro
             return assembler.GetResult();
         }
 
-        private void PatchHeader(BinaryPatcher patcher)
+        private void PatchHeader(BinaryPatcher patcher, int removedLines)
         {
             int origNumLines = BitConverter.ToInt32(_data, 0x14);
-            int newNumLines = origNumLines - _numInlineLineMarkers;
+            int newNumLines = origNumLines - removedLines;
             patcher.PatchInt32(0x14, newNumLines);
 
             int newCodeSize = (int)patcher.OutputStream.Position - _codeOffset;
@@ -411,7 +418,6 @@ namespace VNTextPatch.Shared.Scripts.Majiro
 
         private void Decrypt()
         {
-            _data[9] = (byte)'V';
             BinaryUtil.Xor(_data, _codeOffset, _codeSize, GetEncryptionTable());
         }
 

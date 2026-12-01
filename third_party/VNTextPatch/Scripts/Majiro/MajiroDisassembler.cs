@@ -2,7 +2,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using VNTextPatch.Shared.Util;
+using System.Text;
 
 namespace VNTextPatch.Shared.Scripts.Majiro
 {
@@ -10,9 +10,11 @@ namespace VNTextPatch.Shared.Scripts.Majiro
     {
         private readonly Stream _stream;
         private readonly BinaryReader _reader;
+        private readonly Encoding _encoding;
 
-        public MajiroDisassembler(Stream stream)
+        public MajiroDisassembler(Stream stream, Encoding encoding)
         {
+            _encoding = encoding;
             _stream = stream;
             _reader = new BinaryReader(stream);
         }
@@ -54,7 +56,7 @@ namespace VNTextPatch.Shared.Scripts.Majiro
                             if (_reader.ReadByte() != 0)
                                 throw new InvalidDataException();
 
-                            string str = StringUtil.SjisEncoding.GetString(bytes);
+                            string str = _encoding.GetString(bytes, 0, bytes.Length);
                             operands.Add(str);
                         }
                         break;

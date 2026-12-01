@@ -60,7 +60,7 @@ public static class Worker
         GlobalVariables.WriteUtf8 = false;
         GlobalVariables.jisStrings.Clear();
         Format format = Format.Get(request.Format);
-        YurisTextCodecs? codecs = YurisTextCodecs.Create(format.Key, request.YurisEncoding);
+        ScriptTextCodecs? codecs = ScriptTextCodecs.Create(format.Key, request);
         string source = Path.GetFullPath(request.SourceDirectory);
         if (!Directory.Exists(source)) throw new DirectoryNotFoundException("找不到源脚本目录。");
         string[] files = (request.ResourceFiles ?? Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories)
@@ -81,7 +81,7 @@ public static class Worker
         };
     }
 
-    private static Response Probe(Format format, string source, string[] files, string[] scripts, YurisTextCodecs? codecs)
+    private static Response Probe(Format format, string source, string[] files, string[] scripts, ScriptTextCodecs? codecs)
     {
         var selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool foundText = false;
@@ -112,7 +112,7 @@ public static class Worker
         return new Response(Probe: new Probe(id, id, "1.0.1", $"VNTextPatch · {format.Key}", selected.Order(StringComparer.Ordinal).ToArray(), warnings));
     }
 
-    private static List<Unit> Extract(Format format, string source, string[] scripts, bool includeYurisSources, YurisTextCodecs? codecs)
+    private static List<Unit> Extract(Format format, string source, string[] scripts, bool includeYurisSources, ScriptTextCodecs? codecs)
     {
         var units = new List<Unit>();
         foreach (string script in scripts)
@@ -130,7 +130,7 @@ public static class Worker
         return units;
     }
 
-    private static Response Build(Format format, string source, string[] files, string[] scripts, Request request, YurisTextCodecs? codecs)
+    private static Response Build(Format format, string source, string[] files, string[] scripts, Request request, ScriptTextCodecs? codecs)
     {
         string output = Output(source, request.OutputDirectory);
         Dictionary<string, string> translations;
@@ -195,7 +195,7 @@ public static class Worker
         return new Response(Build: new Build(files, Warnings(format)));
     }
 
-    private static Response Validate(Format format, string source, string[] files, string[] scripts, Request request, YurisTextCodecs? codecs)
+    private static Response Validate(Format format, string source, string[] files, string[] scripts, Request request, ScriptTextCodecs? codecs)
     {
         string output = Output(source, request.OutputDirectory);
         var issues = new List<Issue>();
@@ -223,11 +223,13 @@ public static class Worker
     }
 
     private static (IScript Parser, ScriptString[] Strings, YurisTextSource[]? YurisSources) Load(
-        Format format, string root, string script, bool includeYurisSources = false, YurisTextCodecs? codecs = null, bool output = false)
+        Format format, string root, string script, bool includeYurisSources = false, ScriptTextCodecs? codecs = null, bool output = false)
     {
         try
         {
-            IScript parser = codecs is null ? format.Create() : new YurisScript(output ? codecs.Output : codecs.Source, codecs.Output);
+            IScript parser = codecs is null ? format.Create()
+                : format.CreateWithEncoding?.Invoke(output ? codecs.Output : codecs.Source, codecs.Output)
+                  ?? throw new InvalidDataException($"{format.Key} 未注册可选编码。");
             parser.Load(ScriptLocation.FromFilePath(Resolve(root, script), format.Key));
             if (includeYurisSources && parser is YurisScript yuris)
             {
