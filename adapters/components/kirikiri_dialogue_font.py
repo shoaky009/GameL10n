@@ -196,3 +196,42 @@ def inspect(request):
                         loaderSha256=loader_digest)
     except (ValueError, OSError, KeyError, struct.error, zlib.error):
         return None
+
+
+def staged_advice(archive, name, staged, game, characters):
+    if sum(path.lower().endswith('.xp3') for path in staged) != 1:
+        return None
+    if not _saved_face(Path(game)):
+        return None
+    # The public Hxv4 index identifies the format without deriving loader keys.
+    with archive.open('rb') as stream:
+        read_index(stream)
+    loaders = [path for path in staged if path.lower().endswith('.exe')]
+    if not loaders:
+        return dict(awaitExtension='exe')
+    if len(loaders) != 1:
+        return None
+    exe = loaders[0]
+    inputs = {name: archive, exe: staged[exe]}
+    config = exe[:-4] + '.cf'
+    settings = next((path for path in staged if path.lower() == config.lower()), None)
+    if settings:
+        inputs[settings] = staged[settings]
+    elif (Path(game) / config).is_file():
+        # The live startup setting determines which save directory supplied the selection.
+        current = (Path(game) / config).resolve()
+        if not current.is_relative_to(Path(game).resolve()):
+            return None
+        inputs[config] = current
+    binding = inspect(dict(
+        gameDirectory=game, resource=name, files=inputs, characters=characters))
+    if not binding or not binding['missing']:
+        return None
+    missing = binding['missing']
+    return dict(face=binding['face'], file=binding['file'], selection=binding['selection'],
+                registrationScript='embfontlist.tjs', missingCount=len(missing), missing=''.join(missing[:16]),
+                buildAdvice='译文构建时让 embfontlist.tjs 中已选的对白字体项加载覆盖译文和保留原文的字体，'
+                            '核对字体文件、内部家族名和字重。黑体可使用 NotoSansSC，宋体可选 NotoSerifSC。'
+                            '保留玩家设置，回读重建包中的同一字体项。',
+                componentCall=dict(tool='copy_adapter_components',
+                                   arguments=dict(ids=['sfnt-patch-font'], sourceBundle='NotoSansSC')))

@@ -1392,7 +1392,7 @@ def execute(request):
         import zlib
         sys.path[:0] = [str(Path(request['components']).parent), request['library']]
         from components.sfnt import CHINESE_PROBE
-        characters = request['characters']
+        characters = request.get('characters', '')
         if request.get('probeLanguage') is not None:
             lang = request['probeLanguage'].strip().casefold().replace('_', '-')
             if lang not in ('简体中文', '中文（简体）', '中文(简体)', 'simplified chinese',
@@ -1402,7 +1402,13 @@ def execute(request):
         for candidate in request['candidates']:
             reader = import_module('components.' + candidate['reader'])
             try:
-                report = reader.inspect(Path(candidate['path']), request['files'], characters)
+                path = Path(candidate['path'])
+                inspect_staged = getattr(reader, 'inspect_staged', None)
+                if inspect_staged and 'stagedFiles' in request:
+                    report = inspect_staged(path, candidate['name'], request['stagedFiles'],
+                                            request['gameDirectory'], characters)
+                else:
+                    report = reader.inspect(path, request.get('files', []), characters)
             except (ValueError, OSError, struct.error, zlib.error):
                 continue
             if report:

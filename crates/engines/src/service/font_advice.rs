@@ -15,18 +15,15 @@ pub(crate) fn reader_for(path: &str) -> Option<&'static str> {
 impl EngineService {
     pub(crate) async fn inspect_font_advice(
         &self,
-        candidates: &[Value],
-        files: &[String],
-        probe_language: Option<&str>,
-        characters: &str,
+        mut input: Value,
         cancellation: &CancellationToken,
     ) -> Option<Value> {
-        let input = json!({
-            "operation":"inspect_patch_font", "candidates":candidates, "files":files,
-            "probeLanguage":probe_language, "characters":characters,
-            "components":self.asset_root.join(ADAPTER_COMPONENTS_DIR),
-            "library":self.reference_library(&self.current_reference().ok()?).ok()?,
-        });
+        input["operation"] = json!("inspect_patch_font");
+        input["components"] = json!(self.asset_root.join(ADAPTER_COMPONENTS_DIR));
+        input["library"] = json!(
+            self.reference_library(&self.current_reference().ok()?)
+                .ok()?
+        );
         let report =
             tokio::time::timeout(Duration::from_secs(2), self.helper(&input, cancellation))
                 .await
@@ -86,10 +83,10 @@ impl EngineService {
         }
         let report = self
             .inspect_font_advice(
-                &[json!({"reader":reader, "name":resource, "path":path})],
-                &built.files,
-                None,
-                &characters.into_iter().collect::<String>(),
+                json!({
+                    "candidates":[{"reader":reader, "name":resource, "path":path}],
+                    "files":built.files, "characters":characters.into_iter().collect::<String>(),
+                }),
                 cancellation,
             )
             .await?;

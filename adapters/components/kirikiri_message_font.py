@@ -1,7 +1,10 @@
 """Inspect the KAG default message face initialized from a registered XP3 font."""
 import re
+import struct
+import zlib
 
 from python.archives import kirikiri_elif, kirikiri_filtered
+from . import kirikiri_dialogue_font
 from .kirikiri_dialogue_font import _face_index, _text, FONT_LIMIT, SETTINGS_LIMIT
 from .patch_font import coverage
 
@@ -24,6 +27,13 @@ def _read(stream, entry, limit):
 def _config(stream, entry):
     text = _text(_read(stream, entry, SETTINGS_LIMIT))
     return re.sub(r'/\*.*?\*/|//[^\r\n]*', ' ', text, flags=re.S)
+
+
+def inspect_staged(archive, name, staged, game, characters):
+    try:
+        return inspect(archive, [], characters)
+    except (ValueError, OSError, struct.error, zlib.error):
+        return kirikiri_dialogue_font.staged_advice(archive, name, staged, game, characters)
 
 
 def inspect(archive, files, characters):

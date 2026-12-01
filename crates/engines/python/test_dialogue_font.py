@@ -48,7 +48,8 @@ class DialogueFontTest(unittest.TestCase):
                                       for p in (unreadable, archive)]
                         with patch.object(sys, 'path', list(sys.path)):
                             advice = execute(dict(operation='inspect_patch_font', candidates=candidates,
-                                                  components=str(ROOT / 'adapters/components'), files=[],
+                                                  components=str(ROOT / 'adapters/components'), gameDirectory=folder,
+                                                  stagedFiles={p.name: str(p) for p in (unreadable, archive)},
                                                   library=str(REFERENCES / 'references' / REVISION / 'library.zip'),
                                                   probeLanguage='简体中文', characters=''))
                         self.assertEqual(advice['resource'], archive.name)
@@ -109,9 +110,19 @@ class DialogueFontTest(unittest.TestCase):
                   patch.object(reader, 'parse', return_value=(0, [setter]))):
                 binding = dialogue_font.inspect(dict(request, gameDirectory=root))
                 self.assertEqual((binding['file'], binding['missing']), ('bold.ttf', ['请']))
+                self.assertEqual(kirikiri_message_font.inspect_staged(
+                    archive, archive.name, {archive.name: archive}, root, '请中'), {'awaitExtension': 'exe'})
+                staged = {**files, 'plugin/runtime.dll': root / 'plugin/runtime.dll'}
+                advice = kirikiri_message_font.inspect_staged(archive, archive.name, staged, root, '请中')
+                self.assertEqual((advice['selection'], advice['file'], advice['missing']), ('Bold', 'bold.ttf', '请'))
+                self.assertIsNone(kirikiri_message_font.inspect_staged(
+                    archive, archive.name, {**staged, 'second.exe': exe}, root, '请中'))
+                self.assertIsNone(kirikiri_message_font.inspect_staged(archive, archive.name, staged, root, '中'))
                 for extra in ('patch.xp3', 'startup.tjs', 'other.exe.le.config', 'patch.txt', 'fonts/f.ttf'):
                     self.assertIsNone(dialogue_font.inspect(dict(request, files={**files, extra: root / extra}, binding=binding)))
                 config.write_text('datapath="elsewhere"', encoding='ascii')
+                self.assertIsNone(kirikiri_message_font.inspect_staged(
+                    archive, archive.name, {archive.name: archive, exe.name: exe}, root, '请中'))
                 self.assertIsNone(dialogue_font.inspect(dict(request, binding=binding)))
                 config.write_text('datapath="$(exepath)/savedata"', encoding='ascii')
                 self.assertEqual(dialogue_font.inspect(dict(request, binding=binding))['missing'], ['请'])

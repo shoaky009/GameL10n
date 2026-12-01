@@ -13,29 +13,61 @@ pub(super) async fn staged_advice(
     cancellation: &CancellationToken,
 ) -> Option<Value> {
     let language = request.inputs.font_probe_language.as_deref()?;
-    if state.extra.contains_key("fontProbeAttempted") || cancellation.is_cancelled() {
+    let attempted = state.extra.get("fontProbeAttempted");
+    if cancellation.is_cancelled() || attempted.and_then(Value::as_bool) == Some(true) {
         return None;
     }
     let files = state.extra.get("resourceHashes")?.as_object()?;
-    let candidates: Vec<_> = files
+    // A reader can recognize a resource before its required companion is staged.
+    let pending = attempted.filter(|p| {
+        p["resource"]
+            .as_str()
+            .is_some_and(|r| files.contains_key(r))
+    });
+    if let Some(pending) = pending {
+        let extension = pending["awaitExtension"].as_str()?;
+        if !files.keys().any(|name| {
+            Path::new(name)
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        }) {
+            return None;
+        }
+    }
+    let readers: Vec<_> = files
         .keys()
+        .filter(|name| pending.is_none_or(|p| p["resource"].as_str() == Some(name.as_str())))
         .filter_map(|name| {
-            let reader = crate::service::font_advice::reader_for(name)?;
-            let path = resources::file(workspace, state, &format!("resources/{name}")).ok()?;
-            Some(json!({"reader":reader, "name":name, "path":path}))
+            crate::service::font_advice::reader_for(name).map(|reader| (name, reader))
         })
         .collect();
-    if candidates.is_empty() {
+    if readers.is_empty() {
         return None;
     }
+    let paths = resources::approved_paths(workspace, state).ok()?;
+    let candidates: Vec<_> = readers
+        .into_iter()
+        .map(|(name, reader)| json!({"reader":reader, "name":name, "path":paths[name]}))
+        .collect();
+    let input = json!({
+        "candidates":candidates, "probeLanguage":language, "gameDirectory":request.game_directory,
+        "stagedFiles":paths,
+    });
     // Reserve the single attempt before reading the resources so a resumed session can skip it.
     state.extra.insert("fontProbeAttempted".into(), json!(true));
     save_session(&workspace.join("session.json"), state)
         .await
         .ok()?;
-    service
-        .inspect_font_advice(&candidates, &[], Some(language), "", cancellation)
-        .await
+    let report = service.inspect_font_advice(input, cancellation).await?;
+    if report.get("awaitExtension").is_some() {
+        state.extra.insert("fontProbeAttempted".into(), report);
+        save_session(&workspace.join("session.json"), state)
+            .await
+            .ok()?;
+        return None;
+    }
+    Some(report)
 }
 
 fn bytes(workspace: &Path, state: &Session, path: &str) -> Result<Vec<u8>, EngineError> {
@@ -670,6 +702,44 @@ mod tests {
                 state = load_session(&workspace.join("session.json")).unwrap();
                 assert_eq!(state.extra["fontProbeAttempted"], true);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_font_probe_resumes_only_when_its_companion_is_staged() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, mut request, workspace, mut state) =
+            super::super::tests::fixture(root.path());
+        request.inputs.font_probe_language = Some("简体中文".into());
+        let pending = json!({"resource":"scene.xp3", "awaitExtension":"exe"});
+        state
+            .extra
+            .insert("fontProbeAttempted".into(), pending.clone());
+        let token = CancellationToken::new();
+        for (name, expected) in [
+            ("scene.xp3", &pending),
+            ("font.txt", &pending),
+            ("Game.EXE", &json!(true)),
+        ] {
+            fs::write(request.game_directory.join(name), []).unwrap();
+            let result = service
+                .adaptation_tool(
+                    &request,
+                    &workspace,
+                    &mut state,
+                    "stage_resources",
+                    &json!({"files":[name]}),
+                    &token,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert!(result.get("fontAdvice").is_none());
+            assert_eq!(&state.extra["fontProbeAttempted"], expected);
+            save_session(&workspace.join("session.json"), &mut state)
+                .await
+                .unwrap();
+            state = load_session(&workspace.join("session.json")).unwrap();
         }
     }
 

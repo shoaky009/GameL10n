@@ -22,6 +22,8 @@ Unicode 脚本可读写不等于原日文字体覆盖中文。检查实际 userF
 
 对含 GameConfig.tjs 和 FlagsInitialize.tjs 的 XP3，暂存后的 fontAdvice 可定位 System.addFont 注册的内嵌字体与 deffont 选择的对白字体，并指出默认字体缺少的代表字。构建译文补丁时优先保留原字形并为缺字补充同风格字体；需要更换整套字体时核对未译原文的覆盖。实际使用的系统回退和玩家设置由实机确认。
 
+对 Hxv4，若存档记录了当前对白字体，暂存原包和配套主程序后可获得所选字体项、内嵌字体文件与缺字样例。构建译文补丁时保留玩家的选项，在 `embfontlist.tjs` 的对应项核对文件和内部家族名；回读重建包确认同一项能覆盖译文。
+
 inspect_adapter_component(id="windows-font-metrics") 后复制该组件，直接用 run_engine_python 运行 work/windows_font_metrics.py。
 从实际归档仅提取所用字体和配置；不需解包媒体，也不为测字宽编写或编译 C#。
 脚本适配器的成员列表可能仅含剧情。使用 `xp3-member-index` 的 `list_members` 在完整 XP3 索引中查找字体、注册表和配置，再用已确认的成员过滤器读取所选资源。别名需从对白配置和存档设置追到实际注册的文件与字重。组合字体按引擎已确认的回退顺序检查。

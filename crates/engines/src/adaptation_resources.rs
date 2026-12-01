@@ -493,7 +493,10 @@ pub(super) fn file(
         .unwrap_or(staged))
 }
 
-pub(super) fn inputs(workspace: &Path, state: &Session) -> Result<AdaptationInputs, EngineError> {
+pub(super) fn approved_paths(
+    workspace: &Path,
+    state: &Session,
+) -> Result<BTreeMap<String, PathBuf>, EngineError> {
     let mut files = BTreeMap::new();
     let root = resource_path(workspace, "resources")?;
     fs::create_dir_all(&root)?;
@@ -513,6 +516,11 @@ pub(super) fn inputs(workspace: &Path, state: &Session) -> Result<AdaptationInpu
         };
         files.insert(relative.clone(), path);
     }
+    Ok(files)
+}
+
+pub(super) fn inputs(workspace: &Path, state: &Session) -> Result<AdaptationInputs, EngineError> {
+    let mut files = approved_paths(workspace, state)?;
     // Explicitly produced or legacy workspace samples remain available to discovery.
     for item in Inventory::scan(&workspace.join("resources"))?.files {
         files.insert(
