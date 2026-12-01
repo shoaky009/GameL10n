@@ -6,7 +6,8 @@ namespace GameL10n.VnTextPatch;
 internal sealed record Request(int ProtocolVersion, string Operation, string SourceDirectory,
     string? OutputDirectory, string[]? ResourceFiles, string? ResponseFile, string? TranslationsFile,
     Dictionary<string, string>? Translations, string Format, bool IncludeYurisSources = false,
-    ScriptEncodingOptions? YurisEncoding = null, ScriptEncodingOptions? MajiroEncoding = null);
+    ScriptEncodingOptions? YurisEncoding = null, ScriptEncodingOptions? MajiroEncoding = null,
+    ScriptEncodingOptions? AdvHdEncoding = null);
 
 internal sealed record Response(int ProtocolVersion = 1, bool Success = true, string? Error = null,
     Probe? Probe = null, Extraction? Extraction = null, Build? Build = null, Validation? Validation = null,

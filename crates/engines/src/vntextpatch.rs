@@ -51,7 +51,7 @@ pub(crate) struct BuiltinFormat {
 pub(crate) const BUILTIN_FORMATS: &[BuiltinFormat] = &[
     BuiltinFormat {
         key: "AdvHd",
-        name: "AdvHD / WS2",
+        name: "WillPlus AdvHD / WS2",
         extensions: &["ws2"],
     },
     BuiltinFormat {

@@ -678,7 +678,7 @@ def builtin_sources(request):
             path in ('worker/Worker.cs', 'worker/Formats.cs', 'worker/Protocol.cs', 'worker/Serialization/VnTextPatchJson.cs',
                      'vendor/Scripts/PlainTextScript.cs', 'vendor/Scripts/Range.cs')
             or namespace == 'Yuris' and path == 'worker/YurisTextEncoding.cs'
-            or namespace in ('Majiro', 'Yuris') and path == 'worker/ScriptTextEncoding.cs'
+            or namespace in ('AdvHd', 'Majiro', 'Yuris') and path == 'worker/ScriptTextEncoding.cs'
             or path.startswith('vendor/Util/')
             or path.startswith('vendor/') and '/' not in path[7:]
             or (path.startswith(engine_path) if separator else path == engine_path))

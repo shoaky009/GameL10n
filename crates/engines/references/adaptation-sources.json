@@ -27,7 +27,7 @@
     "id": "vntextpatch", "aliases": ["VNTranslationTools", "VNTextPatch", "VNTextPatch-net8", "arcusmaximus/VNTranslationTools", "rafael-vasconcellos/VNTextPatch-net8"],
     "manual": "sources/vntextpatch.md", "localChanges":"sources/vntextpatch-notice.md",
     "scope": "按具体脚本与伴随文件选解析器，查看指令和可见文本字段，区分原文往返、修改回读与游戏端编码。上游固定注册表标出启用状态和实现源码位置。",
-    "reuse": "本地 29 种解析器用 list_adapters(query=格式)、inspect_builtin_adapter 和 try_builtin_adapter。小样通过后 copy_adapter。自带版本使用严格编码，保留未改区间；YU-RIS 可单独提供固定字符映射。",
+    "reuse": "本地 29 种解析器用 list_adapters(query=格式)、inspect_builtin_adapter 和 try_builtin_adapter。小样通过后 copy_adapter。YU-RIS、Majiro 和 AdvHD 的解析器支持传入固定 SJIS 隧道映射。",
     "limits": "上游注册表和本地 NativeAOT 编译清单有版本差异，以本地可调用格式为准。KiriKiri PSB/SCN 走 kirikiri-scn-text。封包过滤、字体及游戏加载仍需对应组件。",
     "citation": "https://github.com/rafael-vasconcellos/VNTextPatch-net8/tree/e68e174f3db6181e03fc7fabfa7570e1b293d148"
   },

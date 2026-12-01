@@ -29,7 +29,8 @@ internal sealed record Format(string Key, Func<IScript> Create, string[] Extensi
 
     public static readonly Format[] All =
     [
-        new("AdvHd", () => new AdvHdScript(), [".ws2"], []),
+        new("AdvHd", () => new AdvHdScript(), [".ws2"], [],
+            CreateWithEncoding: (source, output) => new AdvHdScript(source, output)),
         new("ArtemisAsb", () => new ArtemisAsbScript(), [".asb"], []),
         new("ArtemisAst", () => new ArtemisAstScript(), [".ast"], []),
         new("ArtemisTxt", () => new ArtemisTxtScript(), [".art", ".txt"], [],

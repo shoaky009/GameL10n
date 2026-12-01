@@ -16,7 +16,9 @@ internal sealed record ScriptTextCodecs(Encoding Source, Encoding Output)
             throw new InvalidDataException("yurisEncoding 仅适用于 YU-RIS。");
         if (request.MajiroEncoding is not null && format != "Majiro")
             throw new InvalidDataException("majiroEncoding 仅适用于 Majiro。");
-        var options = request.YurisEncoding ?? request.MajiroEncoding;
+        if (request.AdvHdEncoding is not null && format != "AdvHd")
+            throw new InvalidDataException("advHdEncoding 仅适用于 AdvHD。");
+        var options = request.YurisEncoding ?? request.MajiroEncoding ?? request.AdvHdEncoding;
         if (options is null) return null;
         if (options.Source is not ("cp932" or "sjis-tunnel") || options.Output is not ("cp932" or "sjis-tunnel"))
             throw new InvalidDataException($"{format} 的 source/output 编码必须是 cp932 或 sjis-tunnel。");

@@ -1863,7 +1863,7 @@ fn empty_family(family: AdapterFamily) -> IndexFamily {
 fn add_builtins(index: &mut LibraryIndex) {
     for format in gamel10n_engines::vntextpatch::FORMATS {
         let name = match *format {
-            "AdvHd" => "AdvHD / WS2",
+            "AdvHd" => "WillPlus AdvHD / WS2",
             "Age" => "ArcGameEngine / BIN",
             "ArtemisAsb" => "Artemis / ASB",
             "ArtemisAst" => "Artemis / AST",

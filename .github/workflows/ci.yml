@@ -78,7 +78,11 @@ jobs:
         run: ./scripts/run-dev.cmd .\target\runtime\python\python.exe -I -X utf8 -m unittest discover -s crates/engines/python -p 'test_*.py'
 
       - name: Test NativeAOT parser regressions
-        run: ./scripts/run-dev.cmd .\target\runtime\python\python.exe -I -X utf8 tools/GameL10n.VnTextPatch/tests/test_yuris.py --executable target/runtime/vntextpatch/GameL10n.VnTextPatch.exe
+        run: |
+          foreach ($suite in Get-ChildItem tools/GameL10n.VnTextPatch/tests/test_*.py) {
+            ./scripts/run-dev.cmd .\target\runtime\python\python.exe -I -X utf8 $suite.FullName --executable target/runtime/vntextpatch/GameL10n.VnTextPatch.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Test prepared desktop workflow
         run: cargo test -p gamel10n-core --test desktop_workflow --locked -- --ignored

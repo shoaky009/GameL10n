@@ -10,7 +10,7 @@
 
 | 引擎／脚本格式 | 解析器键 | 候选资源 | 条件与限制 |
 | --- | --- | --- | --- |
-| AdvHD | `AdvHd` | `.ws2` | SJIS；对应的指令版本 |
+| AdvHD / WillPlus | `AdvHd` | `.ws2` | 支持已识别指令版本的姓名、对白和选项。变长回填重定位跳转，保留未改文字的原字节。默认严格 CP932，可传入固定 SJIS 隧道映射。 |
 | ArcGameEngine | `Age` | `.bin` | SJIS；同目录的 `CHINIT.BIN` 可提供角色名 |
 | Artemis 二进制 | `ArtemisAsb` | `.asb` | UTF-8、Unicode 字体；对应的 ASB 指令结构 |
 | Artemis Lua 表 | `ArtemisAst` | `.ast` | UTF-8、Unicode 字体；需要 `ast` 数据表 |
@@ -48,6 +48,6 @@
 
 未修改资源保留原字节，修改后由解析器更新文本、长度、偏移和指令。编码构建失败仍保留译文，可在补足运行支持后复用。
 
-Majiro 使用 VNTextProxy 时，先在适配器内为各剧本统一规划字符映射，复用已有 `sjis_ext.bin` 的槽位顺序。原版构建和校验传 `majiroEncoding={"source":"cp932","output":"sjis-tunnel","mapping":"…"}`，其中 `mapping` 为按槽位顺序排列的实际字符。单独提取已生成的补丁时，输入编码选 `sjis-tunnel` 并传入相同映射。适配器负责输出映射和匹配的运行组件。[VNTextProxy 运行组件](../components/vntextproxy-runtime.md)
+AdvHD 或 Majiro 使用 VNTextProxy 时，适配器为各剧本统一规划字符映射，沿用已有 `sjis_ext.bin` 的槽位顺序。构建和校验时，AdvHD 传 `advHdEncoding`，Majiro 传 `majiroEncoding`。两者的值均为 `{"source":"cp932","output":"sjis-tunnel","mapping":"…"}`，其中 `mapping` 为按槽位顺序排列的实际字符。独立提取补丁时，输入编码选 `sjis-tunnel` 并传入相同映射。适配器负责输出映射和游戏实际加载的运行组件。[VNTextProxy 运行组件](../components/vntextproxy-runtime.md)
 
 PSB SCN 使用独立组件，相关格式见 [SCN 组件](../components.md#scn-文本语义)。

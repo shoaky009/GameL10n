@@ -1,5 +1,6 @@
 ﻿using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Text.RegularExpressions;
 using VNTextPatch.Shared.Util;
 
@@ -10,6 +11,17 @@ namespace VNTextPatch.Shared.Scripts.AdvHd
         public string Extension => ".ws2";
 
         private static readonly string[] NameControlCodes = { "%LC", "%LF", "%LR" };
+
+        private readonly Encoding _sourceEncoding;
+        private readonly Encoding _outputEncoding;
+
+        public AdvHdScript() : this(StringUtil.SjisEncoding, StringUtil.SjisEncoding) { }
+
+        public AdvHdScript(Encoding sourceEncoding, Encoding outputEncoding)
+        {
+            _sourceEncoding = sourceEncoding;
+            _outputEncoding = outputEncoding;
+        }
 
         private byte[] _data = [];
         private readonly List<int> _addressOffsets = new List<int>();
@@ -52,7 +64,7 @@ namespace VNTextPatch.Shared.Scripts.AdvHd
         {
             foreach (Range range in _textRanges)
             {
-                string text = StringUtil.SjisEncoding.GetString(_data, range.Offset, range.Length - 1);
+                string text = _sourceEncoding.GetString(_data, range.Offset, range.Length - 1);
                 text = RemoveControlCodes(text, range.Type);
                 if (!string.IsNullOrWhiteSpace(text))
                     yield return new ScriptString(text, range.Type);
@@ -68,21 +80,28 @@ namespace VNTextPatch.Shared.Scripts.AdvHd
             using IEnumerator<ScriptString> stringEnumerator = strings.GetEnumerator();
             foreach (Range range in _textRanges)
             {
-                string origText = StringUtil.SjisEncoding.GetString(_data, range.Offset, range.Length - 1);
-                if (string.IsNullOrWhiteSpace(RemoveControlCodes(origText, range.Type)))
+                string origText = _sourceEncoding.GetString(_data, range.Offset, range.Length - 1);
+                string sourceText = RemoveControlCodes(origText, range.Type);
+                if (string.IsNullOrWhiteSpace(sourceText))
                     continue;
 
                 if (!stringEnumerator.MoveNext())
                     throw new InvalidDataException("Not enough strings in translation");
 
                 string newText = stringEnumerator.Current.Text;
+                if (newText == sourceText)
+                    continue;
                 if (range.Type == ScriptStringType.Message)
                     newText = MonospaceWordWrapper.Default.Wrap(newText);
 
                 newText = AddControlCodes(origText, newText, range.Type);
 
                 patcher.CopyUpTo(range.Offset);
-                patcher.ReplaceZeroTerminatedSjisString(newText);
+                patcher.ReplaceBytes(range.Length, writer =>
+                {
+                    writer.Write(_outputEncoding.GetBytes(newText));
+                    writer.Write((byte)0);
+                });
             }
 
             if (stringEnumerator.MoveNext())
@@ -135,7 +154,7 @@ namespace VNTextPatch.Shared.Scripts.AdvHd
                     if (match.Success)
                         newText += match.Value;
 
-                    newText = newText.Replace("\r\n", " \\n");      // Add space to avoid end-of-line characters getting cut off while message builds up
+                    newText = newText.Replace("\r\n", "\\n");
                     break;
             }
             return newText;

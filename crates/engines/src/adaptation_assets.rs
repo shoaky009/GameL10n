@@ -985,8 +985,8 @@ pub(crate) async fn inspect_builtin(
             "KS/SOC 支持读取 CP932、带 BOM 的 UTF-8/UTF-16，修改后写 UTF-16；须验证游戏实际脚本加载路径接受该编码，原文无修改仍保留原字节。"
         } else if key == "Yuris" {
             "默认读写严格 CP932，包括上游名称为 SjisTunnelEncoding 的默认实现。显式 yurisEncoding 可使用固定 sjis-tunnel 映射读写；不自动生成映射、代理或字体，不证明游戏运行兼容。"
-        } else if key == "Majiro" {
-            "MJO 默认严格 CP932。majiroEncoding 支持按请求指定输入、输出编码和固定的 VNTextProxy 隧道映射。"
+        } else if matches!(key, "Majiro" | "AdvHd") {
+            "默认严格 CP932。已确定运行时使用 VNTextProxy 时，可通过 engineGuidance.encoding 中的参数传入固定字符映射。"
         } else {
             "保留内置解析器的原编码约束；Shift-JIS 无法表示的中文会明确报错，不生成未验证的 sjis_ext.bin。"
         },
@@ -1012,10 +1012,21 @@ pub(crate) async fn inspect_builtin(
             "patchArchives":"现有证据已确认独立 PFS 覆盖卷与加载优先级时，复用 python.archives.pfs.build 写入修改成员及必要伴随资源，build.mode='overlay'；按原资源＋补丁复提，保留公共文本身份。原文无修改可返回空 files。接入见 reference/Artemis_pfs_overlay.md。未知规则保留 replace，不为体积增加研究、下载、Hook 开发或验收阶段。",
             "naming":"bounded probe 从候选文件名选取同族最大数字卷之后的路径，放入 buildHints，后续构建稳定复用。媒体卷只需名称或索引时不加入 requiredFiles，不复制整包。"
         })
-    } else if key == "Majiro" {
+    } else if matches!(key, "Majiro" | "AdvHd") {
+        let (option, script) = if key == "AdvHd" {
+            (
+                "advHdEncoding",
+                "原始 WS2 可直接提取和变长回填。小样仅因译文超出 CP932 而失败时，可沿用该解析器并按 encoding 传入映射。写入器保留未改文本字节、姓名前缀和对白尾部控制码，并重定位跳转。",
+            )
+        } else {
+            (
+                "majiroEncoding",
+                "将原始 MJO 直接交给解析器。它处理静态对白、可定位的菜单文字和注音，保留运行时计算的参数，并修正变长写入后的跳转。",
+            )
+        };
         json!({
-            "script":"将原始 MJO 直接交给解析器。它处理静态对白、可定位的菜单文字和注音，保留运行时计算的参数，并修正变长写入后的跳转。",
-            "encoding":"运行时已确定使用 VNTextProxy 时，通过 sjis-tunnel 组件为所有脚本规划同一映射。调用 parser(request, 'Majiro', operation='build', majiroEncoding={'source':'cp932','output':'sjis-tunnel','mapping':''.join(tunnel.chars)}, ...)；validate 用相同设置。复提译文产物用 source='sjis-tunnel' 和同一 mapping。随补丁写入 tunnel.serialize() 到 sjis_ext.bin 并提供匹配的代理。"
+            "script":script,
+            "encoding":format!("运行时已确定使用 VNTextProxy 时，通过 sjis-tunnel 组件为所有脚本规划同一映射。parser(request, '{key}', operation='build', {option}={{'source':'cp932','output':'sjis-tunnel','mapping':''.join(tunnel.chars)}}, ...) 和 validate 传相同设置。复提产物用 source='sjis-tunnel' 和同一 mapping。随补丁写入 tunnel.serialize() 到 sjis_ext.bin 并提供匹配的代理。")
         })
     } else if key == "Yuris" {
         json!({

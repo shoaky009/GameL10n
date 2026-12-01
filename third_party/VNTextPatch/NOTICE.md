@@ -24,7 +24,9 @@ reports command/attribute origins without changing default text identities.
 Named-message edits retain the original grouping, including parenthesized thoughts.
 Majiro tracks literal arguments in menu and ruby calls. Partial edits preserve
 runtime expressions, untouched instruction ranges and the original V1/X1 format.
-The fixed worker accepts explicit YU-RIS and Majiro input/output codecs: strict CP932
+AdvHD preserves the bytes of untouched WS2 text fields and writes translated
+line breaks without inserting spaces.
+The fixed worker accepts explicit YU-RIS, Majiro and AdvHD input/output codecs: strict CP932
 by default, or VNTextProxy-compatible SJIS tunneling with a caller-supplied ordered
 BMP mapping. Only the existing text fields use that request's codec; control and
 other non-text fields retain their original interpretation. The mapping is fixed,
