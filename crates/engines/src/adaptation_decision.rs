@@ -520,6 +520,7 @@ fn snapshot(
             "verifiedPackage":state.verified_package.as_ref().map(|p| json!({"id":p["id"],"version":p["version"]})),
             "verifiedFingerprint":state.verified_fingerprint,
             "textCoverage":bounded(&state.text_coverage,DECISION_LARGE_BLOCK_CHARS),
+            "observedOriginalDialogueFont":font::previous_source_font(state),
             "inputBinding":state.extra.get("inputBinding"),"resourceChanges":state.extra.get("resourceChanges"),
             "stagedInputFingerprint":input_fingerprint(state),
             "stagedResources":state.extra.get("resourceHashes").and_then(Value::as_object).map(|h| json!({"count":h.len(),"paths":h.keys().take(24).collect::<Vec<_>>()})),

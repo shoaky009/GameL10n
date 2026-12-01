@@ -33,6 +33,9 @@ pub(super) async fn staged_advice(
         bound_font_advice(service, request, workspace, state, sample, cancellation).await
     {
         state.extra.insert("fontFilesChecked".into(), json!(true));
+        if let Some(observation) = source_font_observation(state, &report) {
+            state.extra.insert("sourceDialogueFont".into(), observation);
+        }
         return Some(report);
     }
     let files: Vec<String> = state
@@ -45,6 +48,40 @@ pub(super) async fn staged_advice(
         .map(|name| format!("resources/{name}"))
         .collect();
     file_advice(request, workspace, state, &files, cancellation)
+}
+
+fn source_font_observation(state: &Session, report: &Value) -> Option<Value> {
+    let name = |key: &str| {
+        report[key]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.chars().count() <= 512)
+    };
+    let resource = name("resource")?;
+    let sha256 = state.extra.get("resourceHashes")?.get(resource)?.as_str()?;
+    let missing = report["missing"].as_str().filter(|s| !s.is_empty())?;
+    let count = report["missingCount"].as_u64().filter(|n| *n > 0)?;
+    let summary = json!({
+        "resource":resource, "face":name("face")?, "file":name("file")?,
+        "selection":name("selection"), "registrationScript":name("registrationScript"),
+        "dialogueScript":name("dialogueScript"), "sampleLanguage":"zh-Hans",
+        "missingCount":count, "missingSample":missing.chars().take(8).collect::<String>(),
+    });
+    Some(json!({
+        "segmentStart":session_store::base(state) + state.history_start,
+        "sourceSha256":sha256, "summary":summary,
+    }))
+}
+
+pub(super) fn previous_source_font(state: &Session) -> Option<&Value> {
+    let observation = state.extra.get("sourceDialogueFont")?;
+    let summary = observation.get("summary")?;
+    let resource = summary["resource"].as_str()?;
+    let sha256 = state.extra.get("resourceHashes")?.get(resource)?.as_str()?;
+    // The tool result or preparation message already carries the full advice in its own segment.
+    let start = session_store::base(state) + state.history_start;
+    (observation["segmentStart"].as_u64()? < start as u64
+        && observation["sourceSha256"].as_str() == Some(sha256))
+    .then_some(summary)
 }
 
 pub(super) const FONT_EXTENSIONS: &[&str] = &[".ttf", ".otf", ".ttc", ".otc"];
@@ -821,6 +858,44 @@ pub(super) async fn prepare_repair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn resumed_context_recalls_only_the_observed_original_dialogue_font() {
+        let root = tempfile::tempdir().unwrap();
+        let session = root.path().join("session.json");
+        let mut state = Session::default();
+        state
+            .extra
+            .insert("resourceHashes".into(), json!({"text.pack":"original"}));
+        let report = json!({
+            "resource":"text.pack","face":"Source Bold","file":"fonts/bold.otf",
+            "registrationScript":"styles","missingCount":10,"missing":"业东为义书产们军则务"
+        });
+        let observation = source_font_observation(&state, &report).unwrap();
+        state.extra.insert("sourceDialogueFont".into(), observation);
+        assert!(previous_source_font(&state).is_none());
+
+        state
+            .messages
+            .push(json!({"role":"user","content":report.to_string()}));
+        state.history_start = state.messages.len();
+        save_session(&session, &mut state).await.unwrap();
+        let mut state = load_session(&session).unwrap();
+        let resumed = decision::build(&mut state, root.path(), &BTreeSet::new()).unwrap();
+        let message = resumed.replay.messages.last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        assert!(message.contains("observedOriginalDialogueFont"));
+        assert!(message.contains("fonts/bold.otf"));
+        assert!(message.contains(r#""missingSample":"业东为义书产们军""#));
+        let next = decision::build(&mut state, root.path(), &BTreeSet::new()).unwrap();
+        assert_eq!(next.components["snapshotBytes"], 0);
+
+        state
+            .extra
+            .insert("resourceHashes".into(), json!({"text.pack":"changed"}));
+        assert!(previous_source_font(&state).is_none());
+    }
 
     #[tokio::test]
     async fn staging_reserves_one_nonblocking_probe_across_resume() {
