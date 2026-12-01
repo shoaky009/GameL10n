@@ -8,7 +8,7 @@
 | AliceSoft System4 消息表 | `system4-ain` 检查 AI2 封装的 MSG1，按槽位变长回填 |
 | 局部回填 | `patch-locations` 按资源分组本次译文的原始文本位置 |
 | XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理 SMIL 映射，`xp3-yuz-cx` 读取和局部回填已确认配置的 Yuz CX 场景 |
-| KiriKiri 场景、对白字体和预渲染字库 | `kirikiri-scn-text`、`kirikiri-puppet-dialogue-font`、`kirikiri-addfont`、`kirikiri-tft` |
+| KiriKiri 场景、对白字体和预渲染字库 | `kirikiri-kag-fields`、`kirikiri-scn-text`、`kirikiri-puppet-dialogue-font`、`kirikiri-addfont`、`kirikiri-tft` |
 | CP932 与隧道编码 | `cp932-glyph-map`、`sjis-tunnel`、`vntextproxy-runtime` |
 | 字体诊断 | `inspect_font_coverage` 检查 SFNT/TTC 覆盖，`windows-font-metrics` 检查 GDI 和 GDI+ |
 | 位图字库与图集 | `bitmap-font` 按指定字体和字号生成灰度字形、基线偏移及前进量 |
@@ -58,6 +58,12 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 使用 SJIS 隧道且游戏自带字库或字形缓存时，`sjis-tunnel` 的 `probeCall` 可用一句试译核对扩展字的首尾字节。已有补丁可传入实际的 `sjis_ext.bin`。输入当前取字路径已确认的码位边界后，探针会列出范围外的字。例如字库仅接受尾字节 0x40–0xFC 时，即使首字节范围未知，也能检出尾字节小于 0x40 的扩展字。边界未知时，返回的代表字可用于实机试译。落在范围内的字仍需确认槽内有对应字形。
 
 探针会优先使用调用者明确提供的实际取字范围。省略范围时，它可从已暂存资源识别已知字库布局，并在 `cacheEvidence` 中报告范围的来源。目前支持带同目录 MDE0 脚本包的 MED 双层固定字格缓存，按字格尺寸、层数和槽位数核对文件大小。越界表示该字库无法读取这些字节对。若台词使用另一条显示路径，应单独核实；未知布局仍返回代表字供试译。
+
+## KAG 标签显示字段
+
+当 KS 把可见文字放在自定义标签里时，可在适配器中用 `kirikiri-kag-fields` 登记标签名、属性名和文本类型。例如，确认某个选项宏使用 `text` 显示文字、使用 `storage` 跳转后，只登记其 `text`。组件处理单行静态属性，普通对白、脚本编码和封包沿用对应的读写器。[字段接口](../../adapters/components/kirikiri_kag_fields.py)
+
+同时回填普通对白和标签时，对同一份原脚本分别取区间。每个属性由一个读写器负责，使用 `field.render(translation)` 生成带引号和转义的替换值，然后按原文位置从后往前写入。单独修改属性可以直接用 `replace_fields`。译文 ID 沿用适配器原有的定位方式。[KAG 场景语法](../../crates/engines/references/Kirikiri_ecosystem.md)
 
 ## SCN 文本语义
 

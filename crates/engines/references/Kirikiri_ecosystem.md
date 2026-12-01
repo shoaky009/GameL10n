@@ -6,6 +6,8 @@ KAG3 是场景脚本系统。上游 Z 版的 `startup.tjs` 会加载 `KAGParser.
 
 KAGEX3 的模板包含成组的 `KAGEnv*.tjs`，配套的 `KAGParserEx.dll` 加载后替换 `KAGParser` 类。其 KS 示例的 `seladd` 标签用 `text` 表示选项文字、`storage` 表示跳转目标。若游戏启用 `multiLineTagEnabled`，标签行末的空格加反斜杠与下一行开头的分号构成续行。提取、回填时按整个标签区分可见文字与参数，保留跳转和续行结构。[KAGEX3 模板及示例](https://github.com/krkrz/krkr2/tree/dec49af97e174d31059c3ccd7efc700ba3c6b788/kirikiri2/branches/kag3ex3) · [KAGParserEx 语法](https://github.com/wtnbgo/KAGParserEx/blob/61d5f1e65f500b5aef5a621333f86f3457939b31/readme.txt)
 
+若 KS 小样漏提了选项或把跳转目标也送去翻译，可复制 `kirikiri-kag-fields`。按已核对的宏声明登记显示字段，例如 `{'seladd': {'text': 'choice'}}`。对同一原脚本取标签与普通对白的位置，合并互不重叠的修改。多行标签和动态参数由支持相应语法的读写器处理。
+
 ## 定位脚本与渲染层
 
 处理 `.tjs` 时先读解包后的文件头。`TJS2100\0` 字节码可用内置 `KirikiriTjs` 检查字符串常量。对照显示位置筛选台词，保留资源名和内部标识。可读 TJS 源码则跟踪其加载、标签处理和显示调用。KAG3 的 `MessageLayer.resetFont` 会在 `defaultFace == 'user'` 时选 `userFace`。KAGEX3 模板还提供纯脚本 `TextRender.tjs`，负责字形布局、注音和行首行尾禁则。核对反馈来自哪个显示层，再查该层的默认值与覆盖项。字体覆盖、原文保留和回读见 `reference/Kirikiri_text_encoding.md`。[MessageLayer](https://github.com/krkrz/kag3/blob/1f3ab309106d210e3169bbbe0fb4e066ae463b42/data/system/MessageLayer.tjs) · [TextRender](https://github.com/krkrz/krkr2/blob/dec49af97e174d31059c3ccd7efc700ba3c6b788/kirikiri2/branches/kag3ex3/template/system/TextRender.tjs)

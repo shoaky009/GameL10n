@@ -498,6 +498,19 @@
     ]
   },
   {
+    "id": "kirikiri-kag-fields",
+    "name": "KiriKiri KAG 标签显示字段",
+    "scope": "KS 场景的单行 @命令和方括号标签。样本中的选项或对白在标签属性里时，可按已确认的标签名与属性名提取和回填字面值。",
+    "origin": "KAG3 / KAGEX 标签语法。字段的显示用途由当前游戏的标签或宏定义决定。",
+    "api": "extract_fields(script, rules) 返回 Field，含 tag、attribute、kind、text、line 和原脚本区间 [start,end)（含引号）。只改属性用 replace_fields(script, rules, {field.start: translation})。与普通对白一起改时用 field.render(translation) 生成对应区间的替换值，按同一份原稿合并互不重叠的修改。沿用适配器的稳定 ID。",
+    "example": "from tools.kirikiri_kag_fields import extract_fields, replace_fields\n# A script or macro definition confirms seladd.text is the choice caption.\nrules = {'seladd': {'text': 'choice'}}\nfields = extract_fields(script, rules)\npatched = replace_fields(script, rules, {field.start: translations[unit_id(field)] for field in fields if unit_id(field) in translations})",
+    "searchAliases": ["KAG", "KAGEX", "KAGParserEx", "seladd", "AddSelect"],
+    "files": [
+      {"name":"kirikiri_kag_fields.py","path":"src/tools/kirikiri_kag_fields.py","binary":false}
+    ],
+    "engineFamilies": ["kirikiri"]
+  },
+  {
     "id": "kirikiri-puppet-dialogue-font",
     "name": "PuppetEngine 对白字体绑定",
     "scope": "Puppet SNR 的 CP932 对白图层源码。简体译文需要系统字体回退时，在测宽和绘制共用的最终位置绑定英文名与本地化名。按实际译文检查字形。",
