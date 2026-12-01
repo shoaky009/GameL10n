@@ -185,6 +185,23 @@ fn short(value: &str, limit: usize) -> String {
     value.chars().take(limit).collect()
 }
 
+fn instruction_context(full: &str) -> (String, Option<Value>) {
+    if full.chars().nth(6000).is_none() {
+        return (full.to_owned(), None);
+    }
+    let tail = full
+        .char_indices()
+        .rev()
+        .nth(1535)
+        .map_or("", |(i, _)| &full[i..]);
+    let preview = format!("{}\n[…]\n{tail}", short(full, 1536));
+    let readback = json!({
+        "tool":"read_session_history","arguments":{"source":"userInstruction"},
+        "totalCharacters":full.encode_utf16().count(),"sha256":hash_text(full)
+    });
+    (preview, Some(readback))
+}
+
 fn bounded(value: &Value, limit: usize) -> Value {
     let text = value.to_string();
     if text.chars().count() <= limit {
@@ -543,8 +560,9 @@ fn snapshot(
             "previousFailures":state.extra.get("contextFailures").map(|v| bounded(v,DECISION_LARGE_BLOCK_CHARS)),
             "recentEvidence":state.extra.get("recoveryEvidenceIndex").map(|v| bounded(v,DECISION_LARGE_BLOCK_CHARS))
     });
+    let (instruction, readback) = instruction_context(&state.user_instruction);
     let mut result = json!({
-        "objective":state.objective,"userInstruction":state.user_instruction,
+        "objective":state.objective,"userInstruction":instruction,"userInstructionReadback":readback,
         "repairPatch":state.extra.get("repairPatch"),
         "repairReplies":state.extra.get("repairReplies").map(|replies| json!({
             "exchanges":replies,
@@ -763,6 +781,54 @@ mod tests {
         state
             .messages
             .push(json!({"role":"tool","tool_call_id":id,"content":content.to_string()}));
+    }
+
+    #[test]
+    fn long_user_instruction_keeps_exact_pages_outside_the_decision_preview() {
+        let root = tempfile::tempdir().unwrap();
+        let full = format!(
+            "启动崩溃\n{}😀error at line 11\n{}\n异常结束",
+            "a".repeat(4090),
+            "中".repeat(3500)
+        );
+        let mut state = Session {
+            user_instruction: full.clone(),
+            ..Default::default()
+        };
+        let context = snapshot(&state, root.path(), &BTreeSet::new(), false);
+        let preview = context["userInstruction"].as_str().unwrap();
+        assert!(preview.starts_with("启动崩溃") && preview.ends_with("异常结束"));
+        assert!(!preview.contains("error at line 11"));
+
+        let mut args = context["userInstructionReadback"]["arguments"].clone();
+        args["length"] = json!(4096);
+        let first = read_session_history(&state, &args).unwrap();
+        args["offset"] = first["length"].clone();
+        let second = read_session_history(&state, &args).unwrap();
+        assert_eq!(
+            format!(
+                "{}{}",
+                first["content"].as_str().unwrap(),
+                second["content"].as_str().unwrap()
+            ),
+            full
+        );
+
+        let found = read_session_history(
+            &state,
+            &json!({"source":"userInstruction","query":"ERROR AT LINE"}),
+        )
+        .unwrap();
+        assert!(
+            found["content"]
+                .as_str()
+                .unwrap()
+                .contains("error at line 11")
+        );
+        state.user_instruction = "原文".repeat(3000);
+        let short = snapshot(&state, root.path(), &BTreeSet::new(), false);
+        assert_eq!(short["userInstruction"], state.user_instruction);
+        assert!(short.get("userInstructionReadback").is_none());
     }
 
     #[test]

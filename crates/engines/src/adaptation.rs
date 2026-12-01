@@ -611,13 +611,14 @@ impl EngineService {
         progress: ProgressCallback<'_>,
     ) -> Result<AdaptationResult, EngineError> {
         request.limits.validate()?;
-        if request.user_instruction.chars().count() > 6000
-            || request.game_id.is_empty()
-            || !request.game_directory.is_dir()
-        {
-            return Err(EngineError::Protocol(
-                "游戏目录、项目身份或补充要求无效。".into(),
-            ));
+        if request.game_id.is_empty() {
+            return Err(EngineError::Protocol("缺少游戏项目 ID。".into()));
+        }
+        if !request.game_directory.is_dir() {
+            return Err(EngineError::Rejected(format!(
+                "无法访问游戏目录：{}",
+                request.game_directory.display()
+            )));
         }
         let workspace = request.project_directory.join("adaptation/current");
         let mut diagnostics = Vec::new();
@@ -3133,6 +3134,11 @@ pub(crate) fn read_tool_result(
 }
 
 fn read_session_history(state: &Session, args: &Value) -> Result<Value, EngineError> {
+    match optional_text(args, "source", "messages")? {
+        "userInstruction" => return readback_page(&state.user_instruction, args, 0, true),
+        "messages" => {}
+        _ => return Err(EngineError::Protocol("不支持的会话内容来源。".into())),
+    }
     let total = session_store::base(state) + state.messages.len();
     let start = number(args, "messageIndex", 0, 0, total as u64)? as usize;
     let query = optional_text(args, "query", "")?;
@@ -3346,7 +3352,20 @@ pub(crate) fn readback_page(
         };
         offset = offset.max(found.saturating_sub(160));
     }
-    let end = units.len().min(offset + length);
+    // Offsets are UTF-16 code units. Keep characters intact even at a page boundary.
+    if units
+        .get(offset)
+        .is_some_and(|unit| (0xDC00..=0xDFFF).contains(unit))
+    {
+        offset -= 1;
+    }
+    let mut end = units.len().min(offset + length);
+    if units
+        .get(end)
+        .is_some_and(|unit| (0xDC00..=0xDFFF).contains(unit))
+    {
+        end += 1;
+    }
     Ok(
         json!({"offset":offset,"length":end-offset,"totalCharacters":units.len(),"more":end<units.len(),"content":String::from_utf16_lossy(&units[offset..end])}),
     )

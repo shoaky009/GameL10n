@@ -360,10 +360,14 @@
       "type": "function",
       "function": {
         "name": "read_session_history",
-        "description": "Retrieve an archived message's text and exact tool arguments without rerunning tools. messageIndex is the original zero-based session position; default 0. Optional query finds the next matching message from that position. offset/length page through its text. Returns nextMessageIndex for further searching. Provider encrypted reasoning is excluded.",
+        "description": "Read session text. For archived messages (default), messageIndex selects the original zero-based position and query finds the next match. For source=userInstruction, read or search the current user's complete feedback. offset/length page through text in UTF-16 code units. Provider encrypted reasoning is excluded.",
         "parameters": {
           "type": "object",
           "properties": {
+            "source": {
+              "type": "string",
+              "enum": ["messages", "userInstruction"]
+            },
             "messageIndex": {
               "type": "integer",
               "minimum": 0
