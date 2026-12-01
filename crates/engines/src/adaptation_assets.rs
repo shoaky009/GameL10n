@@ -59,6 +59,7 @@ const QLIE_TEMPLATE_SOURCES: &[&str] = &[
     "qlie_systemfont.py",
     "qlie_sfnt.py",
     "sfnt.py",
+    "zh-hans-probe.txt",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -575,6 +576,7 @@ const RENPY_COMPILED_COMPONENTS: &[&str] = &[
     ENGINE_ARCHIVE_COMPONENT_FILE,
     "renpy_font.py",
     "sfnt.py",
+    "zh-hans-probe.txt",
     "renpy_rpyc_adapter.py",
     "renpy_mixed_adapter.py",
 ];

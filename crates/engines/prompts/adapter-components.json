@@ -203,6 +203,7 @@
       "inputs": "填入允许修改及分发的候选字体、原字体 face（可带 file）、引擎实际有符号字号和字重、共同汉字与真实译句。rasterMode 默认 gray8，黑白点阵可用 mono。若使用 sources，请核对素材 SHA256 并随字体保留对应许可。"
     },
     "files": [
+      {"name":"zh-hans-probe.txt","path":"src/tools/zh-hans-probe.txt","binary":false},
       {"name":"sfnt.py","path":"src/tools/sfnt.py","binary":false},
       {"name":"patch_font.py","path":"src/tools/patch_font.py","binary":false},
       {"name":"probe_patch_font.py","path":"work/probe_patch_font.py","binary":false},
@@ -507,6 +508,7 @@
     "files": [
       {"name":"kirikiri_puppet_font.py","path":"src/tools/kirikiri_puppet_font.py","binary":false},
       {"name":"patch_font.py","path":"src/tools/patch_font.py","binary":false},
+      {"name":"zh-hans-probe.txt","path":"src/tools/zh-hans-probe.txt","binary":false},
       {"name":"sfnt.py","path":"src/tools/sfnt.py","binary":false}
     ],
     "engineFamilies": ["kirikiri"]

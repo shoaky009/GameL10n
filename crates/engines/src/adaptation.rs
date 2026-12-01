@@ -991,7 +991,7 @@ impl EngineService {
         if let Some(advice) =
             font::staged_advice(self, request, &workspace, &mut state, cancellation).await
         {
-            continuation.push_str(&format!("\n暂存资源的对白字体：{advice}"));
+            continuation.push_str(&format!("\n暂存资源的字体检查：{advice}"));
         }
         state
             .extra

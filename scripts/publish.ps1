@@ -53,6 +53,7 @@ $runtimeFiles = @(
         Get-Item -LiteralPath (Join-Path $runtime (Join-Path 'engine-tools' (Join-Path 'references' (Join-Path $revision 'library.zip'))))
     }
     Get-ChildItem -LiteralPath (Join-Path $repo 'adapters/components') -File -Filter '*.py'
+    Get-Item -LiteralPath (Join-Path $repo 'adapters/components/zh-hans-probe.txt')
     Get-Item -LiteralPath (Join-Path $repo 'adapters/components/VNTextProxy-LICENSE.txt')
     Get-ChildItem -LiteralPath (Join-Path $repo 'adapters/siglus') -File |
         Where-Object { $_.Extension -in @('.py', '.json') }

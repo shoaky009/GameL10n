@@ -493,7 +493,13 @@ pub(super) async fn run_engine_python(
     params["resourceDirectory"] = json!(request.game_directory);
     params["resourcePaths"] = json!(resource_inputs.files);
     params["resourceFiles"] = json!(resource_inputs.files.keys().collect::<Vec<_>>());
-    params["sampleExtensions"] = json!(automatic::sample_extensions());
+    let mut extensions = automatic::sample_extensions();
+    if request.inputs.font_probe_language.as_deref().and_then(font::target_sample).is_some()
+        && !state.extra.contains_key("fontFilesChecked")
+    {
+        extensions.extend(font::FONT_EXTENSIONS.iter().map(|ext| (*ext).to_owned()));
+    }
+    params["sampleExtensions"] = json!(extensions);
     if params.get("questionId").is_none()
         && let Some(problem) = &state.decision.current_problem
     {
@@ -518,6 +524,20 @@ pub(super) async fn run_engine_python(
         .insert("engineReference".into(), reference.clone());
     let mut result = service.helper(&params, cancellation).await?;
     result["revision"] = reference["revision"].clone();
+    if result["success"] == true {
+        let outputs: Vec<_> = result["writtenFiles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|name| font::is_font_file(name))
+            .take(4)
+            .map(str::to_owned)
+            .collect();
+        if let Some(advice) = font::file_advice(request, workspace, state, &outputs, cancellation) {
+            result["fontAdvice"] = advice;
+        }
+    }
     samples.extend(
         result["registeredSamples"]
             .as_array()
@@ -535,6 +555,7 @@ pub(super) async fn run_engine_python(
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
+                .filter(|file| !font::is_font_file(file))
                 .filter(|file| !crate::discovery::is_documentation_file(file))
                 .take(128)
                 .map(str::to_owned),

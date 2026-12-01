@@ -5,6 +5,22 @@ use std::io::Read;
 const MAX_FONT_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CHARACTERS: usize = 100_000;
 
+pub(super) fn target_sample(language: &str) -> Option<&'static str> {
+    let tag = language.trim().to_lowercase().replace('_', "-");
+    (matches!(
+        tag.as_str(),
+        "简体中文"
+            | "中文（简体）"
+            | "中文(简体)"
+            | "simplified chinese"
+            | "chinese (simplified)"
+            | "zh-cn"
+            | "zh-sg"
+            | "zh-hans"
+    ) || tag.starts_with("zh-hans-"))
+    .then(|| include_str!("../../../adapters/components/zh-hans-probe.txt").trim())
+}
+
 pub(super) async fn staged_advice(
     service: &EngineService,
     request: &AdaptationRequest<'_>,
@@ -12,7 +28,105 @@ pub(super) async fn staged_advice(
     state: &mut Session,
     cancellation: &CancellationToken,
 ) -> Option<Value> {
-    let language = request.inputs.font_probe_language.as_deref()?;
+    let sample = target_sample(request.inputs.font_probe_language.as_deref()?)?;
+    if let Some(report) =
+        bound_font_advice(service, request, workspace, state, sample, cancellation).await
+    {
+        state.extra.insert("fontFilesChecked".into(), json!(true));
+        return Some(report);
+    }
+    let files: Vec<String> = state
+        .extra
+        .get("resourceHashes")?
+        .as_object()?
+        .keys()
+        .filter(|name| is_font_file(name))
+        .take(4)
+        .map(|name| format!("resources/{name}"))
+        .collect();
+    file_advice(request, workspace, state, &files, cancellation)
+}
+
+pub(super) const FONT_EXTENSIONS: &[&str] = &[".ttf", ".otf", ".ttc", ".otc"];
+
+pub(super) fn is_font_file(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        FONT_EXTENSIONS
+            .iter()
+            .any(|suffix| ext.eq_ignore_ascii_case(&suffix[1..]))
+    })
+}
+
+pub(super) fn file_advice(
+    request: &AdaptationRequest<'_>,
+    workspace: &Path,
+    state: &mut Session,
+    files: &[String],
+    cancellation: &CancellationToken,
+) -> Option<Value> {
+    if state.extra.contains_key("fontFilesChecked")
+        || state
+            .extra
+            .get("fontProbeAttempted")
+            .is_some_and(Value::is_object)
+        || cancellation.is_cancelled()
+    {
+        return None;
+    }
+    let sample = target_sample(request.inputs.font_probe_language.as_deref()?)?;
+    let mut selected = files
+        .iter()
+        .filter(|name| {
+            is_font_file(name) && (name.starts_with("work/") || name.starts_with("resources/"))
+        })
+        .take(4)
+        .peekable();
+    selected.peek()?;
+    state.extra.insert("fontFilesChecked".into(), json!(true));
+    let points = sample.chars().collect();
+    let mut faces = Vec::new();
+    let mut remaining = MAX_FONT_FILE_BYTES;
+    for name in selected {
+        if faces.len() == 4 || cancellation.is_cancelled() {
+            break;
+        }
+        let Ok(path) = resources::file(workspace, state, name) else {
+            continue;
+        };
+        let Ok(size) = fs::metadata(&path).map(|m| m.len()) else {
+            continue;
+        };
+        if size > remaining as u64 {
+            continue;
+        }
+        let Ok(data) = read_bounded(&path) else {
+            continue;
+        };
+        remaining = remaining.saturating_sub(data.len());
+        let count = ttf_parser::fonts_in_collection(&data).unwrap_or(1);
+        for index in 0..count.min(4 - faces.len() as u32) {
+            let Ok(face) = unicode_face(&data, index) else {
+                continue;
+            };
+            let mut result = coverage(&face, &points, cancellation).ok()?;
+            if let Some(missing) = result["missing"].as_array_mut() {
+                missing.truncate(8);
+            }
+            faces.push(json!({"path":name,"faceIndex":index,"faceCount":count,"coverage":result}));
+        }
+    }
+    (!faces.is_empty()).then(|| json!({"fontFiles":faces, "sampleLanguage":"zh-Hans",
+        "usage":"字体文件的常用字覆盖。对照已发现的样式配置，只有该样式实际使用的字体才用于决定是否补字。"}))
+}
+
+async fn bound_font_advice(
+    service: &EngineService,
+    request: &AdaptationRequest<'_>,
+    workspace: &Path,
+    state: &mut Session,
+    sample: &str,
+    cancellation: &CancellationToken,
+) -> Option<Value> {
     let attempted = state.extra.get("fontProbeAttempted");
     if cancellation.is_cancelled() || attempted.and_then(Value::as_bool) == Some(true) {
         return None;
@@ -51,7 +165,7 @@ pub(super) async fn staged_advice(
         .map(|(name, reader)| json!({"reader":reader, "name":name, "path":paths[name]}))
         .collect();
     let input = json!({
-        "candidates":candidates, "probeLanguage":language, "gameDirectory":request.game_directory,
+        "candidates":candidates, "characters":sample, "gameDirectory":request.game_directory,
         "stagedFiles":paths,
     });
     // Reserve the single attempt before reading the resources so a resumed session can skip it.
@@ -317,11 +431,19 @@ pub(super) fn run(
             "整套换字请使用范围内的译文，省略 patchTextQuery。".into(),
         ));
     }
-    if scope.is_none() && corpus_path.is_some() == query.is_some() {
+    let sample = args
+        .get("sampleText")
+        .filter(|v| !v.is_null())
+        .map(|_| text(args, "sampleText"))
+        .transpose()?;
+    if [corpus_path, query, sample].iter().flatten().count() > 1
+        || (scope.is_some() && sample.is_some())
+    {
         return Err(EngineError::Protocol(
-            "请选择 translationsFile 或 patchTextQuery 之一。".into(),
+            "译文文件、补丁查询和代表句只选一种。整套换字需要范围内的真实译文。".into(),
         ));
     }
+    let before_translation = scope.is_none() && corpus_path.is_none() && query.is_none();
     let report_path = text(args, "reportFile")?;
     if !report_path.replace('\\', "/").starts_with("work/") || !report_path.ends_with(".json") {
         return Err(EngineError::Protocol(
@@ -372,6 +494,29 @@ pub(super) fn run(
         .and_then(|source| source.scoped_translations.take())
     {
         corpus
+    } else if before_translation {
+        let sample = sample
+            .or_else(|| {
+                inputs
+                    .font_probe_language
+                    .as_deref()
+                    .and_then(target_sample)
+            })
+            .filter(|s| !s.trim().is_empty() && s.chars().count() <= 1024)
+            .ok_or_else(|| {
+                EngineError::Protocol(
+                    "请提供 1～1024 字符的目标语言代表句 sampleText，或指定译文文件。".into(),
+                )
+            })?;
+        let mut points = BTreeSet::new();
+        add_characters(&mut points, sample)?;
+        if points.is_empty() {
+            return Err(EngineError::Protocol("代表句需要包含可显示的字符。".into()));
+        }
+        (
+            points,
+            gamel10n_translation::files::hash_bytes(sample.as_bytes()),
+        )
     } else {
         let corpus = if let Some(query) = query {
             let samples = patch_samples(inputs, query, None)?;
@@ -428,6 +573,10 @@ pub(super) fn run(
         results.push(result);
     }
     let mut full = json!({"schemaVersion":1,"source":"host-font-inspection","validation":false,"runtimeTested":false,"translationsFile":corpus_path,"translationsSha256":translations_hash,"uniqueCodepoints":characters.len(),"fonts":results,"remainingChecks":["actual resource selection and font mapping","engine fallback, shaping and atlas behavior","representative in-game rendering"]});
+    if before_translation {
+        full["sample"] = json!(sample.map(|_| "sampleText").unwrap_or("zh-Hans"));
+        full["sampleSha256"] = full["translationsSha256"].take();
+    }
     if let Some(source) = preserved {
         full["preserveSource"] = source.info;
     }
@@ -782,6 +931,103 @@ mod tests {
             data.extend(table);
         }
         data
+    }
+
+    #[tokio::test]
+    async fn staged_font_files_and_extracted_faces_support_samples_before_translation() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, mut request, workspace, mut state) =
+            super::super::tests::fixture(root.path());
+        request.inputs.font_probe_language = Some("zh-Hans".into());
+        for (name, ch) in [("menu.ttf", '中'), ("dialogue.otf", '见')] {
+            fs::write(request.game_directory.join(name), font_with_bmp(ch)).unwrap();
+        }
+        let cancel = CancellationToken::new();
+        let args = json!({"files":["menu.ttf","dialogue.otf"]});
+        let staged = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "stage_resources",
+                &args,
+                &cancel,
+                None,
+            )
+            .await
+            .unwrap();
+        let fonts = staged["fontAdvice"]["fontFiles"].as_array().unwrap();
+        assert_eq!(fonts.len(), 2);
+        assert_eq!(fonts[1]["path"], "resources/menu.ttf");
+        assert_eq!(fonts[1]["coverage"]["tested"], 311);
+        let session = workspace.join("session.json");
+        save_session(&session, &mut state).await.unwrap();
+        state = load_session(&session).unwrap();
+        let again = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "stage_resources",
+                &args,
+                &cancel,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(again.get("fontAdvice").is_none());
+
+        let mut check =
+            json!({"fonts":[{"path":"resources/menu.ttf"}],"reportFile":"work/sample.json"});
+        let report = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "inspect_font_coverage",
+                &check,
+                &cancel,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            report["fonts"][0]["missingCount"],
+            fonts[1]["coverage"]["missingCount"]
+        );
+        assert!(report["translationsSha256"].is_null());
+        check["sampleText"] = json!("中Ω");
+        request.inputs.font_probe_language = Some("Greek".into());
+        let report = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "inspect_font_coverage",
+                &check,
+                &cancel,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(report["fonts"][0]["missing"], json!(["U+03A9"]));
+    }
+
+    #[tokio::test]
+    async fn unpacking_a_font_returns_coverage_in_the_same_tool_result() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, mut request, workspace, mut state) =
+            super::super::tests::fixture(root.path());
+        request.inputs.font_probe_language = Some("zh-CN".into());
+        fs::create_dir_all(workspace.join("work")).unwrap();
+        fs::write(workspace.join("work/member.bin"), font()).unwrap();
+        let result = service.adaptation_tool(&request, &workspace, &mut state, "run_engine_python",
+            &json!({"script":"work/extract.py","content":"from pathlib import Path\nPath('work/scene.ttf').write_bytes(Path('work/member.bin').read_bytes())\n"}),
+            &CancellationToken::new(), None).await.unwrap();
+        assert_eq!(result["success"], true, "{result}");
+        let face = &result["fontAdvice"]["fontFiles"][0];
+        assert_eq!(face["path"], "work/scene.ttf");
+        assert_eq!(face["coverage"]["tested"], 311);
     }
 
     #[test]

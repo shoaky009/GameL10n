@@ -219,7 +219,9 @@ Do not claim original-game rendering, startup, line wrapping or saves have been 
 Follow host launch evidence and preserve original native ACP/locale route, working directory and *.exe.le.config companions.
 chcp/managed culture does not set native ACP. For missing-file/movie errors compare actual files, reference bytes and launch environment.
 On first recognition use the discovered text path, style configuration and an available member index for a focused font lookup.
-Check an identified font against available translations in one pass. If the binding remains unclear and there is no concrete
+Use fontAdvice from staging or extracted font files when available. File coverage applies to the listed face and index;
+connect it to a style before changing that style. For an identified face use inspect_font_coverage with available translations
+or a target-language sample before translation. If the binding remains unclear and there is no concrete
 display defect, record a representative line for the in-game trial. Investigate additional archives and renderer selection when
 there is evidence of unreachable glyphs or reported display trouble.
 Use a trial line mixing original and target-language characters, or a representative sample before translation. Check decoding,

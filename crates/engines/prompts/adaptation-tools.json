@@ -1460,6 +1460,7 @@
           "properties": {
             "translationsFile": {"type": "string", "description": "Workspace UTF-8 JSON: array of strings or ID-to-translation strings, up to 64 MiB."},
             "patchTextQuery": {"type": "string", "minLength": 1, "maxLength": 80, "description": "During repair, check up to three complete translations containing this literal in the reported patch. Returns IDs, excerpts, available baseline locations and missingInQuery per inspected face."},
+            "sampleText": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Target-language sample before translations exist. Omit all text inputs during initial Simplified Chinese recognition to use the built-in sample. Use translationsFile or patchTextQuery for actual translations."},
             "preserveSource": {
               "type": "object",
               "description": "For whole-face replacement, identify the original SFNT/TTC face and its confirmed text scope. resourcePath + kind selects baseline units and their patch translations by ID. translationsFile can supply scoped translations instead. For a custom scope or first extraction, supply sourceTextsFile and translationsFile. Omit patchTextQuery.",

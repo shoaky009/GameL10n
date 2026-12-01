@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.23.0";
+const VERSION: &str = "2.24.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -414,6 +414,7 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "windows_font_metrics.py" => Ok(include_bytes!(
             "../../../adapters/components/windows_font_metrics.py"
         )),
+        "zh-hans-probe.txt" => Ok(include_bytes!("../../../adapters/components/zh-hans-probe.txt")),
         "sfnt.py" => Ok(include_bytes!("../../../adapters/components/sfnt.py")),
         "patch_font.py" => Ok(include_bytes!("../../../adapters/components/patch_font.py")),
         "probe_patch_font.py" => Ok(include_bytes!(
@@ -1255,7 +1256,7 @@ mod tests {
         assert!(root.path().join(probe).is_file());
         assert!(root.path().join("work/windows_font_metrics.py").is_file());
         let files: BTreeSet<_> = state.release_files.iter().map(|file| file.path.as_str()).collect();
-        assert_eq!(files, BTreeSet::from(["tools/patch_font.py", "tools/sfnt.py"]));
+        assert_eq!(files, BTreeSet::from(["tools/patch_font.py", "tools/sfnt.py", "tools/zh-hans-probe.txt"]));
     }
 
     #[test]

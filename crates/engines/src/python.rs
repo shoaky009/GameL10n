@@ -316,6 +316,10 @@ mod tests {
                 include_str!("../../../adapters/components/renpy_font.py"),
             ),
             (
+                "zh-hans-probe.txt",
+                include_str!("../../../adapters/components/zh-hans-probe.txt"),
+            ),
+            (
                 "sfnt.py",
                 include_str!("../../../adapters/components/sfnt.py"),
             ),
