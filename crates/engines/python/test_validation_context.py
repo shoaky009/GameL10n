@@ -1,4 +1,4 @@
-"""Verification contexts reuse outer extractions without leaking into nested tools."""
+"""Shared parser diagnostics and verification-scoped extraction contexts."""
 import importlib.util
 import json
 from pathlib import Path
@@ -15,6 +15,23 @@ HOST = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(HOST)
 sys.path.insert(0, str(ROOT / 'adapters/components'))
 from patch_locations import patch_locations, run_with_patch_locations
+
+
+class ParserDiagnosticTest(unittest.TestCase):
+    def test_parser_reports_input_offset_and_underlying_failure(self):
+        failure = dict(error="无法解析脚本。", diagnostic=dict(
+            resourcePath="archive/scene", offset=0, inner=dict(
+                errorType="System.InvalidOperationException", message="Stack empty.",
+                stackTrace="   at System.Collections.Stack.Pop()\n   at VNTextPatch.Shared.Reader.Read() + 0x37")))
+        result = subprocess.CompletedProcess([], 1, json.dumps(failure), "")
+        with patch.object(HOST.subprocess, 'run', return_value=result), self.assertRaises(RuntimeError) as raised:
+            HOST.parser(dict(toolPaths=dict(vnTextPatchCommand=['parser'])), 'Majiro')
+        self.assertEqual(str(raised.exception), "无法解析脚本。 · archive/scene · 文件偏移 0x0 · "
+                         "System.InvalidOperationException · Stack empty. · VNTextPatch.Shared.Reader.Read")
+
+    def test_parser_accepts_failures_from_tools_without_diagnostics(self):
+        self.assertEqual(HOST._parser_error(dict(error="无法解析脚本。"), ""), "无法解析脚本。")
+        self.assertEqual(HOST._parser_error({}, "工具启动失败"), "工具启动失败")
 
 
 class ValidationContextTest(unittest.TestCase):

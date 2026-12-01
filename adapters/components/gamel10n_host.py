@@ -31,6 +31,45 @@ def invoke(kind, request):
     return response
 
 
+def _parser_error(response, stderr):
+    message = response.get("error") or stderr[-4000:] or "脚本解析失败。"
+    cause = response.get("diagnostic")
+    if not isinstance(cause, dict):
+        return message
+
+    # ScriptException identifies the input; its inner exception describes the parser failure.
+    resource, offset = None, None
+    while True:
+        if cause.get("resourcePath") and cause["resourcePath"] != resource:
+            resource, offset = cause["resourcePath"], None
+        if type(cause.get("offset")) is int:
+            offset = cause["offset"]
+        if not isinstance(cause.get("inner"), dict):
+            break
+        cause = cause["inner"]
+
+    details = []
+    if isinstance(resource, str) and resource not in message:
+        details.append(resource[:512])
+    if offset is not None:
+        details.append(f"文件偏移 {offset:#x}")
+    error_type = cause.get("errorType")
+    if isinstance(error_type, str) and error_type:
+        details.append(error_type[:160])
+    reason = cause.get("message")
+    if isinstance(reason, str) and reason and reason not in message:
+        details.append(reason[:400])
+    # NativeAOT frame offsets locate machine code, not bytes in the input script.
+    trace = cause.get("stackTrace")
+    if isinstance(trace, str):
+        for frame in trace.splitlines():
+            method = frame.strip().removeprefix("at ").partition("(")[0]
+            if method.startswith("VNTextPatch."):
+                details.append(method[:240])
+                break
+    return " · ".join([message, *details])
+
+
 def parser(request, format, **changes):
     """Use the pinned script parser for extract/build/validate; implement bounded probe in the adapter."""
     payload = dict(request, protocolVersion=1, format=format, **changes)
@@ -58,7 +97,7 @@ def parser(request, format, **changes):
     except (ValueError, TypeError) as error:
         raise RuntimeError("解析器未返回有效 JSON：" + result.stderr[-4000:]) from error
     if result.returncode != 0 or response.get("protocolVersion") != 1 or not response.get("success"):
-        raise RuntimeError(response.get("error") or result.stderr[-4000:] or "脚本解析失败。")
+        raise RuntimeError(_parser_error(response, result.stderr))
     response.pop("validationContextVersion", None)
     return response
 

@@ -1257,7 +1257,7 @@ pub(crate) fn builtin_trial_summaries(state: &Session) -> Vec<Value> {
                 "jsonPointer":format!("/builtinTrials/{index}"),"continuation":"Use search_text byteOffsets/nextOffset, then read_file encoding=utf8. Match sample identity/fingerprint; array positions may change."},
             "truncated":false
         });
-        // Parser settings and sample identity precede verbose observations and diagnostics.
+        // Keep failure details available even when sample metadata fills the remaining budget.
         for (field, limit) in [
             ("format", 128),
             ("status", 64),
@@ -1266,6 +1266,8 @@ pub(crate) fn builtin_trial_summaries(state: &Session) -> Vec<Value> {
             ("roundtripStatus", 64),
             ("translationStatus", 64),
             ("runtimeStatus", 64),
+            ("error", 384),
+            ("diagnostic", 512),
             ("directory", 512),
             ("files", 1024),
             ("sourceHashes", 1536),
@@ -1276,15 +1278,19 @@ pub(crate) fn builtin_trial_summaries(state: &Session) -> Vec<Value> {
             ("observedAt", 64),
             ("unitCount", 32),
             ("fieldCount", 32),
-            ("error", 384),
-            ("diagnostic", 512),
             ("issues", 768),
             ("samples", 512),
         ] {
             let Some(value) = trial.get(field).filter(|value| !value.is_null()) else {
                 continue;
             };
-            let value = if field == "diagnostic" {
+            let value = if field == "diagnostic"
+                && trial["format"]
+                    .as_str()
+                    .is_some_and(|format| crate::vntextpatch::FORMATS.contains(&format))
+            {
+                crate::vntextpatch::trial_diagnostic(value)
+            } else if field == "diagnostic" {
                 Value::Object(
                     ["errorType", "code", "message", "detail"]
                         .into_iter()
@@ -1480,6 +1486,49 @@ mod tests {
         assert!(context.contains("text_offset"));
         assert!(context.contains("仅适用于列出的样本及哈希"));
         assert!(!context.contains("tracetrace"));
+    }
+
+    #[test]
+    fn sample_summary_keeps_the_parser_cause_and_its_resource_location() {
+        let trial = json!({"format":"Majiro","stage":"parse","diagnostic":{
+            "errorType":"ScriptException","resourcePath":"console.mjo",
+            "inner":{"errorType":"System.InvalidOperationException","message":"Stack empty.","offset":17,
+                     "stackTrace":"   at System.Collections.Generic.Stack.Pop() + 0x70\n   at VNTextPatch.Shared.Scripts.Majiro.MajiroScript.ReadSyscall(Int32) + 0x142"}}});
+        let mut state = Session::default();
+        state.extra.insert("builtinTrials".into(), json!([trial]));
+        let summary = builtin_trial_summaries(&state).remove(0);
+        assert_eq!(
+            summary["diagnostic"],
+            json!({
+                "errorType":"System.InvalidOperationException","message":"Stack empty.",
+                "method":"VNTextPatch.Shared.Scripts.Majiro.MajiroScript.ReadSyscall",
+                "resourcePath":"console.mjo","offset":17
+            })
+        );
+        assert_eq!(summary["readBack"]["jsonPointer"], "/builtinTrials/0");
+    }
+
+    #[test]
+    fn sample_summary_keeps_escaped_paths_and_pairs_offsets_with_their_resource() {
+        let trial = json!({"format":"Majiro","diagnostic":{
+            "resourcePath":"outer.arc","offset":33,
+            "inner":{"resourcePath":"dir\\sub\\".repeat(20),"errorType":"ParseError",
+                     "message":"\u{0001}".repeat(200),"stackTrace":"   at long.unknown.method() + 0xff"}}});
+        let mut state = Session::default();
+        state.extra.insert("builtinTrials".into(), json!([trial]));
+        let summary = builtin_trial_summaries(&state).remove(0);
+        let diagnostic = &summary["diagnostic"];
+        assert!(
+            diagnostic["resourcePath"]
+                .as_str()
+                .unwrap()
+                .starts_with("dir\\sub\\")
+        );
+        assert!(diagnostic["message"].as_str().unwrap().ends_with('…'));
+        assert_eq!(diagnostic["errorType"], "ParseError");
+        assert!(diagnostic.get("offset").is_none());
+        assert!(diagnostic.get("method").is_none());
+        assert!(diagnostic.to_string().chars().count() <= 512);
     }
 
     #[test]

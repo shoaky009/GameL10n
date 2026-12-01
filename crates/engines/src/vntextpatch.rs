@@ -1,5 +1,7 @@
 use std::{collections::BTreeSet, path::Path};
 
+use serde_json::Value;
+
 use crate::{
     CancellationToken, EngineError, ToolPaths, ToolProcess,
     discovery::Inventory,
@@ -203,6 +205,62 @@ impl BuiltinFormat {
             _ => &[],
         }
     }
+}
+
+pub(crate) fn trial_diagnostic(diagnostic: &Value) -> Value {
+    let mut cause = diagnostic;
+    let mut resource = None;
+    let mut offset = None;
+    loop {
+        if let Some(path) = cause["resourcePath"].as_str()
+            && Some(path) != resource
+        {
+            resource = Some(path);
+            offset = None;
+        }
+        offset = cause["offset"].as_u64().or(offset);
+        match cause.get("inner").filter(|inner| inner.is_object()) {
+            Some(inner) => cause = inner,
+            None => break,
+        }
+    }
+    let method = cause["stackTrace"].as_str().and_then(|trace| {
+        trace.lines().find_map(|line| {
+            let (name, _) = line.trim().strip_prefix("at ")?.split_once('(')?;
+            name.starts_with("VNTextPatch.").then_some(name)
+        })
+    });
+    let mut summary = serde_json::json!({});
+    if let Some(offset) = offset {
+        summary["offset"] = Value::from(offset);
+    }
+    // Reserve room in the 512-character diagnostic excerpt for each kind of evidence.
+    for (key, text) in [
+        ("errorType", cause["errorType"].as_str()),
+        ("resourcePath", resource),
+        ("method", method),
+        ("message", cause["message"].as_str()),
+    ] {
+        if let Some(text) = text {
+            let mut used = 0;
+            let mut excerpt: String = text
+                .chars()
+                .take_while(|ch| {
+                    used += match ch {
+                        '"' | '\\' => 2,
+                        c if c.is_control() => 6,
+                        _ => 1,
+                    };
+                    used <= 100
+                })
+                .collect();
+            if excerpt.len() < text.len() {
+                excerpt.push('…');
+            }
+            summary[key] = Value::String(excerpt);
+        }
+    }
+    summary
 }
 
 /// Resources in a saved native extraction that belong to another script runtime.

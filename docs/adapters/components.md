@@ -31,7 +31,7 @@
 
 ## 固定解析器与校验上下文
 
-从 `tools.gamel10n_host` 导入 `parser`、`component`，以 JSON 请求调用固定宿主。例 `parser(request, "Renpy")`。[宿主接口](../../adapters/components/gamel10n_host.py)
+从 `tools.gamel10n_host` 导入 `parser`、`component`，以 JSON 请求调用固定宿主。例 `parser(request, "Renpy")`。解析失败时，`parser` 在异常中保留工具报告的脚本路径、文件偏移和底层原因。若原生调用栈包含 VNTextPatch 方法，异常也会指出出错的解析函数。脚本路径对应传给解析器的输入文件。[宿主接口](../../adapters/components/gamel10n_host.py)
 
 适配器可在提取响应声明 `validationContextVersion: 1`，验证时调用 `validation_context(request)` 取得本次原文和输出提取结果。返回 `None` 时重新提取。组件自身的结构、编码和字体校验仍需执行。[适配器协议](protocol.md#构建与校验)
 
