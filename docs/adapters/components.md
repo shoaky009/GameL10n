@@ -8,7 +8,7 @@
 | AliceSoft System4 消息表 | `system4-ain` 检查 AI2 封装的 MSG1，按槽位变长回填 |
 | 局部回填 | `patch-locations` 按资源分组本次译文的原始文本位置 |
 | XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理 SMIL 映射，`xp3-yuz-cx` 读取和局部回填已确认配置的 Yuz CX 场景 |
-| KiriKiri 场景、对白字体和预渲染字库 | `kirikiri-scn-text`、`kirikiri-puppet-dialogue-font`、`kirikiri-tft` |
+| KiriKiri 场景、对白字体和预渲染字库 | `kirikiri-scn-text`、`kirikiri-puppet-dialogue-font`、`kirikiri-addfont`、`kirikiri-tft` |
 | CP932 与隧道编码 | `cp932-glyph-map`、`sjis-tunnel`、`vntextproxy-runtime` |
 | 字体诊断 | `inspect_font_coverage` 检查 SFNT/TTC 覆盖，`windows-font-metrics` 检查 GDI 和 GDI+ |
 | 位图字库与图集 | `bitmap-font` 按指定字体和字号生成灰度字形、基线偏移及前进量 |
@@ -66,6 +66,8 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 `kirikiri-tft` 可为 Unicode TFT v1 追加 BMP 缺字并保留原有字形。生成字形需要 Windows GDI，字体绑定和加载路径须用游戏试译确认。[TFT 接口](../../adapters/components/kirikiri_tft.py)
 
 ## 字体与启动器
+
+`kirikiri-addfont` 提供 KiriKiri 2 官方 32 位字体注册插件和随附许可。适用于需要加载 EXE 旁字体文件的游戏。适配器选定对白初始化位置，注册成功后再使用新字体；加载失败时保留原版字体继续启动。已有同名插件的游戏应先核对其接口和版本。[运行时字体参考](../../crates/engines/references/Kirikiri_text_encoding.md) · [上游来源与许可](../../third_party/krkr2-addfont/README.md)
 
 `kirikiri-puppet-dialogue-font` 识别 PuppetEngine 中以 MS Gothic 为默认字体、子图层继承字体的 CP932 对白脚本。简体译文需要回退时，组件将对白层的字体固定为微软雅黑的英文与本地化名称，沿用该层的字号和字重。适配器按实际加载顺序选择成员，并从生成的归档回读核对。[对白字体接口](../../adapters/components/kirikiri_puppet_font.py)
 

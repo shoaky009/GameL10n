@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.24.0";
+const VERSION: &str = "2.25.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -477,6 +477,15 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "kirikiri_puppet_font.py" => Ok(include_bytes!(
             "../../../adapters/components/kirikiri_puppet_font.py"
         )),
+        "kirikiri_addfont.py" => Ok(include_bytes!(
+            "../../../adapters/components/kirikiri_addfont.py"
+        )),
+        "addFont-readme.txt" => Ok(include_bytes!(
+            "../../../third_party/krkr2-addfont/addFont-readme.txt"
+        )),
+        "KiriKiri-LICENSE.txt" => Ok(include_bytes!(
+            "../../../third_party/krkr2-addfont/KiriKiri-LICENSE.txt"
+        )),
         "kirikiri_tft.py" => Ok(include_bytes!(
             "../../../adapters/components/kirikiri_tft.py"
         )),
@@ -757,8 +766,7 @@ fn copy_files(
                 path: relative.trim_start_matches("src/").into(),
                 role: if source_license == Some(relative.as_str())
                     || is_release_source(relative)
-                    || relative.ends_with("/VNTextProxy-LICENSE.txt")
-                    || relative.ends_with("/msg-tool-LICENSE.txt")
+                    || relative.ends_with("-LICENSE.txt")
                     || relative.ends_with("/GameL10n.FontBridge.LICENSE")
                 {
                     "license"
@@ -1012,6 +1020,7 @@ mod tests {
                 "xp3-hxv4-scn",
                 "kirikiri-scn-text",
                 "kirikiri-puppet-dialogue-font",
+                "kirikiri-addfont",
                 "kirikiri-tft",
                 "bitmap-font",
             ]
@@ -1020,6 +1029,32 @@ mod tests {
             related[2]["inspectCall"],
             json!({"tool":"inspect_adapter_component","arguments":{"id":"xp3-adler"}})
         );
+    }
+
+    #[test]
+    fn addfont_registration_copies_offline_runtime_with_upstream_notices() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let query = json!({"id":"kirikiri-addfont"});
+        for term in ["addFont", "TVPGetPlacedPath"] {
+            assert!(list(term).unwrap().iter().any(|item| item["id"] == query["id"]));
+        }
+        let source_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/krkr2-addfont");
+        let binaries = service.tools.root.join("adapter-components");
+        fs::create_dir_all(&binaries).unwrap();
+        fs::copy(source_dir.join("addFont.dll"), binaries.join("addFont.dll")).unwrap();
+        let details = inspect(&service, &query, &CancellationToken::new()).unwrap();
+        assert!(details["api"].as_str().unwrap().contains("register_expression"));
+        let workspace = tempfile::tempdir().unwrap();
+        let mut state = Session::default();
+        copy(&service, workspace.path(), &mut state, &json!({"ids":["kirikiri-addfont"]})).unwrap();
+        for name in ["addFont.dll", "addFont-readme.txt", "KiriKiri-LICENSE.txt"] {
+            let path = format!("src/tools/{name}");
+            let content = fs::read(workspace.path().join(&path)).unwrap();
+            assert_eq!(content, fs::read(source_dir.join(name)).unwrap());
+            assert!(matches_shipped_dependency(&service, &path, &hash_bytes(&content)).unwrap());
+        }
+        assert!(state.release_files.iter().any(|file| file.path == "tools/KiriKiri-LICENSE.txt" && file.role == "license"));
     }
 
     #[test]

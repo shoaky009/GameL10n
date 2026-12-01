@@ -49,6 +49,29 @@
     "citation": "https://github.com/arcusmaximus/KirikiriTools/blob/9590c3cce4733e1f048cd407bfb57e8ce71f1f95/README.md"
   },
   {
+    "id": "krkr2", "manual": "sources/krkr2.md", "aliases": ["krkr2", "krkrz/krkr2", "KiriKiri 2", "吉里吉里2"],
+    "topics": ["System.addFont", "TVPGetPlacedPath", "System.exePath", "addFont.dll"],
+    "scope": "原生文本流的 BOM 与窄字符分支、KAG 的存储路径和随附 addFont 插件返回约定。",
+    "reuse": "按实际脚本读取器选回填编码。32 位 KiriKiri 2 的 EXE 旁私有字体可复用 kirikiri-addfont 组件和随附许可；注册成功后再切换对白字体。",
+    "limits": "依据 KiriKiri 2 的 trunk 和 2.32stable。自定义读取器、替换插件及 Z 分支需核对实际实现。",
+    "citation": "https://github.com/krkrz/krkr2/tree/dec49af97e174d31059c3ccd7efc700ba3c6b788/kirikiri2"
+  },
+  {
+    "id": "krkrzextract", "manual": "sources/kirikiri-ecosystem.md", "aliases": ["KrkrzExtract", "xmoezzz/KrkrzExtract"],
+    "scope": "KiriKiri Z 的运行时资源访问记录可用于确认试用路线实际读取的成员。",
+    "reuse": "用 xp3-member-index 的 list_members 对照原卷和补丁卷，再选取对应脚本做回填和复提。",
+    "limits": "未访问的分支不会出现在运行记录中。脚本覆盖率和补丁写回能力需独立验证。",
+    "citation": "https://github.com/xmoezzz/KrkrzExtract/blob/3c8a2758f25d82195bfdc6a6e2857d2028fbdd87/README.md#L8-L13"
+  },
+  {
+    "id": "krkrz-ecosystem", "manual": "sources/kirikiri-ecosystem.md", "aliases": ["krkrz_ecosystem_guide", "pantsudev/krkrz_ecosystem_guide", "KiriKiri Z", "krkrz", "吉里吉里Z"],
+    "topics": ["KAGEX", "Krkr2Compat", "KAG3", "Kirikiri ecosystem"],
+    "scope": "从运行时、剧本框架及资源格式区分吉里吉里生态的上游项目与本地可用组件。",
+    "reuse": "以实际成员和文件头选择 KS、TJS 或 PSB/SCN 的工具，在代表样本上验证。",
+    "limits": "生态指南提供项目定位；具体游戏的脚本版本和加载路径取决于原版资源及初始化脚本。",
+    "citation": "https://github.com/pantsudev/krkrz_ecosystem_guide/tree/6c3aa53a66be7d9abfecfaaacd3667a1014201d5"
+  },
+  {
     "id": "uif", "manual": "sources/uif.md", "aliases": ["UniversalInjectorFramework", "AtomCrafty/UniversalInjectorFramework", "UIF"],
     "scope": "配置手册分别说明字符替换、隧道解码、文本 API 处理、字体注册与枚举、区域模拟、文件监视与替换。先从导入和运行证据定位问题发生的 API 层。",
     "reuse": "可用 inspect_game_launch、inspect_pe_imports、windows-font-metrics 确认运行路径。已有 vntextproxy-runtime、gdiplus-font-bridge 或引擎字库组件时使用其已声明的接口。",

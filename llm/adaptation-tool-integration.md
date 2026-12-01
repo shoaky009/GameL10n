@@ -89,6 +89,7 @@
 | msg-tool | 可按格式查固定发布版的操作表、源码注册与构建开关。固定库有 BGI、CST、ESCR 等模块；xp3-yuz-cx 选择性读取校验通过的场景，再用 kirikiri-scn-text 解析。 | BGI V0、BP 及其他脚本格式按新增文字覆盖、回填结果和收益选用 |
 | SExtractor | Artemis PFS 模板利用 AST 字段结构提取与回填。固定库也提供 Ikura 等格式的调查入口 | 正则预设或独立解析器需有基于原字节的回填和复提证据，优先解决已观察到的高消耗案例 |
 | KirikiriTools | 复用现有 VNTextPatch 的 KS 去混淆和 SMIL 的 XP3 脚本路径。标准 XP3 在确认过滤条件后可以组合模板 | 其他过滤器、运行时读取和覆盖加载按变体确认 |
+| krkr2、krkrz_ecosystem_guide、KrkrzExtract | 32 位 KiriKiri 2 项目可按需复制官方 addFont 组件。本地可查文本流编码、KAG3/KAGEX3 脚本与渲染入口，以及如何用资源访问记录和 XP3 索引核对文本覆盖 | 版本、插件和实际加载的成员需与游戏资源对应。[文本与字体](../crates/engines/references/Kirikiri_text_encoding.md) · [脚本与资源](../crates/engines/references/Kirikiri_ecosystem.md) |
 | VNTextProxy | 固定 x86 代理、SJIS 隧道和映射组件按适配器配置调用 | 试译确认游戏实际使用的文字 API、字体和加载顺序 |
 | UniversalInjectorFramework | 文件加载、SJIS 替换和字体配置的运行诊断参考 | 引入独立运行库需明确分发条件和实机额外收益，具体方案按技术路线确认 |
 | mnakamura1337 | NekoSDK ADVSCRIPT2 小样通过可触发整卷模板，AI5V 字表式 MES 可试用组件，Whale DAT 可按脚本和媒体引用处理，BGI 和 Ikura 的格式资料用于比对 | AI5V 常见封包变体需确认索引和写回映射。Whale 压缩脚本需明确原始游戏标题。Ikura 的资源提取与文本回填各自验收 |

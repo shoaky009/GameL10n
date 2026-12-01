@@ -26,6 +26,12 @@ and LicenseRef-Slint-Software-3.0; those alternatives are not selected here.
 See https://slint.dev/license. Rust dependencies retain their respective licenses;
 the dependency versions are recorded in Cargo.lock and each standalone tool's Cargo.lock.
 
+## KiriKiri 2 addFont
+
+The optional Windows x86 addFont plugin by わたなべごう is distributed under
+the original KiriKiri 2 license. Its manual and license accompany the DLL in
+`tools/adapter-components`. [Upstream plugin](https://github.com/krkrz/krkr2/tree/dec49af97e174d31059c3ccd7efc700ba3c6b788/kirikiri2/trunk/kirikiri2/src/plugins/win32/addFont)
+
 ## Noto Sans SC and Noto Serif SC
 
 The QLIE system-font recipe obtains pinned TrueType fonts and their notices on

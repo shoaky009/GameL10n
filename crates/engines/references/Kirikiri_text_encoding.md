@@ -10,6 +10,8 @@ TJS2100 是编译脚本，普通 .tjs 源码不能直接套该格式。
 
 ## 独立确认运行编码
 
+KiriKiri 2 的 `trunk` 和 `2.32stable` 使用同一份原生文本流实现。普通脚本以 `FF FE` 开头时直接读取 UTF-16LE，普通无 BOM 文本走窄字符转换。这给使用原生文本流的 KS/TJS 提供了有源码依据的回填编码。游戏若自带脚本读取器、UTF-8 插件，或使用 KiriKiri Z，应按实际读取入口确认。[KiriKiri 2 文本流](https://github.com/krkrz/krkr2/blob/dec49af97e174d31059c3ccd7efc700ba3c6b788/kirikiri2/trunk/kirikiri2/src/core/base/TextStream.cpp#L83-L158)
+
 优先检查游戏支持的 Unicode、编码设置及既有文本加载实现。
 从脚本文件读取沿实际缓冲和调用关系确认解码分支；缺少某个字符串、BOM 常量或特定 cmp 指令，不能排除相同逻辑的其他实现。
 PE 中出现 MultiByteToWideChar/GetACP，不代表所有 KS/TJS 都按当前宿主 ACP 解码。
@@ -17,6 +19,10 @@ PE 中出现 MultiByteToWideChar/GetACP，不代表所有 KS/TJS 都按当前宿
 在同一文件混写 CP932 原文和 CP936 译文，添加仅由适配器读取的注释标记，只建立了自己的重提取格式；没有给游戏增加解码支持。
 
 ## 字体覆盖与个别字重叠
+
+对于使用官方 32 位 KiriKiri 2 插件接口的游戏，按需复制 `kirikiri-addfont`。其中 `register_expression(font_filename)` 生成用于启动脚本的 TJS 布尔表达式。适配器在已确认的初始化位置调用一次，保留结果供对白样式及读档恢复使用。随补丁提供的字体还需核对译文字形覆盖和该字体的许可。
+
+在 KAG 的启动脚本里注册随补丁提供的字体时，先核对调用当时的存储目录和已经添加的搜索路径。KiriKiri 2 的 `TVPGetPlacedPath` 先查当前存储位置，再按文件名查自动路径表。当前目录可以是 `data.xp3>`。字体放在 EXE 旁时，可沿用原版 KAG 的 `System.exePath + 文件名` 写法。字体放在包内时，使用能解析到该成员的存储名。上游 `addFont.dll` 的 `System.addFont` 找不到文件可返回 void，注册失败可返回 0，正数表示注册的字体数。加载可选插件或注册字体失败时，沿用原字体继续启动，仅在注册成功后选用补丁家族。[引擎存储查找](https://github.com/krkrz/krkr2/blob/dec49af97e174d31059c3ccd7efc700ba3c6b788/kirikiri2/trunk/kirikiri2/src/core/base/StorageIntf.cpp#L1155-L1198) · [KAG 启动路径](https://github.com/krkrz/krkr2/blob/dec49af97e174d31059c3ccd7efc700ba3c6b788/kirikiri2/trunk/kag3/template/system/Initialize.tjs#L48-L66) · [字体注册与返回值](https://github.com/krkrz/krkr2/blob/dec49af97e174d31059c3ccd7efc700ba3c6b788/kirikiri2/trunk/kirikiri2/src/plugins/win32/addFont/main.cpp#L26-L115)
 
 Unicode 脚本可读写不等于原日文字体覆盖中文。检查实际 userFace/defaultFace、System.addFont、mapPrerenderedFont 及 font/reset/restore 路径；先用 windows-font-metrics 在同高度/宽度/charset 下比较原字体和覆盖中文的候选字体。缺字时 getTextWidth 与 drawText 可能使用不同回退或度量，造成个别字重叠；需让测宽和绘制使用同一套已覆盖的字形。优先使用引擎已有字体配置或集中字体选择点，保留原字号、风格及正常日文/符号/ASCII；不要插空格、改译文、全局加 pitch、缩小全文或套 QLIE 专用度量。核对 chDefaultFace 等系统设置及读档恢复是否覆盖新配置，不删除用户存档；必要时只迁移已确认的原字体值。原文构建仍须逐字节一致；中文构建才按已确认条件修改字体配置，并独立核对配置已写入实际生效资源。预渲染字库/GDI 以外后端须单独检查；独立测量通过仍需试译确认游戏内排版。
 

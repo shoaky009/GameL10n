@@ -514,6 +514,22 @@
     "engineFamilies": ["kirikiri"]
   },
   {
+    "id": "kirikiri-addfont",
+    "name": "吉里吉里 2 补丁私有字体注册",
+    "scope": "适用于使用兼容的 32 位 KiriKiri 2 插件接口、需要随补丁提供字体且能定位 TJS 字体初始化点的游戏。加载插件或注册字体失败时可沿用原字体继续启动。",
+    "origin": "krkr2 SDK addFont 插件及其作者说明，离线提供固定版本。",
+    "api": "from tools.kirikiri_addfont import register_expression。register_expression(font_filename) 返回布尔 TJS 表达式。仅在返回 true 时设置已验证的 face。build 先核对 EXE 同目录及游戏插件目录中已有的同名插件，遇到来源或版本冲突时保留原插件和原字体。将组件的 addFont.dll、字体散文件放在目标游戏 EXE 同目录，随补丁带上 addFont-readme.txt、KiriKiri-LICENSE.txt 和该字体本身的许可。",
+    "example": "copy_adapter_components(ids=['kirikiri-addfont'])\nfrom tools.kirikiri_addfont import register_expression\ncondition = register_expression('PatchFont.ttf')\n# Insert at the verified TJS style initialization point. set_face is the game's own assignment to the new family.\nguarded = f'if ({condition}) {{ {set_face} }}'",
+    "searchAliases": ["addFont.dll", "TVPGetPlacedPath", "krkr2"],
+    "files": [
+      {"name":"kirikiri_addfont.py","path":"src/tools/kirikiri_addfont.py","binary":false},
+      {"name":"addFont.dll","path":"src/tools/addFont.dll","binary":true},
+      {"name":"addFont-readme.txt","path":"src/tools/addFont-readme.txt","binary":false},
+      {"name":"KiriKiri-LICENSE.txt","path":"src/tools/KiriKiri-LICENSE.txt","binary":false}
+    ],
+    "engineFamilies": ["kirikiri"]
+  },
+  {
     "id": "kirikiri-tft",
     "name": "KiriKiri TFT 预渲染字库补字",
     "scope": "Unicode TFT v1，16 位 BMP 字码与 0..64 灰度位图。保留原字形、度量及未知字节，仅追加缺字；解析和覆盖检查跨平台，生成新字形需要 Windows GDI。须独立确认游戏实际加载的字库、Unicode 文本路径及对应字号，不按文件名推断兼容。",

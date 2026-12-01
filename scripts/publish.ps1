@@ -42,6 +42,9 @@ $runtimeFiles = @(
     Get-Item -LiteralPath (Join-Path $runtime 'adapter-components/QlieLauncher.exe')
     Get-Item -LiteralPath (Join-Path $runtime 'adapter-components/GameL10n.FontBridge.dll')
     Get-Item -LiteralPath (Join-Path $runtime 'adapter-components/GameL10n.FontBridge.LICENSE')
+    foreach ($name in @('addFont.dll', 'KiriKiri-LICENSE.txt', 'addFont-readme.txt')) {
+        Get-Item -LiteralPath (Join-Path $runtime "adapter-components/$name")
+    }
     $references = Join-Path $repo 'third_party/engine-tools'
     foreach ($pinFile in Get-ChildItem -LiteralPath $references -File -Filter '*.json') {
         $pin = Get-Content -LiteralPath $pinFile.FullName -Raw | ConvertFrom-Json

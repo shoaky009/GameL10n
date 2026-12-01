@@ -4794,6 +4794,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn kirikiri_upstream_urls_resolve_to_searchable_local_guides() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        let cancellation = CancellationToken::new();
+        for (repo, id, keyword) in [
+            ("krkrz/krkr2", "krkr2", "System.exePath"),
+            ("pantsudev/krkrz_ecosystem_guide", "krkrz-ecosystem", "KAGParserEx"),
+            ("xmoezzz/KrkrzExtract", "krkrzextract", "list_members"),
+        ] {
+            let hit = service.adaptation_tool(
+                &request, &workspace, &mut state, "fetch_url",
+                &json!({"url":format!("https://github.com/{repo}")}), &cancellation, None,
+            ).await.unwrap();
+            assert_eq!(hit["networkUsed"], false, "{repo}");
+            let project = hit["projects"].as_array().unwrap().iter()
+                .find(|project| project["id"] == id).unwrap();
+            let page = service.adaptation_tool(
+                &request, &workspace, &mut state, "inspect_engine_reference",
+                &json!({"path":project["manual"], "query":keyword}), &cancellation, None,
+            ).await.unwrap();
+            assert!(page["content"].as_str().unwrap().contains(keyword), "{repo}");
+        }
+    }
+
+    #[tokio::test]
     async fn copied_yuz_component_verifies_the_cx_prefix_with_its_pinned_library() {
         let root = tempfile::tempdir().unwrap();
         let (service, request, workspace, mut state) = fixture(root.path());

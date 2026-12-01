@@ -1,0 +1,17 @@
+# KiriKiri 2 / KiriKiri Z 的脚本与资源分流
+
+## 从入口找对白
+
+KAG3 是场景脚本系统。上游 Z 版的 `startup.tjs` 会加载 `KAGParser.dll` 再执行 `system/Initialize.tjs`，示例对白在 `scenario/first.ks`。Krkr2Compat 也能在 Z 上加载 KiriKiri 2 风格脚本。判别具体游戏时，从启动脚本跟到实际调用的场景，取一段有姓名或连续对白的内容。遇到 KS 标签和明文时先试 `KirikiriKs`。若现有 KS 只含标题或菜单，继续检查跳转目标和场景卷。解包后的 SCN 由 PSB 解码器读出 `scenes` 和对白字段时，可用组件 `kirikiri-scn-text` 读写。资源索引、框架名和脚本后缀各自只提供一层线索。[KAG3 示例](https://github.com/krkrz/kag3/tree/1f3ab309106d210e3169bbbe0fb4e066ae463b42/data) · [Krkr2Compat 说明](https://github.com/krkrz/Krkr2Compat/blob/e0981111f319317bc29e5270673f7b05c6dd4f29/00README.txt)
+
+KAGEX3 的模板包含成组的 `KAGEnv*.tjs`，配套的 `KAGParserEx.dll` 加载后替换 `KAGParser` 类。其 KS 示例的 `seladd` 标签用 `text` 表示选项文字、`storage` 表示跳转目标。若游戏启用 `multiLineTagEnabled`，标签行末的空格加反斜杠与下一行开头的分号构成续行。提取、回填时按整个标签区分可见文字与参数，保留跳转和续行结构。[KAGEX3 模板及示例](https://github.com/krkrz/krkr2/tree/dec49af97e174d31059c3ccd7efc700ba3c6b788/kirikiri2/branches/kag3ex3) · [KAGParserEx 语法](https://github.com/wtnbgo/KAGParserEx/blob/61d5f1e65f500b5aef5a621333f86f3457939b31/readme.txt)
+
+## 定位脚本与渲染层
+
+处理 `.tjs` 时先读解包后的文件头。`TJS2100\0` 字节码可用内置 `KirikiriTjs` 检查字符串常量。对照显示位置筛选台词，保留资源名和内部标识。可读 TJS 源码则跟踪其加载、标签处理和显示调用。KAG3 的 `MessageLayer.resetFont` 会在 `defaultFace == 'user'` 时选 `userFace`。KAGEX3 模板还提供纯脚本 `TextRender.tjs`，负责字形布局、注音和行首行尾禁则。核对反馈来自哪个显示层，再查该层的默认值与覆盖项。字体覆盖、原文保留和回读见 `reference/Kirikiri_text_encoding.md`。[MessageLayer](https://github.com/krkrz/kag3/blob/1f3ab309106d210e3169bbbe0fb4e066ae463b42/data/system/MessageLayer.tjs) · [TextRender](https://github.com/krkrz/krkr2/blob/dec49af97e174d31059c3ccd7efc700ba3c6b788/kirikiri2/branches/kag3ex3/template/system/TextRender.tjs)
+
+## KrkrzExtract 运行记录
+
+KrkrzExtract 面向 KrkrZ，运行记录只覆盖游戏在已走过的场景中实际读取的资源。已有记录可定位原版在该场景加载的成员。估算整体文本覆盖时，用 `xp3-member-index` 的 `list_members` 对照原版各卷可读的标准 XP3 索引，找出其他章节与分支。从目标成员的实际内容选择 KS、编译 TJS 或 PSB/SCN 解析器。用一条变长译文构建小样，从游戏应加载的卷重新提取，核对译文和未改条目后判断回填能力。[KrkrzExtract 支持范围与记录限制](https://github.com/xmoezzz/KrkrzExtract/blob/3c8a2758f25d82195bfdc6a6e2857d2028fbdd87/README.md#L8-L13)
+
+上游生态指南提供项目索引，采用 Unlicense。所引引擎与插件各有自己的许可。KrkrzExtract 采用 GPL-3.0。[生态指南](https://github.com/pantsudev/krkrz_ecosystem_guide/tree/6c3aa53a66be7d9abfecfaaacd3667a1014201d5) · [KrkrzExtract 许可](https://github.com/xmoezzz/KrkrzExtract/blob/3c8a2758f25d82195bfdc6a6e2857d2028fbdd87/LICENSE)
