@@ -66,9 +66,13 @@ impl RoundtripStage {
 }
 
 impl VerificationResult {
+    pub(crate) fn initial_extraction_ms(&self) -> Option<u64> {
+        self.stage_timings_ms.get(PHASE_INITIAL_EXTRACTION).copied()
+    }
+
     pub(crate) fn partial_build_timings(&self) -> Option<(u64, u64)> {
         Some((
-            *self.stage_timings_ms.get(PHASE_INITIAL_EXTRACTION)?,
+            self.initial_extraction_ms()?,
             *self
                 .stage_timings_ms
                 .get(RoundtripStage::Partial.build_phase())?,
@@ -394,10 +398,11 @@ impl Verification<'_> {
                 self.cancellation,
             )
             .await?;
-        let accepts_validation_context = matches!(
+        self.result.accepts_validation_context = matches!(
             self.adapter,
             AdapterHandle::Python { .. } | AdapterHandle::BuiltinKirikiriSmil
-        ) && response.validation_context_version == Some(VALIDATION_CONTEXT_VERSION);
+        ) && response.validation_context_version
+            == Some(VALIDATION_CONTEXT_VERSION);
         let mut extracted = response
             .extraction
             .ok_or_else(|| EngineError::Protocol("缺少提取结果。".into()))?;
@@ -431,13 +436,7 @@ impl Verification<'_> {
                     translations.remove(&id);
                 }
             }
-            self.roundtrip(
-                stage,
-                units,
-                Arc::new(translations),
-                accepts_validation_context,
-            )
-            .await?;
+            self.roundtrip(stage, units, Arc::new(translations)).await?;
         }
         Ok(extracted)
     }
@@ -576,7 +575,6 @@ impl Verification<'_> {
         stage: RoundtripStage,
         units: &[TranslationUnit],
         translations: Arc<BTreeMap<String, String>>,
-        accepts_validation_context: bool,
     ) -> Result<(), EngineError> {
         EngineService::report(
             self.progress,
@@ -656,7 +654,7 @@ impl Verification<'_> {
         }
         self.enter(stage.reextract_phase());
         // Bind reused text to actual output bytes, including companion files.
-        let output_hashes = (accepts_validation_context || overlay)
+        let output_hashes = (self.result.accepts_validation_context || overlay)
             .then(|| directory_hashes(&output))
             .transpose()?;
         let reextracted = self
@@ -684,7 +682,7 @@ impl Verification<'_> {
         let mut validate = build;
         validate.operation = OP_VALIDATE.into();
         built.set_output_context(&mut validate);
-        let validation_context = if accepts_validation_context {
+        let validation_context = if self.result.accepts_validation_context {
             let temporary = tempfile::Builder::new()
                 .prefix("validation-context-")
                 .tempdir_in(self.directory)?;

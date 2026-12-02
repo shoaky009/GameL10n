@@ -173,6 +173,8 @@ pub struct VerificationResult {
     pub cacheable: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stage_timings_ms: BTreeMap<String, u64>,
+    #[serde(skip)]
+    pub accepts_validation_context: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_member_retry: Option<ArchiveMemberRetry>,
     /// Only the current invocation can hand off extracted text to the project.

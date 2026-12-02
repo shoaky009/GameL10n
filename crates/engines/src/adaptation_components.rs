@@ -15,6 +15,7 @@ use std::{
 };
 
 const VERSION: &str = "2.29.0";
+const SLOW_STAGE_MS: u64 = 10_000;
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -166,7 +167,6 @@ pub(super) fn partial_build_opportunity(
     probe: &crate::protocol::ProbeResult,
     verification: &crate::VerificationResult,
 ) -> Option<Value> {
-    const SLOW_STAGE_MS: u64 = 10_000;
     let (extraction_ms, build_ms) = verification.partial_build_timings()?;
     if probe.accepts_patch_locations()
         || verification.units < 2
@@ -200,6 +200,29 @@ pub(super) fn partial_build_opportunity(
         }
     }
     None
+}
+
+pub(super) fn offer_validation_units(
+    state: &mut Session,
+    verification: &crate::VerificationResult,
+    result: &mut Value,
+) {
+    if verification.passed || verification.accepts_validation_context || verification.units == 0 {
+        return;
+    }
+    if let Some(elapsed) = verification
+        .initial_extraction_ms()
+        .filter(|ms| *ms >= SLOW_STAGE_MS)
+        && !state.extra.contains_key("validationUnitsAdviceShown")
+    {
+        result["validationUnitsOpportunity"] = json!({
+            "component": "validation-units", "initialExtractionMs": elapsed,
+            "integration": "修复当前问题时，若 validate 会为比对文本再次提取成品，可用 copy_adapter_components 获取 validation-units。在外层入口接入 run_with_validation_context，使用 context['outputUnits'] 比对译文；context 为 None 时按原路径提取。保留格式、编码和字形检查。"
+        });
+        state
+            .extra
+            .insert("validationUnitsAdviceShown".into(), json!(true));
+    }
 }
 
 fn find<'a>(components: &'a [Component], id: &str) -> Result<&'a Component, EngineError> {
@@ -879,6 +902,33 @@ mod tests {
                 Some((component.id, writer))
             })
             .expect("registered partial writer")
+    }
+
+    #[test]
+    fn slow_failed_extraction_offers_validation_units_once_for_an_unwired_adapter() {
+        let mut state = Session::default();
+        for (elapsed, units, passed, accepts_context, expected) in [
+            (9_999, 20, false, false, false),
+            (10_000, 0, false, false, false),
+            (10_000, 20, true, false, false),
+            (10_000, 20, false, true, false),
+            (10_000, 20, false, false, true),
+            (10_000, 20, false, false, false),
+        ] {
+            let verification = crate::VerificationResult {
+                passed,
+                units,
+                accepts_validation_context: accepts_context,
+                stage_timings_ms: BTreeMap::from([("initial-extraction".into(), elapsed)]),
+                ..Default::default()
+            };
+            let mut result = json!({});
+            offer_validation_units(&mut state, &verification, &mut result);
+            assert_eq!(
+                result["validationUnitsOpportunity"]["component"].as_str(),
+                expected.then_some("validation-units")
+            );
+        }
     }
 
     #[test]

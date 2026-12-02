@@ -1615,6 +1615,12 @@ impl AdapterTest<'_, '_> {
         if cacheable && input.is_some() {
             state.extra.insert(cache_key.into(),json!({"fingerprint":input,"implementation":implementation,"revision":VERIFIER_REVISION,"readsAdapterFailureResponse":true,"package":package_info,"verification":verification,"result":result}));
         }
+        if !reused
+            && trial.is_none()
+            && let Some(verification) = &verification
+        {
+            components::offer_validation_units(state, verification, &mut result);
+        }
         if trial.is_none()
             && !state.extra.contains_key("partialBuildAdviceShown")
             && let (Some(probe), Some(verification)) = (&probe, &verification)
