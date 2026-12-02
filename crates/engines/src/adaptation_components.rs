@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.27.0";
+const VERSION: &str = "2.28.0";
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
 const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
@@ -452,6 +452,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         )),
         "patch_locations.py" => Ok(include_bytes!(
             "../../../adapters/components/shared/patch_locations.py"
+        )),
+        "validation_units.py" => Ok(include_bytes!(
+            "../../../adapters/components/shared/validation_units.py"
         )),
         "member_readback.py" => Ok(include_bytes!(
             "../../../adapters/components/shared/member_readback.py"

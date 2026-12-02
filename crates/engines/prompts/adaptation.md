@@ -183,6 +183,7 @@ Tool execution:
 
 Adapter contracts and validation:
 Read adapter_protocol when implementing the bridge. Discover resources by signatures/version/rules, not first-game filenames.
+When a custom validator would parse large resources again for text comparison, wire the validation-units component into the outer entry alongside the writer. Use the host's extracted units and retain direct checks of format-specific data.
 Use host test_adapter early for protocol/discovery and roundtrip/Chinese-edit checks. Keep custom probes for unknown format facts
 and independently located original text; existing host acceptance checks already cover complete resource preservation.
 probe initially sees only 64 KiB per candidate. Request bounded footer/index/PE ranges with probeReads; full parsing belongs in extract/build.

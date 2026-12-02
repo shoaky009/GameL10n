@@ -129,17 +129,16 @@ Validate success: {passed:true,issues:[],runtimeStatus:"not-tested"}.
 Validate failure: {passed:false,issues:[{code,message,unitId:null}],runtimeStatus:"not-tested"}.
 Every issue is a blocking validation error. passed:true with nonempty issues is invalid. Put nonblocking coverage,
 font differences and untested-runtime notices in probe/extraction/build.warnings, never in validation.issues.
-An outer Python adapter can opt into extraction reuse by returning top-level validationContextVersion:1 with extract.
-During this full verification only, validate may receive an absolute validationContextFile. Its JSON contains
-{schemaVersion:1,sourceDirectory,outputDirectory,resourceFiles,outputFiles,originalUnits,outputUnits}; these are the
-host's actual validated extraction results for the current source and build output, with the adapter's public IDs.
-from tools.gamel10n_host import validation_context; context=validation_context(request) returns this data plus
-translations loaded from the current translationsFile/inline request, or None when no context is supplied.
-Reuse these units for generic count/text checks instead of extracting both resources again. Keep independent format,
-archive-member, untouched-field, encoding and glyph checks. The helper rejects incompatible versions/resource bindings;
-its parser/component bridge strips outer context and inner capability declarations when calling nested tools.
-Do not advertise this capability until validate consumes it; retain full extraction fallback when context is absent.
-Existing published adapters are unchanged. The temporary file expires after validate and is not a persistent cache.
+For expensive text comparisons, copy validation-units with the writer. Wrap the outer entry with
+`run_with_validation_context(request, dispatch)` from tools.validation_units. In dispatch(request, context),
+validate can use `actual = context["outputUnits"] if context is not None else extract_output(request)`.
+Use originalUnits only when the check needs the original texts. Keep archive-member, untouched-field, encoding
+and glyph checks on both paths. The wrapper declares top-level validationContextVersion:1 on successful extraction.
+Custom wiring may declare the same capability when validate consumes tools.gamel10n_host.validation_context(request).
+During verification the helper reads validationContextFile, bound to this source and output. It returns
+{schemaVersion:1,sourceDirectory,outputDirectory,resourceFiles,outputFiles,originalUnits,outputUnits,translations}
+with outer IDs and the current request's translations. It returns None when the file is absent and rejects mismatched
+bindings. The temporary file expires after validate. Nested parser/component calls strip outer context and capabilities.
 The host checks source integrity, original-byte roundtrip, distinct Unicode changes, stable identities, declared outputs
 and PE structure before publication. A self-reported passed flag alone is insufficient; runtime remains not-tested.
 Changed-text re-extraction can pass when encoder and decoder share an incorrect mapping. Verify translated bytes and

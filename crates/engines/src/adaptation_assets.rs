@@ -598,7 +598,8 @@ pub(crate) struct BundledTemplate {
     pub(crate) required_filter: Option<(&'static str, &'static str)>,
 }
 
-const SCRIPT_TEMPLATE_COMPONENTS: &[&str] = &[ENGINE_ARCHIVE_COMPONENT_FILE];
+const SCRIPT_TEMPLATE_COMPONENTS: &[&str] =
+    &[ENGINE_ARCHIVE_COMPONENT_FILE, "shared/validation_units.py"];
 const RENPY_COMPILED_COMPONENTS: &[&str] = &[
     ENGINE_ARCHIVE_COMPONENT_FILE,
     "renpy_font.py",

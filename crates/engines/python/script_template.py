@@ -6,7 +6,8 @@ import shutil
 import sys
 import tempfile
 from . import engine_archive as archive
-from .gamel10n_host import parser, validation_context, write_response
+from .gamel10n_host import parser, write_response
+from .validation_units import run_with_validation_context
 
 
 def selected(root, request, config):
@@ -83,6 +84,10 @@ def validate_units(original, modified, translations):
 
 
 def execute(request):
+    return run_with_validation_context(request, dispatch)
+
+
+def dispatch(request, context):
     package = Path(request.get('adapterDirectory') or Path(__file__).resolve().parent.parent)
     config = json.loads((package / 'tools/adapter-template.json').read_text(encoding='utf-8-sig'))
     if config.get('schemaVersion') != 1 or config.get('templateVersion') != 1:
@@ -111,17 +116,14 @@ def execute(request):
         return dict(probe=dict(engineId=config['format'], adapterId='template.' + config['templateId'],
                                adapterVersion='1', description='固定容器与脚本组合模板', requiredFiles=matched,
                                warnings=['仅覆盖解析器已支持的显示字段；游戏启动、字体和译文显示尚未测试。']))
-    if request['operation'] == 'validate':
-        context = validation_context(request)
-        if context is not None:
-            return validate_units(context['originalUnits'], context['outputUnits'], context['translations'])
+    if context is not None:
+        return validate_units(context['originalUnits'], context['outputUnits'], context['translations'])
     with tempfile.TemporaryDirectory(prefix='gamel10n-template-') as directory:
         scratch = Path(directory)
         items = containers(root, files, config, scratch / 'original')
         units, warnings = extract(request, items, config)
         if request['operation'] == 'extract':
-            return dict(extraction=dict(units=[unit for unit, *_ in units], warnings=warnings),
-                        validationContextVersion=1)
+            return dict(extraction=dict(units=[unit for unit, *_ in units], warnings=warnings))
         output = Path(request['outputDirectory']).resolve()
         translations = request.get('translations') or {}
         if request.get('translationsFile'):

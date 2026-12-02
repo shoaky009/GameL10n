@@ -13,8 +13,9 @@ ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location('validation_host', ROOT / 'adapters/components/shared/gamel10n_host.py')
 HOST = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(HOST)
-sys.path.insert(0, str(ROOT / 'adapters/components/shared'))
-from patch_locations import patch_locations, run_with_patch_locations
+sys.path.insert(0, str(ROOT / 'adapters'))
+from components.patch_locations import patch_locations, run_with_patch_locations
+from components.validation_units import run_with_validation_context
 
 
 class ParserDiagnosticTest(unittest.TestCase):
@@ -56,6 +57,44 @@ class ValidationContextTest(unittest.TestCase):
 
     def test_absent_context_keeps_legacy_validation_available(self):
         self.assertIsNone(HOST.validation_context({}))
+
+    def test_outer_adapter_advertises_only_its_successful_extraction(self):
+        for operation, response, expected in [
+            ('extract', {'extraction': {'units': []}}, 1),
+            ('extract', {'success': False, 'extraction': {'units': []}}, None),
+            ('extract', {'extraction': None}, None),
+            ('build', {'build': {'files': []}}, None),
+        ]:
+            with self.subTest(operation=operation, response=response):
+                request = {'operation': operation, 'validationContextFile': 'unused'}
+                adapter = Mock(return_value=dict(response, validationContextVersion=9))
+                result = run_with_validation_context(request, adapter)
+                adapter.assert_called_once_with(request, None)
+                self.assertEqual(result.get('validationContextVersion'), expected)
+
+    def test_adapter_reuses_units_and_checks_its_format_on_both_paths(self):
+        text_file = Path(self.request['outputDirectory']) / 'scripts.dat'
+        text_file.parent.mkdir()
+        companion = text_file.with_suffix('.map')
+
+        def validate(request, context):
+            text = (context['outputUnits'][0]['sourceText'] if context is not None
+                    else text_file.read_text(encoding='utf-8'))
+            return {'validation': {'passed': text == '文件译文' and companion.read_bytes() == b'MAP'}}
+
+        companion.write_bytes(b'MAP')
+        self.assertTrue(run_with_validation_context(self.request, validate)['validation']['passed'])
+        ordinary = self.request.copy()
+        del ordinary['validationContextFile']
+        for translated, expected in [('原文', False), ('文件译文', True)]:
+            text_file.write_text(translated, encoding='utf-8')
+            self.assertEqual(run_with_validation_context(ordinary, validate)['validation']['passed'], expected)
+        companion.write_bytes(b'bad')
+        for request in (self.request, ordinary):
+            self.assertFalse(run_with_validation_context(request, validate)['validation']['passed'])
+        self.context_path.write_text('{')
+        with self.assertRaises(json.JSONDecodeError):
+            run_with_validation_context(self.request, validate)
 
     def test_registered_writer_handles_partial_build_and_validation_with_companions(self):
         def dispatch(request, write_resources):

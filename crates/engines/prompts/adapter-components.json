@@ -284,6 +284,20 @@
     "engineFamilies": ["kirikiri"]
   },
   {
+    "id": "validation-units",
+    "name": "验收时复用宿主独立提取的文本",
+    "scope": "外层适配器的 validate 需要从成品或原始资源重新解析大量文本以核对译文时。",
+    "searchAliases": ["validation_context", "validationContextVersion", "re-extraction", "复提"],
+    "origin": "GameL10n 资源验收协议。",
+    "api": "run_with_validation_context(request, dispatch) 调用 dispatch(request, context)，并在成功的外层 extract 响应上登记能力。validate 收到本次验收的 context 时可使用 outputUnits、originalUnits 和 translations。context 为 None 时只提取当前校验需要的数据。两条路径都执行适配器的格式或字体校验。",
+    "example": "from tools.validation_units import run_with_validation_context\n# In dispatch(request, context), inside validate:\n# actual = context['outputUnits'] if context is not None else extract_output(request)\n# Check actual texts and companion files here.\nresponse = run_with_validation_context(request, dispatch)",
+    "files": [
+      {"name":"validation_units.py","path":"src/tools/validation_units.py","binary":false},
+      {"name":"gamel10n_host.py","path":"src/tools/gamel10n_host.py","binary":false}
+    ],
+    "engineFamilies": []
+  },
+  {
     "id": "patch-locations",
     "name": "按选中译文复用原始文本位置",
     "scope": "原始资源和适配器版本已绑定，且重复解析开销明显的部分回填。",
