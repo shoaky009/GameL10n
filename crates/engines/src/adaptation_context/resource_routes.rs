@@ -1,4 +1,4 @@
-//! Recognition of packaged Unreal and Unity resources from bounded header/footer samples.
+//! Recognition of packaged resources from bounded header/footer samples.
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -7,7 +7,7 @@ const LOCRES: &[u8] = b"\x0e\x14\x74\x75\x67\x4a\x03\xfc\x4a\x15\x90\x9d\xc3\x37
 pub(super) fn wants_file(name: &str, extension: &str) -> bool {
     matches!(
         extension,
-        "locres" | "utoc" | "assets" | "bundle" | "assetbundle" | "unity3d" | "ab"
+        "locres" | "utoc" | "assets" | "bundle" | "assetbundle" | "unity3d" | "ab" | "fnl"
     ) || name == "globalgamemanagers"
         || name
             .strip_prefix("level")
@@ -64,10 +64,20 @@ enum Route {
     Unity22,
     Unity20,
     UnityBundle,
+    System4Fnl,
 }
 
 impl Route {
     fn identify(ext: &str, head: &[u8], tail: &[u8], length: u64) -> Option<Self> {
+        if ext == "fnl"
+            && head.starts_with(b"FNA\0\0\0\0\0")
+            && let Some((declared, remaining)) = head[8..].split_first_chunk::<4>()
+            && let Some(index) = remaining.first_chunk::<4>()
+            && u64::from(u32::from_le_bytes(*declared)) == length
+            && (4..=length.saturating_sub(16)).contains(&u64::from(u32::from_le_bytes(*index)))
+        {
+            return Some(Self::System4Fnl);
+        }
         if head.starts_with(LOCRES) {
             return Some(Self::Locres);
         }
@@ -118,6 +128,11 @@ impl Route {
 
     fn description(self) -> (&'static str, &'static str, &'static str) {
         match self {
+            Self::System4Fnl => (
+                "System4",
+                "FNL 点阵字库",
+                "用 system4-fnl-glyph 列出原字库的字体和字号。确认对白使用的字号和脚本码位后，回读试译补丁的字槽，补字与生成的预期位图对照。",
+            ),
             Self::LegacyLocresHint => (
                 "Unreal",
                 "Legacy LocRes 候选",
@@ -192,6 +207,7 @@ impl Routes {
             let component = match route {
                 Route::Locres | Route::LegacyLocresHint => Some("unreal-locres"),
                 Route::Unity22 => Some("unity-serialized-file"),
+                Route::System4Fnl => Some("system4-fnl-glyph"),
                 _ => None,
             };
             if let Some(id) = component {

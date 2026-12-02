@@ -13,7 +13,7 @@
 | 字体诊断 | `inspect_font_coverage` 检查 SFNT/TTC 覆盖，`windows-font-metrics` 检查 GDI 和 GDI+ |
 | 位图字库与图集 | `bitmap-font` 按指定字体和字号生成灰度字形、基线偏移及前进量 |
 | 独立补丁字体 | `sfnt-patch-font` 生成 TTF/OTF，用真实译句核对覆盖、Windows 选中的字体及笔画 |
-| 字体和启动 | `gdiplus-font-bridge`、QLIE 字体与启动器、`system4-fnl-glyph` |
+| 字体和启动 | `gdiplus-font-bridge`、QLIE 字体与启动器、`system4-fnl-glyph` 按字号回读字槽、核对补字位图 |
 
 上表仅列出常用分类，完整组件列表、参数、示例和限制随注册条目维护。[组件注册表](../../crates/engines/prompts/adapter-components.json) · [新增组件与开发指南](developing.md)
 

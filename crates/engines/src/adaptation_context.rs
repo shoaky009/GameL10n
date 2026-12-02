@@ -19,7 +19,7 @@ use crate::{
 mod kirikiri;
 mod resource_routes;
 
-pub(crate) const DISCOVERY_REVISION: u64 = 23;
+pub(crate) const DISCOVERY_REVISION: u64 = 24;
 const CONTAINERS: &[&str] = &[
     "xp3", "rpa", "rpyc", "pack", "pak", "arc", "ypf", "int", "pfs",
 ];
@@ -713,7 +713,7 @@ fn inspect_builtin_files(
             } else if head.starts_with(b"KIF\0") {
                 Some("CatSystem")
             } else if head.starts_with(b"YPF\0")
-                && [474_u32, 482]
+                && crate::adaptation_assets::YPF_VERSIONS
                     .iter()
                     .any(|v| head.get(4..8) == Some(&v.to_le_bytes()))
             {
@@ -725,10 +725,9 @@ fn inspect_builtin_files(
             } else {
                 None
             };
-        if let Some(format) = archive_format
-            && script_archives.len() < 12
-        {
-            script_archives.push(json!({"format":format,"archive":path}));
+        if let Some(format) = archive_format {
+            let hint = crate::adaptation_assets::archive_has_script_hint(format, &head);
+            script_archives.push((hint, json!({"format":format,"archive":path})));
         }
         if head.starts_with(b"PSB\0") {
             scn.push(path.clone());
@@ -969,6 +968,12 @@ fn inspect_builtin_files(
             "evidence":"完整的哈希命名脚本可试用 Whale CP932 文本解析。",
             "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"whale-script"}}}));
     }
+    script_archives.sort_by_key(|(hint, _)| !hint);
+    let script_archives: Vec<_> = script_archives
+        .into_iter()
+        .take(12)
+        .map(|(_, archive)| archive)
+        .collect();
     let mut report = json!({"revision":DISCOVERY_REVISION,"filesScanned":scanned,"partial":partial,"candidates":result,"components":components,"flashMovies":flash_movies,"ainScripts":ain_scripts,"pfsArchives":pfs_archives,"scriptArchives":script_archives,"warnings":warnings});
     if !tyrano.directories.is_empty() {
         report["tyranoScript"] = json!({"dataDirectories":tyrano.directories,"evidence":"相邻的 tyrano/tyrano.js 和 tyrano/plugins/kag/kag.js。按 TyranoScript 检查 data/scenario 剧本的实际编码和标签，区分对白、插件示例和脚本注释。"});
@@ -1406,8 +1411,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ypf_script_volume_precedes_media_in_bounded_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        for version in [466_u32, 474, 481, 482] {
+            let scenario = "zz.ypf";
+            let mut header = [0; 32];
+            header[..4].copy_from_slice(b"YPF\0");
+            header[4..8].copy_from_slice(&version.to_le_bytes());
+            for name in ["bgm.ypf", "cg.ypf", "cgsys.ypf", "se.ypf", scenario] {
+                let suffix = if name == scenario { b".YBN" } else { b".ogg" };
+                let mut sample = header.to_vec();
+                sample.extend(suffix.map(|byte| !byte));
+                fs::write(dir.path().join(name), sample).unwrap();
+            }
+            let report = inspect_builtin_discovery(dir.path(), &CancellationToken::new()).unwrap();
+            assert_eq!(report["scriptArchives"][0]["archive"], scenario);
+        }
+    }
+
+    #[test]
     fn packaged_resources_are_routed_by_validated_file_headers() {
         let dir = tempfile::tempdir().unwrap();
+        let mut fnl = [0; 36];
+        fnl[..3].copy_from_slice(b"FNA");
+        fnl[8] = 36;
+        fnl[12] = 20;
+        fnl[16] = 1;
+        fnl[20] = 1;
+        fnl[24] = 24;
+        fs::write(dir.path().join("font.fnl"), fnl).unwrap();
+        fnl[8] = 255;
+        fs::write(dir.path().join("broken.fnl"), fnl).unwrap();
         let mut pak = vec![0; 300];
         let magic = pak.len() - 204;
         pak[magic..magic + 4].copy_from_slice(&0x5a6f12e1u32.to_le_bytes());
@@ -1442,6 +1476,11 @@ mod tests {
         assert_eq!(named("UnityFS")["sampleFiles"], json!(["ui.bundle"]));
         assert_eq!(named("SerializedFile v22")["sampleFiles"], json!(["main.assets"]));
         assert_eq!(named("SerializedFile v20")["sampleFiles"], json!(["level0"]));
+        assert_eq!(named("FNL 点阵字库")["sampleFiles"], json!(["font.fnl"]));
+        assert_eq!(
+            named("FNL 点阵字库")["inspectCall"]["arguments"]["id"],
+            "system4-fnl-glyph"
+        );
     }
 
     #[test]

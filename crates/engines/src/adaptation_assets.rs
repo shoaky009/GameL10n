@@ -38,6 +38,7 @@ pub(crate) const XP3_KIRIKIRI_KS_TEMPLATE: &str = "xp3-kirikiri-ks";
 pub(crate) const ARCHIVE_RPA3_COMPONENT: &str = "archive.rpa3";
 pub(crate) const ARCHIVE_XP3_COMPONENT: &str = "archive.xp3";
 pub(crate) const ARCHIVE_PFS8_COMPONENT: &str = "archive.pfs8";
+pub(crate) const YPF_VERSIONS: &[u32] = &[466, 474, 481, 482];
 pub(crate) const ARCHIVE_NEKOPACK4A_COMPONENT: &str = "archive.nekopack4a";
 pub(crate) const QLIE_KEY_FILE: &str = "DLL/key.fkey";
 pub(crate) const QLIE_LAUNCHER_COMPONENT: &str = "qlie-japanese-font-launcher";
@@ -139,7 +140,7 @@ pub(crate) struct ArchiveSampleSpec {
     pub(crate) scan_sibling_executables: bool,
     pub(crate) fallback_sample_name: &'static str,
     pub(crate) sample_component: Option<&'static str>,
-    pub(crate) passed_version: Option<u64>,
+    passed_versions: &'static [u32],
     pub(crate) passed_next_action: Option<&'static str>,
 }
 
@@ -148,7 +149,7 @@ const DEFAULT_ARCHIVE_SAMPLE_SPEC: ArchiveSampleSpec = ArchiveSampleSpec {
     scan_sibling_executables: false,
     fallback_sample_name: "sample.dat",
     sample_component: None,
-    passed_version: None,
+    passed_versions: &[],
     passed_next_action: None,
 };
 
@@ -158,7 +159,7 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         scan_sibling_executables: false,
         fallback_sample_name: "sample.ast",
         sample_component: None,
-        passed_version: None,
+        passed_versions: &[],
         passed_next_action: None,
     },
     ArchiveSampleSpec {
@@ -166,7 +167,7 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         scan_sibling_executables: true,
         fallback_sample_name: "sample.dat",
         sample_component: None,
-        passed_version: None,
+        passed_versions: &[],
         passed_next_action: None,
     },
     ArchiveSampleSpec {
@@ -174,7 +175,7 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         scan_sibling_executables: false,
         fallback_sample_name: "sample.dat",
         sample_component: Some("eagls-script"),
-        passed_version: None,
+        passed_versions: &[],
         passed_next_action: None,
     },
     ArchiveSampleSpec {
@@ -182,7 +183,7 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         scan_sibling_executables: false,
         fallback_sample_name: "sample.dat",
         sample_component: Some("willplus-wsc"),
-        passed_version: None,
+        passed_versions: &[],
         passed_next_action: Some(
             "复制 willplus-wsc 组件，复用对白、姓名、选项和跳转回填，以及 archive.will-v1 的封包读写。有回想标题等独立界面文本时，取含空格的标题与带控制符的对白试写，核对扩展汉字和字体后执行整卷验收。",
         ),
@@ -192,9 +193,9 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         scan_sibling_executables: false,
         fallback_sample_name: "sample.dat",
         sample_component: None,
-        passed_version: Some(474),
+        passed_versions: YPF_VERSIONS,
         passed_next_action: Some(
-            "复制 yuris-ypf474 组件复用该布局的封包读写，脚本沿用内置 Yuris 解析器。用 includeYurisSources 在小样中核对对白、选项、菜单及内部路径和字体，再扩大到全包。",
+            "复制 yuris-ypf474 组件，用 archive.ypf 读写当前卷。用内置 Yuris 解析器和 includeYurisSources 核对对白、选项与菜单，保留内部路径和字体字段。",
         ),
     },
     ArchiveSampleSpec {
@@ -202,7 +203,7 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         scan_sibling_executables: false,
         fallback_sample_name: "sample.dat",
         sample_component: None,
-        passed_version: None,
+        passed_versions: &[],
         passed_next_action: Some(
             "沿用已通过原文往返的 Ethornell 解析。带头 V1 脚本可用 archive.bgi 的 rebuild 回填到可逐字节复现布局的原卷，保留其余成员。继续验收译文编码与游戏加载",
         ),
@@ -216,6 +217,22 @@ pub(crate) fn archive_sample_spec(format: &str) -> &'static ArchiveSampleSpec {
         .unwrap_or(&DEFAULT_ARCHIVE_SAMPLE_SPEC)
 }
 
+/// Rank archive candidates from already sampled directory bytes; the reader verifies the index.
+pub(crate) fn archive_has_script_hint(format: &str, header: &[u8]) -> bool {
+    const HINTS: &[(&str, usize, u8, &[u8])] = &[("Yuris", 32, 0xff, b".ybn")];
+    HINTS.iter().any(|&(family, start, xor, suffix)| {
+        family == format
+            && header.get(start..).is_some_and(|directory| {
+                directory.windows(suffix.len()).any(|window| {
+                    window
+                        .iter()
+                        .zip(suffix)
+                        .all(|(&byte, ext)| (byte ^ xor).eq_ignore_ascii_case(ext))
+                })
+            })
+    })
+}
+
 pub(crate) fn archive_sample_next_action(
     format: &str,
     report: &Value,
@@ -223,9 +240,11 @@ pub(crate) fn archive_sample_next_action(
 ) -> Option<String> {
     let spec = archive_sample_spec(format);
     let mut action = if sample_passed
-        && spec
-            .passed_version
-            .is_none_or(|version| report["version"].as_u64() == Some(version))
+        && (spec.passed_versions.is_empty()
+            || spec
+                .passed_versions
+                .iter()
+                .any(|&version| report["version"] == version))
     {
         spec.passed_next_action.map(str::to_owned)
     } else {
@@ -311,6 +330,13 @@ pub(crate) const ARCHIVE_COMPONENT_SPECS: &[ArchiveComponentSpec] = &[
         max_input_bytes: None,
         required_filter: None,
         extra_inputs: KIF_EXTRA_INPUTS,
+        output_path_fields: &[],
+    },
+    ArchiveComponentSpec {
+        id: "archive.ypf",
+        max_input_bytes: None,
+        required_filter: None,
+        extra_inputs: &[],
         output_path_fields: &[],
     },
     ArchiveComponentSpec {
@@ -788,7 +814,8 @@ pub(crate) fn engine_components() -> Vec<Value> {
         json!({"id":"archive.xp3","version":1,"format":"Standard XP3 v1, filter=none","module":"python.archives.xp3","operations":["inspect","extract","rebuild"],"standaloneBuild":{"call":"python.archives.xp3.build([(name, bytes), ...], filter_name='none')","condition":"Use only with established unfiltered loading and override precedence; the writer does not establish either. Call the pinned API from Python, not run_engine_component.","fallback":"Keep replace output when these facts are unavailable; no extra research solely for patch size."},"limitations":["Explicit filter=none is required from independent engine evidence; zero flags do not establish this.","Encrypted/filtered, chained, obfuscated and executable-overlay XP3 are unsupported.","Changed archives use standard v1 layout; game patch precedence and runtime compatibility require verification."]}),
         json!({"id":"archive.bgi","version":1,"format":"PackFile / BURIKO ARC20","module":"python.archives.bgi","operations":["inspect","extract","rebuild"],"limitations":["Extract decodes raw and DSC members.", "Rebuild accepts decoded headered BGI V1 script replacements in archives up to 64 MiB with a byte-reproducible layout and preserves the original raw/DSC mode.", "Pass selected .bgi or extensionless scripts to Ethornell; confirm CP932 and runtime separately."]}),
         json!({"id":"archive.kif","version":1,"format":"CatSystem2 KIF / INT","module":"python.archives.catsystem2_int","operations":["inspect","extract"],"limitations":["Encrypted script volumes require a staged keyExecutable with a filename key verified against CatScene members.", "Selected .cst members can be tried with CatSystem."]}),
-        json!({"id":"archive.ypf474","version":1,"format":"YU-RIS YPF 474, 32-bit offsets, FF name XOR, CRC32 names and Adler32 payloads","module":"engine_archive","operations":["inspect","extract","rebuild"],"limitations":["Rebuild script volumes up to 64 MiB using decoded replacement members. Pass each YSTB sample with its same-directory ysc.ybn."]}),
+        json!({"id":"archive.ypf","version":1,"format":"YU-RIS YPF 466/474/481/482 with FF name XOR","module":"engine_archive","operations":["inspect","extract","rebuild"],"limitations":["Select complete decoded replacement members. Pair each YSTB scene with the ysc.ybn in the same directory. The archive format does not determine script encoding or font support."]}),
+        json!({"id":"archive.ypf474","version":2,"format":"YU-RIS YPF 474, 32-bit offsets, FF name XOR, CRC32 names and Adler32 payloads","module":"engine_archive","operations":["inspect","extract","rebuild"],"limitations":["Version-specific entry point. Use archive.ypf across supported versions."]}),
         json!({"id":"archive.ypf482","version":1,"format":"YU-RIS YPF 482 with Murmur2 and FF name XOR","module":"python.archives.yuris_482","operations":["inspect","extract"],"limitations":["Use a proven scheme for other YPF versions or layouts.", "Pass YSTB scripts with their same-directory ysc.ybn; encrypted YBN needs separate evidence."]}),
         json!({"id":"archive.will-v1","version":1,"format":"Will ARC v1, extension groups with 13-byte base names","module":"engine_archive","operations":["inspect","extract","rebuild"],"limitations":["Member payloads retain their stored rotation. Use willplus-wsc on complete stored WSC members. Rebuild volumes up to 64 MiB."]}),
         json!({"id":"archive.pfs8","version":1,"format":"Artemis PFS v8","module":"python.archives.pfs","operations":["inspect","extract","rebuild"],"limitations":["Member reads use the index-derived key; streaming rebuild preserves index layout and untouched members within the 32-bit PFS address space; verify the script layout and load order separately."]}),
@@ -1337,12 +1364,14 @@ mod tests {
         assert_eq!(archive_sample_spec("ArtemisAst").fallback_sample_name, "sample.ast");
         assert_eq!(archive_sample_spec("eagls-script").sample_component, Some("eagls-script"));
         assert_eq!(archive_sample_spec("willplus-wsc").sample_component, Some("willplus-wsc"));
-        assert!(archive_sample_next_action("Yuris", &json!({"version": 482}), true).is_none());
-        assert!(
-            archive_sample_next_action("Yuris", &json!({"version": 474}), true)
-                .unwrap()
-                .contains("yuris-ypf474")
-        );
+        for version in [466, 474, 481, 482] {
+            assert!(
+                archive_sample_next_action("Yuris", &json!({"version":version}), true)
+                    .unwrap()
+                    .contains("archive.ypf")
+            );
+        }
+        assert!(archive_sample_next_action("Yuris", &json!({"version":500}), true).is_none());
         assert!(
             archive_sample_next_action("CatSystem", &json!({"keyExecutable": "game.exe"}), false)
                 .unwrap()

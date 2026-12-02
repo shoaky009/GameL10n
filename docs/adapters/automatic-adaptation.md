@@ -45,7 +45,7 @@
 
 预算耗尽、手动停止或程序中断后，有可恢复会话的项目会显示“继续智能识别”。点击即可按项目当前预算接续模型对话、补充要求和已保存的工具进度。已完成的常规识别和自动小样检查会跳过；输入或运行环境变化时会重新核对受影响的准备工作。仅记录退出码的旧失败会在再次验收时刷新错误详情。
 
-首次调用模型前，宿主用已有资源清单挑选少量封包，按需读取脚本和伴随文件。EAGLS SCPACK、Artemis PFS v8、BGI、KIF、YPF 482 和 NEKOPACK4A 的小样可检查提取、原文往返及译文回读。CatSystem2 加密 KIF 需要可由同目录 EXE 和成员签名交叉验证的命名密钥。YSTB 试验需要同目录的 `ysc.ybn`。格式、编码或依赖不符时，后续调查可复用已通过的小样结果。[封包组件](templates.md#封包组件) · [EAGLS 脚本](engines/eagls-scpack.md) · [Artemis PFS](engines/artemis-pfs.md) · [NekoSDK](engines/nekosdk.md)
+首次调用模型前，宿主用已有资源清单挑选少量封包，按需读取脚本和伴随文件。EAGLS SCPACK、Artemis PFS v8、BGI、KIF、受支持的 YPF 和 NEKOPACK4A 的小样可检查提取、原文往返及译文回读。CatSystem2 加密 KIF 需要可由同目录 EXE 和成员签名交叉验证的命名密钥。YSTB 试验需要同目录的 `ysc.ybn`。格式、编码或依赖不符时，后续调查可复用已通过的小样结果。[封包组件](templates.md#封包组件) · [EAGLS 脚本](engines/eagls-scpack.md) · [Artemis PFS](engines/artemis-pfs.md) · [NekoSDK](engines/nekosdk.md)
 
 NekoSDK 或 QLIE 封包小样通过后，宿主可在请求模型前组装适配器，验收提取、整卷原文回填和译文回读。QLIE 3.1 小样需要通过改写成员的回包和回读。索引、关键配置、小样封包及所用组件和参考库一致时，可复用已通过的小样。已有符合样本的中文回填配方时优先复用。需要处理译文编码、补充文字覆盖或确认游戏显示时，分析模型可以沿用已有实现和验收结果。[NekoSDK 适用范围](engines/nekosdk.md) · [QLIE 适用范围](engines/qlie-filepack3-systemfont.md#封包脚本模板)
 

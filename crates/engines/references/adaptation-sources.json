@@ -1,5 +1,20 @@
 [
   {
+    "id":"ypf-repacker", "aliases":["ypf-repacker","dreamsavior/ypf-repacker"], "topics":["YU-RIS","Yuris","YPF"], "manual":"sources/yuris.md",
+    "scope":"YPF 目录的偏移宽度、名称校验和存储数据校验随布局变化。文件名变换须与实际目录匹配。",
+    "reuse":"archive.ypf 检查并读写 466、474、481、482 的已支持布局。YSTB 成员与同目录 ysc.ybn 交给内置 Yuris 解析器。",
+    "limits":"其他版本的长度表、文件名变换和实际资源加载方式需另验。",
+    "citation":"https://github.com/dreamsavior/ypf-repacker/blob/bc414b8fb15ecceda8ed0d1bf6229195db25ee8e/ypf-repacker/YPF/YPFHeader.cs"
+  },
+  {
+    "id":"libsys4", "aliases":["libsys4","nunuhara/libsys4","alice-tools","nunuhara/alice-tools"], "topics":["System4","FNL"], "manual":"sources/system4-fnl.md",
+    "scope":"FNL 文件分字体和字号保存点阵，根据实际写入的单字节或双字节 SJIS 码值定位字槽。",
+    "reuse":"system4-fnl-glyph 可列出字号，回读成品并按预期单色位图核对占用原字槽的补字。",
+    "limits":"对白字体、字号和运行时码位由适配器确定；已有非空位图仍可能属于另一字。",
+    "citation":"https://github.com/nunuhara/libsys4/blob/20560d4d6d41a7196bd6b8409bcbb974f9de4af0/src/fnl.c",
+    "references":["https://github.com/nunuhara/alice-tools/blob/f05d332bb9c9db14af6690fcd822de063d580dba/src/cli/fnl_dump.c"]
+  },
+  {
     "id": "garbro", "aliases": ["GARbro", "GARbro-Mod", "morkt/GARbro", "nanami5270/GARbro-Mod"],
     "scope": "ArchiveFormat 注册含 tag、扩展名、签名、TryOpen、OpenEntry 与 CanWrite。先按头部和伴随文件缩小候选，再用索引区间、解压长度与成员内容验证。单个魔数可对应多个打开器。",
     "reuse": "查询 catalog/formats.json 的注册和 engines/garbro/ 下的对应说明。已有 archive.bgi、archive.kif、archive.ypf、PFS、QLIE 等读包能力可从 list_adapters 按格式查找。",

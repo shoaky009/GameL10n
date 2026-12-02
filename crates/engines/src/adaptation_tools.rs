@@ -370,6 +370,10 @@ const REFERENCE_PROJECTS: &str = include_str!("../references/adaptation-sources.
 
 fn source_document(path: &str) -> Option<&'static str> {
     Some(match path {
+        "sources/yuris.md" => include_str!("../../../docs/adapters/engines/yuris.md"),
+        "sources/system4-fnl.md" => {
+            include_str!("../../../docs/adapters/engines/system4-ain14-msg1-fnl.md")
+        }
         "sources/msg-tool.md" => include_str!("../../../third_party/msg-tool/README.md"),
         "sources/kirikiritools.md" => include_str!("../../../third_party/KirikiriTools/README.md"),
         "sources/krkr2.md" => include_str!("../references/Kirikiri_text_encoding.md"),

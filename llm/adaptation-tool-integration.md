@@ -85,7 +85,9 @@
 
 | 来源 | 识别和适配可使用的能力 | 进一步采用的条件 |
 | --- | --- | --- |
-| GARbro | BGI、KIF、YPF 482 和 PFS v8 的选择性索引及成员读取。BGI 可用组件重建原布局可复现的 V1 脚本卷。符合条件的 QLIE 封包可直接组装模板 | YPF 其他版本分别确认索引布局、脚本命令表及写回。加密 KIF、XP3 私有过滤和各类补丁加载方式需要各自的样本与运行证据 |
+| GARbro | BGI、KIF 和 PFS v8 的选择性索引及成员读取。BGI 可用组件重建原布局可复现的 V1 脚本卷。符合条件的 QLIE 封包可直接组装模板 | 加密 KIF、XP3 私有过滤和各类补丁加载方式需要各自的样本与运行证据 |
+| GARbro、ypf-repacker | [YU-RIS](../docs/adapters/engines/yuris.md) 的 YPF 466、474、481、482 支持按成员读取及流式回填 | 其他目录布局、脚本字段和游戏的加载路径按实际资源确认 |
+| libsys4、alice-tools | [System4 FNL](../docs/adapters/engines/system4-ain14-msg1-fnl.md) 按字号检查成品字槽，支持与预期补字位图比对 | 使用适配器确认的字体、字号和实际编码，码位分配与字库写入由适配器负责 |
 | msg-tool | 可按格式查固定发布版的操作表、源码注册与构建开关。固定库有 BGI、CST、ESCR 等模块；xp3-yuz-cx 选择性读取校验通过的场景，再用 kirikiri-scn-text 解析。 | BGI V0、BP 及其他脚本格式按新增文字覆盖、回填结果和收益选用 |
 | SExtractor | Artemis PFS 模板利用 AST 字段结构提取与回填。固定库也提供 Ikura 等格式的调查入口 | 正则预设或独立解析器需有基于原字节的回填和复提证据，优先解决已观察到的高消耗案例 |
 | KirikiriTools | 复用现有 VNTextPatch 的 KS 去混淆和 SMIL 的 XP3 脚本路径。标准 XP3 在确认过滤条件后可以组合模板 | 其他过滤器、运行时读取和覆盖加载按变体确认 |

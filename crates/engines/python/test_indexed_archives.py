@@ -6,6 +6,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zlib
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -19,22 +20,35 @@ from python.archives import bgi, bgi_writer, pfs, yuris_482
 from python.engines.bgi import MAGIC as BGI_SCRIPT_MAGIC
 
 
-def ypf482(members):
+def ypf(version, members, *, packed=False, aliases=None):
+    wide = version >= 479
+    row = struct.Struct("<BBIIQI" if wide else "<BBIIII")
+
     def name_record(name):
         raw = name.encode("cp932")
         length = dict(zip(yuris_482.SWAP_TABLE_00[::2], yuris_482.SWAP_TABLE_00[1::2]))
         length.update({right: left for left, right in list(length.items())})
-        return struct.pack("<IB", yuris_482.murmur2(raw), length.get(len(raw), len(raw)) ^ 255) + bytes(
+        checksum = yuris_482.murmur2(raw) if wide else zlib.crc32(raw)
+        return struct.pack("<IB", checksum, length.get(len(raw), len(raw)) ^ 255) + bytes(
             byte ^ 255 for byte in raw)
 
     names = [name_record(name) for name, _ in members]
-    position = end = 32 + sum(len(record) + 22 for record in names)
-    output = bytearray(struct.pack("<4sIII", b"YPF\0", 482, len(names), end).ljust(32, b"\0"))
-    for record, (_, data) in zip(names, members):
+    end = 32 + sum(len(record) + row.size for record in names)
+    output = bytearray(struct.pack("<4sIII", b"YPF\0", version, len(names), end).ljust(32, b"\0"))
+    payload, offsets = bytearray(), {}
+    aliases = aliases or {}
+    for record, (name, data) in zip(names, members):
+        stored = zlib.compress(data) if packed else data
+        if name in aliases:
+            offset = offsets[aliases[name]]
+        else:
+            offset = end + len(payload)
+            payload.extend(stored)
+        offsets[name] = offset
         output.extend(record)
-        output.extend(struct.pack("<BBIIQI", 0, 0, len(data), len(data), position, yuris_482.murmur2(data)))
-        position += len(data)
-    output.extend(b"".join(data for _, data in members))
+        checksum = yuris_482.murmur2(stored) if wide else zlib.adler32(stored)
+        output.extend(row.pack(0, int(packed), len(data), len(stored), offset, checksum))
+    output.extend(payload)
     return output
 
 
@@ -117,14 +131,67 @@ class IndexedArchivesTest(unittest.TestCase):
     def test_ypf_samples_keep_same_directory_command_table(self):
         script = (r"scenario\scene.ybn", b"YSTB" + bytes(28))
         companion = (r"scenario\YSC.YBN", b"command table")
-        self.source.write_bytes(ypf482([script, companion]))
+        self.source.write_bytes(ypf(482, [script, companion]))
         result = archive.script_samples("Yuris", self.source, self.root)
         self.assertEqual(result["samples"][0]["files"], ["scenario/scene.ybn", "scenario/ysc.ybn"])
         self.assertEqual((self.root / "0/scenario/ysc.ybn").read_bytes(), companion[1])
-        self.source.write_bytes(ypf482([script, ("ysc.ybn", companion[1])]))
+        self.source.write_bytes(ypf(482, [script, ("ysc.ybn", companion[1])]))
         result = archive.script_samples("Yuris", self.source, self.root)
         self.assertEqual(result["status"], "sample-unavailable")
         self.assertIn("ysc.ybn", result["diagnostics"][0])
+
+    def test_ypf_samples_prefer_a_catalogued_user_script_within_the_three_scene_budget(self):
+        system = b"YSTB" + bytes(65532)
+        members = [(f"scene/yst{number:05}.ybn", system) for number in range(3)]
+        members.extend([("scene/yst00003.ybn", system * 3), ("scene/ysc.ybn", b"commands")])
+        for version, tail in ((466, 16), (482, 20)):
+            path = b"project\\script\\userscript\\story.txt"
+            catalog = struct.pack("<4sIIII", b"YSTL", version, 1, 3, len(path)) + path + bytes(tail)
+            for label, manifest, first in (("valid", catalog, 3), ("truncated", catalog[:-1], 0)):
+                with self.subTest(version=version, catalog=label):
+                    self.source.write_bytes(ypf(version, members + [("scene/yst_list.ybn", manifest)]))
+                    result = archive.script_samples("Yuris", self.source, self.root / f"{version}-{label}")
+                    self.assertEqual(len(result["samples"]), 3)
+                    self.assertEqual(result["samples"][0]["member"], f"scene/yst{first:05}.ybn")
+
+    def test_ypf_rebuild_preserves_shared_payloads_and_splits_only_an_edited_alias(self):
+        original, updated = b"shared text", b"longer translated scene"
+        members = [(name, original) for name in ("a.ybn", "b.ybn", "c.ybn")]
+        replacement = self.root / "replacement"
+        replacement.write_bytes(updated)
+        for version in (466, 474, 481, 482):
+            with self.subTest(version=version):
+                data = ypf(version, members, packed=True, aliases={"b.ybn": "a.ybn", "c.ybn": "a.ybn"})
+                self.source.write_bytes(data)
+                unchanged = self.root / f"unchanged-{version}.ypf"
+                self.run_component("archive.ypf", "rebuild", outputFile=str(unchanged))
+                self.assertEqual(unchanged.read_bytes(), data)
+                output = self.root / f"updated-{version}.ypf"
+                # A streamed archive may exceed the in-memory budget for a single script.
+                with patch.object(archive, "MAX_FILE", 64):
+                    result = self.run_component("archive.ypf", "rebuild", outputFile=str(output),
+                                                replacements={"a.ybn": str(replacement)})
+                self.assertEqual((result["formatVersion"], result["changedCount"]), (version, 1))
+                with output.open("rb") as stream:
+                    _, entries, read = archive.open_index("archive.ypf", stream)
+                    self.assertEqual([read(e, 64) for e in entries], [updated, original, original])
+                    self.assertEqual(entries[1].offset, entries[2].offset)
+
+    def test_ypf_rejects_unproven_layouts_and_keeps_version_specific_ids_strict(self):
+        self.source.write_bytes(ypf(480, [("a.ybn", b"a")]))
+        with self.assertRaisesRegex(ValueError, "unsupported YPF version"):
+            self.run_component("archive.ypf", "inspect")
+        self.source.write_bytes(ypf(481, [("a.ybn", b"a")]))
+        for component in ("archive.ypf474", "archive.ypf482"):
+            with self.subTest(component=component), self.assertRaises(ValueError):
+                self.run_component(component, "inspect")
+        self.source.write_bytes(ypf(482, [("a.ybn", b"original")]))
+        with patch.object(archive, "script_volume_index", side_effect=AssertionError("needs an extra module")):
+            result = self.run_component("archive.ypf482", "inspect", verifyContents=True)
+            self.assertEqual(result["verifiedEntries"], 1)
+        self.source.write_bytes(ypf(466, [("a.ybn", b"a"), ("b.ybn", b"b")], aliases={"b.ybn": "a.ybn"}))
+        with self.assertRaisesRegex(ValueError, "overlapping YPF members"):
+            self.run_component("archive.ypf", "inspect")
 
     def test_ypf474_rebuild_preserves_the_other_member_and_checks_stored_adler32(self):
         names = (b"a.ybn", b"b.ybn")

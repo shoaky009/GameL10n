@@ -73,11 +73,11 @@
   },
   {
     "id": "yuris-ypf474",
-    "name": "YU-RIS YPF 474 脚本卷",
-    "scope": "32 位偏移、FF 文件名异或、CRC32 名称和 Adler32 存储成员校验。支持 raw/zlib。",
-    "origin": "参考 GARbro 的 YPF 索引与校验，复用固定库的长度表和成员解压。",
-    "api": "tools.engine_archive.execute(request) 的 archive.ypf474 支持 inspect、extract、rebuild，替换对象为解压后的完整成员。YSTB 与同目录 ysc.ybn 交给内置 Yuris 解析器。",
-    "example": "run_engine_component(id=\"archive.ypf474\", operation=\"inspect\", archive=\"resources/script.ypf\", output=\"work/index\")",
+    "name": "YU-RIS YPF 466/474/481/482 封包",
+    "scope": "FF 异或文件名；466/474 使用 32 位偏移、CRC32 和 Adler32，481/482 使用 64 位偏移和 Murmur2。支持按成员读取及 raw/zlib 回填。",
+    "origin": "复用固定 YU-RIS 参考库，对照 GARbro 和 ypf-repacker 的目录布局与校验规则。",
+    "api": "tools.engine_archive.execute(request) 的 archive.ypf 支持 inspect、extract、rebuild。按原成员名传入解码后的完整替换文件，YSTB 与同目录 ysc.ybn 交给内置 Yuris 解析器。",
+    "example": "run_engine_component(id=\"archive.ypf\", operation=\"inspect\", archive=\"resources/script.ypf\", output=\"work/index\")",
     "files": [
       {"name": "engine_archive.py", "path": "src/tools/engine_archive.py", "binary": false},
       {"name": "yuris_ypf474.py", "path": "src/tools/yuris_ypf474.py", "binary": false}
@@ -649,12 +649,18 @@
   {
     "id": "system4-fnl-glyph",
     "nativeTools": true,
-    "name": "System4 FNL 位图字形模板",
-    "scope": "Windows GDI / SimSun / BMP 字符；输出底朝上、每行按 4 字节对齐的单色位图，按原字形包围框缩放。适用于已确认的 FNL 位图布局，不提供 FNL 封包或运行时码位修补。",
-    "origin": "tools/GameL10n.VnTextPatch/Components/GlyphRasterizer.cs；检查字体替换及非空字形。",
-    "api": "component('render_glyphs', request, glyphs=[{character,width,height,reference}]) 返回 base64 values。reference 为原字形位图的 base64；一次批量生成多个字形。需要本机宋体，字体不随组件分发。",
-    "example": "from tools.gamel10n_host import component\nglyphs = component('render_glyphs', request, glyphs=[dict(character='译', width=cell_width, height=cell_height, reference=reference_base64)])['values']",
+    "name": "System4 FNL 字库回读与点阵补字",
+    "scope": "列出 FNL 的字体与字号，用译文实际写入的码值检查字槽及可见笔画。与预期位图比对可发现槽位仍显示旧字。补字位图由 Windows GDI 宋体生成。",
+    "origin": "FNL 布局与字槽映射参考 libsys4；单色字形由 GlyphRasterizer 生成。",
+    "api": "tools.system4_fnl.probe({file}) 列字体与字号。传 font、height、codes（字符到脚本实际写入的整数码值）回读对应字槽；可选 expected 是字符到预期位图 base64 的映射。使用成品 FNL 验证试译。component('render_glyphs', request, glyphs=[{character,width,height,reference}]) 批量返回 base64 values，reference 为参考字形的位图 base64。",
+    "example": "from tools.system4_fnl import probe\nreport = probe(dict(file=patched_fnl, font=font_index, height=dialogue_height, codes=written_codes, expected=rendered_bitmaps))",
+    "probeCall": {
+      "tool": "run_engine_python",
+      "arguments": {"script": "src/tools/system4_fnl.py", "stdin": "{\"file\":\"work/font.fnl\"}"},
+      "inputs": "复制组件，将 file 指向已准备的 FNL。确认文本使用的字体、字号与码位后，补充 font、height、codes 回读成品；已渲染的补字同时传 expected。"
+    },
     "files": [
+      {"name": "system4_fnl.py", "path": "src/tools/system4_fnl.py", "binary": false},
       {
         "name": "gamel10n_host.py",
         "path": "src/tools/gamel10n_host.py",

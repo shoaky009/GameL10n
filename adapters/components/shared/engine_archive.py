@@ -27,8 +27,10 @@ MAX_ENTRIES = 10_000
 # only index, entry-count, and selected/replacement script budgets bounded.
 RPA_MAX_ARCHIVE = (1 << 64) - 1
 MAX_INDEX = 8 << 20
-INDEXED_COMPONENTS = ("archive.bgi", "archive.kif", "archive.ypf474", "archive.ypf482",
-                      "archive.will-v1", "archive.pfs8", "archive.nekopack4a")
+SCRIPT_VOLUMES = {"archive.will-v1": "willplus_wsc", "archive.ypf": "yuris_ypf474",
+                  "archive.ypf474": "yuris_ypf474"}
+INDEXED_COMPONENTS = ("archive.bgi", "archive.kif", "archive.pfs8", "archive.nekopack4a",
+                      "archive.ypf482", *SCRIPT_VOLUMES)
 
 
 class ArchiveInput:
@@ -204,8 +206,17 @@ def open_kif(stream, executables):
 
 
 def script_volume_profile(component):
-    module = {"archive.will-v1": "willplus_wsc", "archive.ypf474": "yuris_ypf474"}[component]
+    module = SCRIPT_VOLUMES[component]
     return importlib.import_module(f"{__package__}.{module}" if __package__ else module)
+
+
+def script_volume_index(component, stream, record_offsets=None):
+    profile = script_volume_profile(component)
+    index = profile.read_index(stream, max_index_size=MAX_INDEX, max_entries=MAX_ENTRIES,
+                               record_offsets=record_offsets)
+    if component == "archive.ypf474" and index.version != 474:
+        raise ValueError(f"expected a YPF 474 archive, found {index.version}")
+    return profile, index
 
 
 def open_index(component, stream, *, key_executable=None):
@@ -224,15 +235,15 @@ def open_index(component, stream, *, key_executable=None):
         executables = {key_executable: key_executable} if key_executable else {}
         version, entries, read, _ = open_kif(stream, executables)
         return version, entries, read
-    elif component in ("archive.will-v1", "archive.ypf474"):
-        profile = script_volume_profile(component)
-        index = profile.read_index(stream, **limits)
+    elif component in SCRIPT_VOLUMES:
+        profile, index = script_volume_index(component, stream)
         version, entries = index.version, index.entries
 
         def read(entry, maximum):
             return profile.read_member(stream, index, entry, maximum)
 
     elif component == "archive.ypf482":
+        # Published adapters can use this reader with only engine_archive.py and library.zip.
         from python.archives import yuris_482 as ypf
         _, entries, _ = ypf.read_index(stream, **limits)
 
@@ -536,16 +547,15 @@ def rebuild_bgi(request, source):
 
 def rebuild_script_volume(request, source):
     component = request["component"]
-    profile = script_volume_profile(component)
+    max_volume = MAX_FILE if component == "archive.will-v1" else (1 << 64) - 1
     output = checked_path(request["outputFile"])
     separate(source, output)
     with source.open("rb") as stream:
         size = os.fstat(stream.fileno()).st_size
-        if size > MAX_FILE:
+        if size > max_volume:
             raise ValueError("script volume exceeds the rebuild budget")
         records = []
-        index = profile.read_index(stream, max_entries=MAX_ENTRIES, max_index_size=MAX_INDEX,
-                                   record_offsets=records)
+        profile, index = script_volume_index(component, stream, records)
         stream.seek(0)
         header = bytearray(stream.read(index.index_end))
         validate_names(index.entries)
@@ -559,10 +569,14 @@ def rebuild_script_volume(request, source):
         try:
             with target:
                 target.write(header)
+                previous_range = original_output_offset = None
                 for entry in sorted(index.entries, key=lambda e: (e.offset, e.size)):
-                    if entry.offset < cursor:
-                        raise ValueError("overlapping members cannot be rebuilt")
-                    copy_range(stream, target, cursor, entry.offset - cursor)
+                    extent = (entry.offset, entry.size)
+                    if extent != previous_range:
+                        if entry.offset < cursor:
+                            raise ValueError("overlapping members cannot be rebuilt")
+                        copy_range(stream, target, cursor, entry.offset - cursor)
+                        previous_range, original_output_offset = extent, None
                     offset = target.tell()
                     record = records[entry.ordinal]
                     replacement = None
@@ -574,16 +588,21 @@ def rebuild_script_volume(request, source):
                         if plain != profile.read_member(stream, index, entry, MAX_FILE):
                             replacement = plain
                             changed[entry.name] = digest(plain)
+                    # Unedited aliases continue to point at one physical payload.
+                    if replacement is None and original_output_offset is not None:
+                        profile.patch_record(header, record, original_output_offset, entry, None)
+                        continue
                     stored = profile.patch_record(header, record, offset, entry, replacement)
                     length = len(stored) if stored is not None else entry.size
-                    if offset + length > MAX_FILE:
+                    if offset + length > max_volume:
                         raise ValueError("rebuilt script volume exceeds the byte budget")
                     if stored is None:
+                        original_output_offset = offset
                         copy_range(stream, target, entry.offset, length)
                     else:
                         target.write(stored)
                     cursor = entry.offset + entry.size
-                if target.tell() + size - cursor > MAX_FILE:
+                if target.tell() + size - cursor > max_volume:
                     raise ValueError("rebuilt script volume exceeds the byte budget")
                 copy_range(stream, target, cursor, size - cursor)
                 length = target.tell()
@@ -669,23 +688,14 @@ def script_samples(format_name, source, output, executables=None):
     component, extensions = {
         "Ethornell": ("archive.bgi", {".bgi", ""}),
         "CatSystem": ("archive.kif", {".cst"}),
-        "Yuris": (None, {".ybn"}),
+        "Yuris": ("archive.ypf", {".ybn"}),
         "willplus-wsc": ("archive.will-v1", {".wsc"}),
         "NekoSDK": ("archive.nekopack4a", {".txt"}),
     }[format_name]
-    maximum = 2 << 20
+    maximum, target_size = 2 << 20, 64 << 10
     samples, errors = [], []
     with checked_path(source).open("rb") as raw:
         stream = ArchiveInput(raw)
-        if format_name == "Yuris":
-            header = stream.read(8)
-            stream.seek(0)
-            if len(header) != 8 or header[:4] != b"YPF\0":
-                raise ValueError("expected a YPF header")
-            version, = struct.unpack_from("<I", header, 4)
-            if version not in (474, 482):
-                raise ValueError("unsupported YPF sample version")
-            component = f"archive.ypf{version}"
         key_executable = None
         if component == "archive.kif":
             version, entries, read, key_executable = open_kif(stream, executables or {})
@@ -700,8 +710,12 @@ def script_samples(format_name, source, output, executables=None):
             name = Path(member_name(entry.name))
             if (0 < entry.size <= maximum and 0 < script_size <= maximum
                     and name.suffix.lower() in extensions and name.name.lower() != "ysc.ybn"):
-                eligible.append((abs(script_size - (64 << 10)), entry))
+                eligible.append((abs(script_size - target_size), entry))
         eligible.sort(key=lambda item: (item[0], item[1].name))
+        if component in SCRIPT_VOLUMES:
+            prioritize = getattr(script_volume_profile(component), "prioritize_script_sample", None)
+            if prioritize:
+                prioritize(eligible, by_name, read, version, target_size)
         for _, entry in eligible[:6 if format_name == "Ethornell" else 3]:
             name = member_name(entry.name)
             try:
@@ -1124,7 +1138,7 @@ def execute(request):
         return rebuild_bgi(request, source)
     if component == "archive.pfs8" and operation == "rebuild":
         return rebuild_pfs8_request(request, source)
-    if component in ("archive.ypf474", "archive.will-v1") and operation == "rebuild":
+    if component in SCRIPT_VOLUMES and operation == "rebuild":
         return rebuild_script_volume(request, source)
     if component in INDEXED_COMPONENTS:
         return execute_indexed(request, source)
