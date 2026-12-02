@@ -435,6 +435,20 @@ impl Workbench {
             kinds: self.kinds.clone(),
         })
     }
+    fn summary(&self, total: usize) -> WorkbenchSummary {
+        let mut summary = WorkbenchSummary {
+            total,
+            ..Default::default()
+        };
+        for row in self.rows.values() {
+            summary.translated += usize::from(row.text().is_some());
+            summary.reviewed += usize::from(row.reviewed());
+            summary.invalid += usize::from(!row.issues.is_empty());
+            summary.failed += usize::from(row.failure().is_some());
+            summary.edited += usize::from(row.edited());
+        }
+        summary
+    }
     fn refresh_row(&mut self, index: usize, unit: &TranslationUnit) -> Result<(), CoreError> {
         self.edits
             .read(|edits| {
@@ -1013,6 +1027,60 @@ impl Application {
             .saved_translations_with_language(id, unit_ids, reviewed_only)
             .await?
             .1)
+    }
+
+    pub(crate) async fn current_workbench_summary(
+        &self,
+        id: &str,
+    ) -> Result<Option<WorkbenchSummary>, CoreError> {
+        if let Some(summary) = self.disk_summary(id).await? {
+            return Ok(Some(summary));
+        }
+        let Some(analysis) = self.cached_analysis(id).await? else {
+            return Ok(None);
+        };
+        let (analysis, workbench) = self.workbench_for(id, Some(analysis)).await?;
+        let wb = workbench.lock().await;
+        Ok(Some(wb.summary(analysis.extraction().units.len())))
+    }
+
+    pub(crate) async fn diff_workbench_against_patch(
+        &self,
+        id: &str,
+        mut baseline: HashMap<String, String>,
+        ignored_missing: HashSet<String>,
+    ) -> Result<Option<(WorkbenchSummary, crate::library::PatchTranslationDiff)>, CoreError> {
+        if let Some(result) = self
+            .disk_diff_against_patch(id, baseline.clone(), ignored_missing.clone())
+            .await?
+        {
+            return Ok(Some(result));
+        }
+        let Some(analysis) = self.cached_analysis(id).await? else {
+            return Ok(None);
+        };
+        let (analysis, workbench) = self.workbench_for(id, Some(analysis)).await?;
+        let wb = workbench.lock().await;
+        let units = &analysis.extraction().units;
+        let mut diff = crate::library::PatchTranslationDiff::default();
+        for (index, unit) in units.iter().enumerate() {
+            let row = wb.rows.get(&index);
+            if row.is_some_and(|r| !r.issues.is_empty()) {
+                diff.invalid_units += 1;
+            }
+            let current = row.and_then(RowState::text);
+            match (current, baseline.remove(&unit.id)) {
+                (Some(curr), Some(old)) if curr != old => diff.modified += 1,
+                (Some(_), None) => diff.added += 1,
+                (None, Some(_)) if !ignored_missing.contains(&unit.id) => diff.removed += 1,
+                _ => {}
+            }
+        }
+        diff.removed += baseline
+            .keys()
+            .filter(|id| !ignored_missing.contains(id.as_str()))
+            .count();
+        Ok(Some((wb.summary(units.len()), diff)))
     }
 
     pub(crate) async fn saved_translations_with_language(

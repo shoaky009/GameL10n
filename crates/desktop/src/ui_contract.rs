@@ -18,6 +18,20 @@ pub mod project_tab {
     pub const SETTINGS: i32 = 3;
 }
 
+pub mod project_filter {
+    pub const ALL: i32 = 0;
+    pub const IN_PROGRESS: i32 = 1;
+    pub const COMPLETED: i32 = 2;
+    pub const ARCHIVED: i32 = 3;
+}
+
+pub mod patch_install {
+    pub const NOT_INSTALLED: i32 = 0;
+    pub const INSTALLED: i32 = 1;
+    pub const LEGACY_INSTALLED: i32 = 2;
+    pub const INTERRUPTED: i32 = 3;
+}
+
 pub mod page_arg {
     pub const FIRST: &str = "0";
     pub const NEXT: &str = "next";
@@ -37,6 +51,7 @@ pub mod modal {
     pub const ADD_TERM: &str = "add-term";
     pub const TERMINOLOGY_EXTRACT: &str = "terminology-extract";
     pub const REMOVE: &str = "remove";
+    pub const RENAME_PROJECT: &str = "rename-project";
     pub const PATCH: &str = "patch";
     pub const PATCH_TEXTS: &str = "patch-texts";
     pub const DIRECTORY: &str = "directory";

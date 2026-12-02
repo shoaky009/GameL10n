@@ -24,6 +24,10 @@ pub(super) async fn connect(ctx: Context) {
         if let Err(error) = app.clean_replaced_adapters().await {
             ctx.show_error("", format!("历史适配器暂未清理：{error}"));
         }
+        let backfill_app = app.clone();
+        ctx.runtime.spawn(async move {
+            let _ = backfill_app.backfill_project_library_states().await;
+        });
         drop(app);
         loop {
             let event = match events.recv().await {

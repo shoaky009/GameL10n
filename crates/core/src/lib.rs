@@ -10,6 +10,7 @@ mod engine_review;
 pub mod engine_tasks;
 pub mod game_directory;
 pub mod launch;
+pub mod library;
 mod legacy;
 pub mod logs;
 pub mod metrics;
@@ -32,6 +33,10 @@ pub use application::{
 pub use engine_review::ReviewState;
 pub use gamel10n_engines::{CancellationToken, ToolPaths};
 pub use gamel10n_translation::TranslationUnit;
+pub use library::{
+    InstalledPatchInfo, PatchInstallState, PatchTranslationDiff, ProjectCategory,
+    ProjectLibraryState, ProjectPatchStatus,
+};
 pub use project_views::{FontSamplePage, FontSampleRow, PatchFontSamples, PatchTextPage, ProjectSnapshot};
 pub use projects::{GameProject, ProjectSummary, default_data_directory};
 

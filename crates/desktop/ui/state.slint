@@ -1,7 +1,20 @@
 import { Palette } from "std-widgets.slint";
 import { Icon } from "icons.slint";
 export { Icon }
-export struct ProjectRow { id: string, name: string, path: string, status: string, running: bool, review-running: bool, failed: bool, selected: bool }
+export struct ProjectRow {
+    id: string,
+    name: string,
+    path: string,
+    status: string,
+    running: bool,
+    review-running: bool,
+    failed: bool,
+    completed: bool,
+    pinned: bool,
+    archived: bool,
+    outdated: bool,
+    selected: bool,
+}
 export struct TextRow { id: string, location: string, source: string, translation: string, metadata: string, selected: bool, origin: int, reviewed: bool, invalid: bool, failed: bool, candidate: bool }
 export struct NamedRow { id: string, name: string, detail: string, enabled: bool }
 export struct EngineRow { id: string, name: string, detail: string, enabled: bool, selected: bool }
@@ -14,6 +27,7 @@ export struct FontSymptomRow { id: string, label: string, tooltip: string, selec
 export struct FontSampleLineRow { id: string, text: string, detail: string, selected: bool }
 export struct FontCharTile { ch: string, selected: bool }
 export struct FontCharRow { tiles: [FontCharTile] }
+export struct SelectOption { key: string, label: string }
 export struct MetricGroupRow {
     label: string,
     detail: string,
@@ -106,12 +120,14 @@ export global App {
     in-out property <bool> token-chart-known;
     in-out property <int> token-chart-mode;
     in-out property <[ConsumptionRow]> consumption-rows;
-    in-out property <[string]> metrics-models;
-    in-out property <[string]> metrics-model-keys;
-    in-out property <[string]> metrics-projects;
-    in-out property <[string]> metrics-project-keys;
-    in-out property <int> metrics-model-index;
-    in-out property <int> metrics-project-index;
+    in-out property <[SelectOption]> metrics-model-options;
+    in-out property <[SelectOption]> metrics-project-options;
+    in-out property <string> metrics-model-key;
+    in-out property <string> metrics-model-label: "全部模型";
+    in-out property <string> metrics-project-key;
+    in-out property <string> metrics-project-label: "全部游戏";
+    callback search-metrics-models(string);
+    callback search-metrics-projects(string);
     in-out property <int> metrics-task-index;
     in-out property <int> metrics-date-range;
     in-out property <string> metrics-from;
@@ -169,6 +185,10 @@ export global App {
     in-out property <string> project-name;
     in-out property <string> project-path;
     in-out property <string> project-files-path;
+    in-out property <bool> project-pinned;
+    in-out property <bool> project-archived;
+    in-out property <bool> project-completed;
+    in-out property <string> rename-draft;
     in-out property <string> launch-executable;
     in-out property <string> launch-arguments;
     in-out property <string> launch-directory;
@@ -187,6 +207,11 @@ export global App {
     in-out property <[string]> launch-candidates;
     in-out property <int> launch-candidate-index: -1;
     in-out property <string> project-query;
+    in-out property <int> project-filter: 0;
+    in-out property <string> project-list-empty;
+    in-out property <int> project-hidden-matches;
+    in-out property <int> project-hidden-target-filter;
+    in-out property <string> project-hidden-target-label;
     in-out property <bool> multi-projects;
     in-out property <int> selected-projects;
     in-out property <bool> ready;
@@ -323,6 +348,14 @@ export global App {
     in-out property <string> patch-summary;
     in-out property <string> patch-path;
     out property <bool> can-install-patch: !busy && patch-path != "" && project-path != "";
+    out property <bool> can-rebuild-install-patch: !busy && recognition != "" && !source-materials-cleared && project-path != "";
+    in-out property <int> patch-install-state: 0;
+    in-out property <string> patch-install-summary;
+    in-out property <bool> patch-latest-not-installed;
+    in-out property <int> patch-pending-changes;
+    in-out property <bool> patch-diff-against-installed;
+    in-out property <string> patch-diff-summary;
+    in-out property <int> patch-diff-invalid;
     in-out property <string> patch-launch;
     in-out property <string> runtime-check;
     in-out property <int> patch-scope;

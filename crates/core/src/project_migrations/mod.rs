@@ -22,7 +22,7 @@ pub(crate) use workbench_v1::Stamp;
 use workbench_v1::stamp;
 const CURRENT_VERSION: u32 = 1;
 const RECORD: &str = "project-migrations.json";
-const FOLDER: &str = "workbench-v1";
+pub(crate) const FOLDER: &str = "workbench-v1";
 const LOCK_FILE: &str = "migration.lock";
 
 fn recoverable(result: Result<Pages, CoreError>) -> Result<Option<Pages>, CoreError> {

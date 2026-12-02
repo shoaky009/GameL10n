@@ -417,10 +417,85 @@ export component PatchPage inherits ScrollView {
         Card {
             VerticalLayout { padding: 16px; spacing: 10px; alignment: start;
                 StepHeader { step: "2"; title: "安装到游戏"; }
+                if App.patch-install-summary != "": HorizontalLayout { spacing: 8px; alignment: start;
+                    VerticalLayout { alignment: center; horizontal-stretch: 0;
+                        StatusDot {
+                            size: 8px;
+                            tint: App.patch-install-state == 3 ? Theme.error
+                                : App.patch-pending-changes > 0 || App.patch-latest-not-installed ? Theme.pending
+                                : App.patch-install-state == 1 || App.patch-install-state == 2 ? Theme.success
+                                : Theme.muted;
+                        }
+                    }
+                    Label {
+                        text: App.patch-install-summary;
+                        font-weight: 600;
+                        color: App.patch-install-state == 3 ? Theme.error : Theme.title;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                    }
+                }
+                if App.patch-pending-changes > 0: Rectangle {
+                    height: patch-diff-banner.preferred-height + 14px;
+                    background: App.patch-diff-invalid > 0 ? Theme.pending-bg : Theme.tint;
+                    border-color: App.patch-diff-invalid > 0 ? Theme.pending.with-alpha(0.35) : Theme.accent.with-alpha(0.3);
+                    border-width: 1px;
+                    border-radius: 5px;
+                    patch-diff-banner := HorizontalLayout {
+                        x: 10px; y: 7px; width: parent.width - 20px; height: self.preferred-height; spacing: 8px;
+                        VerticalLayout { spacing: 2px; horizontal-stretch: 1; min-width: 0px; alignment: center;
+                            Label { text: App.patch-diff-summary; font-size: 13px; font-weight: 600; }
+                            if App.patch-diff-invalid > 0: Caption {
+                                text: "当前有 " + App.patch-diff-invalid + " 条译文存在格式问题，请先在工作台修正后再更新补丁。";
+                                color: Theme.pending;
+                            }
+                        }
+                        if App.patch-diff-invalid > 0: ActionButton {
+                            text: "去工作台修正"; icon: "languages"; compact: true;
+                            clicked => { App.action("tab", "1"); }
+                        }
+                        if App.patch-diff-invalid == 0: ActionButton {
+                            text: "重新生成并安装"; icon: "refresh"; primary: true; compact: true;
+                            enabled: App.can-rebuild-install-patch;
+                            tooltip: App.source-materials-cleared
+                                ? "原文工作资源已清理，重新生成补丁需要先重新识别"
+                                : "使用全部最新有效译文重新生成补丁并直接安装到游戏目录（安装前请关闭游戏）";
+                            clicked => { App.action("rebuild-install-patch", ""); }
+                        }
+                    }
+                }
+                if App.patch-pending-changes == 0 && App.patch-latest-not-installed: Rectangle {
+                    height: latest-pending-banner.preferred-height + 14px;
+                    background: Theme.pending-bg;
+                    border-color: Theme.pending.with-alpha(0.35);
+                    border-width: 1px;
+                    border-radius: 5px;
+                    latest-pending-banner := HorizontalLayout {
+                        x: 10px; y: 7px; width: parent.width - 20px; height: self.preferred-height; spacing: 8px;
+                        Label {
+                            text: "已生成新版补丁，尚未安装到游戏目录。";
+                            font-size: 13px; horizontal-stretch: 1; min-width: 0px; vertical-alignment: center;
+                        }
+                        ActionButton {
+                            text: "安装最新补丁…"; icon: "download"; primary: true; compact: true;
+                            enabled: App.can-install-patch;
+                            clicked => { App.modal = "install"; }
+                        }
+                    }
+                }
                 Caption { text: "安装或恢复前请关闭游戏。安装位置：" + App.project-path; }
                 HorizontalLayout { spacing: 8px;
-                    ActionButton { text: "安装翻译补丁…"; icon: "download"; primary: App.patch-path != ""; enabled: App.can-install-patch; clicked => { App.modal = "install"; } }
-                    ActionButton { text: "恢复原版…"; icon: "rotate-ccw"; danger: true; enabled: !App.busy; clicked => { App.action("restore-dialog", ""); } }
+                    ActionButton {
+                        text: "安装翻译补丁…"; icon: "download";
+                        primary: App.patch-path != "" && App.patch-pending-changes == 0 && !App.patch-latest-not-installed;
+                        enabled: App.can-install-patch;
+                        clicked => { App.modal = "install"; }
+                    }
+                    ActionButton {
+                        text: "恢复原版…"; icon: "rotate-ccw"; danger: true;
+                        enabled: !App.busy && App.patch-install-state != 0;
+                        clicked => { App.action("restore-dialog", ""); }
+                    }
                     Rectangle { horizontal-stretch: 1; }
                 }
                 Caption { text: "手动安装可将补丁 files 文件夹中的全部内容复制到游戏目录并覆盖。"; }

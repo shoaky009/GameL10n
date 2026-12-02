@@ -325,6 +325,11 @@ async fn save_locked(ctx: &Context, input: &UiInput, reviewed: bool) -> Result<(
             a.set_editor_status(EDITOR_STATUS_SAVED.into());
         }
     });
+    let bg_ctx = ctx.clone();
+    let bg_id = input.project_id.clone();
+    ctx.runtime.spawn(async move {
+        let _ = crate::project_ui::refresh_patch(&bg_ctx, &bg_id).await;
+    });
     Ok(())
 }
 
@@ -898,6 +903,13 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 }
             }
             ctx.refresh_texts(&input.project_id);
+            if matches!(action, "accept-candidate" | "undo-edit") {
+                let bg_ctx = ctx.clone();
+                let bg_id = input.project_id.clone();
+                ctx.runtime.spawn(async move {
+                    let _ = crate::project_ui::refresh_patch(&bg_ctx, &bg_id).await;
+                });
+            }
         }
         "retranslate-dialog" => show_dialog(
             ctx,

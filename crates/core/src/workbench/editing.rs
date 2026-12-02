@@ -99,15 +99,17 @@ impl Application {
             .cloned()
             .collect::<Vec<_>>();
         let operation = Arc::new(operation);
-        if let Some(count) = self
+        if let Some((count, summary)) = self
             .disk_edit(id, guard.clone(), keys.clone(), Arc::clone(&operation))
             .await?
         {
             self.workbenches.lock().await.remove(id);
+            drop(guard);
+            let _ = self.sync_project_library_state(id, Some(&summary), None).await;
             return Ok(count);
         }
         let (analysis, workbench) = self.workbench(id).await?;
-        tokio::task::spawn_blocking(move || {
+        let (count, summary) = tokio::task::spawn_blocking(move || {
             let mut wb = workbench.blocking_lock();
             let units = &analysis.extraction().units;
             let mut rows = Vec::with_capacity(keys.len());
@@ -119,8 +121,11 @@ impl Application {
             for (i, unit, _) in rows {
                 wb.refresh_row(i, &unit)?;
             }
-            Ok(count)
+            Ok::<_, CoreError>((count, wb.summary(units.len())))
         })
-        .await?
+        .await??;
+        drop(guard);
+        let _ = self.sync_project_library_state(id, Some(&summary), None).await;
+        Ok(count)
     }
 }

@@ -748,13 +748,19 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         app.set_token_chart_mode(2);
         invoke_action(&ui, &ctx, "metrics", "refresh").await;
         assert_eq!(app.get_token_segments().row_count(), 1);
-        // Model filter narrows summary & trend cleanly.
-        let model_index = app
-            .get_metrics_models()
-            .iter()
-            .position(|model| model == "Profile B / shared-model / 默认")
+        // Searchable model filter narrows options by keyword and narrows summary & trend cleanly.
+        app.invoke_search_metrics_models("profile b".into());
+        assert_eq!(app.get_metrics_model_options().row_count(), 1);
+        let model_option = app
+            .get_metrics_model_options()
+            .row_data(0)
             .unwrap();
-        app.set_metrics_model_index(model_index as i32);
+        assert_eq!(
+            model_option.label.as_str(),
+            "Profile B / shared-model / 默认"
+        );
+        app.set_metrics_model_key(model_option.key);
+        app.set_metrics_model_label(model_option.label);
         invoke_action(&ui, &ctx, "metrics", "refresh").await;
         assert_eq!(app.get_token_points().row_count(), 1);
         assert_eq!(app.get_token_segments().row_count(), 0);
@@ -772,7 +778,8 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         assert_eq!(app.get_metrics_total(), 0);
         // Execution records tab lists runs with task badges and open-project availability.
         app.set_metrics_date_range(0);
-        app.set_metrics_model_index(0);
+        app.set_metrics_model_key("".into());
+        app.set_metrics_model_label("全部模型".into());
         app.set_metrics_tab(2);
         invoke_action(&ui, &ctx, "metrics", "refresh").await;
         assert_eq!(app.get_consumption_rows().row_count(), 2);
@@ -1034,6 +1041,42 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         assert!(app.get_modal_message().contains("尚未翻译"));
         app.set_modal("".into());
         invoke_action(&ui, &ctx, "project", &other_project.id).await;
+
+        // Library actions: rename, pin, archive, and category filter tabs.
+        invoke_action(&ui, &ctx, "rename-project-dialog", "").await;
+        assert_eq!(app.get_modal().as_str(), "rename-project");
+        app.set_rename_draft("自定义显示名".into());
+        invoke_action(&ui, &ctx, "confirm", "rename-project").await;
+        assert!(app.get_modal().is_empty());
+        assert_eq!(app.get_project_name().as_str(), "自定义显示名");
+
+        invoke_action(&ui, &ctx, "project-pin", "").await;
+        assert!(app.get_project_pinned());
+        assert_eq!(
+            app.get_projects().row_data(0).unwrap().id.as_str(),
+            other_project.id
+        );
+        assert!(app.get_projects().row_data(0).unwrap().pinned);
+
+        invoke_action(&ui, &ctx, "project-archive", "").await;
+        assert!(app.get_project_archived());
+        assert!(
+            app.get_projects()
+                .iter()
+                .all(|row| row.id.as_str() != other_project.id)
+        );
+        invoke_action(&ui, &ctx, "project-filter", "3").await;
+        assert_eq!(app.get_project_filter(), 3);
+        assert_eq!(app.get_projects().row_count(), 1);
+        assert_eq!(
+            app.get_projects().row_data(0).unwrap().id.as_str(),
+            other_project.id
+        );
+        invoke_action(&ui, &ctx, "project-archive", "").await;
+        assert!(!app.get_project_archived());
+        invoke_action(&ui, &ctx, "project-filter", "0").await;
+        assert_eq!(app.get_project_filter(), 0);
+        assert_eq!(app.get_projects().row_count(), 2);
 
         invoke_action(&ui, &ctx, "project-selection", "start").await;
         invoke_action(&ui, &ctx, "toggle-project", &project.id).await;

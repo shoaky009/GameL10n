@@ -162,6 +162,7 @@ pub struct PatchTextPage {
 
 struct PatchTextMapReader {
     legacy: bool,
+    skip_blank: bool,
 }
 
 impl<'de> DeserializeSeed<'de> for PatchTextMapReader {
@@ -186,12 +187,15 @@ impl<'de> Visitor<'de> for PatchTextMapReader {
         let mut texts = HashMap::new();
         while let Some(id) = map.next_key::<String>()? {
             if self.legacy && id == "texts" {
-                texts = map.next_value_seed(Self { legacy: false })?;
+                texts = map.next_value_seed(Self {
+                    legacy: false,
+                    skip_blank: self.skip_blank,
+                })?;
                 while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
                 return Ok(texts);
             }
             if let Value::String(text) = map.next_value::<Value>()?
-                && !text.trim().is_empty()
+                && (!self.skip_blank || !text.trim().is_empty())
             {
                 texts.insert(id, text);
             }
@@ -367,6 +371,28 @@ impl Application {
         ))
     }
 
+    pub(crate) fn read_patch_text_map(
+        directory: &Path,
+        skip_blank: bool,
+    ) -> Result<Option<HashMap<String, String>>, CoreError> {
+        let Ok((path, legacy)) = Self::patch_text_source(directory) else {
+            return Ok(None);
+        };
+        let file = File::open(&path).map_err(|error| io_error(&path, error))?;
+        let mut input = serde_json::Deserializer::from_reader(BufReader::new(file));
+        let texts = PatchTextMapReader { legacy, skip_blank }
+            .deserialize(&mut input)
+            .and_then(|map| {
+                input.end()?;
+                Ok(map)
+            })
+            .map_err(|source| FileError::Json {
+                path: path.display().to_string(),
+                source,
+            })?;
+        Ok(Some(texts))
+    }
+
     pub(crate) async fn patch_text_page(
         directory: std::path::PathBuf,
         offset: usize,
@@ -426,7 +452,10 @@ impl Application {
         tokio::task::spawn_blocking(move || {
             let file = File::open(&path).map_err(|error| io_error(&path, error))?;
             let mut input = serde_json::Deserializer::from_reader(BufReader::new(file));
-            let mut texts = PatchTextMapReader { legacy }
+            let mut texts = PatchTextMapReader {
+                legacy,
+                skip_blank: true,
+            }
                 .deserialize(&mut input)
                 .and_then(|map| {
                     input.end()?;

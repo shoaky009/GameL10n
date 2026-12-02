@@ -1,6 +1,156 @@
 import { ComboBox, LineEdit, ListView } from "std-widgets.slint";
-import { App, Theme, Card, Badge, Heading, Label, Caption, Divider, TabItem, IconButton, ActionButton } from "state.slint";
+import { App, Theme, Icon, Card, Badge, Heading, Label, Caption, Divider, TabItem, IconButton, ActionButton, SelectOption } from "state.slint";
 import { TokenChart } from "token-chart.slint";
+
+component SearchableSelect inherits Rectangle {
+    in property <string> selected-key;
+    in property <string> selected-label;
+    in property <string> all-label;
+    in property <string> placeholder;
+    in property <[SelectOption]> options;
+    callback search(string);
+    callback chosen(string, string);
+    private property <string> query;
+
+    height: 32px;
+    min-width: 140px;
+    horizontal-stretch: 1;
+    border-radius: 5px;
+    background: trigger-hit.has-hover ? Theme.hover : Theme.surface;
+    border-width: 1px;
+    border-color: root.selected-key != "" ? Theme.accent.with-alpha(0.6) : Theme.line;
+    accessible-role: combobox;
+    accessible-label: root.selected-label;
+
+    Tooltip { text: @markdown("\{root.selected-label}"); }
+
+    trigger-hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.query = "";
+            root.search("");
+            popup.show();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px; padding-right: 6px; spacing: 4px;
+        Text {
+            text: root.selected-label;
+            font-size: 13px;
+            color: root.selected-key != "" ? Theme.title : Theme.ink;
+            font-weight: root.selected-key != "" ? 600 : 400;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        if root.selected-key != "": Rectangle {
+            width: 20px; height: 20px; border-radius: 4px;
+            y: (parent.height - self.height) / 2;
+            background: clear-hit.has-hover ? Theme.hover : transparent;
+            Icon { x: 4px; y: 4px; name: "close"; size: 12px; tint: clear-hit.has-hover ? Theme.title : Theme.muted; }
+            clear-hit := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.chosen("", root.all-label); }
+            }
+            Tooltip { text: @markdown("恢复为\{root.all-label}"); }
+        }
+        VerticalLayout { alignment: center; horizontal-stretch: 0;
+            Icon { name: "chevron-down"; size: 14px; tint: Theme.muted; }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: max(root.width, 320px);
+        height: min(328px, 56px + max(1, root.options.length) * 32px);
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            width: 100%; height: 100%;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: 6px;
+            clip: true;
+
+            VerticalLayout { padding: 8px; spacing: 6px;
+                HorizontalLayout { spacing: 4px;
+                    search-input := LineEdit {
+                        text <=> root.query;
+                        placeholder-text: root.placeholder;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        init => { self.focus(); }
+                        edited(value) => { root.search(value); }
+                        accepted => {
+                            if root.options.length > 0 {
+                                root.chosen(root.options[0].key, root.options[0].label);
+                                popup.close();
+                            }
+                        }
+                    }
+                    if root.query != "": IconButton {
+                        icon: "close"; button-size: 28px; icon-size: 14px;
+                        tooltip: "清空搜索";
+                        clicked => {
+                            root.query = "";
+                            root.search("");
+                            search-input.focus();
+                        }
+                    }
+                }
+                if root.options.length == 0: Rectangle { vertical-stretch: 1;
+                    Caption {
+                        text: "没有匹配的选项";
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        width: 100%; height: 100%;
+                    }
+                }
+                if root.options.length > 0: option-list := ListView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: always-off;
+                    for item in root.options: Rectangle {
+                        width: option-list.visible-width;
+                        height: 32px;
+                        border-radius: 4px;
+                        background: item.key == root.selected-key ? Theme.tint
+                            : item-hit.has-hover ? Theme.hover
+                            : transparent;
+                        Tooltip { text: @markdown("\{item.label}"); }
+                        item-hit := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.chosen(item.key, item.label);
+                                popup.close();
+                            }
+                        }
+                        HorizontalLayout { padding-left: 8px; padding-right: 8px; spacing: 6px;
+                            VerticalLayout { width: 14px; alignment: center; horizontal-stretch: 0;
+                                if item.key == root.selected-key: Icon { name: "check"; size: 13px; tint: Theme.accent; }
+                            }
+                            Text {
+                                text: item.label;
+                                font-size: 13px;
+                                color: item.key == root.selected-key ? Theme.accent : Theme.ink;
+                                font-weight: item.key == root.selected-key ? 600 : 400;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                wrap: no-wrap;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 component MetricStatCell inherits Rectangle {
     in property <string> title;
@@ -48,7 +198,9 @@ export component ConsumptionMetrics inherits VerticalLayout {
             tooltip: "重置筛选条件";
             clicked => {
                 App.metrics-date-range = 0; App.metrics-from = ""; App.metrics-through = "";
-                App.metrics-project-index = 0; App.metrics-model-index = 0; App.metrics-task-index = 0;
+                App.metrics-project-key = ""; App.metrics-project-label = "全部游戏";
+                App.metrics-model-key = ""; App.metrics-model-label = "全部模型";
+                App.metrics-task-index = 0;
                 App.metrics-offset = 0; App.action("metrics", "refresh");
             }
         }
@@ -66,19 +218,33 @@ export component ConsumptionMetrics inherits VerticalLayout {
             current-index <=> App.metrics-date-range;
             selected => { App.metrics-offset = 0; App.action("metrics", "refresh"); }
         }
-        ComboBox {
-            model: App.metrics-projects;
-            min-width: 0px;
-            current-index <=> App.metrics-project-index;
-            selected => { App.metrics-offset = 0; App.action("metrics", "refresh"); }
-            Tooltip { text: @markdown("\{App.metrics-projects[App.metrics-project-index]}"); }
+        SearchableSelect {
+            selected-key: App.metrics-project-key;
+            selected-label: App.metrics-project-label;
+            all-label: "全部游戏";
+            placeholder: "搜索游戏名称…";
+            options: App.metrics-project-options;
+            search(query) => { App.search-metrics-projects(query); }
+            chosen(key, label) => {
+                App.metrics-project-key = key;
+                App.metrics-project-label = label;
+                App.metrics-offset = 0;
+                App.action("metrics", "refresh");
+            }
         }
-        ComboBox {
-            model: App.metrics-models;
-            min-width: 0px;
-            current-index <=> App.metrics-model-index;
-            selected => { App.metrics-offset = 0; App.action("metrics", "refresh"); }
-            Tooltip { text: @markdown("\{App.metrics-models[App.metrics-model-index]}"); }
+        SearchableSelect {
+            selected-key: App.metrics-model-key;
+            selected-label: App.metrics-model-label;
+            all-label: "全部模型";
+            placeholder: "搜索模型配置…";
+            options: App.metrics-model-options;
+            search(query) => { App.search-metrics-models(query); }
+            chosen(key, label) => {
+                App.metrics-model-key = key;
+                App.metrics-model-label = label;
+                App.metrics-offset = 0;
+                App.action("metrics", "refresh");
+            }
         }
         ComboBox {
             model: ["全部任务", "文本翻译", "识别与适配", "术语提取", "经验总结"];

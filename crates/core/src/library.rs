@@ -1,0 +1,931 @@
+//! Project library classification, ordering metadata, installation status and translation diffing.
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+use chrono::{DateTime, Utc};
+use gamel10n_translation::files::read_json;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    AppEvent, Application, CoreError, GameProject,
+    application::resolve_relative,
+    engine_tasks::{LATEST_PATCH_RESULT_FILE, PATCH_RESULT_SUFFIX, PatchResult},
+    patching::{PATCHES_DIR, PatchInstaller, RuntimeTestRecord, TEST_STATUS_PASSED},
+    projects::extraction_coverage_pending,
+    workbench::{WorkbenchSummary, page_file::Pages},
+};
+
+pub const LIBRARY_EXTRA_KEY: &str = "library";
+const LIBRARY_SYNC_VERSION: u32 = 1;
+const MAX_PROJECT_NAME_CHARS: usize = 120;
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectCategory {
+    InProgress,
+    Completed,
+    Archived,
+}
+
+/// Lightweight project library state stored in `project.extra["library"]` and mirrored in `index.json`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectLibraryState {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub sync_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_units: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translated_units: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_units: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_patch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_patch_is_trial: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_patch_translated: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_patch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_is_trial: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_translated: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_total: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub install_pending: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub legacy_installed: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub patch_outdated: bool,
+}
+
+impl ProjectLibraryState {
+    pub fn from_extra(extra: &BTreeMap<String, Value>) -> Self {
+        extra
+            .get(LIBRARY_EXTRA_KEY)
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn write_to_extra(&self, extra: &mut BTreeMap<String, Value>) -> Result<(), CoreError> {
+        let value =
+            serde_json::to_value(self).map_err(|error| CoreError::InvalidData(error.to_string()))?;
+        extra.insert(LIBRARY_EXTRA_KEY.into(), value);
+        Ok(())
+    }
+
+    pub fn has_installed_patch(&self) -> bool {
+        !self.install_pending && (self.installed_patch_id.is_some() || self.legacy_installed)
+    }
+
+    /// Automatic completion: all extracted units are translated (no failures) and a full (non-trial)
+    /// patch is currently installed in the game directory.
+    pub fn is_completed(&self, extra: &BTreeMap<String, Value>) -> bool {
+        if self.install_pending || extraction_coverage_pending(extra) {
+            return false;
+        }
+        let full_installed = (self.installed_patch_id.is_some()
+            && self.installed_is_trial == Some(false))
+            || (self.legacy_installed && self.installed_is_trial == Some(false));
+        if !full_installed {
+            return false;
+        }
+        if let (Some(total), Some(translated)) = (self.total_units, self.translated_units) {
+            return total > 0 && translated >= total && self.failed_units.unwrap_or(0) == 0;
+        }
+        if let (Some(total), Some(translated)) = (self.installed_total, self.installed_translated) {
+            return total > 0 && translated >= total;
+        }
+        false
+    }
+
+    pub fn category(&self, extra: &BTreeMap<String, Value>) -> ProjectCategory {
+        if self.archived {
+            ProjectCategory::Archived
+        } else if self.is_completed(extra) {
+            ProjectCategory::Completed
+        } else {
+            ProjectCategory::InProgress
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PatchInstallState {
+    #[default]
+    NotInstalled,
+    Installed,
+    LegacyInstalled,
+    Interrupted,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct InstalledPatchInfo {
+    pub state: PatchInstallState,
+    pub patch_id: Option<String>,
+    pub patch_directory: Option<PathBuf>,
+    pub installed_at: Option<DateTime<Utc>>,
+    pub is_trial: Option<bool>,
+    pub translated_units: Option<usize>,
+    pub total_units: Option<usize>,
+    pub matches_latest: bool,
+    pub runtime_status: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PatchTranslationDiff {
+    pub added: usize,
+    pub modified: usize,
+    pub removed: usize,
+    pub invalid_units: usize,
+}
+
+impl PatchTranslationDiff {
+    pub fn changed(&self) -> usize {
+        self.added + self.modified + self.removed
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProjectPatchStatus {
+    pub latest: Option<PatchResult>,
+    pub latest_runtime: Option<RuntimeTestRecord>,
+    pub installed: InstalledPatchInfo,
+    pub translation_diff: Option<PatchTranslationDiff>,
+    /// True when `translation_diff` compares current translations against the installed patch;
+    /// false when comparing against the latest built patch (not yet installed).
+    pub diff_against_installed: bool,
+    /// True when `latest` exists and is not what is currently installed.
+    pub latest_not_installed: bool,
+}
+
+fn patch_id_from_dir(directory: &Path) -> Option<String> {
+    directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+}
+
+fn read_latest_patch_sync(root: &Path) -> Option<PatchResult> {
+    let path = root.join(LATEST_PATCH_RESULT_FILE);
+    if !path.is_file() {
+        return None;
+    }
+    let mut result: PatchResult = read_json(&path).ok()?;
+    if result.patch_directory.is_relative() {
+        result.patch_directory =
+            resolve_relative(root, &result.patch_directory.to_string_lossy()).ok()?;
+    }
+    Some(result)
+}
+
+fn read_patch_by_id_sync(root: &Path, patch_id: &str) -> Option<PatchResult> {
+    let directory = resolve_relative(root, &format!("{PATCHES_DIR}/{patch_id}")).ok()?;
+    let result_path = directory.with_file_name(format!("{patch_id}{PATCH_RESULT_SUFFIX}"));
+    if !directory.is_dir() || !result_path.is_file() {
+        return None;
+    }
+    let mut result: PatchResult = read_json(&result_path).ok()?;
+    result.patch_directory = directory;
+    Some(result)
+}
+
+fn copied_unit_ids(patch: &PatchResult) -> HashSet<String> {
+    patch
+        .extra
+        .get("copiedUnitIds")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn inspect_installed_patch(
+    root: &Path,
+    game_directory: &Path,
+    latest: Option<&PatchResult>,
+) -> (InstalledPatchInfo, Option<PatchResult>) {
+    let installer = PatchInstaller::new(root.to_path_buf());
+    let Ok(journal) = installer.read_journal(game_directory) else {
+        return (InstalledPatchInfo::default(), None);
+    };
+    let latest_id = latest.and_then(|patch| patch_id_from_dir(&patch.patch_directory));
+    if journal.operation_pending() {
+        return (
+            InstalledPatchInfo {
+                state: PatchInstallState::Interrupted,
+                patch_id: journal.installed_patch.map(|receipt| receipt.patch_id),
+                ..Default::default()
+            },
+            None,
+        );
+    }
+    if let Some(receipt) = journal.confirmed_installation() {
+        let matched_latest = latest_id.as_deref() == Some(receipt.patch_id.as_str());
+        let patch = read_patch_by_id_sync(root, &receipt.patch_id).or_else(|| {
+            matched_latest
+                .then(|| latest.cloned())
+                .flatten()
+        });
+        let patch_directory = patch
+            .as_ref()
+            .map(|item| item.patch_directory.clone())
+            .or_else(|| resolve_relative(root, &format!("{PATCHES_DIR}/{}", receipt.patch_id)).ok());
+        let runtime_status = patch_directory
+            .as_deref()
+            .and_then(|dir| installer.runtime_test(dir).ok().flatten())
+            .map(|record| record.status);
+        let info = InstalledPatchInfo {
+            state: PatchInstallState::Installed,
+            patch_id: Some(receipt.patch_id.clone()),
+            patch_directory,
+            installed_at: Some(receipt.installed_at),
+            is_trial: patch.as_ref().map(|item| item.is_trial),
+            translated_units: patch.as_ref().map(|item| item.translated_units),
+            total_units: patch.as_ref().map(|item| item.total_units),
+            matches_latest: matched_latest,
+            runtime_status,
+        };
+        return (info, patch);
+    }
+    if !journal.entries.is_empty() {
+        let matches_latest = latest.is_some_and(|patch| {
+            journal.installation_evidence(&patch.patch_directory)["status"].as_str()
+                == Some("journalMatchesPatchFiles")
+        });
+        let matched_patch = matches_latest.then(|| latest.cloned()).flatten();
+        let runtime_status = matched_patch
+            .as_ref()
+            .and_then(|patch| installer.runtime_test(&patch.patch_directory).ok().flatten())
+            .map(|record| record.status);
+        let info = InstalledPatchInfo {
+            state: PatchInstallState::LegacyInstalled,
+            patch_id: matched_patch
+                .as_ref()
+                .and_then(|patch| patch_id_from_dir(&patch.patch_directory)),
+            patch_directory: matched_patch
+                .as_ref()
+                .map(|patch| patch.patch_directory.clone()),
+            installed_at: None,
+            is_trial: matched_patch.as_ref().map(|patch| patch.is_trial),
+            translated_units: matched_patch.as_ref().map(|patch| patch.translated_units),
+            total_units: matched_patch.as_ref().map(|patch| patch.total_units),
+            matches_latest,
+            runtime_status,
+        };
+        return (info, matched_patch);
+    }
+    (InstalledPatchInfo::default(), None)
+}
+
+pub(crate) fn collect_disk_library_state(
+    root: &Path,
+    game_directory: &Path,
+    mut state: ProjectLibraryState,
+    analysis_unit_count: Option<usize>,
+    summary: Option<&WorkbenchSummary>,
+    patch_outdated: Option<bool>,
+) -> ProjectLibraryState {
+    let latest = read_latest_patch_sync(root);
+    let (installed, _) = inspect_installed_patch(root, game_directory, latest.as_ref());
+
+    state.sync_version = LIBRARY_SYNC_VERSION;
+    if let Some(latest) = &latest {
+        state.latest_patch_id = patch_id_from_dir(&latest.patch_directory);
+        state.latest_patch_is_trial = Some(latest.is_trial);
+        state.latest_patch_translated = Some(latest.translated_units);
+    } else {
+        state.latest_patch_id = None;
+        state.latest_patch_is_trial = None;
+        state.latest_patch_translated = None;
+    }
+
+    match installed.state {
+        PatchInstallState::Installed => {
+            state.install_pending = false;
+            state.legacy_installed = false;
+            state.installed_patch_id = installed.patch_id;
+            state.installed_is_trial = installed.is_trial;
+            state.installed_translated = installed.translated_units;
+            state.installed_total = installed.total_units;
+            state.installed_verified = installed
+                .runtime_status
+                .as_deref()
+                .map(|status| status == TEST_STATUS_PASSED);
+        }
+        PatchInstallState::LegacyInstalled => {
+            state.install_pending = false;
+            state.legacy_installed = true;
+            state.installed_patch_id = installed.patch_id;
+            state.installed_is_trial = installed.is_trial;
+            state.installed_translated = installed.translated_units;
+            state.installed_total = installed.total_units;
+            state.installed_verified = installed
+                .runtime_status
+                .as_deref()
+                .map(|status| status == TEST_STATUS_PASSED);
+        }
+        PatchInstallState::Interrupted => {
+            state.install_pending = true;
+            state.legacy_installed = false;
+            state.installed_patch_id = installed.patch_id;
+            state.installed_verified = None;
+            state.patch_outdated = false;
+        }
+        PatchInstallState::NotInstalled => {
+            state.install_pending = false;
+            state.legacy_installed = false;
+            state.installed_patch_id = None;
+            state.installed_is_trial = None;
+            state.installed_translated = None;
+            state.installed_total = None;
+            state.installed_verified = None;
+            state.patch_outdated = false;
+        }
+    }
+
+    if let Some(summary) = summary {
+        state.total_units = Some(summary.total);
+        state.translated_units = Some(summary.translated);
+        state.failed_units = Some(summary.failed);
+    } else {
+        let extraction_changed = analysis_unit_count.is_some()
+            && state.total_units.is_some_and(|saved| Some(saved) != analysis_unit_count);
+        if extraction_changed || state.translated_units.is_none() {
+            if let Some(cached) = Pages::read_cached_summary(root) {
+                state.total_units = Some(cached.total);
+                state.translated_units = Some(cached.translated);
+                state.failed_units = Some(cached.failed);
+            } else if let Some(count) = analysis_unit_count {
+                state.total_units = Some(count);
+                if extraction_changed {
+                    state.translated_units = None;
+                    state.failed_units = None;
+                }
+            }
+        } else if state.total_units.is_none() {
+            state.total_units = analysis_unit_count.or(state.installed_total);
+        }
+    }
+
+    if let Some(outdated) = patch_outdated {
+        state.patch_outdated = state.has_installed_patch() && outdated;
+    } else if !state.has_installed_patch() {
+        state.patch_outdated = false;
+    }
+    state
+}
+
+fn validate_project_name(name: &str) -> Result<String, CoreError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidData("项目名称不能为空。".into()));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(CoreError::InvalidData("项目名称不能包含换行或控制字符。".into()));
+    }
+    if trimmed.chars().count() > MAX_PROJECT_NAME_CHARS {
+        return Err(CoreError::InvalidData(format!(
+            "项目名称最多 {MAX_PROJECT_NAME_CHARS} 个字符。"
+        )));
+    }
+    Ok(trimmed.to_owned())
+}
+
+impl Application {
+    pub async fn rename_project(&self, id: &str, name: &str) -> Result<GameProject, CoreError> {
+        let name = validate_project_name(name)?;
+        let _project = self.lock_project(id).await?;
+        let _lifecycle = self.project_lifecycle.lock().await;
+        self.ensure_writable().await?;
+        let mut project = self.store.get(id).await?;
+        if project.name == name {
+            return Ok(project);
+        }
+        project.name = name;
+        self.store.save(&project).await?;
+        let _ = self.events.send(AppEvent::ProjectsChanged);
+        Ok(project)
+    }
+
+    pub async fn set_project_pinned(&self, id: &str, pinned: bool) -> Result<GameProject, CoreError> {
+        let _project = self.lock_project(id).await?;
+        let _lifecycle = self.project_lifecycle.lock().await;
+        self.ensure_writable().await?;
+        let mut project = self.store.get(id).await?;
+        let mut state = ProjectLibraryState::from_extra(&project.extra);
+        if state.pinned == pinned {
+            return Ok(project);
+        }
+        state.pinned = pinned;
+        state.write_to_extra(&mut project.extra)?;
+        self.store.save(&project).await?;
+        let _ = self.events.send(AppEvent::ProjectsChanged);
+        Ok(project)
+    }
+
+    pub async fn set_project_archived(
+        &self,
+        id: &str,
+        archived: bool,
+    ) -> Result<GameProject, CoreError> {
+        let _project = self.lock_project(id).await?;
+        let _lifecycle = self.project_lifecycle.lock().await;
+        self.ensure_writable().await?;
+        let mut project = self.store.get(id).await?;
+        let mut state = ProjectLibraryState::from_extra(&project.extra);
+        if state.archived == archived {
+            return Ok(project);
+        }
+        state.archived = archived;
+        state.write_to_extra(&mut project.extra)?;
+        self.store.save(&project).await?;
+        let _ = self.events.send(AppEvent::ProjectsChanged);
+        Ok(project)
+    }
+
+    /// Reads the latest built patch, the actual installation state in the game directory, and the
+    /// exact translation diff against the installed (or latest built) patch snapshot.
+    pub async fn project_patch_status(&self, id: &str) -> Result<ProjectPatchStatus, CoreError> {
+        let project = self.store.get(id).await?;
+        let root = self.project_directory(id)?;
+        let game_directory = project.game_directory.clone();
+        let (latest, latest_runtime, installed, installed_patch, baseline_texts, ignored_missing, diff_against_installed) =
+            tokio::task::spawn_blocking(move || -> Result<_, CoreError> {
+                let latest = read_latest_patch_sync(&root);
+                let installer = PatchInstaller::new(root.clone());
+                let latest_runtime = latest
+                    .as_ref()
+                    .and_then(|patch| installer.runtime_test(&patch.patch_directory).ok().flatten());
+                let (installed, installed_patch) =
+                    inspect_installed_patch(&root, &game_directory, latest.as_ref());
+                let (baseline_dir, baseline_patch, diff_against_installed) =
+                    if matches!(
+                        installed.state,
+                        PatchInstallState::Installed | PatchInstallState::LegacyInstalled
+                    ) {
+                        (
+                            installed.patch_directory.as_deref(),
+                            installed_patch.as_ref(),
+                            true,
+                        )
+                    } else {
+                        (
+                            latest.as_ref().map(|p| p.patch_directory.as_path()),
+                            latest.as_ref(),
+                            false,
+                        )
+                    };
+                let baseline_texts = match baseline_dir {
+                    Some(dir) => Application::read_patch_text_map(dir, false).ok().flatten(),
+                    None => None,
+                };
+                let ignored_missing = baseline_patch.map(copied_unit_ids).unwrap_or_default();
+                Ok((
+                    latest,
+                    latest_runtime,
+                    installed,
+                    installed_patch,
+                    baseline_texts,
+                    ignored_missing,
+                    diff_against_installed,
+                ))
+            })
+            .await??;
+
+        let (summary, translation_diff) = match baseline_texts {
+            Some(baseline) => match self
+                .diff_workbench_against_patch(id, baseline, ignored_missing)
+                .await
+            {
+                Ok(Some((summary, diff))) => (Some(summary), Some(diff)),
+                _ => (None, None),
+            },
+            None => (None, None),
+        };
+        let summary = match summary {
+            Some(summary) => Some(summary),
+            None => self.current_workbench_summary(id).await.ok().flatten(),
+        };
+        let latest_not_installed = latest.is_some()
+            && match installed.state {
+                PatchInstallState::Installed | PatchInstallState::LegacyInstalled => {
+                    !installed.matches_latest
+                }
+                PatchInstallState::NotInstalled | PatchInstallState::Interrupted => true,
+            };
+        let outdated_for_installed = diff_against_installed
+            && translation_diff
+                .as_ref()
+                .is_some_and(|diff| diff.changed() > 0);
+        let _ = installed_patch;
+        let _ = self
+            .sync_project_library_state(
+                id,
+                summary.as_ref(),
+                diff_against_installed.then_some(outdated_for_installed),
+            )
+            .await;
+
+        Ok(ProjectPatchStatus {
+            latest,
+            latest_runtime,
+            installed,
+            translation_diff,
+            diff_against_installed,
+            latest_not_installed,
+        })
+    }
+
+    pub(crate) async fn sync_project_library_state(
+        &self,
+        id: &str,
+        summary: Option<&WorkbenchSummary>,
+        patch_outdated: Option<bool>,
+    ) -> Result<(), CoreError> {
+        let _project = self.lock_project(id).await?;
+        let _lifecycle = self.project_lifecycle.lock().await;
+        if self.ensure_writable().await.is_err() {
+            return Ok(());
+        }
+        let mut project = self.store.get(id).await?;
+        let root = self.project_directory(id)?;
+        let game_directory = project.game_directory.clone();
+        let existing = ProjectLibraryState::from_extra(&project.extra);
+        let analysis_units = project
+            .extra
+            .get("analysis")
+            .and_then(|analysis| analysis["unitCount"].as_u64())
+            .map(|count| count as usize);
+        let summary_owned = summary.cloned();
+        let existing_clone = existing.clone();
+        let updated = tokio::task::spawn_blocking(move || {
+            collect_disk_library_state(
+                &root,
+                &game_directory,
+                existing_clone,
+                analysis_units,
+                summary_owned.as_ref(),
+                patch_outdated,
+            )
+        })
+        .await?;
+        if updated == existing && project.extra.contains_key(LIBRARY_EXTRA_KEY) {
+            return Ok(());
+        }
+        updated.write_to_extra(&mut project.extra)?;
+        self.store.save(&project).await?;
+        let _ = self.events.send(AppEvent::ProjectsChanged);
+        Ok(())
+    }
+
+    /// Backfills lightweight library state for legacy projects without loading full extractions.
+    pub async fn backfill_project_library_states(&self) -> Result<usize, CoreError> {
+        if self.ensure_writable().await.is_err() {
+            return Ok(0);
+        }
+        let candidates: Vec<String> = self
+            .store
+            .list("")
+            .await
+            .into_iter()
+            .filter(|project| {
+                ProjectLibraryState::from_extra(&project.extra).sync_version < LIBRARY_SYNC_VERSION
+            })
+            .map(|project| project.id)
+            .collect();
+        let mut updated_count = 0;
+        for id in candidates {
+            if self.task_state(&id).await.is_some_and(|task| task.running) {
+                continue;
+            }
+            if self.sync_project_library_state(&id, None, None).await.is_ok() {
+                updated_count += 1;
+            }
+        }
+        Ok(updated_count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ToolPaths,
+        engine_tasks::{PATCH_TEXTS_SUFFIX, PatchResult},
+        patching::{MANIFEST_FILENAME, PAYLOAD_DIRECTORY, PatchFile, PatchManifest},
+    };
+    use gamel10n_translation::{
+        TranslationUnit,
+        files::{hash_bytes, write_json, write_json_compact},
+    };
+    use serde_json::json;
+    use std::fs;
+
+    #[test]
+    fn library_category_distinguishes_adapted_untranslated_trial_and_full_installed() {
+        let empty_extra = BTreeMap::new();
+
+        // Adapted with units but untranslated -> InProgress.
+        let adapted_only = ProjectLibraryState {
+            total_units: Some(100),
+            translated_units: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(adapted_only.category(&empty_extra), ProjectCategory::InProgress);
+
+        // Trial patch installed -> InProgress.
+        let trial_installed = ProjectLibraryState {
+            total_units: Some(100),
+            translated_units: Some(10),
+            installed_patch_id: Some("p1".into()),
+            installed_is_trial: Some(true),
+            installed_translated: Some(10),
+            installed_total: Some(100),
+            ..Default::default()
+        };
+        assert_eq!(trial_installed.category(&empty_extra), ProjectCategory::InProgress);
+
+        // Fully translated but not installed -> InProgress.
+        let ready_to_install = ProjectLibraryState {
+            total_units: Some(100),
+            translated_units: Some(100),
+            failed_units: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(ready_to_install.category(&empty_extra), ProjectCategory::InProgress);
+
+        // Fully translated and full patch installed -> Completed.
+        let completed = ProjectLibraryState {
+            total_units: Some(100),
+            translated_units: Some(100),
+            failed_units: Some(0),
+            installed_patch_id: Some("p2".into()),
+            installed_is_trial: Some(false),
+            installed_translated: Some(100),
+            installed_total: Some(100),
+            ..Default::default()
+        };
+        assert_eq!(completed.category(&empty_extra), ProjectCategory::Completed);
+
+        // Pending coverage or failed units keep it in progress.
+        let mut pending_extra = BTreeMap::new();
+        pending_extra.insert("analysis".into(), json!({"coveragePending": true}));
+        assert_eq!(completed.category(&pending_extra), ProjectCategory::InProgress);
+
+        let with_failures = ProjectLibraryState {
+            failed_units: Some(1),
+            ..completed.clone()
+        };
+        assert_eq!(with_failures.category(&empty_extra), ProjectCategory::InProgress);
+
+        // Manual archive overrides any completion state.
+        let archived = ProjectLibraryState {
+            archived: true,
+            ..completed
+        };
+        assert_eq!(archived.category(&empty_extra), ProjectCategory::Archived);
+    }
+
+    #[tokio::test]
+    async fn rename_pin_archive_and_sorting_preserve_project_identity() {
+        let temporary = tempfile::tempdir().unwrap();
+        let app = Application::open(temporary.path().join("data"), &ToolPaths::new("missing"))
+            .await
+            .unwrap();
+        let mut ids = Vec::new();
+        for (idx, folder) in ["game-a", "game-b", "game-c", "game-d"].iter().enumerate() {
+            let dir = temporary.path().join(folder);
+            fs::create_dir(&dir).unwrap();
+            let mut project = app.add_project(&dir).await.unwrap();
+            project.extra.insert(
+                "updatedAt".into(),
+                json!(format!("2026-12-0{}T00:00:00Z", idx + 1)),
+            );
+            app.store.save(&project).await.unwrap();
+            ids.push(project.id);
+        }
+
+        // Mark game-b and game-c as completed.
+        for id in [&ids[1], &ids[2]] {
+            let mut project = app.open_project(id).await.unwrap();
+            let state = ProjectLibraryState {
+                sync_version: LIBRARY_SYNC_VERSION,
+                total_units: Some(10),
+                translated_units: Some(10),
+                failed_units: Some(0),
+                installed_patch_id: Some("full".into()),
+                installed_is_trial: Some(false),
+                installed_translated: Some(10),
+                installed_total: Some(10),
+                ..Default::default()
+            };
+            state.write_to_extra(&mut project.extra).unwrap();
+            app.store.save(&project).await.unwrap();
+        }
+        // Pin completed game-b; archive in-progress game-d; rename game-a.
+        let original_dir = app.open_project(&ids[0]).await.unwrap().game_directory;
+        let renamed = app.rename_project(&ids[0], "  星海旅人  ").await.unwrap();
+        assert_eq!(renamed.id, ids[0]);
+        assert_eq!(renamed.game_directory, original_dir);
+        assert_eq!(renamed.name, "星海旅人");
+        assert!(app.rename_project(&ids[0], "   ").await.is_err());
+        assert!(app.rename_project(&ids[0], "bad\nname").await.is_err());
+
+        app.set_project_pinned(&ids[1], true).await.unwrap();
+        app.set_project_archived(&ids[3], true).await.unwrap();
+
+        let ordered: Vec<_> = app
+            .list_projects("")
+            .await
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        // Order: pinned (game-b) -> unpinned in-progress (game-a) -> unpinned completed (game-c) -> archived (game-d).
+        assert_eq!(ordered, vec![ids[1].clone(), ids[0].clone(), ids[2].clone(), ids[3].clone()]);
+    }
+
+    #[tokio::test]
+    async fn project_patch_status_detects_installed_state_and_exact_translation_diff() {
+        let temporary = tempfile::tempdir().unwrap();
+        let game = temporary.path().join("game");
+        fs::create_dir(&game).unwrap();
+        fs::write(game.join("script.txt"), b"original").unwrap();
+
+        let app = Application::open(temporary.path().join("data"), &ToolPaths::new("missing"))
+            .await
+            .unwrap();
+        let project = app.add_project(&game).await.unwrap();
+        let root = app.project_directory(&project.id).unwrap();
+
+        let units = vec![
+            TranslationUnit {
+                id: "u1".into(),
+                resource_path: "script.txt".into(),
+                locator: "line:1".into(),
+                kind: "dialogue".into(),
+                speaker: None,
+                source_text: "こんにちは".into(),
+                context: String::new(),
+                protected_tokens: None,
+            },
+            TranslationUnit {
+                id: "u2".into(),
+                resource_path: "script.txt".into(),
+                locator: "line:2".into(),
+                kind: "dialogue".into(),
+                speaker: None,
+                source_text: "さようなら".into(),
+                context: String::new(),
+                protected_tokens: None,
+            },
+        ];
+        write_json(
+            &root.join("extraction/native.json"),
+            &crate::StoredAnalysis {
+                schema_version: 1,
+                coverage_pending: false,
+                format: "test".into(),
+                source_directory: game.clone(),
+                resource_files: vec!["script.txt".into()],
+                source_hashes: BTreeMap::new(),
+                adapter: None,
+                probe: None,
+                extraction: gamel10n_engines::protocol::ExtractionResult {
+                    units,
+                    warnings: Vec::new(),
+                },
+            },
+        )
+        .unwrap();
+        // Save initial translations via workbench edits.
+        app.save_translation_edit(&project.id, "u1", "你好".into(), false)
+            .await
+            .unwrap();
+        app.save_translation_edit(&project.id, "u2", "再见".into(), false)
+            .await
+            .unwrap();
+
+        // Write a full patch and install it.
+        let patch_id = "patch-full";
+        let patch_dir = root.join(PATCHES_DIR).join(patch_id);
+        let payload = patch_dir.join(PAYLOAD_DIRECTORY);
+        fs::create_dir_all(&payload).unwrap();
+        let patched_bytes = b"patched-v1";
+        fs::write(payload.join("script.txt"), patched_bytes).unwrap();
+        let manifest = PatchManifest {
+            schema_version: 2,
+            files: vec![PatchFile {
+                relative_path: "script.txt".into(),
+                sha256: hash_bytes(patched_bytes),
+                expected_original_sha256: None,
+            }],
+            mode: Default::default(),
+            required_sources: BTreeMap::new(),
+            launch: None,
+        };
+        write_json(&patch_dir.join(MANIFEST_FILENAME), &manifest).unwrap();
+        let result = PatchResult {
+            patch_directory: PathBuf::from(format!("{PATCHES_DIR}/{patch_id}")),
+            launch_executable: None,
+            total_units: 2,
+            translated_units: 2,
+            is_trial: false,
+            validation: json!({"passed": true}),
+            warnings: Vec::new(),
+            source_fingerprint: "fp".into(),
+            extra: BTreeMap::new(),
+        };
+        write_json(&root.join(PATCHES_DIR).join(format!("{patch_id}{PATCH_RESULT_SUFFIX}")), &result).unwrap();
+        write_json(&root.join(LATEST_PATCH_RESULT_FILE), &result).unwrap();
+        write_json_compact(
+            &root.join(PATCHES_DIR).join(format!("{patch_id}{PATCH_TEXTS_SUFFIX}")),
+            &json!({"u1": "你好", "u2": "再见"}),
+        )
+        .unwrap();
+
+        // Before install: NotInstalled, latest_not_installed == true.
+        let before = app.project_patch_status(&project.id).await.unwrap();
+        assert_eq!(before.installed.state, PatchInstallState::NotInstalled);
+        assert!(before.latest_not_installed);
+        assert_eq!(before.translation_diff.unwrap().changed(), 0);
+
+        // Install patch -> Installed, completed, 0 changes.
+        app.install_patch(&project.id).await.unwrap();
+        let installed = app.project_patch_status(&project.id).await.unwrap();
+        assert_eq!(installed.installed.state, PatchInstallState::Installed);
+        assert!(!installed.latest_not_installed);
+        assert!(installed.diff_against_installed);
+        assert_eq!(installed.translation_diff.unwrap().changed(), 0);
+        let refreshed = app.open_project(&project.id).await.unwrap();
+        assert!(ProjectLibraryState::from_extra(&refreshed.extra).is_completed(&refreshed.extra));
+
+        // Edit one translation -> exact diff detects 1 modification and marks outdated.
+        app.save_translation_edit(&project.id, "u1", "你好呀".into(), true)
+            .await
+            .unwrap();
+        let edited = app.project_patch_status(&project.id).await.unwrap();
+        assert_eq!(
+            edited.translation_diff,
+            Some(PatchTranslationDiff {
+                added: 0,
+                modified: 1,
+                removed: 0,
+                invalid_units: 0,
+            })
+        );
+        let refreshed = app.open_project(&project.id).await.unwrap();
+        assert!(ProjectLibraryState::from_extra(&refreshed.extra).patch_outdated);
+
+        // Edit back to original -> diff drops back to 0 and clears outdated flag.
+        app.save_translation_edit(&project.id, "u1", "你好".into(), true)
+            .await
+            .unwrap();
+        let reverted = app.project_patch_status(&project.id).await.unwrap();
+        assert_eq!(reverted.translation_diff.unwrap().changed(), 0);
+        let refreshed = app.open_project(&project.id).await.unwrap();
+        assert!(!ProjectLibraryState::from_extra(&refreshed.extra).patch_outdated);
+
+        // Restore original -> back to NotInstalled and InProgress.
+        app.restore_game(&project.id).await.unwrap();
+        let restored = app.project_patch_status(&project.id).await.unwrap();
+        assert_eq!(restored.installed.state, PatchInstallState::NotInstalled);
+        let refreshed = app.open_project(&project.id).await.unwrap();
+        assert!(!ProjectLibraryState::from_extra(&refreshed.extra).is_completed(&refreshed.extra));
+
+        // Simulate legacy project without library extra -> backfill recovers state.
+        let mut legacy = app.open_project(&project.id).await.unwrap();
+        legacy.extra.remove(LIBRARY_EXTRA_KEY);
+        app.store.save(&legacy).await.unwrap();
+        let backfilled = app.backfill_project_library_states().await.unwrap();
+        assert_eq!(backfilled, 1);
+        let after_backfill = app.open_project(&project.id).await.unwrap();
+        assert_eq!(
+            ProjectLibraryState::from_extra(&after_backfill.extra).sync_version,
+            LIBRARY_SYNC_VERSION
+        );
+    }
+}

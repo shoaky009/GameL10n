@@ -200,6 +200,49 @@ impl Session {
             .nth(i % SIZE)
             .ok_or_else(|| CoreError::InvalidData("工作台分页行号无效。".into()))
     }
+    fn diff_against_patch(
+        &mut self,
+        baseline: &mut HashMap<String, String>,
+        ignored_missing: &HashSet<String>,
+    ) -> Result<(WorkbenchSummary, crate::library::PatchTranslationDiff), CoreError> {
+        let edits = Arc::clone(&self.edits);
+        let mut diff = crate::library::PatchTranslationDiff::default();
+        let blocks = self.pages.directory.blocks.len();
+        edits.read(|saved| -> Result<(), CoreError> {
+            for p in 0..blocks {
+                let block = self.pages.search_block(p)?;
+                let mut bytes = block.as_slice();
+                let mut i = p * SIZE;
+                while !bytes.is_empty() {
+                    let r = Record::next(&mut bytes)?;
+                    let overlay = self.overlay.get(&i);
+                    let invalid = overlay.map_or(r.invalid, |o| o.status.invalid);
+                    if invalid {
+                        diff.invalid_units += 1;
+                    }
+                    let current = match overlay {
+                        Some(o) if o.text.is_some() => {
+                            saved.entries.get(r.id).map(|e| e.text.as_str())
+                        }
+                        _ => r.has_model.then_some(r.model.raw),
+                    };
+                    match (current, baseline.remove(r.id)) {
+                        (Some(curr), Some(old)) if curr != old => diff.modified += 1,
+                        (Some(_), None) => diff.added += 1,
+                        (None, Some(_)) if !ignored_missing.contains(r.id) => diff.removed += 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            Ok(())
+        })??;
+        diff.removed += baseline
+            .keys()
+            .filter(|id| !ignored_missing.contains(id.as_str()))
+            .count();
+        Ok((self.summary.clone(), diff))
+    }
     fn row(&mut self, id: &str) -> Result<WorkbenchRow, CoreError> {
         let i = self.selected(id)?;
         let (unit, mut state) = self.raw(i)?;
@@ -438,7 +481,7 @@ impl Application {
         project: Arc<tokio::sync::OwnedMutexGuard<()>>,
         keys: Vec<String>,
         edit: Arc<editing::Edit>,
-    ) -> Result<Option<usize>, CoreError> {
+    ) -> Result<Option<(usize, WorkbenchSummary)>, CoreError> {
         self.paged(id, project, move |s| {
             let mut rows = Vec::with_capacity(keys.len());
             let positions = s.positions(&keys, true)?;
@@ -461,7 +504,7 @@ impl Application {
                 s.matches = None;
                 s.revision = saved.revision;
             })?;
-            Ok(count)
+            Ok((count, s.summary.clone()))
         })
         .await
     }
@@ -526,6 +569,23 @@ impl Application {
         let f = f.clone();
         self.paged(id, Arc::new(self.lock_project(id).await?), move |s| {
             s.ids(&f)
+        })
+        .await
+    }
+    pub(crate) async fn disk_summary(&self, id: &str) -> Result<Option<WorkbenchSummary>, CoreError> {
+        self.paged(id, Arc::new(self.lock_project(id).await?), |s| {
+            Ok(s.summary.clone())
+        })
+        .await
+    }
+    pub(crate) async fn disk_diff_against_patch(
+        &self,
+        id: &str,
+        mut baseline: HashMap<String, String>,
+        ignored_missing: HashSet<String>,
+    ) -> Result<Option<(WorkbenchSummary, crate::library::PatchTranslationDiff)>, CoreError> {
+        self.paged(id, Arc::new(self.lock_project(id).await?), move |s| {
+            s.diff_against_patch(&mut baseline, &ignored_missing)
         })
         .await
     }

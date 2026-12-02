@@ -38,7 +38,7 @@ export component DialogLayer inherits FocusScope {
                 if App.modal != "engine-review": HorizontalLayout { spacing: 12px;
                     Heading {
                         horizontal-stretch: 1; vertical-alignment: center;
-                        text: App.modal == "launch" ? "游戏启动设置" : App.modal == "api" ? (App.api-copying ? "复制模型配置" : App.api-id == "" ? "新增模型配置" : "编辑模型配置") : App.modal == "patch-texts" ? "本次补丁文本" : App.modal == "install" ? "安装到游戏目录" : App.modal == "feedback" ? "任务需要处理" : App.modal == "add-term" ? "添加术语" : App.modal == "terminology-extract" ? "自动提取术语" : App.modal-title;
+                        text: App.modal == "launch" ? "游戏启动设置" : App.modal == "rename-project" ? "重命名项目" : App.modal == "api" ? (App.api-copying ? "复制模型配置" : App.api-id == "" ? "新增模型配置" : "编辑模型配置") : App.modal == "patch-texts" ? "本次补丁文本" : App.modal == "install" ? "安装到游戏目录" : App.modal == "feedback" ? "任务需要处理" : App.modal == "add-term" ? "添加术语" : App.modal == "terminology-extract" ? "自动提取术语" : App.modal-title;
                     }
                     IconButton {
                         icon: "close"; button-size: 28px; icon-size: 16px;
@@ -457,6 +457,15 @@ export component DialogLayer inherits FocusScope {
                     Caption { text: "Token 预算不足时暂停并保存进度。未单独配置时使用全局预算，修改后保存为当前项目预算。"; }
                   }
                 }
+                if App.modal == "rename-project": VerticalLayout { spacing: 8px;
+                    Caption { text: "仅修改项目列表中的显示名称，不会更改游戏目录或项目数据。"; }
+                    LineEdit {
+                        text <=> App.rename-draft;
+                        placeholder-text: "输入游戏显示名称";
+                        init => { self.focus(); }
+                        accepted => { App.action("confirm", "rename-project"); }
+                    }
+                }
                 if App.modal == "remove": CheckBox { text: "同时删除对应项目数据文件夹（不删除游戏）"; checked <=> App.delete-files; }
                 if App.modal == "cleanup": VerticalLayout { spacing: 12px;
                     if App.cleanup-loading: VerticalLayout { spacing: 8px;
@@ -580,10 +589,12 @@ export component DialogLayer inherits FocusScope {
                             : App.modal == "restore" ? "恢复原版"
                             : App.modal == "restore-overwrite" ? "覆盖并恢复原版"
                             : App.modal == "api" ? "保存配置"
+                            : App.modal == "rename-project" ? "保存名称"
                             : App.modal == "add-term" ? "保存术语"
                             : App.modal == "terminology-extract" ? "合并到术语表（" + App.terminology-selected-count + " 条）"
                             : "确认";
                         enabled: (App.modal != "api" || !App.api-testing)
+                            && (App.modal != "rename-project" || App.rename-draft != "")
                             && (App.modal != "add-term" || (App.term-draft-source != "" && App.term-draft-target != ""))
                             && (App.modal != "terminology-extract" || (!App.terminology-extracting && App.terminology-selected-count > 0))
                             && ((App.modal != "install" && App.modal != "install-overwrite") || App.can-install-patch)

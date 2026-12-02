@@ -7,7 +7,7 @@ pub(super) struct Status {
     translated: bool,
     reviewed: bool,
     edited: bool,
-    invalid: bool,
+    pub(super) invalid: bool,
     failed: bool,
     candidate: bool,
     origin: TranslationOrigin,

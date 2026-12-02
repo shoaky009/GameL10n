@@ -14,13 +14,13 @@ use gamel10n_core::{
     },
     task_op,
 };
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::{
     Context, UiInput,
     token_ui::{compact, exact},
     ui_contract::page,
-    view::{App, ConsumptionRow, MetricGroupRow, MetricTick, TokenPoint, TokenSegment},
+    view::{App, ConsumptionRow, MetricGroupRow, MetricTick, SelectOption, TokenPoint, TokenSegment},
 };
 
 const LIST_PAGE_SIZE: usize = 20;
@@ -82,26 +82,12 @@ pub struct MetricsInput {
     offset: usize,
 }
 
-fn selected(model: ModelRc<SharedString>, index: i32) -> String {
-    if index <= 0 {
-        String::new()
-    } else {
-        model
-            .row_data(index as usize)
-            .unwrap_or_default()
-            .to_string()
-    }
-}
-
 impl MetricsInput {
     pub fn capture(app: &App<'_>) -> Self {
         Self {
             filter: ConsumptionFilter {
-                model: selected(app.get_metrics_model_keys(), app.get_metrics_model_index()),
-                project: selected(
-                    app.get_metrics_project_keys(),
-                    app.get_metrics_project_index(),
-                ),
+                model: app.get_metrics_model_key().into(),
+                project: app.get_metrics_project_key().into(),
                 task: TASKS
                     .get(app.get_metrics_task_index().max(0) as usize)
                     .unwrap_or(&"")
@@ -880,13 +866,30 @@ fn build_notice(totals: &ConsumptionTotals, unreadable_lines: usize) -> String {
     parts.join("；")
 }
 
-fn strings(values: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
-    ModelRc::new(VecModel::from(
-        values
-            .into_iter()
-            .map(SharedString::from)
-            .collect::<Vec<_>>(),
-    ))
+fn filter_select_options(all: &[(String, String)], query: &str) -> Vec<SelectOption> {
+    let terms: Vec<String> = query
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    all.iter()
+        .filter(|(_, label)| {
+            if terms.is_empty() {
+                return true;
+            }
+            let lower = label.to_lowercase();
+            terms.iter().all(|term| lower.contains(term))
+        })
+        .map(|(key, label)| SelectOption {
+            key: key.as_str().into(),
+            label: label.as_str().into(),
+        })
+        .collect()
+}
+
+fn select_model(options: Vec<SelectOption>) -> ModelRc<SelectOption> {
+    ModelRc::new(VecModel::from(options))
 }
 
 pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool, CoreError> {
@@ -958,27 +961,51 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
         let mut sorted_models: Vec<(String, String)> = models.into_iter().collect();
         sorted_models.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 
-        let index = |keys: &[String], selected: &str| {
-            keys.iter().position(|key| key == selected).unwrap_or(0) as i32
-        };
-        let project_keys: Vec<String> = std::iter::once(String::new())
-            .chain(sorted_projects.iter().map(|(id, _)| id.clone()))
-            .collect();
-        let model_keys: Vec<String> = std::iter::once(String::new())
-            .chain(sorted_models.iter().map(|(key, _)| key.clone()))
-            .collect();
+        let all_projects: Vec<(String, String)> =
+            std::iter::once((String::new(), "全部游戏".to_owned()))
+                .chain(sorted_projects)
+                .collect();
+        let all_models: Vec<(String, String)> =
+            std::iter::once((String::new(), "全部模型".to_owned()))
+                .chain(sorted_models)
+                .collect();
 
-        app.set_metrics_projects(strings(
-            std::iter::once("全部游戏".into()).chain(sorted_projects.into_iter().map(|(_, name)| name)),
-        ));
-        app.set_metrics_project_index(index(&project_keys, &selection.filter.project));
-        app.set_metrics_project_keys(strings(project_keys));
+        let (project_key, project_label) = all_projects
+            .iter()
+            .find(|(key, _)| key == &selection.filter.project)
+            .cloned()
+            .unwrap_or_else(|| (String::new(), "全部游戏".to_owned()));
+        let (model_key, model_label) = all_models
+            .iter()
+            .find(|(key, _)| key == &selection.filter.model)
+            .cloned()
+            .unwrap_or_else(|| (String::new(), "全部模型".to_owned()));
 
-        app.set_metrics_models(strings(
-            std::iter::once("全部模型".into()).chain(sorted_models.into_iter().map(|(_, label)| label)),
-        ));
-        app.set_metrics_model_index(index(&model_keys, &selection.filter.model));
-        app.set_metrics_model_keys(strings(model_keys));
+        app.set_metrics_project_key(project_key.into());
+        app.set_metrics_project_label(project_label.into());
+        app.set_metrics_project_options(select_model(filter_select_options(&all_projects, "")));
+        let weak = ui.as_weak();
+        app.on_search_metrics_projects(move |query| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.global::<App>()
+                .set_metrics_project_options(select_model(filter_select_options(
+                    &all_projects,
+                    &query,
+                )));
+        });
+
+        app.set_metrics_model_key(model_key.into());
+        app.set_metrics_model_label(model_label.into());
+        app.set_metrics_model_options(select_model(filter_select_options(&all_models, "")));
+        let weak = ui.as_weak();
+        app.on_search_metrics_models(move |query| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.global::<App>()
+                .set_metrics_model_options(select_model(filter_select_options(
+                    &all_models,
+                    &query,
+                )));
+        });
 
         let breakdown_dimension = match selection.dimension {
             DIMENSION_MODEL => ConsumptionDimension::Model,
@@ -1148,5 +1175,22 @@ mod tests {
         assert!(summary.cached_sub.contains("75.0%"));
         assert_eq!(summary.output_value, "200");
         assert!(build_notice(&totals, 0).is_empty());
+    }
+
+    #[test]
+    fn filter_select_options_supports_multi_term_case_insensitive_search() {
+        let all = vec![
+            (String::new(), "全部模型".to_owned()),
+            ("k1".to_owned(), "OpenAI / gpt-5 / high".to_owned()),
+            ("k2".to_owned(), "Anthropic / claude-sonnet / medium".to_owned()),
+            ("k3".to_owned(), "OpenAI / gpt-5-mini / low".to_owned()),
+        ];
+        assert_eq!(filter_select_options(&all, "").len(), 4);
+        let matched = filter_select_options(&all, "GPT HIGH");
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].key.as_str(), "k1");
+        let multi = filter_select_options(&all, "openai gpt-5");
+        assert_eq!(multi.len(), 2);
+        assert!(filter_select_options(&all, "nonexistent").is_empty());
     }
 }

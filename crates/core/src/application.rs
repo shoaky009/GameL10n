@@ -512,13 +512,23 @@ impl Application {
                 .get(&project.id)
                 .filter(|entry| entry.visible_state().running)
                 .map_or(u64::MAX, |entry| entry.order);
+            let running_order = task_order.min(
+                reviews
+                    .get(&project.id)
+                    .filter(|review| review.state.running)
+                    .map_or(u64::MAX, |review| review.order),
+            );
+            let library = crate::library::ProjectLibraryState::from_extra(&project.extra);
+            let category_rank = match library.category(&project.extra) {
+                crate::library::ProjectCategory::InProgress => 0u8,
+                crate::library::ProjectCategory::Completed => 1u8,
+                crate::library::ProjectCategory::Archived => 2u8,
+            };
             (
-                task_order.min(
-                    reviews
-                        .get(&project.id)
-                        .filter(|review| review.state.running)
-                        .map_or(u64::MAX, |review| review.order),
-                ),
+                running_order,
+                library.archived,
+                !library.pinned,
+                category_rank,
                 std::cmp::Reverse(project.updated_at()),
                 project.name.to_lowercase(),
                 project.id.clone(),
@@ -1675,6 +1685,39 @@ impl Application {
         };
         self.log_task_message_from(id, &state.message, source).await;
         drop(project_guard);
+        if matches!(
+            operation,
+            task_op::RECOGNIZE
+                | task_op::ADAPT
+                | task_op::EXTRACT
+                | task_op::TRANSLATE
+                | task_op::RETRANSLATE
+                | task_op::BUILD
+                | task_op::INSTALL
+                | task_op::RESTORE
+                | task_op::CLEANUP
+        ) {
+            let summary = if matches!(
+                operation,
+                task_op::TRANSLATE
+                    | task_op::RETRANSLATE
+                    | task_op::RECOGNIZE
+                    | task_op::ADAPT
+                    | task_op::EXTRACT
+            ) {
+                self.current_workbench_summary(id).await.ok().flatten()
+            } else {
+                None
+            };
+            let outdated = match operation {
+                task_op::INSTALL if state.succeeded == Some(true) => Some(false),
+                task_op::RESTORE if state.succeeded == Some(true) => Some(false),
+                _ => None,
+            };
+            let _ = self
+                .sync_project_library_state(id, summary.as_ref(), outdated)
+                .await;
+        }
         if let Some(error) = detail_error {
             self.report_task_warning(
                 id,

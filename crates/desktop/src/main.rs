@@ -36,7 +36,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::RwLock;
-use ui_contract::{modal, page, page_arg, project_tab};
+use ui_contract::{modal, page, page_arg, project_filter, project_tab};
 
 pub(crate) const TASK_STOP_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const TASK_STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -75,6 +75,7 @@ pub struct UiSession {
     pub requested_project: String,
     pub project_selection: BTreeSet<String>,
     project_list_query: String,
+    pub project_list_filter: i32,
     pub text_selection: BTreeMap<String, Arc<Vec<String>>>,
     pub workbench_views: BTreeMap<String, workbench_ui::WorkbenchView>,
     pub font_feedback: font_feedback_ui::FontFeedbackState,
@@ -182,6 +183,7 @@ impl Context {
                     | "translate"
                     | "candidate"
                     | "generate-patch"
+                    | "rebuild-install-patch"
                     | "close"
             ) {
             self.edit_generation.fetch_add(1, Ordering::SeqCst) + 1
@@ -256,6 +258,8 @@ pub struct UiInput {
     pub knowledge_enabled: bool,
     pub verification_project_id: String,
     pub project_query: String,
+    pub project_filter: i32,
+    pub rename_draft: String,
     pub page: i32,
     pub tab: i32,
     pub api_id: String,
@@ -365,6 +369,8 @@ impl UiInput {
                 .unwrap_or_default()
                 .into(),
             project_query: a.get_project_query().into(),
+            project_filter: a.get_project_filter(),
+            rename_draft: a.get_rename_draft().into(),
             page: a.get_page(),
             tab: a.get_tab(),
             api_id: a.get_api_id().into(),
@@ -766,6 +772,7 @@ async fn dispatch(ctx: &Context, action: &str, input: &UiInput) -> Result<(), Co
             modal::ADD_TERM => "add-term-save",
             modal::TERMINOLOGY_EXTRACT => "terminology-apply",
             modal::REMOVE => "remove",
+            modal::RENAME_PROJECT => "rename-project",
             modal::PATCH => "generate-patch",
             modal::DIRECTORY => "switch-directory",
             modal::RETRANSLATE => {
@@ -789,7 +796,7 @@ async fn dispatch(ctx: &Context, action: &str, input: &UiInput) -> Result<(), Co
         };
         if !matches!(
             input.argument.as_str(),
-            modal::LAUNCH | modal::ADD_TERM | modal::TERMINOLOGY_EXTRACT
+            modal::LAUNCH | modal::ADD_TERM | modal::TERMINOLOGY_EXTRACT | modal::RENAME_PROJECT
         ) {
             ctx.update(|ui| ui.global::<App>().set_modal("".into()));
         }
@@ -818,27 +825,103 @@ async fn dispatch(ctx: &Context, action: &str, input: &UiInput) -> Result<(), Co
 pub async fn refresh_projects(ctx: &Context, query: &str) -> Result<(), CoreError> {
     let app = ctx.app().await;
     let query = query.to_owned();
+    let active_filter = ctx
+        .session
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .project_list_filter;
     let mut rows = Vec::new();
     let mut states = app.task_states().await;
+    let mut in_progress_count = 0usize;
+    let mut completed_count = 0usize;
+    let mut archived_count = 0usize;
     for p in app.list_projects(&query).await {
         let state = states.remove(&p.id);
+        let library = gamel10n_core::ProjectLibraryState::from_extra(&p.extra);
+        let category = library.category(&p.extra);
+        match category {
+            gamel10n_core::ProjectCategory::InProgress => in_progress_count += 1,
+            gamel10n_core::ProjectCategory::Completed => completed_count += 1,
+            gamel10n_core::ProjectCategory::Archived => archived_count += 1,
+        }
+        let matches_filter = match active_filter {
+            project_filter::IN_PROGRESS => {
+                category == gamel10n_core::ProjectCategory::InProgress
+            }
+            project_filter::COMPLETED => category == gamel10n_core::ProjectCategory::Completed,
+            project_filter::ARCHIVED => category == gamel10n_core::ProjectCategory::Archived,
+            _ => category != gamel10n_core::ProjectCategory::Archived,
+        };
+        if !matches_filter {
+            continue;
+        }
         let status = recognition_ui::project_status(state.as_ref(), &p.extra);
         let failed = recognition_ui::project_failed(state.as_ref(), &p.extra);
+        let running = state.as_ref().is_some_and(|s| s.running);
+        let completed = category == gamel10n_core::ProjectCategory::Completed;
         rows.push(ProjectRow {
             id: p.id.clone().into(),
             name: p.name.into(),
             path: p.game_directory.display().to_string().into(),
-            running: state.as_ref().is_some_and(|s| s.running),
+            running,
             review_running: app.review_running(&p.id),
             failed,
+            completed,
+            pinned: library.pinned,
+            archived: library.archived,
+            outdated: library.patch_outdated && !running && !failed,
             status: status.into(),
             selected: false,
         });
     }
+    let trimmed = query.trim();
+    let empty_message = if !trimmed.is_empty() {
+        format!("没有匹配“{trimmed}”的游戏")
+    } else {
+        match active_filter {
+            project_filter::IN_PROGRESS => "当前没有进行中的项目".into(),
+            project_filter::COMPLETED => "暂无已完成全量汉化并安装补丁的项目".into(),
+            project_filter::ARCHIVED => "暂无已归档项目".into(),
+            _ => "暂无游戏项目，点击右上角 + 添加游戏目录。".into(),
+        }
+    };
+    let (hidden_matches, hidden_target_filter, hidden_target_label) =
+        if !trimmed.is_empty() || rows.is_empty() {
+            let unarchived = in_progress_count + completed_count;
+            match active_filter {
+                project_filter::ALL if archived_count > 0 => {
+                    (archived_count, project_filter::ARCHIVED, "归档")
+                }
+                project_filter::IN_PROGRESS => {
+                    if completed_count > 0 {
+                        (completed_count, project_filter::COMPLETED, "已完成")
+                    } else if archived_count > 0 {
+                        (archived_count, project_filter::ARCHIVED, "归档")
+                    } else {
+                        (0, project_filter::ALL, "")
+                    }
+                }
+                project_filter::COMPLETED => {
+                    if in_progress_count > 0 {
+                        (in_progress_count, project_filter::IN_PROGRESS, "进行中")
+                    } else if archived_count > 0 {
+                        (archived_count, project_filter::ARCHIVED, "归档")
+                    } else {
+                        (0, project_filter::ALL, "")
+                    }
+                }
+                project_filter::ARCHIVED if unarchived > 0 => {
+                    (unarchived, project_filter::ALL, "全部")
+                }
+                _ => (0, project_filter::ALL, ""),
+            }
+        } else {
+            (0, project_filter::ALL, "")
+        };
     let session = ctx.session.clone();
     ctx.update(move |ui| {
         let a = ui.global::<App>();
-        if a.get_project_query().as_str() == query {
+        if a.get_project_query().as_str() == query && a.get_project_filter() == active_filter {
             let (preserve_position, selected_projects) = {
                 let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
                 let preserve_position = session.project_list_query == query;
@@ -848,6 +931,10 @@ pub async fn refresh_projects(ctx: &Context, query: &str) -> Result<(), CoreErro
                 }
                 (preserve_position, session.project_selection.len())
             };
+            a.set_project_list_empty(empty_message.into());
+            a.set_project_hidden_matches(hidden_matches.min(i32::MAX as usize) as i32);
+            a.set_project_hidden_target_filter(hidden_target_filter);
+            a.set_project_hidden_target_label(hidden_target_label.into());
             let current = a.get_projects();
             let same_order = current.row_count() == rows.len()
                 && current.iter().zip(&rows).all(|(old, new)| old.id == new.id);

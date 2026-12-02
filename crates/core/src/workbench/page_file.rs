@@ -377,6 +377,25 @@ impl Pages {
             ids,
         })
     }
+    pub(crate) fn read_cached_summary(project_dir: &Path) -> Option<WorkbenchSummary> {
+        let mut idx = File::open(project_dir.join(crate::project_migrations::FOLDER).join(INDEX))
+            .ok()?;
+        let mut magic = [0u8; 8];
+        read_exact(&mut idx, &mut magic).ok()?;
+        if &magic != MAGIC {
+            return None;
+        }
+        let len = idx.metadata().ok()?.len();
+        if len <= HEADER_LEN as u64 {
+            return None;
+        }
+        let data = read_section(&mut idx, HEADER_LEN as u64, len).ok()?;
+        let mut bytes = data.as_slice();
+        let size = number(&mut bytes).ok()? as usize;
+        let directory: Directory = serde_json::from_slice(take(&mut bytes, size).ok()?).ok()?;
+        Some(directory.summary)
+    }
+
     pub(crate) fn open(root: &Path, key: &str, game: &Path) -> Result<Self, CoreError> {
         let mut file = File::open(root.join(DATA))?;
         header(&mut file, key)?;

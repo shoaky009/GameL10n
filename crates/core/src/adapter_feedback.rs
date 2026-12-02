@@ -215,6 +215,7 @@ impl Application {
         }
         self.log(id, &message).await?;
         drop(_project);
+        let _ = self.sync_project_library_state(id, None, None).await;
         if registered
             && is_current
             && status == TEST_STATUS_PASSED

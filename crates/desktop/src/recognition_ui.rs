@@ -35,7 +35,8 @@ pub fn concise_text(text: &str) -> String {
 
 pub fn project_status(state: Option<&TaskState>, extra: &BTreeMap<String, Value>) -> String {
     let status = saved_project_status(state, extra);
-    if gamel10n_core::projects::extraction_coverage_pending(extra) {
+    if gamel10n_core::projects::extraction_coverage_pending(extra) && !status.contains("覆盖待确认")
+    {
         format!("{status} · 覆盖待确认")
     } else {
         status
@@ -67,9 +68,130 @@ pub fn project_failed(state: Option<&TaskState>, extra: &BTreeMap<String, Value>
             && failed_adaptation)
 }
 
+fn format_count(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (digits.len() - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn library_stage_status(extra: &BTreeMap<String, Value>) -> Option<String> {
+    let library = gamel10n_core::ProjectLibraryState::from_extra(extra);
+    if library.install_pending {
+        return Some("安装/恢复未完成".into());
+    }
+    if library.is_completed(extra) {
+        if library.patch_outdated {
+            return Some("已安装 · 译文待更新".into());
+        }
+        if library.installed_verified == Some(true) {
+            return Some("已汉化 · 已验证".into());
+        }
+        return Some("已安装全量补丁".into());
+    }
+    if library.has_installed_patch() {
+        if library.installed_is_trial == Some(true) {
+            if let (Some(translated), Some(total)) = (
+                library.installed_translated,
+                library.total_units.or(library.installed_total),
+            ) && total > 0
+            {
+                return Some(format!(
+                    "试译已安装 · {}/{}",
+                    format_count(translated),
+                    format_count(total)
+                ));
+            }
+            return Some("试译补丁已安装".into());
+        }
+        if let (Some(translated), Some(total)) = (library.translated_units, library.total_units)
+            && total > 0
+        {
+            return Some(format!(
+                "已安装 · 已译 {}/{}",
+                format_count(translated),
+                format_count(total)
+            ));
+        }
+        return Some("已安装补丁".into());
+    }
+    if let (Some(translated), Some(total)) = (library.translated_units, library.total_units)
+        && total > 0
+    {
+        if translated >= total && library.failed_units.unwrap_or(0) == 0 {
+            return Some("全量已译 · 待安装".into());
+        }
+        if translated > 0 {
+            let pct = (translated * 100 / total).min(99);
+            if library.failed_units.unwrap_or(0) > 0 {
+                return Some(format!("已译 {pct}% · 有失败"));
+            }
+            return Some(format!(
+                "已译 {pct}%（{}/{}）",
+                format_count(translated),
+                format_count(total)
+            ));
+        }
+        if gamel10n_core::projects::extraction_coverage_pending(extra) {
+            return Some(format!("保留 {} 条 · 覆盖待确认", format_count(total)));
+        }
+        return Some("已适配 · 待翻译".into());
+    }
+    None
+}
+
 fn saved_project_status(state: Option<&TaskState>, extra: &BTreeMap<String, Value>) -> String {
     let saved = extra.get("taskSummary").unwrap_or(&Value::Null);
     let count = extra.get("analysis").and_then(|a| a["unitCount"].as_u64());
+    if let Some(state) = state
+        && (state.running
+            || project_failed(Some(state), extra)
+            || (state.succeeded.is_none()
+                && matches!(
+                    state.operation.as_str(),
+                    task_op::ADAPT | task_op::TRANSLATE | task_op::RETRANSLATE
+                )))
+    {
+        return task_state_status(
+            state,
+            saved.get("adaptationStatus").and_then(Value::as_str),
+            saved["pendingCoverageCount"].as_u64().unwrap_or(0) > 0,
+        );
+    }
+    if project_failed(state, extra)
+        && let Some(operation) = saved.get("operation").and_then(Value::as_str)
+    {
+        return task_status(
+            operation,
+            false,
+            saved.get("succeeded").and_then(Value::as_bool),
+            saved.get("adaptationStatus").and_then(Value::as_str),
+            saved["pendingCoverageCount"].as_u64().unwrap_or(0) > 0,
+        );
+    }
+    if saved.get("succeeded").is_some_and(Value::is_null)
+        && let Some(operation) = saved.get("operation").and_then(Value::as_str)
+        && matches!(
+            operation,
+            task_op::ADAPT | task_op::TRANSLATE | task_op::RETRANSLATE
+        )
+    {
+        return task_status(
+            operation,
+            false,
+            None,
+            saved.get("adaptationStatus").and_then(Value::as_str),
+            saved["pendingCoverageCount"].as_u64().unwrap_or(0) > 0,
+        );
+    }
+    if let Some(stage) = library_stage_status(extra) {
+        return stage;
+    }
     if let Some(state) = state {
         return task_state_status(
             state,
@@ -1174,5 +1296,80 @@ mod tests {
         assert!(!project_failed(None, &paused_summary));
         assert!(project_failed(None, &failed_adapt));
         assert!(!project_failed(None, &paused_adapt));
+    }
+
+    #[test]
+    fn project_status_surfaces_library_lifecycle_stages() {
+        let mut extra = BTreeMap::new();
+        gamel10n_core::ProjectLibraryState {
+            total_units: Some(1200),
+            translated_units: Some(0),
+            ..Default::default()
+        }
+        .write_to_extra(&mut extra)
+        .unwrap();
+        assert_eq!(project_status(None, &extra), "已适配 · 待翻译");
+
+        gamel10n_core::ProjectLibraryState {
+            total_units: Some(1200),
+            translated_units: Some(420),
+            ..Default::default()
+        }
+        .write_to_extra(&mut extra)
+        .unwrap();
+        assert_eq!(project_status(None, &extra), "已译 35%（420/1,200）");
+
+        gamel10n_core::ProjectLibraryState {
+            total_units: Some(1200),
+            translated_units: Some(20),
+            installed_patch_id: Some("trial".into()),
+            installed_is_trial: Some(true),
+            installed_translated: Some(20),
+            installed_total: Some(1200),
+            ..Default::default()
+        }
+        .write_to_extra(&mut extra)
+        .unwrap();
+        assert_eq!(project_status(None, &extra), "试译已安装 · 20/1,200");
+
+        gamel10n_core::ProjectLibraryState {
+            total_units: Some(1200),
+            translated_units: Some(1200),
+            failed_units: Some(0),
+            ..Default::default()
+        }
+        .write_to_extra(&mut extra)
+        .unwrap();
+        assert_eq!(project_status(None, &extra), "全量已译 · 待安装");
+
+        gamel10n_core::ProjectLibraryState {
+            total_units: Some(1200),
+            translated_units: Some(1200),
+            failed_units: Some(0),
+            installed_patch_id: Some("full".into()),
+            installed_is_trial: Some(false),
+            installed_translated: Some(1200),
+            installed_total: Some(1200),
+            installed_verified: Some(true),
+            ..Default::default()
+        }
+        .write_to_extra(&mut extra)
+        .unwrap();
+        assert_eq!(project_status(None, &extra), "已汉化 · 已验证");
+
+        gamel10n_core::ProjectLibraryState {
+            total_units: Some(1200),
+            translated_units: Some(1200),
+            failed_units: Some(0),
+            installed_patch_id: Some("full".into()),
+            installed_is_trial: Some(false),
+            installed_translated: Some(1200),
+            installed_total: Some(1200),
+            patch_outdated: true,
+            ..Default::default()
+        }
+        .write_to_extra(&mut extra)
+        .unwrap();
+        assert_eq!(project_status(None, &extra), "已安装 · 译文待更新");
     }
 }

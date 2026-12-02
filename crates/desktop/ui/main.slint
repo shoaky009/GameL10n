@@ -1,5 +1,5 @@
 import { LineEdit, CheckBox, ComboBox, SpinBox, ScrollView, ListView } from "std-widgets.slint";
-import { App, Theme, Icon, Card, StatusDot, Label, Caption, Heading, SectionHeading, ReportText, Divider, ProjectRow, TextRow, NamedRow, EngineRow, TermRow, TokenDisplay, CleanupRow, NavigationButton, TabItem, IconButton, ActionButton, Link, HelpButton, CopyButton, ClipboardBuffer, ListPanel, SelectableListRow } from "state.slint";
+import { App, Theme, Icon, Card, Badge, StatusDot, Label, Caption, Heading, SectionHeading, ReportText, Divider, ProjectRow, TextRow, NamedRow, EngineRow, TermRow, TokenDisplay, CleanupRow, NavigationButton, TabItem, IconButton, ActionButton, Link, HelpButton, CopyButton, ClipboardBuffer, ListPanel, SelectableListRow } from "state.slint";
 import { ProjectSettings, GlobalApis } from "settings.slint";
 import { Workbench } from "workbench.slint";
 import { Recognition, PatchPage, TaskFeedback } from "project.slint";
@@ -7,7 +7,7 @@ import { EngineLibrary } from "catalog.slint";
 import { DialogLayer } from "dialogs.slint";
 import { ConsumptionMetrics } from "metrics.slint";
 import { About } from "about.slint";
-export { App, ProjectRow, TextRow, NamedRow, EngineRow, TermRow, TokenDisplay, CleanupRow, MetricGroupRow, ConsumptionRow, TokenPoint, TokenSegment, MetricTick } from "state.slint";
+export { App, ProjectRow, TextRow, NamedRow, EngineRow, TermRow, TokenDisplay, CleanupRow, SelectOption, MetricGroupRow, ConsumptionRow, TokenPoint, TokenSegment, MetricTick } from "state.slint";
 
 export component MainWindow inherits Window {
     title: "GameL10n"; preferred-width: 1420px; preferred-height: 900px; min-width: 1120px; min-height: 720px;
@@ -59,9 +59,46 @@ export component MainWindow inherits Window {
                             Link { text: "取消"; font-size: 12px; clicked => { App.action("project-selection", "cancel"); } }
                         }
                     }
+                    HorizontalLayout { spacing: 4px;
+                        for filter[idx] in ["全部", "进行中", "已完成", "归档"]: Rectangle {
+                            horizontal-stretch: 1;
+                            height: 26px;
+                            border-radius: 4px;
+                            background: App.project-filter == idx ? Theme.tint
+                                : filter-hit.has-hover ? Theme.hover
+                                : transparent;
+                            accessible-role: button;
+                            accessible-label: filter;
+                            accessible-action-default => { App.action("project-filter", "\{idx}"); }
+                            Text {
+                                text: filter;
+                                font-size: 12px;
+                                font-weight: App.project-filter == idx ? 600 : 400;
+                                color: App.project-filter == idx ? Theme.accent : Theme.secondary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                wrap: no-wrap;
+                            }
+                            filter-hit := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { App.action("project-filter", "\{idx}"); }
+                            }
+                        }
+                    }
                 }
                 Divider {}
-                project-list := ListView { vertical-stretch: 1; content-y <=> App.project-scroll-y; horizontal-scrollbar-policy: always-off;
+                if App.projects.length == 0: VerticalLayout { vertical-stretch: 1; padding: 14px; spacing: 8px; alignment: start;
+                    Caption {
+                        text: App.project-list-empty != "" ? App.project-list-empty : "暂无游戏项目";
+                        wrap: word-wrap;
+                    }
+                    if App.project-hidden-matches > 0: Link {
+                        text: "在“" + App.project-hidden-target-label + "”中有 " + App.project-hidden-matches + " 项匹配，点击切换";
+                        font-size: 12px;
+                        clicked => { App.action("project-filter", "\{App.project-hidden-target-filter}"); }
+                    }
+                }
+                if App.projects.length > 0: project-list := ListView { vertical-stretch: 1; content-y <=> App.project-scroll-y; horizontal-scrollbar-policy: always-off;
                     for project in App.projects: SelectableListRow {
                         width: project-list.visible-width; height: App.project-row-height;
                         selected: App.multi-projects ? project.selected : App.page == 0 && project.id == App.project-id;
@@ -79,25 +116,47 @@ export component MainWindow inherits Window {
                                 toggled => { App.action("toggle-project", project.id); }
                             }
                             VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 4px;
-                                Label { text: App.concise-text(project.name); height: self.preferred-height; color: Theme.title; font-weight: 600; overflow: elide; wrap: no-wrap; }
+                                HorizontalLayout { spacing: 4px; alignment: start;
+                                    if project.pinned: VerticalLayout { alignment: center; horizontal-stretch: 0;
+                                        Icon { name: "pin"; size: 12px; tint: Theme.accent; }
+                                    }
+                                    Label { text: App.concise-text(project.name); height: self.preferred-height; color: Theme.title; font-weight: 600; horizontal-stretch: 1; min-width: 0px; overflow: elide; wrap: no-wrap; }
+                                }
                                 HorizontalLayout { spacing: 6px; alignment: start;
                                     VerticalLayout { alignment: center; horizontal-stretch: 0;
                                         StatusDot {
                                             size: 7px;
                                             tint: project.running || project.review-running
-                                                ? Theme.success
-                                                : project.failed ? Theme.error : Theme.muted;
+                                                ? Theme.accent
+                                                : project.failed ? Theme.error
+                                                : project.outdated ? Theme.pending
+                                                : project.completed ? Theme.success
+                                                : Theme.muted;
                                         }
                                     }
                                     Caption {
                                         text: project.review-running ? project.running ? project.status + " · 总结经验" : "正在总结经验" : App.concise-text(project.status);
                                         height: self.preferred-height; font-size: 12px; line-height-factor: 1;
-                                        color: project.running || project.review-running ? Theme.accent : Theme.secondary;
+                                        color: project.running || project.review-running ? Theme.accent
+                                            : project.outdated ? Theme.pending
+                                            : project.completed ? Theme.success
+                                            : Theme.secondary;
                                         horizontal-stretch: 1; overflow: elide; wrap: no-wrap;
                                     }
                                 }
                             }
                         }
+                    }
+                }
+                if App.projects.length > 0 && App.project-hidden-matches > 0: Rectangle {
+                    height: 30px; background: Theme.subtle-bg;
+                    HorizontalLayout { padding-left: 10px; padding-right: 10px; spacing: 6px;
+                        Link {
+                            text: "“" + App.project-hidden-target-label + "”中另有 " + App.project-hidden-matches + " 项匹配";
+                            font-size: 12px;
+                            clicked => { App.action("project-filter", "\{App.project-hidden-target-filter}"); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
                     }
                 }
             }
@@ -146,9 +205,27 @@ export component MainWindow inherits Window {
                 }
                 if App.project-id != "": VerticalLayout { spacing: 10px;
                     VerticalLayout { spacing: 4px;
-                        HorizontalLayout { spacing: 12px;
-                            Heading { text: App.project-name; font-size: 22px; wrap: no-wrap; overflow: elide; min-width: 0px; max-width: parent.width - project-actions.preferred-width - 2 * parent.spacing; horizontal-stretch: 0; vertical-alignment: center; }
+                        HorizontalLayout { spacing: 8px;
+                            Heading { text: App.project-name; font-size: 22px; wrap: no-wrap; overflow: elide; min-width: 0px; max-width: max(80px, parent.width - project-actions.preferred-width - (App.project-archived ? 116px : 44px)); horizontal-stretch: 0; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; horizontal-stretch: 0;
+                                IconButton {
+                                    icon: "edit"; button-size: 26px; icon-size: 14px;
+                                    tooltip: "重命名项目显示名称";
+                                    clicked => { App.action("rename-project-dialog", ""); }
+                                }
+                            }
+                            if App.project-archived: VerticalLayout { alignment: center; horizontal-stretch: 0;
+                                Badge { text: "已归档"; tone: 0; }
+                            }
                             project-actions := HorizontalLayout { spacing: 6px; horizontal-stretch: 0; alignment: center;
+                                if App.has-launch-path: ActionButton {
+                                    text: "启动游戏"; icon: "play";
+                                    primary: App.project-completed && !App.busy;
+                                    compact: true;
+                                    enabled: !App.busy;
+                                    tooltip: App.launch-summary;
+                                    clicked => { App.action("launch-game", ""); }
+                                }
                                 ActionButton {
                                     text: "项目文件"; icon: "folder"; subtle: true; compact: true;
                                     tooltip: "打开项目数据目录";
@@ -166,6 +243,22 @@ export component MainWindow inherits Window {
                                     tooltip: "打开游戏安装目录";
                                     clicked => { App.action("open", "game"); }
                                 }
+                                VerticalLayout { alignment: center; horizontal-stretch: 0;
+                                    IconButton {
+                                        icon: "pin"; button-size: 28px; icon-size: 15px;
+                                        active: App.project-pinned;
+                                        tooltip: App.project-pinned ? "取消置顶" : "置顶到列表上方";
+                                        clicked => { App.action("project-pin", ""); }
+                                    }
+                                }
+                                VerticalLayout { alignment: center; horizontal-stretch: 0;
+                                    IconButton {
+                                        icon: "archive"; button-size: 28px; icon-size: 15px;
+                                        active: App.project-archived;
+                                        tooltip: App.project-archived ? "取消归档" : "归档此项目";
+                                        clicked => { App.action("project-archive", ""); }
+                                    }
+                                }
                             }
                             Rectangle { horizontal-stretch: 1; }
                         }
@@ -175,7 +268,7 @@ export component MainWindow inherits Window {
                         HorizontalLayout { spacing: 4px;
                             TabItem { text: "识别与适配"; icon: "search"; selected: App.tab == 0; has-indicator: App.recognition-running || App.recognition-failure-message != ""; indicator-color: App.recognition-failure-message != "" ? Theme.error : Theme.accent; clicked => { App.action("tab", "0"); } }
                             TabItem { text: "翻译与校对"; icon: "languages"; selected: App.tab == 1; has-indicator: App.preview-translation-running || App.editor-dirty; indicator-color: App.editor-dirty ? Theme.pending : Theme.accent; clicked => { App.action("tab", "1"); } }
-                            TabItem { text: "补丁与验证"; icon: "package"; selected: App.tab == 2; has-indicator: App.patch-path != ""; indicator-color: Theme.success; clicked => { App.action("tab", "2"); } }
+                            TabItem { text: "补丁与验证"; icon: "package"; selected: App.tab == 2; has-indicator: App.patch-path != "" || App.patch-pending-changes > 0; indicator-color: App.patch-pending-changes > 0 || App.patch-latest-not-installed ? Theme.pending : Theme.success; clicked => { App.action("tab", "2"); } }
                             TabItem { text: "项目设置"; icon: "settings"; selected: App.tab == 3; clicked => { App.action("tab", "3"); } }
                             Rectangle { horizontal-stretch: 1; }
                         }

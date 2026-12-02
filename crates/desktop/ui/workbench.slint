@@ -153,6 +153,34 @@ export component Workbench inherits FocusScope {
             Rectangle { horizontal-stretch: 1; }
         }
     }
+    if App.patch-diff-against-installed && App.patch-pending-changes > 0 && !App.busy: Rectangle {
+        height: patch-update-banner.preferred-height + 10px;
+        background: App.patch-diff-invalid > 0 ? Theme.pending-bg : Theme.tint;
+        border-color: App.patch-diff-invalid > 0 ? Theme.pending.with-alpha(0.35) : Theme.accent.with-alpha(0.3);
+        border-width: 1px;
+        border-radius: 5px;
+        patch-update-banner := HorizontalLayout {
+            x: 10px; y: 5px; width: parent.width - 20px; height: self.preferred-height; spacing: 8px;
+            Label {
+                text: App.patch-diff-invalid > 0
+                    ? App.patch-diff-summary + "（含 " + App.patch-diff-invalid + " 条格式问题）"
+                    : App.patch-diff-summary;
+                font-size: 13px; horizontal-stretch: 1; min-width: 0px; vertical-alignment: center;
+            }
+            if App.patch-diff-invalid == 0: ActionButton {
+                text: "更新并安装补丁"; icon: "refresh"; primary: true; compact: true;
+                enabled: App.can-rebuild-install-patch && root.selection-enabled;
+                tooltip: App.source-materials-cleared
+                    ? "原文工作资源已清理，重新生成补丁需要先重新识别"
+                    : "使用最新译文重新生成补丁并直接安装到游戏目录（安装前请关闭游戏）";
+                clicked => { App.action("rebuild-install-patch", ""); }
+            }
+            ActionButton {
+                text: "补丁页"; icon: "package"; subtle: true; compact: true;
+                clicked => { App.action("tab", "2"); }
+            }
+        }
+    }
     if App.terminology-affected-count > 0: Rectangle {
         height: affected-banner.preferred-height + 10px;
         background: Theme.tint;

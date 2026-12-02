@@ -2113,6 +2113,42 @@ impl Application {
         result
     }
 
+    /// Rebuilds a full patch from all currently saved valid translations and installs it in one task.
+    pub async fn rebuild_and_install_patch(&self, id: &str) -> Result<PathBuf, CoreError> {
+        let cancellation = self
+            .begin(id, task_op::BUILD, "正在使用最新译文重新生成补丁。")
+            .await?;
+        let built = self
+            .generate_patch_in_task(id, None, false, &cancellation)
+            .await;
+        let path = match built {
+            Ok(path) => path,
+            Err(error) => {
+                self.finish(id, task_op::BUILD, Err(error.to_string()))
+                    .await?;
+                return Err(error);
+            }
+        };
+        let installed = self
+            .install_patch_in_task(id, Some(&path), &cancellation)
+            .await;
+        self.finish(
+            id,
+            task_op::INSTALL,
+            installed
+                .as_ref()
+                .map(|r| {
+                    format!(
+                        "补丁已重新生成并安装：写入 {} 个文件，跳过 {} 个相同文件。",
+                        r.installed_files, r.unchanged_files
+                    )
+                })
+                .map_err(ToString::to_string),
+        )
+        .await?;
+        installed.map(|_| path)
+    }
+
     /// Builds under an already running project task, preserving its cancellation token.
     pub(crate) async fn generate_patch_in_task(
         &self,
@@ -2145,6 +2181,7 @@ impl Application {
             .patch_translation_copies(&adapter, source, &files, units, &translations, cancellation)
             .await?;
         let copy_count = copies.len();
+        let copied_unit_ids: Vec<String> = copies.keys().cloned().collect();
         if copy_count > 0 {
             self.check_patch_copies(id, &copies).await?;
             translations.extend(copies);
@@ -2380,10 +2417,16 @@ impl Application {
                 &serde_json::to_string(&hashes)
                     .map_err(|e| CoreError::InvalidData(e.to_string()))?,
             ),
-            extra: BTreeMap::from([
-                ("adapterVersionRef".into(), json!(adapter_version)),
-                ("launch".into(), json!(manifest.launch)),
-            ]),
+            extra: {
+                let mut extra = BTreeMap::from([
+                    ("adapterVersionRef".into(), json!(adapter_version)),
+                    ("launch".into(), json!(manifest.launch)),
+                ]);
+                if !copied_unit_ids.is_empty() {
+                    extra.insert("copiedUnitIds".into(), json!(copied_unit_ids));
+                }
+                extra
+            },
         };
         // The selection is tied to this immutable patch, so later edits do not change its preview.
         write_json_compact(

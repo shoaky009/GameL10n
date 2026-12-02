@@ -1,14 +1,14 @@
 use crate::{
     Context, OPEN_COMMAND, REPOSITORY_URL, TASK_STOP_POLL_INTERVAL, TASK_STOP_TIMEOUT, UiInput,
     refresh_projects, settings_ui, show_dialog,
-    ui_contract::{modal, page, page_arg, project_tab},
+    ui_contract::{modal, page, page_arg, patch_install, project_filter, project_tab},
     view::App,
 };
 use gamel10n_core::{
-    CoreError,
+    CoreError, PatchInstallState, PatchTranslationDiff, ProjectLibraryState,
     engine_tasks::{AdaptationObjective, RecognitionMode, RepairIssue},
     logs::LOGS_DIR,
-    patching::{PAYLOAD_DIRECTORY, PatchInstaller, TEST_STATUS_FAILED, TEST_STATUS_PASSED},
+    patching::{PAYLOAD_DIRECTORY, TEST_STATUS_FAILED, TEST_STATUS_PASSED},
     settings::project_settings_keys,
     task_op::{self, locks_editor},
 };
@@ -280,6 +280,97 @@ async fn handle_project_action(
     match action {
         "project-link" => open_project_link(input)?,
         "projects" => refresh_projects(ctx, &input.project_query).await?,
+        "project-filter" => {
+            let filter = input
+                .argument
+                .parse::<i32>()
+                .unwrap_or(project_filter::ALL)
+                .clamp(project_filter::ALL, project_filter::ARCHIVED);
+            {
+                let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
+                session.project_list_filter = filter;
+                session.project_list_query.clear();
+            }
+            ctx.update(move |ui| {
+                let a = ui.global::<App>();
+                a.set_project_filter(filter);
+                a.set_project_scroll_y(0.0);
+            });
+            refresh_projects(ctx, &input.project_query).await?;
+        }
+        "project-pin" => {
+            if !input.project_id.is_empty() {
+                let host = ctx.app().await;
+                let project = host.open_project(&input.project_id).await?;
+                let current = ProjectLibraryState::from_extra(&project.extra).pinned;
+                let updated = host.set_project_pinned(&input.project_id, !current).await?;
+                let id = updated.id.clone();
+                let pinned = ProjectLibraryState::from_extra(&updated.extra).pinned;
+                ctx.update(move |ui| {
+                    let a = ui.global::<App>();
+                    if a.get_project_id().as_str() == id {
+                        a.set_project_pinned(pinned);
+                    }
+                });
+                refresh_projects(ctx, &input.project_query).await?;
+            }
+        }
+        "project-archive" => {
+            if !input.project_id.is_empty() {
+                let host = ctx.app().await;
+                let project = host.open_project(&input.project_id).await?;
+                let current = ProjectLibraryState::from_extra(&project.extra).archived;
+                let updated = host
+                    .set_project_archived(&input.project_id, !current)
+                    .await?;
+                let id = updated.id.clone();
+                let archived = ProjectLibraryState::from_extra(&updated.extra).archived;
+                ctx.update(move |ui| {
+                    let a = ui.global::<App>();
+                    if a.get_project_id().as_str() == id {
+                        a.set_project_archived(archived);
+                    }
+                });
+                refresh_projects(ctx, &input.project_query).await?;
+            }
+        }
+        "rename-project-dialog" => {
+            if !input.project_id.is_empty() {
+                let project = ctx.app().await.open_project(&input.project_id).await?;
+                let id = project.id.clone();
+                let name = project.name;
+                ctx.update(move |ui| {
+                    let a = ui.global::<App>();
+                    if a.get_project_id().as_str() == id {
+                        a.set_error("".into());
+                        a.set_rename_draft(name.into());
+                        a.set_modal_title("重命名项目".into());
+                        a.set_modal_message("".into());
+                        a.set_modal(modal::RENAME_PROJECT.into());
+                    }
+                });
+            }
+        }
+        "rename-project" => {
+            if !input.project_id.is_empty() {
+                let updated = ctx
+                    .app()
+                    .await
+                    .rename_project(&input.project_id, &input.rename_draft)
+                    .await?;
+                let id = updated.id.clone();
+                let name = updated.name;
+                ctx.update(move |ui| {
+                    let a = ui.global::<App>();
+                    a.set_modal("".into());
+                    a.set_error("".into());
+                    if a.get_project_id().as_str() == id {
+                        a.set_project_name(name.into());
+                    }
+                });
+                refresh_projects(ctx, &input.project_query).await?;
+            }
+        }
         "project-reference" => follow_project_reference(ctx, input).await?,
         "browse" => browse_game(ctx).await?,
         "project" => select_project(ctx, input).await?,
@@ -375,6 +466,33 @@ async fn handle_project_action(
             refresh_patch(ctx, &input.project_id).await?;
             ctx.update(|ui| ui.global::<App>().set_tab(project_tab::PATCH));
         }
+        "rebuild-install-patch" => {
+            if !crate::workbench_ui::flush_editor(ctx, input).await? {
+                return Ok(true);
+            }
+            let result = ctx
+                .app()
+                .await
+                .rebuild_and_install_patch(&input.project_id)
+                .await;
+            refresh_patch(ctx, &input.project_id).await?;
+            crate::launch_ui::refresh(ctx, &input.project_id, false).await?;
+            match result {
+                Ok(_) => {}
+                Err(CoreError::ModifiedInstalledFiles(paths)) => {
+                    show_dialog(
+                        ctx,
+                        modal::INSTALL_OVERWRITE,
+                        "已安装文件有改动",
+                        format!(
+                            "新补丁已生成，但以下已安装文件在运行游戏后发生改动（如游戏保存配置）：\n{}\n\n原版备份（.bak）仍完好。是否覆盖这些改动并安装新补丁？（原版备份不会被覆盖）",
+                            paths.join("\n")
+                        ),
+                    );
+                }
+                Err(error) => return Err(error),
+            }
+        }
         "restore-dialog" => show_dialog(
             ctx,
             modal::RESTORE,
@@ -388,7 +506,10 @@ async fn handle_project_action(
             .install_latest_patch(&input.project_id, Some(input.patch_path.as_ref()))
             .await
         {
-            Ok(()) => crate::launch_ui::refresh(ctx, &input.project_id, false).await?,
+            Ok(()) => {
+                refresh_patch(ctx, &input.project_id).await?;
+                crate::launch_ui::refresh(ctx, &input.project_id, false).await?;
+            }
             Err(CoreError::ModifiedInstalledFiles(paths)) => {
                 show_dialog(
                     ctx,
@@ -410,11 +531,16 @@ async fn handle_project_action(
                     Some(input.patch_path.as_ref()),
                 )
                 .await?;
+            refresh_patch(ctx, &input.project_id).await?;
             crate::launch_ui::refresh(ctx, &input.project_id, false).await?;
         }
         "restore" => match ctx.app().await.restore_game(&input.project_id).await {
-            Ok(()) => crate::launch_ui::refresh(ctx, &input.project_id, false).await?,
+            Ok(()) => {
+                refresh_patch(ctx, &input.project_id).await?;
+                crate::launch_ui::refresh(ctx, &input.project_id, false).await?;
+            }
             Err(CoreError::RestoreConflicts { conflicts, .. }) => {
+                refresh_patch(ctx, &input.project_id).await?;
                 crate::launch_ui::refresh(ctx, &input.project_id, false).await?;
                 show_dialog(
                     ctx,
@@ -433,6 +559,7 @@ async fn handle_project_action(
                 .await
                 .restore_game_overwriting_modified(&input.project_id)
                 .await?;
+            refresh_patch(ctx, &input.project_id).await?;
             crate::launch_ui::refresh(ctx, &input.project_id, false).await?;
         }
         "cleanup-dialog" => preview_cleanup(ctx, input).await?,
@@ -491,15 +618,28 @@ async fn follow_project_reference(ctx: &Context, input: &UiInput) -> Result<(), 
     if ctx.generation.load(Ordering::SeqCst) != input.view_revision {
         return Ok(());
     }
-    match target {
-        Ok(project) if !project.is_removed => {}
+    let project = match target {
+        Ok(project) if !project.is_removed => project,
         Ok(_) | Err(CoreError::ProjectMissing(_)) => {
             ctx.show_error("", "对应游戏项目已移除或删除。".into());
             return Ok(());
         }
         Err(error) => return Err(error),
+    };
+    let target_filter = if ProjectLibraryState::from_extra(&project.extra).archived {
+        project_filter::ARCHIVED
+    } else {
+        project_filter::ALL
+    };
+    {
+        let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
+        session.project_list_filter = target_filter;
     }
-    ctx.update(|ui| ui.global::<App>().set_project_query("".into()));
+    ctx.update(move |ui| {
+        let a = ui.global::<App>();
+        a.set_project_query("".into());
+        a.set_project_filter(target_filter);
+    });
     refresh_projects(ctx, "").await?;
     let generation = ctx.generation.clone();
     let revision = input.view_revision;
@@ -575,7 +715,17 @@ async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError>
         drop(session);
         a.set_project_path("".into());
         a.set_project_files_path("".into());
+        a.set_project_pinned(false);
+        a.set_project_archived(false);
+        a.set_project_completed(false);
         a.set_patch_path("".into());
+        a.set_patch_install_state(patch_install::NOT_INSTALLED);
+        a.set_patch_install_summary("".into());
+        a.set_patch_latest_not_installed(false);
+        a.set_patch_pending_changes(0);
+        a.set_patch_diff_against_installed(false);
+        a.set_patch_diff_summary("".into());
+        a.set_patch_diff_invalid(0);
         if a.get_project_id().as_str() != requested {
             a.set_instruction("".into());
             a.set_counts("".into());
@@ -1298,8 +1448,13 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
         {
             return;
         }
+        let library = ProjectLibraryState::from_extra(&project.extra);
+        let project_completed = library.is_completed(&project.extra);
         a.set_project_name(project.name.into());
         a.set_project_files_path(project_files_path.into());
+        a.set_project_pinned(library.pinned);
+        a.set_project_archived(library.archived);
+        a.set_project_completed(project_completed);
         a.set_source_materials_cleared(
             project
                 .extra
@@ -1455,23 +1610,131 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
     Ok(())
 }
 
+fn format_diff_summary(diff: &PatchTranslationDiff, against_installed: bool) -> String {
+    let target = if against_installed {
+        "当前已安装补丁"
+    } else {
+        "最新生成的补丁"
+    };
+    let mut parts = Vec::new();
+    if diff.modified > 0 {
+        parts.push(format!("修改 {} 条", diff.modified));
+    }
+    if diff.added > 0 {
+        parts.push(format!("新增 {} 条", diff.added));
+    }
+    if diff.removed > 0 {
+        parts.push(format!("移除 {} 条", diff.removed));
+    }
+    if parts.is_empty() {
+        format!("有 {} 条译文较{target}有更新", diff.changed())
+    } else {
+        format!(
+            "有 {} 条译文较{target}有更新（{}）",
+            diff.changed(),
+            parts.join(" · ")
+        )
+    }
+}
+
+fn format_install_summary(status: &gamel10n_core::ProjectPatchStatus) -> (i32, String) {
+    let installed = &status.installed;
+    match installed.state {
+        PatchInstallState::NotInstalled => (
+            patch_install::NOT_INSTALLED,
+            "当前状态：游戏目录尚未安装翻译补丁".into(),
+        ),
+        PatchInstallState::Interrupted => (
+            patch_install::INTERRUPTED,
+            "当前状态：上次安装或恢复被中断，请重新安装或恢复原版。".into(),
+        ),
+        PatchInstallState::Installed | PatchInstallState::LegacyInstalled => {
+            let code = if installed.state == PatchInstallState::Installed {
+                patch_install::INSTALLED
+            } else {
+                patch_install::LEGACY_INSTALLED
+            };
+            let kind = match installed.is_trial {
+                Some(true) => "试译补丁",
+                Some(false) => "全量补丁",
+                None => "翻译补丁",
+            };
+            let mut parts = Vec::new();
+            if let (Some(translated), Some(total)) =
+                (installed.translated_units, installed.total_units)
+            {
+                parts.push(format!("{kind}（{translated} / {total} 条）"));
+            } else {
+                parts.push(kind.to_owned());
+            }
+            if installed.runtime_status.as_deref() == Some(TEST_STATUS_PASSED) {
+                parts.push("已验证正常".into());
+            } else if installed.runtime_status.as_deref() == Some(TEST_STATUS_FAILED) {
+                parts.push("已记录问题".into());
+            }
+            if let Some(installed_at) = installed.installed_at {
+                let local = installed_at
+                    .with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M");
+                parts.push(format!("安装于 {local}"));
+            }
+            if !status.latest_not_installed
+                && status.diff_against_installed
+                && status
+                    .translation_diff
+                    .as_ref()
+                    .is_some_and(|diff| diff.changed() == 0)
+            {
+                parts.push("与最新译文一致".into());
+            }
+            (code, format!("当前已安装：{}", parts.join(" · ")))
+        }
+    }
+}
+
 pub async fn refresh_patch(ctx: &Context, id: &str) -> Result<(), CoreError> {
     if id.is_empty() {
         return Ok(());
     }
     let host = ctx.app().await;
-    let result = host.latest_patch(id).await?;
+    let status = host.project_patch_status(id).await?;
+    let project = host.open_project(id).await.ok();
+    let project_completed = project
+        .as_ref()
+        .is_some_and(|p| ProjectLibraryState::from_extra(&p.extra).is_completed(&p.extra));
+    let (install_state, install_summary) = format_install_summary(&status);
+    let latest_not_installed = status.latest_not_installed;
+    let diff_against_installed = status.diff_against_installed;
+    let pending_changes = status
+        .translation_diff
+        .as_ref()
+        .map_or(0, PatchTranslationDiff::changed);
+    let diff_invalid = status
+        .translation_diff
+        .as_ref()
+        .map_or(0, |diff| diff.invalid_units);
+    let diff_summary = status
+        .translation_diff
+        .as_ref()
+        .filter(|diff| diff.changed() > 0)
+        .map(|diff| format_diff_summary(diff, diff_against_installed))
+        .unwrap_or_default();
+    let result = status.latest;
+    let runtime = status.latest_runtime;
     let id = id.to_owned();
-    let runtime = if let Some(p) = &result {
-        PatchInstaller::new(host.project_directory(&id)?).runtime_test(&p.patch_directory)?
-    } else {
-        None
-    };
     ctx.update(move |ui| {
         let a = ui.global::<App>();
         if a.get_project_id().as_str() != id {
             return;
         }
+        a.set_project_completed(project_completed);
+        a.set_patch_install_state(install_state);
+        a.set_patch_install_summary(install_summary.into());
+        a.set_patch_latest_not_installed(latest_not_installed);
+        a.set_patch_diff_against_installed(diff_against_installed);
+        a.set_patch_pending_changes(pending_changes.min(i32::MAX as usize) as i32);
+        a.set_patch_diff_invalid(diff_invalid.min(i32::MAX as usize) as i32);
+        a.set_patch_diff_summary(diff_summary.into());
         if let Some(p) = result {
             a.set_patch_path(p.patch_directory.display().to_string().into());
             a.set_patch_summary(
