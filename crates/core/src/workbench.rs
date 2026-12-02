@@ -1220,7 +1220,7 @@ mod tests {
         };
         assert_eq!(
             app.matching_text_ids(&id, &filter).await.unwrap(),
-            [unit.id.clone()]
+            std::slice::from_ref(&unit.id)
         );
         app.adopt_candidate(&id, &unit.id).await.unwrap();
         let row = app.workbench_row(&id, &unit.id).await.unwrap();
@@ -1270,7 +1270,7 @@ mod tests {
         };
         assert_eq!(
             app.matching_text_ids(&id, &missing).await.unwrap(),
-            [unit.id.clone()]
+            std::slice::from_ref(&unit.id)
         );
         assert!(app.workbench_row(&id, "absent").await.is_err());
         app.check_patch_copies(&id, &BTreeMap::from([(unit.id.clone(), "试译".into())]))
