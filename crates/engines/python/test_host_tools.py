@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import runpy
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -345,8 +347,11 @@ Path(os.environ['GAMEL10N_REPORT_FILE']).write_text(sys.stdin.read(), encoding='
         (components / 'engine_archive.py').write_text(
             'def execute(request): return dict(success=True,entries=[dict(name=str(i)) for i in range(20)])', encoding='utf-8')
         manifest = self.root / 'work/archive/manifest.json'
-        result = self.execute('archive_component', components=str(components), library=str(self.root),
-                              request=dict(component='archive.rpa3', responseFile=str(manifest)))
+        request = dict(operation='archive_component', components=str(components), library=str(self.root),
+                       request=dict(component='archive.rpa3', responseFile=str(manifest)))
+        process = subprocess.run([sys.executable, '-I', '-X', 'utf8', str(Path(__file__).with_name('host.py'))],
+                                 input=json.dumps(request), capture_output=True, encoding='utf-8', check=True)
+        result = json.loads(process.stdout)['result']
         self.assertEqual(len(result['entries']), 12)
         self.assertEqual(len(json.loads(manifest.read_text(encoding='utf-8'))['entries']), 20)
 

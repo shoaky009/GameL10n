@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 
 
-COMPONENT = Path(__file__).resolve().parents[3] / "adapters/components/windows_font_metrics.py"
+COMPONENT = Path(__file__).resolve().parents[3] / "adapters/components/shared/windows_font_metrics.py"
 SPEC = importlib.util.spec_from_file_location("windows_font_metrics", COMPONENT)
 METRICS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(METRICS)

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 
-COMPONENT = Path(__file__).resolve().parents[3] / "adapters/components/kirikiri_tft.py"
+COMPONENT = Path(__file__).resolve().parents[3] / "adapters/components/kirikiri/kirikiri_tft.py"
 SPEC = importlib.util.spec_from_file_location("kirikiri_tft", COMPONENT)
 TFT = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(TFT)

@@ -31,29 +31,29 @@
 
 ## 固定解析器与校验上下文
 
-从 `tools.gamel10n_host` 导入 `parser`、`component`，以 JSON 请求调用固定宿主。例 `parser(request, "Renpy")`。解析失败时，`parser` 在异常中保留工具报告的脚本路径、文件偏移和底层原因。若原生调用栈包含 VNTextPatch 方法，异常也会指出出错的解析函数。脚本路径对应传给解析器的输入文件。[宿主接口](../../adapters/components/gamel10n_host.py)
+从 `tools.gamel10n_host` 导入 `parser`、`component`，以 JSON 请求调用固定宿主。例 `parser(request, "Renpy")`。解析失败时，`parser` 在异常中保留工具报告的脚本路径、文件偏移和底层原因。若原生调用栈包含 VNTextPatch 方法，异常也会指出出错的解析函数。脚本路径对应传给解析器的输入文件。[宿主接口](../../adapters/components/shared/gamel10n_host.py)
 
 适配器可在提取响应声明 `validationContextVersion: 1`，验证时调用 `validation_context(request)` 取得本次原文和输出提取结果。返回 `None` 时重新提取。组件自身的结构、编码和字体校验仍需执行。[适配器协议](protocol.md#构建与校验)
 
-适配器接入局部回填时，可在入口调用 `run_with_patch_locations(request, adapter, partial=..., full=...)`。它在探测成功时登记位置能力，并给 `adapter(request, write_resources)` 提供一个供构建和校验共用的写入函数。位置齐全时尝试局部处理，位置缺失或组件返回 `False` 时执行完整处理。校验报错会向上传递。伴随文件继续由适配器负责。[局部回填接口](../../adapters/components/patch_locations.py)
+适配器接入局部回填时，可在入口调用 `run_with_patch_locations(request, adapter, partial=..., full=...)`。它在探测成功时登记位置能力，并给 `adapter(request, write_resources)` 提供一个供构建和校验共用的写入函数。位置齐全时尝试局部处理，位置缺失或组件返回 `False` 时执行完整处理。校验报错会向上传递。伴随文件继续由适配器负责。[局部回填接口](../../adapters/components/shared/patch_locations.py)
 
 提供局部回填函数的组件可登记 `partialBuildCall`。当提取和局部构建均较慢时，智能适配按发布包中的路径与源码摘要推荐写入器。组件也可用 `partialBuildMatch` 登记适用的引擎变体和已使用的读取组件，在适配器尚未接入写入器时提示一次。[组件目录](../../crates/engines/prompts/adapter-components.json)
 
-全量校验需要重复构建脚本的适配器可选用 `member-readback`。构建器核对译文、保留字段和全部选中 ID 后，将各输出卷中已修改成员的明文摘要随构建结果返回。校验器按实际加载顺序从最终封包读回记录中的每个成员，并核对索引、未改数据和伴随文件。Yuz CX 的 `write_scene_volumes` 已提供这条路径。其他格式可复用同一组件，提供自己的成员定位与完整性检查。[成员回读接口](../../adapters/components/member_readback.py)
+全量校验需要重复构建脚本的适配器可选用 `member-readback`。构建器核对译文、保留字段和全部选中 ID 后，将各输出卷中已修改成员的明文摘要随构建结果返回。校验器按实际加载顺序从最终封包读回记录中的每个成员，并核对索引、未改数据和伴随文件。Yuz CX 的 `write_scene_volumes` 已提供这条路径。其他格式可复用同一组件，提供自己的成员定位与完整性检查。[成员回读接口](../../adapters/components/shared/member_readback.py)
 
 ## 结构与编码检测
 
-修复对白缺字、部分字偏小或偏细时，宿主从反馈对应的补丁和保留的原始资源定位对白字体，在已有的回填验收中复查同一句译文。已明确报告缺失的字、或修复前主字体能显示而修复后丢失的字，会在绑定明确时触发验收失败。外观反馈中原先就由备用字体承担的字保留实机确认。字体读取器按资源布局注册，当前支持通过存档选字、单个 Hxv4 替换卷和内置字体表的 KAG 游戏。无法确定绑定的布局继续走常规资源验收。[对白字体验收入口](../../adapters/components/dialogue_font.py)
+修复对白缺字、部分字偏小或偏细时，宿主从反馈对应的补丁和保留的原始资源定位对白字体，在已有的回填验收中复查同一句译文。已明确报告缺失的字、或修复前主字体能显示而修复后丢失的字，会在绑定明确时触发验收失败。外观反馈中原先就由备用字体承担的字保留实机确认。字体读取器按资源布局注册，当前支持通过存档选字、单个 Hxv4 替换卷和内置字体表的 KAG 游戏。无法确定绑定的布局继续走常规资源验收。[对白字体验收入口](../../adapters/components/shared/dialogue_font.py)
 
 封包签名只用于初筛。XP3 过滤器须以成员内容和校验确认。SMIL 适配保留原始成员别名，回填按该身份定位。[SMIL 支持范围](engines/kirikiri-smil-smile.md)
 
-带 `yuz:` 名称段、使用随附 RiddleCxCrypt 配置的 XP3 可用 `xp3-yuz-cx` 读取具名 SCN。适配器提供已确认的卷加载顺序和提取函数后，`patch_scene_volumes` 可按本次译文定位并追加受影响的场景，回读译文和保留字段，核对原封包字节、索引和名称表。位置失效时返回完整处理路径。涉及同卷内的字体或其他资源改写时，由适配器统一重建和校验该卷。[场景读取接口](../../adapters/components/xp3_yuz.py) · [局部回填接口](../../adapters/components/xp3_yuz_patch.py)
+带 `yuz:` 名称段、使用随附 RiddleCxCrypt 配置的 XP3 可用 `xp3-yuz-cx` 读取具名 SCN。适配器提供已确认的卷加载顺序和提取函数后，`patch_scene_volumes` 可按本次译文定位并追加受影响的场景，回读译文和保留字段，核对原封包字节、索引和名称表。位置失效时返回完整处理路径。涉及同卷内的字体或其他资源改写时，由适配器统一重建和校验该卷。[场景读取接口](../../adapters/components/kirikiri/xp3_yuz.py) · [局部回填接口](../../adapters/components/kirikiri/xp3_yuz_patch.py)
 
-Hxv4 适配器若已确认成员 ID、SCN 字段及原卷的追加写入方式，可用 `xp3-hxv4-scn` 只解析选中的场景。组件复用适配器的提取规则与封包写入函数，回读修改后的场景并核对原卷字节与索引。位置失效时执行完整处理。伴随文件及同卷的其他修改仍由适配器负责。[Hxv4 局部回填接口](../../adapters/components/xp3_hxv4_patch.py)
+Hxv4 适配器若已确认成员 ID、SCN 字段及原卷的追加写入方式，可用 `xp3-hxv4-scn` 只解析选中的场景。组件复用适配器的提取规则与封包写入函数，回读修改后的场景并核对原卷字节与索引。位置失效时执行完整处理。伴随文件及同卷的其他修改仍由适配器负责。[Hxv4 局部回填接口](../../adapters/components/kirikiri/xp3_hxv4_patch.py)
 
 排查缺字时，`xp3-member-index` 的 `list_members` 可以按通配符搜索完整 XP3 索引中的字体、注册脚本和配置，只读取索引。按游戏的注册关系找到该样式实际使用的字体，用试译或全量译文检查字符覆盖。成员名称只用于定位，读取和回填仍使用该封包已验证的过滤器。
 
-CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应覆盖译文及未修改原文，并沿用已有槽位。复提通过后仍须确认运行时按同一路径读到字形。[编码助手](../../adapters/components/gamel10n_host.py) · [VNTextProxy 准备](components/vntextproxy-runtime.md)
+CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应覆盖译文及未修改原文，并沿用已有槽位。复提通过后仍须确认运行时按同一路径读到字形。[编码助手](../../adapters/components/shared/gamel10n_host.py) · [VNTextProxy 准备](components/vntextproxy-runtime.md)
 
 使用 SJIS 隧道且游戏自带字库或字形缓存时，`sjis-tunnel` 的 `probeCall` 可用一句试译核对扩展字的首尾字节。已有补丁可传入实际的 `sjis_ext.bin`。输入当前取字路径已确认的码位边界后，探针会列出范围外的字。例如字库仅接受尾字节 0x40–0xFC 时，即使首字节范围未知，也能检出尾字节小于 0x40 的扩展字。边界未知时，返回的代表字可用于实机试译。落在范围内的字仍需确认槽内有对应字形。
 
@@ -61,33 +61,33 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 
 ## KAG 标签显示字段
 
-当 KS 把可见文字放在自定义标签里时，可在适配器中用 `kirikiri-kag-fields` 登记标签名、属性名和文本类型。例如，确认某个选项宏使用 `text` 显示文字、使用 `storage` 跳转后，只登记其 `text`。组件处理单行静态属性，普通对白、脚本编码和封包沿用对应的读写器。[字段接口](../../adapters/components/kirikiri_kag_fields.py)
+当 KS 把可见文字放在自定义标签里时，可在适配器中用 `kirikiri-kag-fields` 登记标签名、属性名和文本类型。例如，确认某个选项宏使用 `text` 显示文字、使用 `storage` 跳转后，只登记其 `text`。组件处理单行静态属性，普通对白、脚本编码和封包沿用对应的读写器。[字段接口](../../adapters/components/kirikiri/kirikiri_kag_fields.py)
 
 同时回填普通对白和标签时，对同一份原脚本分别取区间。每个属性由一个读写器负责，使用 `field.render(translation)` 生成带引号和转义的替换值，然后按原文位置从后往前写入。单独修改属性可以直接用 `replace_fields`。译文 ID 沿用适配器原有的定位方式。[KAG 场景语法](../../crates/engines/references/Kirikiri_ecosystem.md)
 
 ## SCN 文本语义
 
-`kirikiri-scn-text` 处理已解密、无嵌入资源的 PSB v2/v3 SCN，按原树位置定位显示字段。用 `verify` 检查原字节往返及中文复提。部分回填会保留未确认的结构，组件记录跳过的字段。[SCN 接口](../../adapters/components/kirikiri_scn_text.py)
+`kirikiri-scn-text` 处理已解密、无嵌入资源的 PSB v2/v3 SCN，按原树位置定位显示字段。用 `verify` 检查原字节往返及中文复提。部分回填会保留未确认的结构，组件记录跳过的字段。[SCN 接口](../../adapters/components/kirikiri/kirikiri_scn_text.py)
 
-`kirikiri-tft` 可为 Unicode TFT v1 追加 BMP 缺字并保留原有字形。生成字形需要 Windows GDI，字体绑定和加载路径须用游戏试译确认。[TFT 接口](../../adapters/components/kirikiri_tft.py)
+`kirikiri-tft` 可为 Unicode TFT v1 追加 BMP 缺字并保留原有字形。生成字形需要 Windows GDI，字体绑定和加载路径须用游戏试译确认。[TFT 接口](../../adapters/components/kirikiri/kirikiri_tft.py)
 
 ## 字体与启动器
 
 `kirikiri-addfont` 提供 KiriKiri 2 官方 32 位字体注册插件和随附许可。适用于需要加载 EXE 旁字体文件的游戏。适配器选定对白初始化位置，注册成功后再使用新字体；加载失败时保留原版字体继续启动。已有同名插件的游戏应先核对其接口和版本。[运行时字体参考](../../crates/engines/references/Kirikiri_text_encoding.md) · [上游来源与许可](../../third_party/krkr2-addfont/README.md)
 
-`kirikiri-puppet-dialogue-font` 识别 PuppetEngine 中以 MS Gothic 为默认字体、子图层继承字体的 CP932 对白脚本。简体译文需要回退时，组件将对白层的字体固定为微软雅黑的英文与本地化名称，沿用该层的字号和字重。适配器按实际加载顺序选择成员，并从生成的归档回读核对。[对白字体接口](../../adapters/components/kirikiri_puppet_font.py)
+`kirikiri-puppet-dialogue-font` 识别 PuppetEngine 中以 MS Gothic 为默认字体、子图层继承字体的 CP932 对白脚本。简体译文需要回退时，组件将对白层的字体固定为微软雅黑的英文与本地化名称，沿用该层的字号和字重。适配器按实际加载顺序选择成员，并从生成的归档回读核对。[对白字体接口](../../adapters/components/kirikiri/kirikiri_puppet_font.py)
 
-需要补绘位图字时，复制 `bitmap-font` 组件，用它的 `probeCall` 在 Windows 上检查代表字。构建时从 `tools.kirikiri_tft` 导入共享的 `GdiRenderer`，传入字体文件、内部名称、em 像素字号和字重。每个字返回逐行排列的 0–64 灰度像素及度量。相对绘制起点和基线，左上角位于 `(pen_x + origin_x, baseline_y - origin_y)`。适配器按游戏格式处理字形槽位、描边、像素转换和写回。[渲染接口](../../adapters/components/kirikiri_tft.py)
+需要补绘位图字时，复制 `bitmap-font` 组件，用它的 `probeCall` 在 Windows 上检查代表字。构建时从 `tools.kirikiri_tft` 导入共享的 `GdiRenderer`，传入字体文件、内部名称、em 像素字号和字重。每个字返回逐行排列的 0–64 灰度像素及度量。相对绘制起点和基线，左上角位于 `(pen_x + origin_x, baseline_y - origin_y)`。适配器按游戏格式处理字形槽位、描边、像素转换和写回。[渲染接口](../../adapters/components/kirikiri/kirikiri_tft.py)
 
 校准补字时，每种受影响的样式选几个原字库已有的可见字，在临时副本上用实际补字流程重绘。从原资源和写回资源解出同一个字，按游戏的绘制原点放到等大的字格，保留留白和字形偏移。工作区探针可调用 `work.bitmap_font_calibration.compare_bitmap_cells(width, height, original, rebuilt)`，传入逐行排列的 0–255 覆盖值字节。结果给出重绘相对原字的重心位移（向右、向下为正）及墨量、横竖笔宽比。能单独解出描边时，另传 `original_outline`、`rebuilt_outline`，检查描边相对正文的偏移变化。多个字出现一致偏差时，按实测调整并复查；正式补字保留原字形。缺少可比字格时，用原字与补字混排的试译句做实机确认。
 
-优先使用覆盖所需字符的原字体。替换时核对实际选中的 face、字宽和基线，按游戏使用的字体创建方式比较，最后在游戏内确认换行和布局。[字体诊断入口](../../adapters/components/windows_font_metrics.py)
+优先使用覆盖所需字符的原字体。替换时核对实际选中的 face、字宽和基线，按游戏使用的字体创建方式比较，最后在游戏内确认换行和布局。[字体诊断入口](../../adapters/components/shared/windows_font_metrics.py)
 
 对白、姓名和菜单可以分别选字。向 `windows-font-metrics` 传入实际字号和字重，在 `text` 开头放入“日月中田木山川口”等共同汉字。`rasterMode` 可选 `gray8`（灰度）或 `mono`（黑白）。组件比较墨量、横竖笔宽、视觉重心和字宽，对覆盖样本且有足够共同汉字的候选排序。两种模式都测量 GDI 生成的字形，使用内置点阵或图集的游戏还需对照原字形。试译与全量沿用同一字体策略，各自核对实际译文覆盖。游戏内可用原字与缺字混排的短句检查笔画，用接近框宽的长句检查换行。
 
 需要随补丁分发独立 TTF/OTF 时，`sfnt-patch-font` 可选用现有字体，也可在复制组件时指定 `sourceBundle` 为 `NotoSansSC` 或 `NotoSerifSC`。宿主按固定哈希取用字体和对应的 OFL 许可，将两者登记为构建输入。适配器负责将字体用于游戏实际选择的样式，并在补丁中附上许可。
 
-比较外观时，用组件的 `probeCall` 传入候选字体、独立家族名、原版字号和字重，以及包含共同汉字和真实译文的样本。`written` 表示通过样本覆盖和 GDI 名称检查后写入了工作副本。用 `comparison.ink` 核对笔画和墨量，基线、字宽另见 `comparison`。正式构建可复用相同参数，用 `coverage(font, texts)` 对该样式的全部最终文本按字符去重查缺字。[补丁字体接口](../../adapters/components/patch_font.py)
+比较外观时，用组件的 `probeCall` 传入候选字体、独立家族名、原版字号和字重，以及包含共同汉字和真实译文的样本。`written` 表示通过样本覆盖和 GDI 名称检查后写入了工作副本。用 `comparison.ink` 核对笔画和墨量，基线、字宽另见 `comparison`。正式构建可复用相同参数，用 `coverage(font, texts)` 对该样式的全部最终文本按字符去重查缺字。[补丁字体接口](../../adapters/components/shared/patch_font.py)
 
 - 游戏使用 GDI+ 时，可用 `windows-font-metrics` 的 `renderer: "gdiplus"` 对比 GDI、GDI+ 与私有字体集合。[GDI+ 字体桥接](components/gdiplus-font-bridge.md)
 - QLIE 和 System4 使用各自已确认的字体结构与运行条件。[QLIE 字体与启动](engines/qlie-filepack3-systemfont.md) · [System4 FNL 补字](engines/system4-ain14-msg1-fnl.md)

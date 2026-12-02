@@ -24,9 +24,11 @@
 | --- | --- | --- |
 | 仅针对当前游戏快速交付 | 外置 Python 适配器包（Manifest v4 / CLI v1） | `extensions/packages/`（由智能适配或本地发布生成），遵循 [CLI 协议](protocol.md) 与 [包识别声明](recognition.md) |
 | 单个可复用解析、编码、字体或启动能力 | 独立组件 | `adapters/components/` + [组件注册表](../../crates/engines/prompts/adapter-components.json) + `crates/engines/src/adaptation_components.rs` |
-| 新的封包索引/解包/重建能力 | 封包组件 | `adapters/components/engine_archive.py`，必要时接入 `crates/engines/src/adaptation_automatic.rs` 首轮小样试用 |
-| “封包 + 脚本”已稳定串联、可跨游戏复用 | 组合模板 | `adapters/components/*_adapter.py` + `crates/engines/src/adaptation_assets.rs`（`ARCHIVE_TEMPLATES`） |
+| 新的封包索引/解包/重建能力 | 封包组件 | `adapters/components/shared/engine_archive.py`，必要时接入 `crates/engines/src/adaptation_automatic.rs` 首轮小样试用 |
+| “封包 + 脚本”已稳定串联、可跨游戏复用 | 组合模板 | `adapters/components/` 下的 `*_adapter.py` + `crates/engines/src/adaptation_assets.rs`（`ARCHIVE_TEMPLATES`） |
 | 需要调用 Windows API 或高频原生解析 | 独立 Rust 原生工具 | `tools/` + `scripts/prepare-tools.ps1` / `publish.ps1`（FFI 与 `unsafe` 限定在工具内，不进入四个主 crate） |
+
+`adapters/components/` 下，KiriKiri 和 QLIE 的专属实现按家族归档，跨引擎复用的能力放在 `shared/`。注册表中的组件 ID 和复制目标决定智能适配的调用方式，以及生成适配器中的模块路径。移动源码时应保留这些接口。
 
 交付新引擎或格式能力时，按 [AGENTS.md](../../AGENTS.md) 同步更新 `docs/adapters/engines/` 中对应主题文档及 [引擎与格式能力表](README.md#引擎与格式能力表)；文档说明格式、能力和适用条件，不写具体游戏名。
 

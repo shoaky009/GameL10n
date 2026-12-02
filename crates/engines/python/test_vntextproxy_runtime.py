@@ -11,7 +11,7 @@ from unittest.mock import patch
 import zipfile
 
 
-COMPONENT = Path(__file__).resolve().parents[3] / "adapters/components/vntextproxy_runtime.py"
+COMPONENT = Path(__file__).resolve().parents[3] / "adapters/components/shared/vntextproxy_runtime.py"
 SPEC = importlib.util.spec_from_file_location("vntextproxy_runtime", COMPONENT)
 RUNTIME = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(RUNTIME)

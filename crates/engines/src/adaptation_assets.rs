@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const HELPER: &str = include_str!("../../../adapters/components/gamel10n_host.py");
+const HELPER: &str = include_str!("../../../adapters/components/shared/gamel10n_host.py");
 const KIRIKIRI_REFERENCE: &str = include_str!("../references/Kirikiri_text_encoding.md");
 const KAGUYA_REFERENCE: &str = include_str!("../references/Kaguya_MESSAGE_v4_0_runtime.md");
 const YURIS_REFERENCE: &str = include_str!("../references/Yuris_text_encoding.md");
@@ -41,7 +41,7 @@ pub(crate) const ARCHIVE_PFS8_COMPONENT: &str = "archive.pfs8";
 pub(crate) const ARCHIVE_NEKOPACK4A_COMPONENT: &str = "archive.nekopack4a";
 pub(crate) const QLIE_KEY_FILE: &str = "DLL/key.fkey";
 pub(crate) const QLIE_LAUNCHER_COMPONENT: &str = "qlie-japanese-font-launcher";
-pub(crate) const ENGINE_ARCHIVE_COMPONENT_FILE: &str = "engine_archive.py";
+pub(crate) const ENGINE_ARCHIVE_COMPONENT_FILE: &str = "shared/engine_archive.py";
 pub(crate) const DEFAULT_TEMPLATE_CANDIDATE_LIMIT: usize = 64;
 pub(crate) const MAX_XP3_ARCHIVE_BYTES: u64 = 512 << 20;
 pub(crate) const MAX_ARCHIVE_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
@@ -51,15 +51,16 @@ pub(crate) const MAX_MEMBER_NAMES_BYTES: u64 = 2 << 20;
 const DEFAULT_TEMPLATE_LIMITATIONS: &str = "只连接已声明的脚本与封包组件。RPYC2 保留非文本对象及源码摘要；其他脚本编码沿用解析器。不生成未经当前游戏验证的字体、转区或运行时补丁。";
 const DEFAULT_PREPARED_NEXT_ACTION: &str = "沿用宿主已验收的资源和源码，核对独立文字覆盖、卷加载顺序及游戏显示";
 const QLIE_TEMPLATE_SOURCES: &[&str] = &[
-    "qlie_archive.py",
-    "qlie_bitmap.py",
-    "qlie_pack31.py",
-    "qlie_samples.py",
-    "qlie_script.py",
-    "qlie_systemfont.py",
-    "qlie_sfnt.py",
-    "sfnt.py",
-    "zh-hans-probe.txt",
+    "qlie/qlie_pack_adapter.py",
+    "qlie/qlie_archive.py",
+    "qlie/qlie_bitmap.py",
+    "qlie/qlie_pack31.py",
+    "qlie/qlie_samples.py",
+    "qlie/qlie_script.py",
+    "qlie/qlie_systemfont.py",
+    "qlie/qlie_sfnt.py",
+    "shared/sfnt.py",
+    "shared/zh-hans-probe.txt",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -377,7 +378,7 @@ pub(crate) struct ArchiveTemplate {
     pub(crate) module: &'static str,
     pub(crate) pass_template_id_to_main: bool,
     pub(crate) bind_vntextpatch_reference: bool,
-    pub(crate) extra_sources: &'static [&'static str],
+    pub(crate) component_files: &'static [&'static str],
     pub(crate) optional_components: &'static [&'static str],
     pub(crate) discovery_key: Option<&'static str>,
     pub(crate) sample_component: Option<&'static str>,
@@ -404,7 +405,7 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         module: "system4_ain_adapter",
         pass_template_id_to_main: false,
         bind_vntextpatch_reference: false,
-        extra_sources: &["system4_ain.py"],
+        component_files: &["system4_ain_adapter.py", "system4_ain.py"],
         optional_components: &[],
         discovery_key: Some("ainScripts"),
         sample_component: None,
@@ -429,7 +430,7 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         module: "flash_avm1_adapter",
         pass_template_id_to_main: false,
         bind_vntextpatch_reference: false,
-        extra_sources: &["flash_avm1.py"],
+        component_files: &["flash_avm1_adapter.py", "flash_avm1.py"],
         optional_components: &[],
         discovery_key: Some("flashMovies"),
         sample_component: None,
@@ -454,7 +455,7 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         module: "artemis_pfs_adapter",
         pass_template_id_to_main: false,
         bind_vntextpatch_reference: false,
-        extra_sources: &[],
+        component_files: &["artemis_pfs_adapter.py"],
         optional_components: &[],
         discovery_key: Some("pfsArchives"),
         sample_component: None,
@@ -479,7 +480,7 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         module: "nekosdk_adapter",
         pass_template_id_to_main: false,
         bind_vntextpatch_reference: false,
-        extra_sources: &["nekosdk_script.py"],
+        component_files: &["nekosdk_adapter.py", "nekosdk_script.py"],
         optional_components: &[],
         discovery_key: None,
         sample_component: Some("nekosdk-script"),
@@ -511,7 +512,7 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         module: "qlie_pack_adapter",
         pass_template_id_to_main: true,
         bind_vntextpatch_reference: true,
-        extra_sources: QLIE_TEMPLATE_SOURCES,
+        component_files: QLIE_TEMPLATE_SOURCES,
         optional_components: &[QLIE_LAUNCHER_COMPONENT],
         discovery_key: None,
         sample_component: None,
@@ -542,7 +543,7 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         module: "qlie_pack_adapter",
         pass_template_id_to_main: true,
         bind_vntextpatch_reference: true,
-        extra_sources: QLIE_TEMPLATE_SOURCES,
+        component_files: QLIE_TEMPLATE_SOURCES,
         optional_components: &[QLIE_LAUNCHER_COMPONENT],
         discovery_key: None,
         sample_component: None,
@@ -575,8 +576,8 @@ const SCRIPT_TEMPLATE_COMPONENTS: &[&str] = &[ENGINE_ARCHIVE_COMPONENT_FILE];
 const RENPY_COMPILED_COMPONENTS: &[&str] = &[
     ENGINE_ARCHIVE_COMPONENT_FILE,
     "renpy_font.py",
-    "sfnt.py",
-    "zh-hans-probe.txt",
+    "shared/sfnt.py",
+    "shared/zh-hans-probe.txt",
     "renpy_rpyc_adapter.py",
     "renpy_mixed_adapter.py",
 ];
@@ -668,7 +669,7 @@ pub(crate) struct TemplateComposition {
     pub(crate) embedded_script_template: bool,
     pub(crate) bind_vntextpatch_reference: bool,
     pub(crate) required_filter: Option<(&'static str, &'static str)>,
-    pub(crate) component_files: Vec<String>,
+    pub(crate) component_files: Vec<&'static str>,
     pub(crate) optional_components: &'static [&'static str],
     pub(crate) limitations: &'static str,
 }
@@ -677,10 +678,9 @@ pub(crate) fn template_composition(id: &str) -> Option<TemplateComposition> {
     if let Some(template) = ARCHIVE_TEMPLATES.iter().find(|template| template.id == id) {
         let mut component_files = Vec::new();
         if template.archive_component.is_some() {
-            component_files.push(ENGINE_ARCHIVE_COMPONENT_FILE.to_owned());
+            component_files.push(ENGINE_ARCHIVE_COMPONENT_FILE);
         }
-        component_files.push(format!("{}.py", template.module));
-        component_files.extend(template.extra_sources.iter().map(|source| (*source).to_owned()));
+        component_files.extend_from_slice(template.component_files);
         return Some(TemplateComposition {
             module: template.module,
             pass_template_id_to_main: template.pass_template_id_to_main,
@@ -701,11 +701,7 @@ pub(crate) fn template_composition(id: &str) -> Option<TemplateComposition> {
         embedded_script_template: template.module == "script_template",
         bind_vntextpatch_reference: true,
         required_filter: template.required_filter,
-        component_files: template
-            .component_files
-            .iter()
-            .map(|file| (*file).to_owned())
-            .collect(),
+        component_files: template.component_files.to_vec(),
         optional_components: &[],
         limitations: DEFAULT_TEMPLATE_LIMITATIONS,
     })

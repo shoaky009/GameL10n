@@ -80,7 +80,8 @@ class PatchFontTest(unittest.TestCase):
             for file in component["files"]:
                 dest = workspace / file["path"]
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(ROOT / "adapters/components" / file["name"], dest)
+                source_file, = (ROOT / "adapters/components").rglob(file["name"])
+                shutil.copyfile(source_file, dest)
             request = dict(input=str(source), output="work/Trial.ttf", family="Private Trial",
                            reference=dict(face="Absent Reference Face", height=-18, weight=700))
 

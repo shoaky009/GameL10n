@@ -22,7 +22,8 @@ class GlyphSlotsTest(unittest.TestCase):
         for file in component["files"]:
             dest = self.workspace / file["path"]
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / "adapters/components" / file["name"], dest)
+            source_file, = (ROOT / "adapters/components").rglob(file["name"])
+            shutil.copyfile(source_file, dest)
 
     def probe(self, resources=None, **request):
         arguments = dict(self.arguments, stdin=json.dumps(request))

@@ -301,11 +301,11 @@ mod tests {
         for (name, source) in [
             (
                 "gamel10n_host.py",
-                include_str!("../../../adapters/components/gamel10n_host.py"),
+                include_str!("../../../adapters/components/shared/gamel10n_host.py"),
             ),
             (
                 "engine_archive.py",
-                include_str!("../../../adapters/components/engine_archive.py"),
+                include_str!("../../../adapters/components/shared/engine_archive.py"),
             ),
             (
                 "renpy_rpyc_adapter.py",
@@ -317,11 +317,11 @@ mod tests {
             ),
             (
                 "zh-hans-probe.txt",
-                include_str!("../../../adapters/components/zh-hans-probe.txt"),
+                include_str!("../../../adapters/components/shared/zh-hans-probe.txt"),
             ),
             (
                 "sfnt.py",
-                include_str!("../../../adapters/components/sfnt.py"),
+                include_str!("../../../adapters/components/shared/sfnt.py"),
             ),
             (
                 "renpy_mixed_adapter.py",

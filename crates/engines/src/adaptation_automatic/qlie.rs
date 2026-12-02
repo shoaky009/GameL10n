@@ -56,10 +56,10 @@ fn probe_revision(components: &Path) -> Result<String, EngineError> {
     let mut hash = Sha256::new();
     for name in [
         ENGINE_ARCHIVE_COMPONENT_FILE,
-        "qlie_archive.py",
-        "qlie_pack31.py",
-        "qlie_samples.py",
-        "qlie_script.py",
+        "qlie/qlie_archive.py",
+        "qlie/qlie_pack31.py",
+        "qlie/qlie_samples.py",
+        "qlie/qlie_script.py",
     ] {
         let data = fs::read(components.join(name))?;
         hash.update(Sha256::digest(data));

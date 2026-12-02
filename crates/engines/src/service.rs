@@ -658,15 +658,15 @@ impl EngineService {
             ),
             (
                 "xp3_adler.py",
-                include_bytes!("../../../adapters/components/xp3_adler.py"),
+                include_bytes!("../../../adapters/components/kirikiri/xp3_adler.py"),
             ),
             (
                 "xp3_smil.py",
-                include_bytes!("../../../adapters/components/xp3_smil.py"),
+                include_bytes!("../../../adapters/components/kirikiri/xp3_smil.py"),
             ),
             (
                 "kirikiri_scn_text.py",
-                include_bytes!("../../../adapters/components/kirikiri_scn_text.py"),
+                include_bytes!("../../../adapters/components/kirikiri/kirikiri_scn_text.py"),
             ),
             (
                 "kirikiri_text.py",
@@ -674,7 +674,7 @@ impl EngineService {
             ),
             (
                 "gamel10n_host.py",
-                include_bytes!("../../../adapters/components/gamel10n_host.py"),
+                include_bytes!("../../../adapters/components/shared/gamel10n_host.py"),
             ),
         ];
         for (name, source) in files {

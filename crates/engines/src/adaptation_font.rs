@@ -18,7 +18,7 @@ pub(super) fn target_sample(language: &str) -> Option<&'static str> {
             | "zh-sg"
             | "zh-hans"
     ) || tag.starts_with("zh-hans-"))
-    .then(|| include_str!("../../../adapters/components/zh-hans-probe.txt").trim())
+    .then(|| include_str!("../../../adapters/components/shared/zh-hans-probe.txt").trim())
 }
 
 pub(super) async fn staged_advice(

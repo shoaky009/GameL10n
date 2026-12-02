@@ -12,7 +12,7 @@ AOS/SCR format implementation references:
 - GARbro: https://github.com/morkt/GARbro
 
 The SMIL XP3 filename mapping and parameterized SmileCrypt implementation in
-`adapters/components/xp3_smil.py` also follows GARbro's MIT-licensed
+`adapters/components/kirikiri/xp3_smil.py` also follows GARbro's MIT-licensed
 `ArcFormats/KiriKiri/ArcXP3.cs` and `CryptAlgorithms.cs`. The complete MIT notice
 is retained in that Python module and the embedded built-in adapter sources.
 

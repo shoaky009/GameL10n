@@ -1774,7 +1774,9 @@ impl EngineService {
         } else {
             None
         };
-        let helper_source = self.asset_root.join("adapters/components/gamel10n_host.py");
+        let helper_source = self
+            .asset_root
+            .join("adapters/components/shared/gamel10n_host.py");
         let helper_content = fs::read(&helper_source)?;
         let helper_path = workspace.join("src/tools/gamel10n_host.py");
         if let Some(existing) = &existing
@@ -2205,15 +2207,17 @@ impl EngineService {
                 },
             )?;
         }
-        for file in composition.component_files {
-            let source = self.asset_root.join(ADAPTER_COMPONENTS_DIR).join(&file);
-            let target = workspace.join("src/tools").join(&file);
+        for relative in composition.component_files {
+            let source = self.asset_root.join(ADAPTER_COMPONENTS_DIR).join(relative);
+            // Published templates import their components as siblings under tools/.
+            let file = relative.rsplit_once('/').map_or(relative, |(_, name)| name);
+            let target = workspace.join("src/tools").join(file);
             if refresh && target.is_file() && fs::read(&source)? != fs::read(&target)? {
                 let hash = gamel10n_translation::files::hash_file(&target).map_err(file_error)?;
                 let previous = workspace
                     .join("work/previous-template-runtime")
                     .join(hash)
-                    .join(&file);
+                    .join(file);
                 copy_unmodified(&target, &previous)?;
                 fs::copy(&source, &target)?;
             } else {

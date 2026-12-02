@@ -11,7 +11,7 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO / 'adapters' / 'components'))
+sys.path.insert(0, str(REPO / 'adapters/components/shared'))
 from sjis_tunnel import Tunnel, SLOTS, _native_bytes
 
 EXECUTABLE = None

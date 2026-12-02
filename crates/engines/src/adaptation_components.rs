@@ -401,7 +401,7 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
             "../../../adapters/components/willplus_wsc.py"
         )),
         "engine_archive.py" => Ok(include_bytes!(
-            "../../../adapters/components/engine_archive.py"
+            "../../../adapters/components/shared/engine_archive.py"
         )),
         "whale_dat.py" => Ok(include_bytes!("../../../adapters/components/whale_dat.py")),
         "whale_script.py" => Ok(include_bytes!(
@@ -412,34 +412,46 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         }
         "unreal_locres.py" => Ok(include_bytes!("../../../adapters/components/unreal_locres.py")),
         "windows_font_metrics.py" => Ok(include_bytes!(
-            "../../../adapters/components/windows_font_metrics.py"
+            "../../../adapters/components/shared/windows_font_metrics.py"
         )),
-        "zh-hans-probe.txt" => Ok(include_bytes!("../../../adapters/components/zh-hans-probe.txt")),
-        "sfnt.py" => Ok(include_bytes!("../../../adapters/components/sfnt.py")),
-        "patch_font.py" => Ok(include_bytes!("../../../adapters/components/patch_font.py")),
+        "zh-hans-probe.txt" => Ok(include_bytes!(
+            "../../../adapters/components/shared/zh-hans-probe.txt"
+        )),
+        "sfnt.py" => Ok(include_bytes!(
+            "../../../adapters/components/shared/sfnt.py"
+        )),
+        "patch_font.py" => Ok(include_bytes!(
+            "../../../adapters/components/shared/patch_font.py"
+        )),
         "probe_patch_font.py" => Ok(include_bytes!(
-            "../../../adapters/components/probe_patch_font.py"
+            "../../../adapters/components/shared/probe_patch_font.py"
         )),
         "kaguya_tblstr.py" => Ok(include_bytes!(
             "../../../adapters/components/kaguya_tblstr.py"
         )),
-        "xp3_adler.py" => Ok(include_bytes!("../../../adapters/components/xp3_adler.py")),
-        "xp3_member_index.py" => Ok(include_bytes!(
-            "../../../adapters/components/xp3_member_index.py"
+        "xp3_adler.py" => Ok(include_bytes!(
+            "../../../adapters/components/kirikiri/xp3_adler.py"
         )),
-        "xp3_smil.py" => Ok(include_bytes!("../../../adapters/components/xp3_smil.py")),
-        "xp3_yuz.py" => Ok(include_bytes!("../../../adapters/components/xp3_yuz.py")),
+        "xp3_member_index.py" => Ok(include_bytes!(
+            "../../../adapters/components/kirikiri/xp3_member_index.py"
+        )),
+        "xp3_smil.py" => Ok(include_bytes!(
+            "../../../adapters/components/kirikiri/xp3_smil.py"
+        )),
+        "xp3_yuz.py" => Ok(include_bytes!(
+            "../../../adapters/components/kirikiri/xp3_yuz.py"
+        )),
         "xp3_hxv4_patch.py" => Ok(include_bytes!(
-            "../../../adapters/components/xp3_hxv4_patch.py"
+            "../../../adapters/components/kirikiri/xp3_hxv4_patch.py"
         )),
         "xp3_yuz_patch.py" => Ok(include_bytes!(
-            "../../../adapters/components/xp3_yuz_patch.py"
+            "../../../adapters/components/kirikiri/xp3_yuz_patch.py"
         )),
         "patch_locations.py" => Ok(include_bytes!(
-            "../../../adapters/components/patch_locations.py"
+            "../../../adapters/components/shared/patch_locations.py"
         )),
         "member_readback.py" => Ok(include_bytes!(
-            "../../../adapters/components/member_readback.py"
+            "../../../adapters/components/shared/member_readback.py"
         )),
         "xp3_yuz_profile.json" => Ok(include_bytes!(
             "../../../third_party/msg-tool/xp3_yuz_profile.json"
@@ -448,40 +460,40 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
             "../../../third_party/msg-tool/msg-tool-LICENSE.txt"
         )),
         "sjis_tunnel.py" => Ok(include_bytes!(
-            "../../../adapters/components/sjis_tunnel.py"
+            "../../../adapters/components/shared/sjis_tunnel.py"
         )),
         "probe_sjis_glyph_slots.py" => Ok(include_bytes!(
-            "../../../adapters/components/probe_sjis_glyph_slots.py"
+            "../../../adapters/components/shared/probe_sjis_glyph_slots.py"
         )),
         "probe_staged_sjis_glyph_slots.py" => Ok(include_bytes!(
-            "../../../adapters/components/probe_staged_sjis_glyph_slots.py"
+            "../../../adapters/components/shared/probe_staged_sjis_glyph_slots.py"
         )),
         "med_font_cache.py" => Ok(include_bytes!(
             "../../../adapters/components/med_font_cache.py"
         )),
         "vntextproxy_runtime.py" => Ok(include_bytes!(
-            "../../../adapters/components/vntextproxy_runtime.py"
+            "../../../adapters/components/shared/vntextproxy_runtime.py"
         )),
         "gdiplus_font_bridge.py" => Ok(include_bytes!(
-            "../../../adapters/components/gdiplus_font_bridge.py"
+            "../../../adapters/components/shared/gdiplus_font_bridge.py"
         )),
         "GameL10n.FontBridge.LICENSE" => {
             Ok(include_bytes!("../../../tools/GameL10n.FontBridge/LICENSE"))
         }
         "VNTextProxy-LICENSE.txt" => Ok(include_bytes!(
-            "../../../adapters/components/VNTextProxy-LICENSE.txt"
+            "../../../adapters/components/shared/VNTextProxy-LICENSE.txt"
         )),
         "kirikiri_scn_text.py" => Ok(include_bytes!(
-            "../../../adapters/components/kirikiri_scn_text.py"
+            "../../../adapters/components/kirikiri/kirikiri_scn_text.py"
         )),
         "kirikiri_kag_fields.py" => Ok(include_bytes!(
-            "../../../adapters/components/kirikiri_kag_fields.py"
+            "../../../adapters/components/kirikiri/kirikiri_kag_fields.py"
         )),
         "kirikiri_puppet_font.py" => Ok(include_bytes!(
-            "../../../adapters/components/kirikiri_puppet_font.py"
+            "../../../adapters/components/kirikiri/kirikiri_puppet_font.py"
         )),
         "kirikiri_addfont.py" => Ok(include_bytes!(
-            "../../../adapters/components/kirikiri_addfont.py"
+            "../../../adapters/components/kirikiri/kirikiri_addfont.py"
         )),
         "addFont-readme.txt" => Ok(include_bytes!(
             "../../../third_party/krkr2-addfont/addFont-readme.txt"
@@ -490,19 +502,19 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
             "../../../third_party/krkr2-addfont/KiriKiri-LICENSE.txt"
         )),
         "kirikiri_tft.py" => Ok(include_bytes!(
-            "../../../adapters/components/kirikiri_tft.py"
+            "../../../adapters/components/kirikiri/kirikiri_tft.py"
         )),
         "probe_bitmap_font.py" => Ok(include_bytes!(
-            "../../../adapters/components/probe_bitmap_font.py"
+            "../../../adapters/components/shared/probe_bitmap_font.py"
         )),
         "bitmap_font_calibration.py" => Ok(include_bytes!(
-            "../../../adapters/components/bitmap_font_calibration.py"
+            "../../../adapters/components/shared/bitmap_font_calibration.py"
         )),
         "gamel10n_host.py" => Ok(include_bytes!(
-            "../../../adapters/components/gamel10n_host.py"
+            "../../../adapters/components/shared/gamel10n_host.py"
         )),
         "qlie_runtime_sample.py" => Ok(include_bytes!(
-            "../../../adapters/components/qlie_runtime_sample.py"
+            "../../../adapters/components/qlie/qlie_runtime_sample.py"
         )),
         _ => Err(EngineError::Rejected(format!("内置组件源码缺失：{name}"))),
     }
@@ -1402,7 +1414,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             fs::read(workspace.join(probe)).unwrap(),
-            include_bytes!("../../../adapters/components/windows_font_metrics.py")
+            include_bytes!("../../../adapters/components/shared/windows_font_metrics.py")
         );
         assert!(workspace.join("src/tools/vntextproxy_runtime.py").is_file());
         let notice = fs::read_to_string(workspace.join("src/tools/VNTextProxy-LICENSE.txt"))

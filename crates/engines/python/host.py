@@ -1147,8 +1147,8 @@ def run_tool(request):
 
 
 def archive_component(request):
-    sys.path[:0] = [request['components'], request['library']]
-    import engine_archive
+    sys.path[:0] = [str(Path(request['components']).parent), request['library']]
+    from components import engine_archive
     payload = request['request']
     try:
         report = engine_archive.execute(payload)
@@ -1187,8 +1187,8 @@ def archive_samples(request):
     output = Path(request['directory'])
     requested = request.get('members')
     if format_name in ('Ethornell', 'CatSystem', 'Yuris', 'NekoSDK', 'willplus-wsc') and requested is None:
-        sys.path.insert(0, request['components'])
-        import engine_archive
+        sys.path.insert(0, str(Path(request['components']).parent))
+        from components import engine_archive
         return engine_archive.script_samples(format_name, archive, output, request.get('executables'))
     with archive.open('rb') as stream:
         if format_name == 'ArtemisAst':

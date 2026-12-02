@@ -13,7 +13,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / 'crates/engines/tests/fixtures'
 PIN = json.loads((ROOT / 'third_party/engine-tools/current.json').read_text('utf-8'))
-sys.path[:0] = [str(ROOT / 'adapters/components'), str(ROOT / 'adapters/kirikiri'), str(FIXTURES),
+sys.path[:0] = [str(ROOT / 'adapters/components/kirikiri'), str(ROOT / 'adapters/components/shared'),
+               str(ROOT / 'adapters/kirikiri'), str(FIXTURES),
                str(ROOT / 'third_party/engine-tools/references' / PIN['revision'] / 'library.zip')]
 import smil_adapter as adapter
 import xp3_smil as xp3
@@ -252,7 +253,7 @@ class SmilTest(unittest.TestCase):
 
     def test_scn_strict_and_partial_component_contracts(self):
         script = FIXTURES / 'check_kirikiri_scn_component.py'
-        component = ROOT / 'adapters/components/kirikiri_scn_text.py'
+        component = ROOT / 'adapters/components/kirikiri/kirikiri_scn_text.py'
         bootstrap = 'import runpy,sys;sys.path[:0]=sys.argv[1:3];sys.argv=sys.argv[3:];runpy.run_path(sys.argv[0],run_name="__main__")'
         result = subprocess.run([sys.executable, '-I', '-X', 'utf8', '-c', bootstrap,
                                  str(FIXTURES / 'kirikiri-scn-reference-442ae2f.zip'), str(FIXTURES),
