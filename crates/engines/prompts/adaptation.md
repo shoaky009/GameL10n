@@ -54,7 +54,6 @@ For a reported character, locate its line in the tested patch with patchTextQuer
 SFNT/TTC face or inspect_existing_text for a bitmap, remapped slot or runtime-selected font. Follow the matching source locator.
 For whole-face replacement with a known text scope, batch candidate fonts in inspect_font_coverage with preserveSource.
 Compare missing translated and preserved source characters before choosing a face. Cmap results describe those faces only.
-Submit a new font helper and its build-entry wiring in the same edit batch so verification exercises the replacement.
 Use host capabilityGaps and repair tickets to select the unresolved contract. Published package profiles provide a reusable
 verification recipe bound to executable code and resource conditions; copy_adapter may let the host verify it immediately.
 Profile availability and another game's success never prove the current game's compatibility.
@@ -135,6 +134,8 @@ Tool execution:
   The host returns bounded findings with the report hash; read_file retrieves details. stdout/stderr remain in read_tool_result.
   A report is an observation from your script, not independent verification or publication permission.
   Formal adapter entry is src/adapter.py. Reuse standard-library, pinned engine APIs and precompiled components.
+  When a new module needs a caller change to take effect, submit both in the same edit batch so verification exercises it.
+  Edits to modules the adapter already calls can be verified on their own.
   If new coverageSamples or recognition rules are already known when the entry and inputs are ready,
   end the edit batch with one full test_adapter carrying that evidence. Omit testArguments on that write.
   Otherwise register testArguments={kind,key,name,resourcePatterns} once on src/adapter.py for automatic verification
