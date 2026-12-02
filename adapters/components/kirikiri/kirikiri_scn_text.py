@@ -28,8 +28,16 @@ class SceneText:
     visible IDs. Strict mode rejects unknown layouts, controls or cache rules;
     explicit partial mode reports and preserves unsupported message fields.
     """
+    @classmethod
+    def try_open(cls, data, language_index=0, *, speaker_name=False, allow_partial=False):
+        """Open a scene from plain PSB bytes, or return None for a valid non-scene."""
+        psb = Psb(data)
+        if psb.root.tag != 33 or 'scenes' not in scn.fields(psb, psb.root, ()):
+            return None
+        return cls(psb, language_index, speaker_name=speaker_name, allow_partial=allow_partial)
+
     def __init__(self, data, language_index=0, *, speaker_name=False, allow_partial=False):
-        self.p = Psb(data)
+        self.p = data if isinstance(data, Psb) else Psb(data)
         self.language_index = language_index
         self.speaker_name = speaker_name
         self.allow_partial = allow_partial

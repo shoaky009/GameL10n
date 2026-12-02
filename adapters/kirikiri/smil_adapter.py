@@ -11,7 +11,6 @@ from kirikiri_text import Script, escape, scan_ks, scan_static_tjs
 from kirikiri_scn_text import SceneText, tokens
 from gamel10n_host import validation_context
 from python.engines.kirikiri_psb import Psb
-from python.engines import kirikiri_scn as scn
 from xp3_smil import SmileFilter, UnsupportedArchive, decode_member, read_index, read_member, rebuild
 
 ENGINE = 'engine.kirikiri-smil-smile'
@@ -148,10 +147,9 @@ def translations(request):
 
 def document(entry, data):
     if entry.name.lower().endswith('.scn'):
-        parsed = Psb(data)
-        if 'scenes' not in scn.fields(parsed, parsed.root, ()):
+        scene = SceneText.try_open(data, allow_partial=True)
+        if scene is None:
             return None, [], 0
-        scene = SceneText(data, speaker_name=False, allow_partial=True)
         fields = [(path, text, kind, tokens(text) if kind in ('dialogue', 'choice') else [])
                   for path, text, kind, _ in scene.fields]
         return scene, fields, len(scene.skipped_fields)

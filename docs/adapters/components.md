@@ -67,7 +67,7 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 
 ## SCN 文本语义
 
-`kirikiri-scn-text` 处理已解密、无嵌入资源的 PSB v2/v3 SCN，按原树位置定位显示字段。用 `verify` 检查原字节往返及中文复提。部分回填会保留未确认的结构，组件记录跳过的字段。[SCN 接口](../../adapters/components/kirikiri/kirikiri_scn_text.py)
+`kirikiri-scn-text` 处理已解密、无嵌入资源的 PSB v2/v3 SCN，按原树位置定位显示字段。混合资源卷可用 `SceneText.try_open(data)` 一次解析并提取场景；合法非场景返回 `None`，损坏的输入仍会报错。已确定类型的场景可直接用 `SceneText(data)`。用 `verify` 检查原字节往返及中文复提。部分回填会保留未确认的结构，组件记录跳过的字段。[SCN 接口](../../adapters/components/kirikiri/kirikiri_scn_text.py)
 
 `kirikiri-tft` 可为 Unicode TFT v1 追加 BMP 缺字并保留原有字形。生成字形需要 Windows GDI，字体绑定和加载路径须用游戏试译确认。[TFT 接口](../../adapters/components/kirikiri/kirikiri_tft.py)
 

@@ -1,6 +1,7 @@
 """Synthetic PSB reference aliasing, SCN derived-field and language checks."""
 import importlib.util
 import sys
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location('component', sys.argv[1])
@@ -19,6 +20,13 @@ tree = dict(name='sample', instructions='do-not-translate', scenes=[dict(title='
             selects=[dict(text='Continue'), dict(selidx=1, storage='sample', target='*end')])])
 raw = psb(tree)
 scene = component.SceneText(raw)
+with patch.object(component.Psb, '__init__', autospec=True, side_effect=component.Psb.__init__) as parse:
+    detected = component.SceneText.try_open(raw)
+    parse.assert_called_once()
+assert [(p, t, k) for p, t, k, _ in detected.fields] == [(p, t, k) for p, t, k, _ in scene.fields]
+assert component.SceneText.try_open(psb({'name': 'other'})) is None
+assert component.SceneText.try_open(psb([{'name': 'item'}])) is None
+assert component.SceneText.try_open(psb({'name': 'empty', 'scenes': []})).fields == []
 paths = {p: t for p, t, _, _ in scene.fields}
 body = 'scenes/0/texts/0/1/0/1'
 assert len(paths) == 5 and paths[body] == message
@@ -50,6 +58,9 @@ rejects(lambda: scene.build({'scenes/0/texts/0/1/0/3': 'independent-cache-transl
 rejects(lambda: scene.build({body: 'control token removed'}))
 bad = scene.p.patch({scene.records[0]['message']: 'desynchronized body'})
 rejects(lambda: component.SceneText(bad))
+rejects(lambda: component.SceneText.try_open(bad))
+rejects(lambda: component.SceneText.try_open(raw[:16]))
+rejects(lambda: component.SceneText.try_open(psb({'scenes': 'invalid'}), allow_partial=True))
 
 # A different language is selected explicitly; unselected slot IDs/data remain intact.
 row[1].append([None, 'Bonjour', 7, 'Bonjour', 'Bonjour'])
