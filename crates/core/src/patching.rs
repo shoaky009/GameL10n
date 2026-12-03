@@ -483,6 +483,7 @@ impl PatchInstaller {
                 )
             });
             let mut move_original_to_backup = false;
+            let mut refresh_existing_backup = false;
             let position = if let Some(position) = existing.filter(|&position| {
                 !journal.entries[position].original_existed || !original_present
             }) {
@@ -507,6 +508,8 @@ impl PatchInstaller {
                         .find_original_backup(&game, &journal.entries[position])?
                         .is_some()
                 {
+                    // Unix can retain the reinstalled file's inode, including its birth time.
+                    refresh_existing_backup = cfg!(unix);
                     Some(
                         self.ensure_original_backup(&game, &mut journal, position, &mut reserved)?
                             .0,
@@ -561,7 +564,9 @@ impl PatchInstaller {
             self.save_journal(&game, &journal)?;
             let entry = &journal.entries[position];
             let mut expected_current = current.as_deref();
-            if move_original_to_backup && let Some(relative) = &entry.backup_relative_path {
+            if (move_original_to_backup || refresh_existing_backup)
+                && let Some(relative) = &entry.backup_relative_path
+            {
                 let backup = safe_path(&game, relative)?;
                 self.report_file(
                     "正在移动并校验原文件",
@@ -569,14 +574,21 @@ impl PatchInstaller {
                     &format!("{} → {relative}", file.relative_path),
                 );
                 ensure_hash(&target, entry.original_sha256.as_deref())?;
-                if backup.exists() {
+                if refresh_existing_backup {
+                    ensure_hash(&backup, entry.original_sha256.as_deref())?;
+                } else if backup.exists() {
                     return Err(invalid("原始备份位置已被占用。"));
                 }
                 // Rename preserves creation/modification dates and attributes, without duplicating original bytes.
                 fs::rename(&target, &backup)?;
                 ensure_hash(&backup, entry.original_sha256.as_deref())?;
-                expected_current = None;
-                result.backup_files.push(relative.clone());
+                // POSIX rename leaves both paths in place when they are hard links to one inode.
+                if !refresh_existing_backup || !target.try_exists()? {
+                    expected_current = None;
+                }
+                if move_original_to_backup {
+                    result.backup_files.push(relative.clone());
+                }
             }
             self.report_file("正在复制补丁到游戏目录", &source, &file.relative_path);
             atomic_copy(&source, &target, &file.sha256, expected_current)?;
@@ -1193,8 +1205,14 @@ impl PatchInstaller {
                 ) {
                     return Ok(false);
                 }
-                // Consume even old copy-style backups by moving them back, preserving their original file dates.
-                self.restore_original(&backup, &target, entry, false, None)?;
+                if cfg!(unix) && entry.installed_sha256.is_none() && entry.pending_sha256.is_some() {
+                    // Interrupted before moving the current original into its backup.
+                    // The target still carries the metadata recorded for this install.
+                    ensure_hash(&target, entry.original_sha256.as_deref())?;
+                    remove_file(&backup)?;
+                } else {
+                    self.restore_original(&backup, &target, entry, false, None)?;
+                }
             }
         }
         if entry.original_existed {
@@ -1208,8 +1226,11 @@ impl PatchInstaller {
                     changed = true;
                 }
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
+                #[cfg(target_os = "macos")]
+                use std::os::darwin::fs::FileTimesExt;
+                #[cfg(windows)]
                 use std::os::windows::fs::FileTimesExt;
                 if let Some(created) = entry.original_creation_time_utc {
                     let expected: std::time::SystemTime = created.into();
@@ -2504,7 +2525,7 @@ mod tests {
 
     #[test]
     fn reinstall_after_game_reset_refreshes_backups_and_restores_the_reinstalled_original() {
-        for keep_backup in [false, true] {
+        for (keep_backup, relink_backup) in [(false, false), (true, false), (true, true)] {
             let fixture = Fixture::new();
             fixture.prepare();
             fs::write(fixture.payload.join("added.bin"), b"new").unwrap();
@@ -2524,7 +2545,15 @@ mod tests {
             if !keep_backup {
                 fs::remove_file(fixture.game.join("data.bin.bak")).unwrap();
             }
-            fs::write(fixture.game.join("data.bin"), b"original").unwrap();
+            if relink_backup {
+                fs::hard_link(
+                    fixture.game.join("data.bin.bak"),
+                    fixture.game.join("data.bin"),
+                )
+                .unwrap();
+            } else {
+                fs::write(fixture.game.join("data.bin"), b"original").unwrap();
+            }
             let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
             OpenOptions::new()
                 .write(true)
@@ -2536,6 +2565,11 @@ mod tests {
                 .unwrap()
                 .created()
                 .ok();
+            #[cfg(unix)]
+            let reinstalled_inode = {
+                use std::os::unix::fs::MetadataExt;
+                fs::metadata(fixture.game.join("data.bin")).unwrap().ino()
+            };
 
             let result = fixture
                 .installer
@@ -2571,6 +2605,11 @@ mod tests {
             let metadata = fs::metadata(fixture.game.join("data.bin")).unwrap();
             assert_eq!(metadata.modified().unwrap(), modified);
             assert_eq!(metadata.created().ok(), created);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                assert_eq!(metadata.ino(), reinstalled_inode);
+            }
             assert_eq!(fs::read_dir(&fixture.game).unwrap().count(), 1);
             assert!(
                 fixture
@@ -2657,6 +2696,25 @@ mod tests {
             b"game update"
         );
         assert!(!fixture.game.join("data.bin.bak").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_reinstall_before_backup_move_keeps_the_live_original() {
+        use std::os::unix::fs::MetadataExt;
+
+        let fixture = Fixture::new();
+        fixture.prepare();
+        let target = fixture.game.join("data.bin");
+        let backup = fixture.game.join("data.bin.bak");
+        fs::copy(&target, &backup).unwrap();
+        let inode = fs::metadata(&target).unwrap().ino();
+        fixture.save_entry(fixture.entry());
+
+        assert!(fixture.installer.recover(&fixture.game).unwrap().is_empty());
+        assert_eq!(fs::metadata(&target).unwrap().ino(), inode);
+        assert_eq!(fs::read(target).unwrap(), b"original");
+        assert!(!backup.exists());
     }
 
     #[test]
