@@ -36,6 +36,11 @@ jobs:
           ./scripts/run-dev.cmd .\target\runtime\python\python.exe -I -X utf8 ./crates/engines/python/test_gdiplus_font_bridge.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -LiteralPath ./artifacts/GameL10n -DestinationPath ./artifacts/GameL10n-win-x64.zip
+      - name: Launch the archived desktop
+        shell: pwsh
+        run: |
+          Expand-Archive -LiteralPath ./artifacts/GameL10n-win-x64.zip -DestinationPath ./target/tmp/package
+          ./scripts/run-dev.cmd .\target\runtime\python\python.exe -I -X utf8 ./crates/desktop/tests/packaged_window.py ./target/tmp/package/GameL10n/GameL10n.exe
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows

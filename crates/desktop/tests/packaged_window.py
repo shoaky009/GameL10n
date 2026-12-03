@@ -15,7 +15,23 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         app = subprocess.Popen([binary, "--data-directory", folder], cwd=folder)
         try:
-            if sys.platform == "darwin":
+            if sys.platform == "win32":
+                script = f"$game = Get-Process -Id {app.pid} -ErrorAction Stop\n" + """
+$deadline = [DateTime]::UtcNow.AddSeconds(45)
+do {
+    $game.Refresh()
+    if ($game.HasExited) { throw "GameL10n exited with status $($game.ExitCode)" }
+    if ($game.MainWindowHandle -ne [IntPtr]::Zero -and $game.MainWindowTitle -eq 'GameL10n') {
+        Write-Output "GameL10n window $($game.MainWindowHandle)"
+        exit 0
+    }
+    Start-Sleep -Milliseconds 500
+} while ([DateTime]::UtcNow -lt $deadline)
+throw 'Missing GameL10n window'
+"""
+                subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                               check=True, timeout=60)
+            elif sys.platform == "darwin":
                 swift = """
 import CoreGraphics
 import Foundation
