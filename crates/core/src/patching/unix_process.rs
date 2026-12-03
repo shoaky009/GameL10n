@@ -42,7 +42,13 @@ mod tests {
         let game = root.path().join("game");
         fs::create_dir(&game).unwrap();
         let binary = game.join("Game");
-        fs::copy("/bin/sleep", &binary).unwrap();
+        // Keep the writable descriptor out of forks from concurrent tests.
+        let copied = Command::new("/bin/cp")
+            .arg("/bin/sleep")
+            .arg(&binary)
+            .status()
+            .unwrap();
+        assert!(copied.success());
         let mut child = Command::new(&binary)
             .arg("30")
             .current_dir(root.path())
