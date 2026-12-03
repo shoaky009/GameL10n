@@ -24,6 +24,10 @@ use crate::{
 
 mod filter;
 pub use filter::DiscoveryFilter;
+#[cfg(unix)]
+mod executable;
+#[cfg(unix)]
+pub use executable::is_host_program;
 
 pub const PYTHON_MANIFEST_VERSION: u32 = 4;
 pub const PACKAGE_MANIFEST_FILE: &str = "package.json";

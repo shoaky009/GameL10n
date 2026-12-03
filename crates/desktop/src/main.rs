@@ -994,6 +994,17 @@ pub fn show_dialog(ctx: &Context, kind: &str, title: &str, message: String) {
     });
 }
 pub fn open_path(path: PathBuf) -> Result<(), CoreError> {
+    // Opening the bundle itself would launch the game.
+    #[cfg(target_os = "macos")]
+    let path = if path.is_dir()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    {
+        path.join("Contents")
+    } else {
+        path
+    };
     if !path.exists() {
         return Err(CoreError::InvalidData(format!(
             "文件或目录不存在：{}",

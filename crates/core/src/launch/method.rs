@@ -76,9 +76,9 @@ impl GameLaunchSettings {
                 }
                 #[cfg(unix)]
                 {
-                    command.args(shlex::split(arguments).ok_or_else(|| CoreError::InvalidData(
-                        "启动参数中的引号或转义不完整。".into()
-                    ))?);
+                    command.args(shlex::split(arguments).ok_or_else(|| {
+                        CoreError::InvalidData("启动参数中的引号或转义不完整。".into())
+                    })?);
                 }
             }
             LaunchMethod::LocaleEmulator => {

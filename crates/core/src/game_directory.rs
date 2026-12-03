@@ -61,10 +61,22 @@ pub fn suspected_games(directory: &Path) -> Result<Vec<PathBuf>, CoreError> {
 }
 
 fn looks_like_game(directory: &Path, deadline: Instant) -> bool {
+    let mut executable = false;
+    let bundle_resources;
+    let directory = if directory
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        && directory.join("Contents/MacOS").is_dir()
+    {
+        executable = true;
+        bundle_resources = directory.join("Contents/Resources");
+        bundle_resources.as_path()
+    } else {
+        directory
+    };
     let Ok(entries) = fs::read_dir(directory) else {
         return false;
     };
-    let mut executable = false;
     let mut resources = false;
     for entry in entries.take(MAX_SCAN_ENTRIES).flatten() {
         if Instant::now() >= deadline {
@@ -82,6 +94,15 @@ fn looks_like_game(directory: &Path, deadline: Instant) -> bool {
                 .extension()
                 .and_then(|value| value.to_str());
             executable |= matches!(extension, Some("exe" | "sh"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                executable |= metadata.permissions().mode() & 0o111 != 0
+                    && matches!(
+                        extension,
+                        None | Some("x86" | "x86_64" | "appimage" | "run")
+                    );
+            }
             resources |= matches!(
                 extension,
                 Some(
@@ -107,6 +128,7 @@ fn looks_like_game(directory: &Path, deadline: Instant) -> bool {
                     || name.starts_with("scenario")
                     || name == "gameexe.dat");
         } else if metadata.is_dir() {
+            executable |= name.ends_with(".app") && entry.path().join("Contents/MacOS").is_dir();
             resources |= name.ends_with("_data") || matches!(name.as_str(), "renpy" | "www");
         }
         if executable && resources {
@@ -178,5 +200,49 @@ mod tests {
         }
         fs::create_dir(temporary.path().join("game/main_Data")).unwrap();
         assert!(suspected_games(temporary.path()).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sibling_native_launchers_and_resources_indicate_separate_games() {
+        use std::os::unix::fs::PermissionsExt;
+        let temporary = tempfile::tempdir().unwrap();
+        for (name, launcher, mode) in [
+            ("one", "Game", 0o755),
+            ("two", "Game.x86_64", 0o755),
+            ("assets", "pack", 0o644),
+            ("runtime", "libgame.so", 0o755),
+        ] {
+            let directory = temporary.path().join(name);
+            fs::create_dir(&directory).unwrap();
+            fs::write(directory.join("game.pck"), []).unwrap();
+            let launcher = directory.join(launcher);
+            fs::write(&launcher, []).unwrap();
+            fs::set_permissions(launcher, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        assert_eq!(
+            suspected_games(temporary.path()).unwrap(),
+            [PathBuf::from("one"), PathBuf::from("two")]
+        );
+    }
+
+    #[test]
+    fn only_bundles_with_game_resources_indicate_separate_games() {
+        let temporary = tempfile::tempdir().unwrap();
+        for (name, resource) in [
+            ("First.app", "first.pck"),
+            ("Second.app", "data.xp3"),
+            ("Editor.app", "toolbar.png"),
+        ] {
+            let bundle = temporary.path().join(name);
+            fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+            let resources = bundle.join("Contents/Resources");
+            fs::create_dir_all(&resources).unwrap();
+            fs::write(resources.join(resource), []).unwrap();
+        }
+        assert_eq!(
+            suspected_games(temporary.path()).unwrap(),
+            [PathBuf::from("First.app"), PathBuf::from("Second.app")]
+        );
     }
 }

@@ -5,13 +5,11 @@ use crate::{
     patching::{InstallationJournal, PatchInstaller},
     task_op,
 };
-use gamel10n_engines::{
-    protocol::{
-        EXE_EXTENSION, GAME_ROOT_DIR, LaunchConfiguration, MAX_LAUNCH_ARGUMENTS_BYTES, ProbeResult,
-    },
-};
 #[cfg(windows)]
 use gamel10n_engines::discovery::Inventory;
+use gamel10n_engines::protocol::{
+    EXE_EXTENSION, GAME_ROOT_DIR, LaunchConfiguration, MAX_LAUNCH_ARGUMENTS_BYTES, ProbeResult,
+};
 use gamel10n_translation::files::hash_text;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -100,13 +98,20 @@ fn path_from(root: &Path, value: &str) -> Result<PathBuf, CoreError> {
 
 pub(crate) fn validate_program(path: &Path) -> Result<PathBuf, CoreError> {
     // Existing Windows patch manifests remain installable on every host.
-    if path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+    if path.is_file()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
         return Ok(path.into());
     }
     #[cfg(unix)]
     return native::program(path);
     #[cfg(not(unix))]
-    Err(CoreError::InvalidData(format!("启动程序不存在或不是 EXE：{}", path.display())))
+    Err(CoreError::InvalidData(format!(
+        "启动程序不存在或不是 EXE：{}",
+        path.display()
+    )))
 }
 
 pub(crate) fn validate_configuration(
@@ -156,7 +161,9 @@ pub(crate) fn discover(
                 })
         })
     });
-    let declared = declared.filter(|cfg| cfg!(windows) || !cfg.executable.to_ascii_lowercase().ends_with(EXE_EXTENSION));
+    let declared = declared.filter(|cfg| {
+        cfg!(windows) || !cfg.executable.to_ascii_lowercase().ends_with(EXE_EXTENSION)
+    });
     if let Some(configuration) = declared {
         configuration.validate_relative()?;
         saved.candidates = vec![configuration.executable.clone()];
@@ -184,7 +191,15 @@ pub(crate) fn discover(
         #[cfg(windows)]
         let (executables, complete): (Vec<_>, _) = {
             let inventory = Inventory::scan(&project.game_directory)?;
-            (inventory.files.into_iter().map(|file| file.path).filter(|path| path.to_ascii_lowercase().ends_with(EXE_EXTENSION)).collect(), inventory.complete)
+            (
+                inventory
+                    .files
+                    .into_iter()
+                    .map(|file| file.path)
+                    .filter(|path| path.to_ascii_lowercase().ends_with(EXE_EXTENSION))
+                    .collect(),
+                inventory.complete,
+            )
         };
         #[cfg(unix)]
         let (executables, complete) = (native::candidates(&project.game_directory)?, true);
@@ -256,7 +271,8 @@ pub(crate) fn discover(
         }
         .into();
     }
-    saved.detected_locale_profile = cfg!(windows) && probe.and_then(|probe| probe.launch.as_ref()).is_none()
+    saved.detected_locale_profile = cfg!(windows)
+        && probe.and_then(|probe| probe.launch.as_ref()).is_none()
         && saved.detected.as_ref().is_some_and(|configuration| {
             project
                 .game_directory
@@ -384,12 +400,16 @@ impl Application {
         }
         let plan = if pending {
             Err("上次补丁安装或恢复未完成，请先完成安装或恢复。".to_owned())
-        } else if cfg!(windows) && using_detected
+        } else if cfg!(windows)
+            && using_detected
             && (saved.detected_locale_profile || saved.reason == LEGACY_LOCALE_PROFILE_REASON)
             && method == LaunchMethod::Direct
             && project_method.is_none()
         {
-            Err("此游戏有转区配置，请在程序设置中启用 Locale Emulator，或为此项目指定启动方式。".to_owned())
+            Err(
+                "此游戏有转区配置，请在程序设置中启用 Locale Emulator，或为此项目指定启动方式。"
+                    .to_owned(),
+            )
         } else if let Some(configuration) = &configuration {
             validate_configuration(&project.game_directory, configuration)
                 .and_then(|(target, directory)| {
@@ -427,7 +447,11 @@ impl Application {
 
     async fn installing_or_restoring(&self, id: &str) -> bool {
         self.task_state(id).await.is_some_and(|state| {
-            state.running && matches!(state.operation.as_str(), task_op::INSTALL | task_op::RESTORE)
+            state.running
+                && matches!(
+                    state.operation.as_str(),
+                    task_op::INSTALL | task_op::RESTORE
+                )
         })
     }
 
@@ -554,11 +578,32 @@ mod tests {
     use gamel10n_engines::protocol::{LaunchLocation, LaunchTarget};
     use gamel10n_translation::files::write_json;
 
+    const GAME: &str = if cfg!(windows) { "game.exe" } else { "game" };
+    const SECOND_GAME: &str = if cfg!(windows) {
+        "another.exe"
+    } else {
+        "another"
+    };
+    const PATCH_LAUNCHER: &str = if cfg!(windows) {
+        "launcher.exe"
+    } else {
+        "launcher"
+    };
+
+    fn write_launcher(path: &Path) {
+        std::fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
     async fn fixture() -> (tempfile::TempDir, Application, String) {
         let root = tempfile::tempdir().unwrap();
         let game = root.path().join("game with spaces");
         std::fs::create_dir_all(game.join("bin")).unwrap();
-        std::fs::write(game.join("game.exe"), "original exe").unwrap();
+        write_launcher(&game.join(GAME));
         std::fs::write(game.join("story.bin"), "original story").unwrap();
         let app = Application::open(root.path().join("data"), &crate::ToolPaths::new("missing"))
             .await
@@ -575,6 +620,104 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    async fn launch_result(path: &Path) -> String {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(result) = std::fs::read_to_string(path) {
+                    break result;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("game launch result")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_launch_preserves_arguments_and_skips_windows_programs() {
+        let (_root, app, id) = fixture().await;
+        let game = app.open_project(&id).await.unwrap().game_directory;
+        let binary = game.join("native binary");
+        std::fs::copy("/bin/sh", &binary).unwrap();
+        let windows = game.join("game.exe");
+        write_launcher(&windows);
+        std::fs::write(&windows, b"MZ\x90\0").unwrap();
+        app.detect_launch(&id).await.unwrap();
+        let view = app.launch_view(&id).await.unwrap();
+        assert_eq!(view.candidates, [GAME, "native binary"]);
+        assert!(
+            app.save_launch(&id, Some(configuration("game.exe", "")), &view.revision)
+                .await
+                .is_err()
+        );
+
+        std::fs::remove_file(binary).unwrap();
+        std::fs::write(
+            game.join(GAME),
+            "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" >launch.tmp && mv launch.tmp launch.txt\n",
+        )
+        .unwrap();
+        app.detect_launch(&id).await.unwrap();
+        let view = app.launch_view(&id).await.unwrap();
+        assert_eq!(view.configuration.unwrap().executable, GAME);
+        let mut launch = configuration(GAME, r#""中文 参数" "" 'quote"value' '$(echo expanded)'"#);
+        launch.working_directory = "bin".into();
+        app.save_launch(&id, Some(launch), &view.revision)
+            .await
+            .unwrap();
+        app.launch_game(&id).await.unwrap();
+        let result = launch_result(&game.join("bin/launch.txt")).await;
+        let mut lines = result.lines();
+        assert_eq!(
+            Path::new(lines.next().unwrap()).canonicalize().unwrap(),
+            game.join("bin").canonicalize().unwrap()
+        );
+        assert_eq!(
+            lines.collect::<Vec<_>>(),
+            ["中文 参数", "", "quote\"value", "$(echo expanded)"]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn application_bundle_launches_from_its_parent_or_as_the_project_root() {
+        let root = tempfile::tempdir().unwrap();
+        let games = root.path().canonicalize().unwrap().join("games");
+        let bundle = games.join("游戏.app");
+        let program = bundle.join("Contents/MacOS/actual entry");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(bundle.join("Contents/Info.plist"), r#"<?xml version="1.0"?>
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>actual entry</string></dict></plist>"#).unwrap();
+        write_launcher(&program);
+        std::fs::write(
+            &program,
+            "#!/bin/sh\nprintf 'ready' >launch.tmp && mv launch.tmp launch.txt\n",
+        )
+        .unwrap();
+        for (index, (game, entry)) in [
+            (&games, "游戏.app"),
+            (&bundle, "Contents/MacOS/actual entry"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let app = Application::open(
+                root.path().join(format!("data{index}")),
+                &crate::ToolPaths::new("missing"),
+            )
+            .await
+            .unwrap();
+            let id = app.add_project(game).await.unwrap().id;
+            app.detect_launch(&id).await.unwrap();
+            let view = app.launch_view(&id).await.unwrap();
+            assert_eq!(view.configuration.unwrap().executable, entry);
+            app.launch_game(&id).await.unwrap();
+            assert_eq!(launch_result(&game.join("launch.txt")).await, "ready");
+        }
+    }
+
     fn patch(root: &Path, name: &str, launch: Option<LaunchTarget>) -> PathBuf {
         let directory = root.join(name);
         let payload = directory.join(PAYLOAD_DIRECTORY);
@@ -583,11 +726,7 @@ mod tests {
         if let Some(launch) = &launch
             && launch.location == LaunchLocation::Patch
         {
-            std::fs::write(
-                payload.join(&launch.configuration.executable),
-                "patch launcher",
-            )
-            .unwrap();
+            write_launcher(&payload.join(&launch.configuration.executable));
         }
         let mut manifest = build_manifest(&directory, &Default::default()).unwrap();
         manifest.launch = launch;
@@ -604,7 +743,7 @@ mod tests {
         app.save_project_settings(&id, serde_json::json!({"targetLanguage":"en"}))
             .await
             .unwrap();
-        let manual = configuration("game.exe", "--manual");
+        let manual = configuration(GAME, "--manual");
         app.save_launch(&id, Some(manual.clone()), &initial.revision)
             .await
             .unwrap();
@@ -621,7 +760,7 @@ mod tests {
             adapter: None,
             probe: Some(serde_json::from_value(serde_json::json!({
                 "engineId":"fixture", "adapterId":"fixture", "adapterVersion":"1", "description":"fixture",
-                "requiredFiles":[], "launch":configuration("game.exe", "--detected"),
+                "requiredFiles":[], "launch":configuration(GAME, "--detected"),
             })).unwrap()),
         };
         let guard = app.lock_project(&id).await.unwrap();
@@ -650,7 +789,7 @@ mod tests {
         app.save_launch(&id, None, &revision).await.unwrap();
         assert_eq!(
             app.launch_view(&id).await.unwrap().configuration,
-            Some(configuration("game.exe", "--detected"))
+            Some(configuration(GAME, "--detected"))
         );
     }
 
@@ -658,8 +797,20 @@ mod tests {
     async fn resource_pairs_select_the_game_among_multiple_executables() {
         let (_root, app, id) = fixture().await;
         let game = app.open_project(&id).await.unwrap().game_directory;
-        for executable in ["UnityCrashHandler64.exe", "Config.exe", "another.exe"] {
-            std::fs::write(game.join(executable), "fixture").unwrap();
+        for executable in [
+            if cfg!(windows) {
+                "UnityCrashHandler64.exe"
+            } else {
+                "UnityCrashHandler64"
+            },
+            if cfg!(windows) {
+                "Config.exe"
+            } else {
+                "config"
+            },
+            SECOND_GAME,
+        ] {
+            write_launcher(&game.join(executable));
         }
         std::fs::create_dir(game.join("game_Data")).unwrap();
         std::fs::write(game.join("game_Data/resources.assets"), "asset fixture").unwrap();
@@ -669,7 +820,7 @@ mod tests {
         app.store.save(&project).await.unwrap();
         let view = app.launch_view(&id).await.unwrap();
         assert!(view.can_launch);
-        assert_eq!(view.configuration.unwrap().executable, "game.exe");
+        assert_eq!(view.configuration.unwrap().executable, GAME);
         assert_eq!(view.candidates.len(), 4);
     }
 
@@ -691,13 +842,13 @@ mod tests {
         let mut legacy = app.open_project(&id).await.unwrap();
         legacy.extra.insert(
             "launch".into(),
-            serde_json::json!({"candidates":["game.exe"],"reason":LEGACY_LOCALE_PROFILE_REASON}),
+            serde_json::json!({"candidates":[GAME],"reason":LEGACY_LOCALE_PROFILE_REASON}),
         );
         app.store.save(&legacy).await.unwrap();
         let view = app.launch_view(&id).await.unwrap();
         assert_eq!(
             view.command.unwrap().get_args().next().unwrap(),
-            game.join("game.exe")
+            game.join(GAME)
         );
         let target = configuration("patch launcher.exe", r#"--name "带空格 的名字" """#);
         let build = patch(
@@ -735,7 +886,7 @@ mod tests {
                 .command
                 .unwrap()
                 .get_program(),
-            game.join("game.exe")
+            game.join(GAME)
         );
         app.save_project_settings(&id, serde_json::json!({"launchMethod":null}))
             .await
@@ -745,6 +896,7 @@ mod tests {
         assert!(!view.can_launch && view.reason.contains("LEProc.exe"));
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn unrelated_resource_pairs_and_locale_profiles_do_not_choose_a_launch_route() {
         let (_root, app, id) = fixture().await;
@@ -761,7 +913,7 @@ mod tests {
         assert!(view.reason.contains("转区"));
         app.save_launch(
             &id,
-            Some(configuration("game.exe", "--manual-route")),
+            Some(configuration(GAME, "--manual-route")),
             &view.revision,
         )
         .await
@@ -773,12 +925,12 @@ mod tests {
     async fn ambiguous_entries_require_selection_and_keep_manual_arguments_after_restart() {
         let (root, app, id) = fixture().await;
         let game = app.open_project(&id).await.unwrap().game_directory;
-        std::fs::write(game.join("another.exe"), "fixture").unwrap();
+        write_launcher(&game.join(SECOND_GAME));
         app.detect_launch(&id).await.unwrap();
         let view = app.launch_view(&id).await.unwrap();
         assert!(!view.can_launch);
         assert!(view.reason.contains("多个"));
-        let saved = configuration("another.exe", r#"--name "名字 with spaces" "" --flag"#);
+        let saved = configuration(SECOND_GAME, r#"--name "名字 with spaces" "" --flag"#);
         app.save_launch(&id, Some(saved.clone()), &view.revision)
             .await
             .unwrap();
@@ -796,8 +948,8 @@ mod tests {
     async fn adapter_launch_metadata_selects_an_existing_executable_without_resource_copying() {
         let (_root, app, id) = fixture().await;
         let mut project = app.open_project(&id).await.unwrap();
-        std::fs::write(project.game_directory.join("another.exe"), "fixture").unwrap();
-        let declared = configuration("another.exe", "--original");
+        write_launcher(&project.game_directory.join(SECOND_GAME));
+        let declared = configuration(SECOND_GAME, "--original");
         let probe: ProbeResult = serde_json::from_value(serde_json::json!({
             "engineId":"fixture","adapterId":"fixture","adapterVersion":"1","description":"fixture",
             "requiredFiles":["story.bin"],"launch":declared,
@@ -815,7 +967,7 @@ mod tests {
     async fn installation_switches_launch_configuration_and_restore_keeps_original_settings() {
         let (root, app, id) = fixture().await;
         let game = app.open_project(&id).await.unwrap().game_directory;
-        let original = configuration("game.exe", "--original");
+        let original = configuration(GAME, "--original");
         app.save_launch(
             &id,
             Some(original.clone()),
@@ -823,7 +975,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let installed = configuration("launcher.exe", "--translated");
+        let installed = configuration(PATCH_LAUNCHER, "--translated");
         let directory = patch(
             root.path(),
             "patch",
@@ -841,7 +993,7 @@ mod tests {
         let view = app.launch_view(&id).await.unwrap();
         assert_eq!(view.source, "已安装补丁");
         assert_eq!(view.configuration, Some(installed));
-        let custom = configuration("launcher.exe", "--custom");
+        let custom = configuration(PATCH_LAUNCHER, "--custom");
         app.save_launch(&id, Some(custom.clone()), &view.revision)
             .await
             .unwrap();
@@ -850,7 +1002,7 @@ mod tests {
             Some(custom)
         );
         installer.restore(&game).unwrap();
-        assert!(!game.join("launcher.exe").exists());
+        assert!(!game.join(PATCH_LAUNCHER).exists());
         assert_eq!(
             app.launch_view(&id).await.unwrap().configuration,
             Some(original)
@@ -862,8 +1014,8 @@ mod tests {
      {
         let (root, app, id) = fixture().await;
         let game = app.open_project(&id).await.unwrap().game_directory;
-        std::fs::write(game.join("another.exe"), "fixture").unwrap();
-        let original = configuration("game.exe", "--original");
+        write_launcher(&game.join(SECOND_GAME));
+        let original = configuration(GAME, "--original");
         app.save_launch(
             &id,
             Some(original.clone()),
@@ -871,7 +1023,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let selected = configuration("another.exe", "--translated");
+        let selected = configuration(SECOND_GAME, "--translated");
         let directory = patch(
             root.path(),
             "patch",
@@ -941,7 +1093,7 @@ mod tests {
         let game = app.open_project(&id).await.unwrap().game_directory;
         app.save_launch(
             &id,
-            Some(configuration("game.exe", "")),
+            Some(configuration(GAME, "")),
             &app.launch_view(&id).await.unwrap().revision,
         )
         .await

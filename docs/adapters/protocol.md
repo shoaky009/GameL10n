@@ -47,7 +47,9 @@ Python 适配器入口为 `src/adapter.py`。从标准输入读取一份 UTF-8 J
 
 `probe.launch` 可声明已确认的原游戏入口。修改原 EXE 时，将其登记为 `originalExecutable`，并纳入 `requiredFiles`。配套的已有 `.le.config` 需随所选 EXE 纳入验收并保留原内容。
 
-`build.launch` 的 `location` 为 `"game"` 或 `"patch"`，分别指向已有游戏 EXE 或 `build.files` 中的 EXE。配置含相对 `executable`、可选的 `arguments` 和 `workingDirectory`。工作目录相对安装后的游戏根目录。旧式 `launchExecutable` 指向补丁内的 EXE。未声明入口时沿用原配置。新增可执行输出须明确声明 EXE 入口。
+`build.launch` 的 `location` 为 `"game"` 时指向已有游戏入口，为 `"patch"` 时指向 `build.files` 中的可执行文件。Windows 使用 EXE。Linux 和 macOS 支持具有执行权限的本机程序及带 shebang 的脚本。macOS 的已有游戏可指向 `.app`，补丁自带的应用包须声明其 `Contents/MacOS` 下的实际程序。新增可执行输出须明确声明启动入口。
+
+`executable` 和可选的 `workingDirectory` 均相对安装后的游戏根目录。可选的 `arguments` 在 Windows 上作为命令行尾部原样传递，在 Linux 和 macOS 上按 shell 引号规则拆分后直接传给程序。旧式 `launchExecutable` 指向补丁内的可执行文件，使用游戏根目录和空参数。未声明入口时沿用原配置。
 
 ## 依赖与发布
 

@@ -6,7 +6,7 @@ pub(crate) mod font_advice;
 pub(crate) mod glyph_repair;
 mod verification;
 
-pub(crate) const VERIFIER_REVISION: u32 = 25;
+pub(crate) const VERIFIER_REVISION: u32 = 26;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -30,7 +30,7 @@ use crate::{
     discovery::{Inventory, PACKAGE_MANIFEST_FILE, resolve_relative},
     native_tools::RUNTIME_MANIFEST,
     protocol::{
-        AdapterRequest, AdapterResponse, BuildMode, ExtractionResult, OP_EXTRACT,
+        AdapterRequest, AdapterResponse, BuildMode, EXE_EXTENSION, ExtractionResult, OP_EXTRACT,
         OP_PROBE, OP_VALIDATE, PROTOCOL_VERSION, ProbeResult, STAGE_EXTRACTION,
     },
     python::{ISOLATED_FLAG, MAX_PYTHON_TIMEOUT_SECS, PYTHON_BASE_ARGS, PythonAdapter},
@@ -1257,12 +1257,16 @@ impl EngineService {
                     .and_then(|value| value.to_str())
                     .unwrap_or("")
                     .to_lowercase();
-                if ["exe", "bat", "cmd", "ps1"].contains(&extension.as_str())
+                let executable = ["exe", "bat", "cmd", "ps1"].contains(&extension.as_str());
+                #[cfg(unix)]
+                let executable =
+                    executable || crate::discovery::is_host_program(&output.join(&file.path));
+                if executable
                     && launch.is_none()
                     && !resolve_relative(&request.source_directory, &file.path)?.is_file()
                 {
                     return Err(EngineError::Protocol(
-                        "可执行补丁输出必须声明明确的 EXE 启动入口。".into(),
+                        "新增可执行补丁输出必须声明明确的启动入口。".into(),
                     ));
                 }
                 if extension == "exe" {

@@ -7,6 +7,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
 use chrono::{DateTime, Utc};
 use gamel10n_engines::protocol::{BuildMode, GAME_ROOT_DIR, LaunchLocation, LaunchTarget};
 use gamel10n_translation::{
@@ -60,6 +63,9 @@ pub struct PatchManifest {
 pub struct PatchFile {
     pub relative_path: String,
     pub sha256: String,
+    /// Execute bits of the built file, retained when transport drops POSIX permissions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unix_execute_bits: Option<u32>,
     /// Build-time source identity; replacement installs back up the actual current file.
     #[serde(default)]
     pub expected_original_sha256: Option<String>,
@@ -309,7 +315,9 @@ impl PatchInstaller {
                 },
                 &launch.configuration.executable,
             )?;
-            if !executable.is_file() {
+            if launch.location == LaunchLocation::Game {
+                crate::launch::validate_program(&executable)?;
+            } else if !executable.is_file() {
                 return Err(invalid(format!("启动程序不存在：{}", executable.display())));
             }
             let working = &launch.configuration.working_directory;
@@ -476,14 +484,31 @@ impl PatchInstaller {
                 .iter()
                 .position(|entry| same_relative(&entry.relative_path, &file.relative_path));
             if same_hash(current.as_deref(), Some(&file.sha256)) {
-                result.unchanged_files += 1;
-                continue;
+                #[cfg(unix)]
+                let needs_execute = {
+                    let original = match existing {
+                        Some(position) => journal.entries[position]
+                            .backup_relative_path
+                            .as_deref()
+                            .map(|relative| safe_path(&game, relative))
+                            .transpose()?,
+                        None => Some(target.clone()),
+                    };
+                    let payload_mode = fs::metadata(&source)?.permissions().mode();
+                    let expected = unix_install_mode(file, payload_mode, original.as_deref())?;
+                    fs::metadata(&target)?.permissions().mode() & 0o111 != expected & 0o111
+                };
+                #[cfg(not(unix))]
+                let needs_execute = false;
+                if !needs_execute {
+                    result.unchanged_files += 1;
+                    continue;
+                }
             }
             let original_present = existing.is_some_and(|position| {
-                same_hash(
-                    current.as_deref(),
-                    journal.entries[position].original_sha256.as_deref(),
-                )
+                let entry = &journal.entries[position];
+                same_hash(current.as_deref(), entry.original_sha256.as_deref())
+                    && !same_hash(current.as_deref(), entry.installed_sha256.as_deref())
             });
             let mut move_original_to_backup = false;
             let mut refresh_existing_backup = false;
@@ -599,7 +624,10 @@ impl PatchInstaller {
                 .map(|relative| safe_path(&game, relative))
                 .transpose()?;
             atomic_copy(
-                &source, &target, &file.sha256, expected_current,
+                &source,
+                &target,
+                file,
+                expected_current,
                 #[cfg(unix)]
                 original.as_deref(),
             )?;
@@ -1043,6 +1071,16 @@ impl PatchInstaller {
                     continue;
                 }
             } else if same_hash(current.as_deref(), entry.pending_sha256.as_deref()) {
+                if entry.installed_sha256.is_none()
+                    && same_hash(current.as_deref(), entry.original_sha256.as_deref())
+                    && self.find_original_backup(game, &entry)?.is_none()
+                {
+                    // A permissions-only install was interrupted before moving the original.
+                    if !self.complete_restore(game, journal, position)? {
+                        conflicts.push(entry.relative_path.clone());
+                    }
+                    continue;
+                }
                 journal.entries[position].installed_sha256 = entry.pending_sha256.clone();
                 journal.entries[position].pending_sha256 = None;
             } else if (entry.installed_sha256.is_some()
@@ -1399,8 +1437,13 @@ pub fn build_manifest(
         original_hashes.entry(relative_path_key(path)).or_insert(hash);
     }
     for relative in paths {
+        let source = safe_path(&payload, &relative)?;
         manifest.files.push(PatchFile {
-            sha256: hash_file(&safe_path(&payload, &relative)?)?,
+            sha256: hash_file(&source)?,
+            #[cfg(unix)]
+            unix_execute_bits: Some(fs::metadata(&source)?.permissions().mode() & 0o111),
+            #[cfg(not(unix))]
+            unix_execute_bits: None,
             expected_original_sha256: original_hashes
                 .get(&relative_path_key(&relative))
                 .map(|&hash| hash.clone()),
@@ -1453,6 +1496,12 @@ fn validate_manifest(manifest: &mut PatchManifest) -> Result<(), CoreError> {
     let mut paths = HashSet::new();
     for file in &mut manifest.files {
         file.relative_path = normalize_relative(&file.relative_path)?;
+        if file
+            .unix_execute_bits
+            .is_some_and(|bits| bits & !0o111 != 0)
+        {
+            return Err(invalid("补丁清单包含无效的执行权限。"));
+        }
         validate_hash(&file.sha256)?;
         file.sha256.make_ascii_lowercase();
         if let Some(original) = &file.expected_original_sha256 {
@@ -1758,10 +1807,34 @@ fn choose_backup(
     Ok(candidate)
 }
 
+#[cfg(unix)]
+fn unix_install_mode(
+    file: &PatchFile,
+    payload_mode: u32,
+    original: Option<&Path>,
+) -> Result<u32, CoreError> {
+    let execute_bits = file.unix_execute_bits.unwrap_or(payload_mode & 0o111);
+    if let Some(original) = original {
+        match fs::metadata(original) {
+            Ok(metadata) => {
+                let mode = metadata.permissions().mode() & 0o777;
+                return Ok(if mode & 0o111 == 0 {
+                    mode | execute_bits
+                } else {
+                    mode
+                });
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok((payload_mode & 0o666) | execute_bits)
+}
+
 fn atomic_copy(
     source: &Path,
     target: &Path,
-    expected_hash: &str,
+    file: &PatchFile,
     expected_current: Option<&str>,
     #[cfg(unix)] original: Option<&Path>,
 ) -> Result<(), CoreError> {
@@ -1775,27 +1848,15 @@ fn atomic_copy(
     io::copy(&mut input, temporary.as_file_mut())?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let payload_mode = input.metadata()?.permissions().mode();
-        let mut mode = payload_mode;
-        if let Some(original) = original {
-            match fs::metadata(original) {
-                Ok(metadata) => {
-                    mode = metadata.permissions().mode();
-                    if mode & 0o111 == 0 {
-                        mode |= payload_mode & 0o111;
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        // Rebuilt game executables retain their original access. New launchers use the payload mode.
-        temporary.as_file().set_permissions(fs::Permissions::from_mode(mode & 0o777))?;
+        let mode = unix_install_mode(file, payload_mode, original)?;
+        temporary
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(mode))?;
     }
     temporary.flush()?;
     temporary.as_file().sync_all()?;
-    ensure_hash(temporary.path(), Some(expected_hash))?;
+    ensure_hash(temporary.path(), Some(&file.sha256))?;
     ensure_hash(target, expected_current)?;
     check_path(target)?;
     let original_permissions = if target.is_file() {
@@ -3073,11 +3134,13 @@ mod tests {
                 PatchFile {
                     relative_path: "Data.bin".into(),
                     sha256: hash_text("a"),
+                    unix_execute_bits: None,
                     expected_original_sha256: None,
                 },
                 PatchFile {
                     relative_path: "data.bin".into(),
                     sha256: hash_text("b"),
+                    unix_execute_bits: None,
                     expected_original_sha256: None,
                 },
             ],
@@ -3145,18 +3208,116 @@ mod tests {
         fs::set_permissions(&payload_launcher, fs::Permissions::from_mode(0o751)).unwrap();
         build_manifest(&fixture.patch, &BTreeMap::new()).unwrap();
 
-        for _ in 0..2 {
-            fixture.installer.install(&fixture.game, &fixture.patch).unwrap();
-            assert_eq!(fs::metadata(&game).unwrap().permissions().mode() & 0o777, 0o750);
-            assert_eq!(fs::metadata(&launcher).unwrap().permissions().mode() & 0o777, 0o751);
-            let output = std::process::Command::new(&launcher).current_dir(&fixture.game).output().unwrap();
+        // Archive extractors can clear execute bits on otherwise identical payload bytes.
+        fs::set_permissions(&payload_launcher, fs::Permissions::from_mode(0o640)).unwrap();
+        for attempt in 0..2 {
+            if attempt == 1 {
+                fs::set_permissions(&game, fs::Permissions::from_mode(0o640)).unwrap();
+                fs::set_permissions(&launcher, fs::Permissions::from_mode(0o641)).unwrap();
+            }
+            fixture
+                .installer
+                .install(&fixture.game, &fixture.patch)
+                .unwrap();
+            assert_eq!(
+                fs::metadata(&game).unwrap().permissions().mode() & 0o777,
+                0o750
+            );
+            assert_eq!(
+                fs::metadata(&launcher).unwrap().permissions().mode() & 0o777,
+                0o751
+            );
+            let output = std::process::Command::new(&launcher)
+                .current_dir(&fixture.game)
+                .output()
+                .unwrap();
             assert!(output.status.success());
             assert_eq!(output.stdout, b"translated");
         }
         fixture.installer.restore(&fixture.game).unwrap();
-        assert_eq!(fs::metadata(&game).unwrap().permissions().mode() & 0o777, 0o750);
+        assert_eq!(
+            fs::metadata(&game).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
         assert!(!launcher.exists());
-        assert_eq!(std::process::Command::new(&game).output().unwrap().stdout, b"original");
+        assert_eq!(
+            std::process::Command::new(&game).output().unwrap().stdout,
+            b"original"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_manifest_uses_payload_execute_bits_and_restores_identical_original() {
+        let fixture = Fixture::new();
+        let launcher = fixture.game.join("launch");
+        let payload = fixture.payload.join("launch");
+        fs::write(&payload, b"#!/bin/sh\nprintf legacy").unwrap();
+        fs::copy(&payload, &launcher).unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&payload, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut manifest = build_manifest(&fixture.patch, &BTreeMap::new()).unwrap();
+        manifest.files[0].unix_execute_bits = None;
+        write_json(&fixture.patch.join(MANIFEST_FILENAME), &manifest).unwrap();
+
+        let result = fixture
+            .installer
+            .install(&fixture.game, &fixture.patch)
+            .unwrap();
+        assert_eq!(result.installed_files, 1);
+        assert_eq!(
+            std::process::Command::new(&launcher)
+                .output()
+                .unwrap()
+                .stdout,
+            b"legacy"
+        );
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o644)).unwrap();
+        fixture
+            .installer
+            .install(&fixture.game, &fixture.patch)
+            .unwrap();
+        let result = fixture
+            .installer
+            .install(&fixture.game, &fixture.patch)
+            .unwrap();
+        assert_eq!(result.unchanged_files, 1);
+        fixture.installer.restore(&fixture.game).unwrap();
+        assert_eq!(
+            fs::metadata(&launcher).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert!(!fixture.game.join("launch.bak").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_permissions_only_install_retries_before_backup_move() {
+        let fixture = Fixture::new();
+        fixture.prepare();
+        let target = fixture.game.join("data.bin");
+        let payload = fixture.payload.join("data.bin");
+        fs::write(&payload, b"original").unwrap();
+        fs::set_permissions(&payload, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        build_manifest(&fixture.patch, &BTreeMap::new()).unwrap();
+        let mut entry = fixture.entry();
+        entry.pending_sha256.clone_from(&entry.original_sha256);
+        fixture.save_entry(entry);
+
+        fixture
+            .installer
+            .install(&fixture.game, &fixture.patch)
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        fixture.installer.restore(&fixture.game).unwrap();
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
     }
 
     #[test]

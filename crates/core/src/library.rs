@@ -841,6 +841,7 @@ mod tests {
             files: vec![PatchFile {
                 relative_path: "script.txt".into(),
                 sha256: hash_bytes(patched_bytes),
+                unix_execute_bits: None,
                 expected_original_sha256: None,
             }],
             mode: Default::default(),

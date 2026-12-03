@@ -81,11 +81,13 @@ With stripped type trees, establish field layout and consumers before rewriting.
 only when the implemented path needs them. Report observed unhandled categories in warnings; resource tests do not prove full coverage.
 Build: {files:[relativePath],mode:"replace"|"overlay",warnings:[],launchExecutable:null}. Missing mode means replace.
 Optional build.launch:{location:"game"|"patch",executable,arguments:"",workingDirectory:"."} declares one complete launch
-configuration. game refers to an existing game EXE and need not copy it into files; patch requires that EXE in files.
-workingDirectory is relative to the installed game root; arguments is an unmodified Windows command-line tail.
-launchExecutable remains supported for a patch-output EXE with empty arguments and the game root as working directory.
-If both fields are returned they must select the same patch EXE. Omit launch metadata to inherit the project's original entry.
-Write files only inside outputDirectory and declare all outputs. New paths including a launch EXE are permitted.
+configuration. game refers to an existing game entry (including a macOS .app). patch requires the executable file in files.
+Windows entries use EXEs. Linux and macOS entries use executable host binaries or scripts with a shebang and execute permission.
+For a patch-supplied .app, declare its actual Contents/MacOS executable file. workingDirectory is relative to the installed game root.
+Windows passes arguments as a raw command-line tail. Linux and macOS split shell-style quoted words into argv without shell expansion.
+launchExecutable selects a patch-output executable with empty arguments and the game root as working directory.
+If both fields are returned they must select the same patch entry. Omit launch metadata to inherit the project's original entry.
+Write files only inside outputDirectory and declare all outputs.
 In replace mode, original-text build must reproduce every source resource byte for byte under its original path;
 translated builds must also preserve every source resource path.
 Original-text verification supplies source strings as translations. Compare the supplied text with the source before re-encoding or repacking a member.
@@ -114,10 +116,10 @@ verification stages solely for smaller output. Retain this choice on continuatio
 Keep the original executable name and launch entry by default. EXE changes need an identified runtime requirement;
 output necessary changes under the original relative path in replace mode. The host handles installation backups;
 do not modify sources, create adapter-managed backups or emit a renamed game EXE merely to preserve the original.
-Only when launch-time setup requires a launcher, output a standalone EXE, explain the need, include it in files
+Only when launch-time setup requires a launcher, output a standalone executable for the game platform, explain the need, include it in files
 and declare that relative path through launch or launchExecutable.
-New EXE/CMD/BAT/PowerShell outputs require an explicit EXE launch entry through launch or launchExecutable;
-the host rejects ambiguous entry points. Per-EXE .le.config files must be discovered and included alongside selected EXEs,
+New EXE/CMD/BAT/PowerShell outputs and executable Unix programs or scripts require an explicit entry through launch or launchExecutable.
+Per-EXE .le.config files must be discovered and included alongside selected EXEs,
 preserved byte for byte during translated builds. Host checks these conditions before publication.
 Omitting both launch declarations retains the original entry; do not hide a required font or locale launcher.
 Preserve the original locale launch route/profile and working directory. Existing *.exe.le.config is strong evidence of
