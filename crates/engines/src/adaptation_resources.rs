@@ -659,7 +659,11 @@ mod tests {
         fs::create_dir_all(request.game_directory.join("nested")).expect("game directory");
         fs::create_dir_all(workspace.join("resources/nested")).expect("resource directory");
         fs::write(request.game_directory.join("nested/keep.bin"), b"original").expect("game");
-        fs::write(workspace.join("resources/nested/KEEP.bin"), b"retained copy").expect("resource");
+        fs::write(
+            workspace.join("resources/nested/KEEP.bin"),
+            b"retained copy",
+        )
+        .expect("resource");
         fs::write(workspace.join("resources/old.bin"), b"old patch").expect("stale resource");
         fs::write(workspace.join("resources/orphan.bin"), b"interrupted copy").expect("orphan");
         fs::write(workspace.join("src/adapter.py"), b"source").expect("source");

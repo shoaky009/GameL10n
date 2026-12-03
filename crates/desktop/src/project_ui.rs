@@ -672,9 +672,7 @@ async fn browse_game(ctx: &Context, app_bundle: bool) -> Result<(), CoreError> {
                 .add_filter("macOS 应用", &["app"])
                 .pick_file();
         }
-        dialog
-            .set_title("选择游戏安装目录")
-            .pick_folder()
+        dialog.set_title("选择游戏安装目录").pick_folder()
     })
     .await?;
     if let Some(folder) = folder {

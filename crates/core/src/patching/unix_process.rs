@@ -26,7 +26,9 @@ pub(super) fn game_running(game: &Path) -> io::Result<bool> {
     }
     Ok(output.stdout.split(|byte| *byte == 0).any(|field| {
         let field = field.strip_prefix(b"\n").unwrap_or(field);
-        field.strip_prefix(b"n").is_some_and(|name| Path::new(OsStr::from_bytes(name)).starts_with(game))
+        field
+            .strip_prefix(b"n")
+            .is_some_and(|name| Path::new(OsStr::from_bytes(name)).starts_with(game))
     }))
 }
 
@@ -41,7 +43,11 @@ mod tests {
         fs::create_dir(&game).unwrap();
         let binary = game.join("Game");
         fs::copy("/bin/sleep", &binary).unwrap();
-        let mut child = Command::new(&binary).arg("30").current_dir(root.path()).spawn().unwrap();
+        let mut child = Command::new(&binary)
+            .arg("30")
+            .current_dir(root.path())
+            .spawn()
+            .unwrap();
         let busy = crate::patching::ensure_game_closed(&game);
         child.kill().unwrap();
         child.wait().unwrap();

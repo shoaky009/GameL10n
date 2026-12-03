@@ -509,8 +509,11 @@ impl Application {
         #[cfg(unix)]
         let helper = ToolProcess::new(self.tools.root.join("host/gamel10n-credentials"));
         #[cfg(not(unix))]
-        let helper = ToolProcess::new(self.tools.python())
-            .with_arguments([self.tools.root.join(CREDENTIALS_HELPER_PATH).into_os_string()]);
+        let helper = ToolProcess::new(self.tools.python()).with_arguments([self
+            .tools
+            .root
+            .join(CREDENTIALS_HELPER_PATH)
+            .into_os_string()]);
         let response: Value = helper
             .with_timeout(KEY_TRANSFORM_TIMEOUT)
             .execute(
@@ -946,14 +949,26 @@ mod tests {
             protocol: PROTOCOL_CHAT_COMPLETIONS.into(),
             ..ApiProfile::default()
         };
-        app.save_api_profile(profile, Some(key.into()), true).await.unwrap();
+        app.save_api_profile(profile, Some(key.into()), true)
+            .await
+            .unwrap();
         drop(app);
-        assert!(!fs::read_to_string(data.join(SETTINGS_FILENAME)).unwrap().contains(key));
+        assert!(
+            !fs::read_to_string(data.join(SETTINGS_FILENAME))
+                .unwrap()
+                .contains(key)
+        );
         let app = Application::open(data, &tools).await.unwrap();
-        let mut saved = app.settings().await.unwrap().api_configuration.profiles.remove(0);
+        let mut saved = app
+            .settings()
+            .await
+            .unwrap()
+            .api_configuration
+            .profiles
+            .remove(0);
         assert_eq!(app.decrypt_key(&saved).await.unwrap(), key);
         let sealed = saved.encrypted_api_key.as_mut().unwrap();
-        sealed.replace_range(sealed.len()-4.., "AAAA");
+        sealed.replace_range(sealed.len() - 4.., "AAAA");
         assert!(app.decrypt_key(&saved).await.is_err());
     }
 

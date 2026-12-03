@@ -200,7 +200,11 @@ impl LaunchConfiguration {
                     .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
         };
         if !relative(&self.executable)
-            || (cfg!(windows) && !self.executable.to_ascii_lowercase().ends_with(EXE_EXTENSION))
+            || (cfg!(windows)
+                && !self
+                    .executable
+                    .to_ascii_lowercase()
+                    .ends_with(EXE_EXTENSION))
             || self.executable == GAME_ROOT_DIR
             || !relative(&self.working_directory)
             || self.arguments.len() > MAX_LAUNCH_ARGUMENTS_BYTES
@@ -242,7 +246,10 @@ impl BuildResult {
             }
             return Ok(Some(launch.clone()));
         }
-        let launch = self.launch_executable.as_ref().map(|executable| LaunchTarget {
+        let launch = self
+            .launch_executable
+            .as_ref()
+            .map(|executable| LaunchTarget {
                 location: LaunchLocation::Patch,
                 configuration: LaunchConfiguration {
                     executable: executable.clone(),
@@ -475,7 +482,11 @@ mod tests {
             };
             assert!(configuration.validate_relative().is_err(), "{executable}");
         }
-        let native = LaunchConfiguration { executable: "bin/game".into(), working_directory: ".".into(), ..Default::default() };
+        let native = LaunchConfiguration {
+            executable: "bin/game".into(),
+            working_directory: ".".into(),
+            ..Default::default()
+        };
         assert_eq!(native.validate_relative().is_ok(), cfg!(unix));
         let mut configuration = LaunchConfiguration {
             executable: "game.exe".into(),

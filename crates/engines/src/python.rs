@@ -22,9 +22,10 @@ pub(crate) fn pinned_runtime_matches(pin: &serde_json::Value, runtime: &serde_js
     ) else {
         return false;
     };
-    let distributions: serde_json::Value =
-        serde_json::from_str(include_str!("../../../third_party/python/distributions.json"))
-            .expect("bundled CPython distribution pins");
+    let distributions: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../third_party/python/distributions.json"
+    ))
+    .expect("bundled CPython distribution pins");
     if pin["pythonVersion"] != distributions["version"] {
         return false;
     }
@@ -42,7 +43,9 @@ pub(crate) fn pinned_runtime_matches(pin: &serde_json::Value, runtime: &serde_js
     let target = format!("{}-{suffix}", std::env::consts::ARCH);
     let archives = &distributions["archives"];
     archives[target].as_str() == Some(installed)
-        && archives.as_object().is_some_and(|known| known.values().any(|v| v == pinned))
+        && archives
+            .as_object()
+            .is_some_and(|known| known.values().any(|v| v == pinned))
 }
 pub(crate) const ISOLATED_FLAG: &str = "--isolated";
 const MAX_ADAPTER_DIAGNOSTIC_BYTES: u64 = 8 * 1024 * 1024;
@@ -246,8 +249,10 @@ mod tests {
 
     #[test]
     fn portable_python_accepts_only_a_known_equivalent_host_archive() {
-        let distributions: serde_json::Value =
-            serde_json::from_str(include_str!("../../../third_party/python/distributions.json")).unwrap();
+        let distributions: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../third_party/python/distributions.json"
+        ))
+        .unwrap();
         let archives = &distributions["archives"];
         let host = match (std::env::consts::OS, std::env::consts::ARCH) {
             ("linux", arch) if cfg!(target_env = "gnu") => format!("{arch}-unknown-linux-gnu"),
@@ -257,10 +262,12 @@ mod tests {
         };
         let runtime = serde_json::json!({"archiveSha256":archives[&host]});
         for hash in archives.as_object().unwrap().values() {
-            let pin = serde_json::json!({"pythonVersion":distributions["version"], "pythonSha256":hash});
+            let pin =
+                serde_json::json!({"pythonVersion":distributions["version"], "pythonSha256":hash});
             assert!(pinned_runtime_matches(&pin, &runtime));
         }
-        let unknown = serde_json::json!({"pythonVersion":distributions["version"], "pythonSha256":"custom"});
+        let unknown =
+            serde_json::json!({"pythonVersion":distributions["version"], "pythonSha256":"custom"});
         assert!(!pinned_runtime_matches(&unknown, &runtime));
         let wrong = serde_json::json!({"pythonVersion":"3.13", "pythonSha256":archives[&host]});
         assert!(!pinned_runtime_matches(&wrong, &runtime));

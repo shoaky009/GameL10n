@@ -620,7 +620,9 @@ impl PatchInstaller {
             }
             self.report_file("正在复制补丁到游戏目录", &source, &file.relative_path);
             #[cfg(unix)]
-            let original = entry.backup_relative_path.as_deref()
+            let original = entry
+                .backup_relative_path
+                .as_deref()
                 .map(|relative| safe_path(&game, relative))
                 .transpose()?;
             atomic_copy(
@@ -1254,7 +1256,8 @@ impl PatchInstaller {
                 ) {
                     return Ok(false);
                 }
-                if cfg!(unix) && entry.installed_sha256.is_none() && entry.pending_sha256.is_some() {
+                if cfg!(unix) && entry.installed_sha256.is_none() && entry.pending_sha256.is_some()
+                {
                     // Interrupted before moving the current original into its backup.
                     // The target still carries the metadata recorded for this install.
                     ensure_hash(&target, entry.original_sha256.as_deref())?;

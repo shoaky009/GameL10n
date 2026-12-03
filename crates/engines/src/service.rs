@@ -634,7 +634,8 @@ impl EngineService {
             let reference = match pinned {
                 Some(reference) => reference,
                 None => {
-                    current = read_json(&pin).map_err(|error| EngineError::Protocol(error.to_string()))?;
+                    current = read_json(&pin)
+                        .map_err(|error| EngineError::Protocol(error.to_string()))?;
                     &current
                 }
             };
@@ -644,9 +645,13 @@ impl EngineService {
             return self.helper(&json!({"operation":"prepare_siglus_zip","library":library,"shared":self.shared_directory,"reference":reference}),cancellation).await;
         }
         let prepared = self.helper(&json!({"operation":"prepare_siglus","assets":self.asset_root,"shared":self.shared_directory}), cancellation).await?;
-        if pinned.is_some_and(|pin| pin["revision"] != prepared["revision"]
-            || pin["librarySha256"] != prepared["librarySha256"]) {
-            return Err(EngineError::Rejected("缺少此版本的 Siglus 工具，请恢复原工具文件。".into()));
+        if pinned.is_some_and(|pin| {
+            pin["revision"] != prepared["revision"]
+                || pin["librarySha256"] != prepared["librarySha256"]
+        }) {
+            return Err(EngineError::Rejected(
+                "缺少此版本的 Siglus 工具，请恢复原工具文件。".into(),
+            ));
         }
         Ok(prepared)
     }
@@ -855,7 +860,9 @@ impl EngineService {
                     .get("reference")
                     .ok_or_else(|| EngineError::Protocol("依赖缺少 reference。".into()))?;
                 let library = if reference.get("kind").and_then(Value::as_str) == Some("siglus") {
-                    let prepared = self.siglus_checked(Some(reference), force_rehash, cancellation).await?;
+                    let prepared = self
+                        .siglus_checked(Some(reference), force_rehash, cancellation)
+                        .await?;
                     PathBuf::from(
                         prepared["library"]
                             .as_str()
@@ -2874,11 +2881,19 @@ with open(r['responseFile'],'w',encoding='utf-8') as output:
         fs::copy(pins.join(relative), &archive).unwrap();
         let service = EngineService::new(root.path(), tools).with_shared_directory(shared);
         let cancel = CancellationToken::new();
-        let prepared = service.siglus_checked(Some(&previous), true, &cancel).await.unwrap();
+        let prepared = service
+            .siglus_checked(Some(&previous), true, &cancel)
+            .await
+            .unwrap();
         assert_eq!(prepared["librarySha256"], previous["librarySha256"]);
         assert_eq!(prepared["library"], json!(archive));
         fs::write(&archive, b"edited").unwrap();
-        assert!(service.siglus_checked(Some(&previous), true, &cancel).await.is_err());
+        assert!(
+            service
+                .siglus_checked(Some(&previous), true, &cancel)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

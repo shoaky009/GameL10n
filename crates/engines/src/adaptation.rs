@@ -4181,7 +4181,11 @@ mod tests {
         let native = paths.root.join("vntextpatch");
         fs::create_dir_all(&native).expect("native dir");
         fs::write(paths.vntextpatch(), b"old native").expect("old native");
-        fs::write(native.join(crate::native_tools::CAPSTONE_LIBRARY), b"decoder").expect("decoder");
+        fs::write(
+            native.join(crate::native_tools::CAPSTONE_LIBRARY),
+            b"decoder",
+        )
+        .expect("decoder");
         write_json(
             &paths.root.join("python/runtime.json"),
             &json!({"archiveSha256":"fixture"}),
@@ -4339,7 +4343,10 @@ mod tests {
         .expect("runtime");
         fs::write(paths.vntextpatch(), b"fixture native bytes").expect("native pin input");
         fs::write(
-            paths.root.join("vntextpatch").join(crate::native_tools::CAPSTONE_LIBRARY),
+            paths
+                .root
+                .join("vntextpatch")
+                .join(crate::native_tools::CAPSTONE_LIBRARY),
             b"fixture decoder",
         )
         .expect("native companion");

@@ -140,7 +140,10 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                     .strip_prefix(&project.game_directory)
                     .ok()
                     .filter(|path| !path.as_os_str().is_empty())
-                    .map(|path| path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"))
+                    .map(|path| {
+                        path.to_string_lossy()
+                            .replace(std::path::MAIN_SEPARATOR, "/")
+                    })
                     .unwrap_or_else(|| selected.path().display().to_string());
                 let id = input.project_id.clone();
                 ctx.update(move |ui| {

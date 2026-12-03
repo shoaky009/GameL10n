@@ -2619,7 +2619,10 @@ mod tests {
         // These pinned bytes are never executed: the fixture uses only its Python JSON adapter.
         fs::write(tools.vntextpatch(), b"unused native fixture").unwrap();
         fs::write(
-            tools.root.join("vntextpatch").join(crate::native_tools::CAPSTONE_LIBRARY),
+            tools
+                .root
+                .join("vntextpatch")
+                .join(crate::native_tools::CAPSTONE_LIBRARY),
             b"unused capstone fixture",
         )
         .unwrap();
