@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Build fixed NativeAOT parser/inspectors and check JSON fixtures without running games."""
 import argparse
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import platform
 import struct
 import subprocess
 import tempfile
+import urllib.request
 import zipfile
 
 
@@ -33,18 +37,18 @@ def invoke(executable, mode, request):
     return result['result']
 
 
-def verify(executable):
+def verify(executable, pe_sample):
     mapping = invoke(executable, 'component', dict(operation='glyph_plan', texts=['汉'], allowedSlots=[0xE000], preservedTexts=[], map={}))['map']
     assert mapping == {'57344': ord('汉')}, mapping
     encoded = invoke(executable, 'component', dict(operation='glyph_encode', texts=['汉かな'], map=mapping))['values']
     decoded = invoke(executable, 'component', dict(operation='glyph_decode', values=encoded, map=mapping))['texts']
     assert decoded == ['汉かな'], decoded
-    imports = invoke(executable, 'inspect', dict(operation='pe_imports', path=str(executable), query='GetProcAddress', limit=4))
+    imports = invoke(executable, 'inspect', dict(operation='pe_imports', path=str(pe_sample), limit=4))
     assert imports['totalImports'] > 0, imports
-    data = executable.read_bytes()
+    data = pe_sample.read_bytes()
     pe = struct.unpack_from('<I', data, 60)[0]
     entry_rva = struct.unpack_from('<I', data, pe+24+16)[0]
-    code = invoke(executable, 'inspect', dict(operation='pe_code', path=str(executable), addressKind='rva',
+    code = invoke(executable, 'inspect', dict(operation='pe_code', path=str(pe_sample), addressKind='rva',
                   ranges=[dict(address=str(entry_rva), length=64)], instructionLimit=12))
     assert code['status'] == 'completed' and code['ranges'][0]['decodedBytes'] > 0, code
     scratch = Path(__file__).resolve().parents[1] / 'target' / 'tmp'
@@ -61,6 +65,41 @@ def verify(executable):
     return dict(glyphRoundtrip=True, peImports=True, capstoneDecode=True, il2cppLiterals=True)
 
 
+def runtime_identifier():
+    system = {'Windows': 'win', 'Linux': 'linux', 'Darwin': 'osx'}.get(platform.system())
+    arch = {'amd64': 'x64', 'x86_64': 'x64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(platform.machine().lower())
+    if not system or not arch or (system == 'win' and arch != 'x64'):
+        raise ValueError(f'Unsupported host: {platform.system()} {platform.machine()}')
+    return f'{system}-{arch}'
+
+
+def prepare_capstone(repo, output, rid):
+    root = repo / 'third_party/Capstone'
+    hosts = json.loads((root / 'hosts.json').read_text(encoding='utf-8'))
+    pin = hosts['osx-universal2' if rid.startswith('osx-') else rid]
+    library = output / pin['library']
+    if library.is_file() and hashlib.sha256(library.read_bytes()).hexdigest() == pin['sha256']:
+        return
+    if 'wheel' in pin:
+        with urllib.request.urlopen(pin['wheel'], timeout=90) as response:
+            wheel = response.read()
+        if hashlib.sha256(wheel).hexdigest() != pin['wheelSha256']:
+            raise ValueError(f'Capstone wheel hash mismatch for {rid}')
+        with zipfile.ZipFile(io.BytesIO(wheel)) as archive:
+            contents = archive.read('capstone/lib/' + pin['library'])
+    else:
+        contents = (root / pin['library']).read_bytes()
+    if hashlib.sha256(contents).hexdigest() != pin['sha256']:
+        raise ValueError(f'Capstone library hash mismatch for {rid}')
+    with tempfile.NamedTemporaryFile(dir=output, delete=False) as pending:
+        pending.write(contents)
+    try:
+        os.chmod(pending.name, 0o644)
+        os.replace(pending.name, library)
+    finally:
+        Path(pending.name).unlink(missing_ok=True)
+
+
 def main():
     repo = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
@@ -73,12 +112,14 @@ def main():
     bundle_sources(repo, output)
     if args.sources_only:
         return
+    rid = runtime_identifier()
     if not args.verify_only:
         subprocess.run([args.dotnet, 'publish', str(repo / 'tools/GameL10n.VnTextPatch/GameL10n.VnTextPatch.csproj'),
-                        '-c','Release','-r','win-x64','--self-contained','true','-p:PublishAot=true',
+                        '-c','Release','-r',rid,'--self-contained','true','-p:PublishAot=true',
                         '-p:StripSymbols=true','-p:OptimizationPreference=Size','-o',str(output)], cwd=repo, check=True)
-    executable = output / 'GameL10n.VnTextPatch.exe'
-    checks = verify(executable)
+        prepare_capstone(repo, output, rid)
+    executable = output / ('GameL10n.VnTextPatch.exe' if os.name == 'nt' else 'GameL10n.VnTextPatch')
+    checks = verify(executable, repo / 'third_party/krkr2-addfont/addFont.dll')
     print(json.dumps(dict(executable=str(executable), bytes=executable.stat().st_size, checks=checks), ensure_ascii=False))
 
 

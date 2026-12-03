@@ -11,7 +11,7 @@ import traceback
 from siglus_ssu import common, const, dat, pck, textmap, GEI, patch
 from siglus_ssu.native_ops import lzss_pack
 from siglus_binary import package_header, read_sources, replace_strings, replace_members
-from siglus_font import Glyphs, PREFIXES, fkds_template, fill_pages, validate_pages
+from siglus_font import create_font, PREFIXES, fkds_template, fill_pages, validate_pages
 
 VERSION = '1.0.0'
 WARNINGS = ['支持剧情对白、角色名及已确认的显示调用；图片内文字和未识别的自定义界面不在提取范围内。',
@@ -174,7 +174,7 @@ def edited_config(original, text, key):
     return original[:8]+payload
 
 
-def build(root,out,selected,data,translations,compact):
+def build(root,out,selected,data,translations,compact,paths=None):
     out.mkdir(parents=True,exist_ok=True)
     if any(out.iterdir()): raise ValueError('补丁输出目录必须为空。')
     units = {u['id']:u for u in data['units']}
@@ -219,18 +219,21 @@ def build(root,out,selected,data,translations,compact):
     write(launch,executable)
     profile=selected['exe']+'.le.config'
     if profile in selected['files']: write(launch+'.le.config',safe(root,profile).read_bytes())
-    font=Glyphs()
+    font=create_font(paths)
     try:
         # GDI is also used for ordinary text/name display outside bubble text.
         font.require(''.join(text for uid,text in changed.items() if not units[uid]['context'].endswith('$fkds_sys_text')))
         if data['fkds']:
             chars=set(''.join(text for uid,text in changed.items() if units[uid]['context'].endswith('$fkds_sys_text')))
             for name,content in fill_pages(root,chars,font): write(name,content)
-    finally: font.close()
-    return dict(files=files,warnings=warnings(data),launchExecutable=launch)
+    finally:
+        if hasattr(font, 'close'): font.close()
+    messages = warnings(data)
+    if getattr(font, 'warning', None): messages.append(font.warning)
+    return dict(files=files,warnings=messages,launchExecutable=launch)
 
 
-def validate(root,out,selected,data,rules):
+def validate(root,out,selected,data,rules,paths=None):
     # Overlay only files actually generated. Read unchanged resources from the
     # source snapshot, without creating a second directory tree.
     changed_pck=safe(out,selected['pck'])
@@ -268,7 +271,7 @@ def validate(root,out,selected,data,rules):
         profile=selected['exe']+'.le.config'
         if profile in selected['files'] and safe(out,launch+'.le.config').read_bytes()!=safe(root,profile).read_bytes():
             raise ValueError('中文 EXE 未保留原转区配置。')
-    if data['fkds'] and chars: validate_pages(root,out,chars)
+    if data['fkds'] and chars: validate_pages(root,out,chars,paths)
     return dict(passed=True,issues=[],runtimeStatus='not-tested')
 
 
@@ -310,8 +313,8 @@ def dispatch(req):
         raise ValueError('原始资源与补丁目录必须相互独立。')
     if op=='build':
         translations=json.loads(Path(req['translationsFile']).read_text(encoding='utf-8-sig')) if req.get('translationsFile') else req.get('translations',{})
-        return {'build':build(root,out,selected,data,translations,req.get('compactOutput',False))}
-    if op=='validate': return {'validation':validate(root,out,selected,data,rules)}
+        return {'build':build(root,out,selected,data,translations,req.get('compactOutput',False),req.get('toolPaths'))}
+    if op=='validate': return {'validation':validate(root,out,selected,data,rules,req.get('toolPaths'))}
     raise ValueError('不支持的操作。')
 
 

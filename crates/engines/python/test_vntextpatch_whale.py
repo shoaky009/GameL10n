@@ -1,13 +1,16 @@
 """Whale file selection through the bundled native parser."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
 
-WORKER = Path(__file__).resolve().parents[3] / "target/runtime/vntextpatch/GameL10n.VnTextPatch.exe"
+WORKER = Path(__file__).resolve().parents[3] / "target/runtime/vntextpatch" / (
+    "GameL10n.VnTextPatch.exe" if os.name == "nt" else "GameL10n.VnTextPatch"
+)
 
 
 @unittest.skipUnless(WORKER.is_file(), "requires the native VNTextPatch worker")

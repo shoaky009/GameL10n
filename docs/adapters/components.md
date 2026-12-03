@@ -69,7 +69,7 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 
 `kirikiri-scn-text` 处理已解密、无嵌入资源的 PSB v2/v3 SCN，按原树位置定位显示字段。混合资源卷可用 `SceneText.try_open(data)` 一次解析并提取场景；合法非场景返回 `None`，损坏的输入仍会报错。已确定类型的场景可直接用 `SceneText(data)`。用 `verify` 检查原字节往返及中文复提。部分回填会保留未确认的结构，组件记录跳过的字段。[SCN 接口](../../adapters/components/kirikiri/kirikiri_scn_text.py)
 
-`kirikiri-tft` 可为 Unicode TFT v1 追加 BMP 缺字并保留原有字形。生成字形需要 Windows GDI，字体绑定和加载路径须用游戏试译确认。[TFT 接口](../../adapters/components/kirikiri/kirikiri_tft.py)
+`kirikiri-tft` 可为 Unicode TFT v1 追加 BMP 缺字并保留原有字形。Windows 可通过 GDI 生成字形，Linux 和 macOS 可使用宿主的 FreeType 工具。字体绑定和加载路径须用游戏试译确认。[TFT 接口](../../adapters/components/kirikiri/kirikiri_tft.py)
 
 ## 字体与启动器
 
@@ -77,13 +77,13 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 
 `kirikiri-puppet-dialogue-font` 识别 PuppetEngine 中以 MS Gothic 为默认字体、子图层继承字体的 CP932 对白脚本。简体译文需要回退时，组件将对白层的字体固定为微软雅黑的英文与本地化名称，沿用该层的字号和字重。适配器按实际加载顺序选择成员，并从生成的归档回读核对。[对白字体接口](../../adapters/components/kirikiri/kirikiri_puppet_font.py)
 
-需要补绘位图字时，复制 `bitmap-font` 组件，用它的 `probeCall` 在 Windows 上检查代表字。构建时从 `tools.kirikiri_tft` 导入共享的 `GdiRenderer`，传入字体文件、内部名称、em 像素字号和字重。每个字返回逐行排列的 0–64 灰度像素及度量。相对绘制起点和基线，左上角位于 `(pen_x + origin_x, baseline_y - origin_y)`。适配器按游戏格式处理字形槽位、描边、像素转换和写回。[渲染接口](../../adapters/components/kirikiri/kirikiri_tft.py)
+需要补绘位图字时，复制 `bitmap-font` 组件，用它的 `probeCall` 检查代表字。Windows 可用 `GdiRenderer` 测量 GDI 实际选中的字体；Linux 和 macOS 使用 `FileRenderer`，传入字体文件、TTC 面索引、em 像素字号及宿主的 `toolPaths`。每个字返回逐行排列的 0–64 灰度像素及度量。相对绘制起点和基线，左上角位于 `(pen_x + origin_x, baseline_y - origin_y)`。适配器按游戏格式处理字形槽位、描边、像素转换和写回。[渲染接口](../../adapters/components/kirikiri/kirikiri_tft.py)
 
 校准补字时，每种受影响的样式选几个原字库已有的可见字，在临时副本上用实际补字流程重绘。从原资源和写回资源解出同一个字，按游戏的绘制原点放到等大的字格，保留留白和字形偏移。工作区探针可调用 `work.bitmap_font_calibration.compare_bitmap_cells(width, height, original, rebuilt)`，传入逐行排列的 0–255 覆盖值字节。结果给出重绘相对原字的重心位移（向右、向下为正）及墨量、横竖笔宽比。能单独解出描边时，另传 `original_outline`、`rebuilt_outline`，检查描边相对正文的偏移变化。多个字出现一致偏差时，按实测调整并复查；正式补字保留原字形。缺少可比字格时，用原字与补字混排的试译句做实机确认。
 
 优先使用覆盖所需字符的原字体。替换时核对实际选中的 face、字宽和基线，按游戏使用的字体创建方式比较，最后在游戏内确认换行和布局。[字体诊断入口](../../adapters/components/shared/windows_font_metrics.py)
 
-对白、姓名和菜单可以分别选字。向 `windows-font-metrics` 传入实际字号和字重，在 `text` 开头放入“日月中田木山川口”等共同汉字。`rasterMode` 可选 `gray8`（灰度）或 `mono`（黑白）。组件比较墨量、横竖笔宽、视觉重心和字宽，对覆盖样本且有足够共同汉字的候选排序。两种模式都测量 GDI 生成的字形，使用内置点阵或图集的游戏还需对照原字形。试译与全量沿用同一字体策略，各自核对实际译文覆盖。游戏内可用原字与缺字混排的短句检查笔画，用接近框宽的长句检查换行。
+对白、姓名和菜单可以分别选字。向 `windows-font-metrics` 传入实际字号和字重，在 `text` 开头放入“日月中田木山川口”等共同汉字。`rasterMode` 可选 `gray8`（灰度）或 `mono`（黑白）。组件比较墨量、横竖笔宽、视觉重心和字宽，对覆盖样本且有足够共同汉字的候选排序。Windows 上两种模式都测量 GDI 生成的字形。Linux 和 macOS 记录显式字体文件、缺字和负 LOGFONT 高度对应的 em 像素度量；没有字体文件的 Windows 字体请求会标记为待验证。使用内置点阵或图集的游戏还需对照原字形。试译与全量沿用同一字体策略，各自核对实际译文覆盖。游戏内可用原字与缺字混排的短句检查笔画，用接近框宽的长句检查换行。
 
 需要随补丁分发独立 TTF/OTF 时，`sfnt-patch-font` 可选用现有字体，也可在复制组件时指定 `sourceBundle` 为 `NotoSansSC` 或 `NotoSerifSC`。宿主按固定哈希取用字体和对应的 OFL 许可，将两者登记为构建输入。适配器负责将字体用于游戏实际选择的样式，并在补丁中附上许可。
 

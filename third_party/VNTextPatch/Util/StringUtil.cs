@@ -113,8 +113,41 @@ namespace VNTextPatch.Shared.Util
 
         public static string ToFullWidth(string str)
         {
+            if (!OperatingSystem.IsWindows())
+                return ToFullWidthSjis(str);
             StringBuilder result = new StringBuilder(str.Length);
             result.Length = NativeMethods.LCMapStringEx("ja-JP", NativeMethods.LCMAP_FULLWIDTH, str, str.Length, result, result.Capacity + 1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            return result.ToString();
+        }
+
+        // C,system stores displayed characters in double-byte CP932 cells. Only
+        // fold width variants, preserving unrelated compatibility characters and controls.
+        private static string ToFullWidthSjis(string text)
+        {
+            var result = new StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (ch >= '\uFF61' && ch <= '\uFF9D')
+                {
+                    int length = i + 1 < text.Length && text[i + 1] is '\uFF9E' or '\uFF9F' ? 2 : 1;
+                    string kana = text.Substring(i, length).Normalize(NormalizationForm.FormKC);
+                    result.Append(kana.Replace('\u3099', '\u309B').Replace('\u309A', '\u309C'));
+                    i += length - 1;
+                }
+                else
+                {
+                    result.Append(ch switch
+                    {
+                        ' ' => '\u3000',
+                        >= '!' and <= '~' => (char)(ch + 0xFEE0),
+                        '\u00A2' => '\uFFE0', '\u00A3' => '\uFFE1', '\u00AC' => '\uFFE2',
+                        '\u00AF' => '\uFFE3', '\u00A6' => '\uFFE4', '\u00A5' => '\uFFE5',
+                        '\uFF9E' => '\u309B', '\uFF9F' => '\u309C',
+                        _ => ch
+                    });
+                }
+            }
             return result.ToString();
         }
 

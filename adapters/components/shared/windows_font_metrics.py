@@ -410,8 +410,6 @@ def compare_ink(reference, candidate):
 
 
 def execute(request):
-    if os.name != "nt":
-        raise ValueError("This probe requires Windows GDI")
     renderer = request.get("renderer", "gdi")
     if renderer not in ("gdi", "gdiplus"):
         raise ValueError("renderer must be gdi or gdiplus")
@@ -432,6 +430,28 @@ def execute(request):
         # Keep the bitmap pass bounded even when text also includes a coverage probe.
         han = [ch for ch in characters if "\u3400" <= ch <= "\u4dbf" or "\u4e00" <= ch <= "\u9fff"]
         raster_chars = set(han[:24])
+    if os.name != "nt":
+        from tools import glyph_rasterizer
+        rows = []
+        for spec in fonts:
+            path = spec.get("file")
+            row = dict(requestedFace=spec.get("face"), windowsSelection="unverified")
+            if path:
+                index = spec.get("faceIndex", 0)
+                paths = request.get("toolPaths")
+                info = glyph_rasterizer.run(paths, "face", font=path, face_index=index)
+                missing = glyph_rasterizer.run(paths, "coverage", font=path, face_index=index,
+                                               text="".join(characters))["missing"]
+                row.update(fileFace=info["family"], faceIndex=index, missingCharacters=missing, missingCount=len(missing))
+                height = spec.get("height")
+                if type(height) is int and -1024 <= height < 0:
+                    row["glyphMetrics"] = [
+                        {k: v for k, v in g.items() if k != "pixels"}
+                        for g in glyph_rasterizer.gray(paths, (c for c in characters if c not in missing),
+                                                      -height, font=path, face_index=index)]
+            rows.append(row)
+        return dict(success=True, fonts=rows, comparisons=[], renderer="freetype", runtimeTested=False,
+                    scope="文件字体面的覆盖和负 LOGFONT 高度对应的 em 像素度量。Windows 的字体选择、合成样式、GDI/GDI+ 创建及游戏显示需在目标环境确认。")
     gdi = gdi_api()
     with gdiplus_session() if renderer == "gdiplus" else nullcontext(None) as gdip:
         measurements = [inspect_font(gdi, font, characters, gdip, raster_mode, raster_chars) for font in fonts]

@@ -1,8 +1,10 @@
 """Sample the metrics and ink produced by the bitmap-font build renderer."""
+from contextlib import nullcontext
+import os
 import json
 import sys
 
-from tools.kirikiri_tft import GdiRenderer
+from tools.kirikiri_tft import GdiRenderer, FileRenderer
 
 
 def probe(request):
@@ -10,15 +12,23 @@ def probe(request):
     if not isinstance(text, str) or not 1 <= len(text) <= 32:
         raise ValueError("text must contain 1..32 sample characters")
     glyphs = []
-    with GdiRenderer(request["file"], request["face"], request["size"],
-                     weight=request.get("weight", 400), italic=request.get("italic", False)) as renderer:
-        for char in dict.fromkeys(text):
-            metrics, pixels = renderer.glyph(ord(char))
+    chars = list(dict.fromkeys(text))
+    if os.name == "nt":
+        selected = GdiRenderer(request["file"], request["face"], request["size"],
+                               weight=request.get("weight", 400), italic=request.get("italic", False))
+        backend = "gdi"
+    else:
+        selected = nullcontext(FileRenderer(request["file"], request["size"],
+                               face_index=request.get("faceIndex", 0), tool_paths=request.get("toolPaths")))
+        backend = "freetype"
+    with selected as renderer:
+        results = renderer.glyphs(map(ord, chars)) if backend == "freetype" else (renderer.glyph(ord(c)) for c in chars)
+        for char, (metrics, pixels) in zip(chars, results, strict=True):
             glyphs.append(dict(character=char, width=metrics.width, height=metrics.height,
                                originX=metrics.origin_x, originY=metrics.origin_y,
                                advanceX=metrics.inc_x, advanceY=metrics.inc_y,
                                inkPixels=len(pixels) - pixels.count(0)))
-    return dict(glyphs=glyphs, runtimeTested=False)
+    return dict(glyphs=glyphs, renderer=backend, runtimeTested=False)
 
 
 if __name__ == "__main__":

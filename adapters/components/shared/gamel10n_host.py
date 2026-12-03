@@ -140,6 +140,10 @@ def validation_context(request):
 
 def component(operation, request=None, **parameters):
     """Batch glyph work per call. Binary inputs/outputs use base64; glyph maps are slot -> Unicode."""
+    if operation == "render_glyphs" and os.name != "nt":
+        from .glyph_rasterizer import run
+        return run((request or {}).get("toolPaths"), operation, font=parameters.get("fontPath"),
+                   face_index=parameters.get("faceIndex", 0), glyphs=parameters["glyphs"])
     payload = dict(request or {})
     payload.update(parameters, operation=operation)
     return invoke("component", payload)["result"]

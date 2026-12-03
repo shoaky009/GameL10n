@@ -147,11 +147,12 @@
   {
     "id": "windows-font-metrics",
     "name": "Windows 字体覆盖、笔画与尺寸对比",
-    "scope": "仅用于分析：检查 GDI 字体缺字、实际名称、尺寸和基线；可选 GDI+ 创建路径对比，区分 GDI 注册与私有字体集合。临时加载工作副本 TTF/TTC/OTF，不安装字体、不运行游戏、不修改资源。",
+    "scope": "仅用于分析：检查 GDI 字体缺字、实际名称、尺寸和基线；可选 GDI+ 创建路径对比，区分 GDI 注册与私有字体集合。临时加载工作副本 TTF/TTC/OTF，不安装字体、不运行游戏、不修改资源。 Linux/macOS 可检查明确提供的字体文件、字体面及覆盖；未在 Windows 观测的字体映射、合成样式与 GDI/GDI+ 状态显示为待验证。",
     "origin": "应用内置 Python ctypes / Windows GDI / GDI+；仅使用标准库。辅助脚本在 work/，不进入适配器发布包或游戏目录。",
     "api": "copy_adapter_components 后，run_engine_python(script='work/windows_font_metrics.py', stdin=JSON)。fonts 为 1..12 项 {face,file?,height?,width?,weight?,italic?,charset?,pitchAndFamily?}，首项为原字体，后续为候选；height 默认 -24，必须使用引擎实际有符号高度和宽度、字重。file 为暂存字体。text 为 1..512 字符，包含有代表性的共同汉字/假名、标点、ASCII 和中文试译。返回 selectedFace、缺字、textMetrics（height/ascent/descent/internalLeading/externalLeading/emHeight）、实际字形高度及有限样例；inkTop/inkBottom 相对基线，向下为正。comparisons 按首项对比共同覆盖字符，返回 advanceRatio/inkWidthRatio/inkHeightRatio（逐字候选÷原字体的中位数）、emHeightRatio、baselineDelta/cellHeightDelta（像素）。缺字不参与对比，空白字符或空轮廓不参与字形比率；无可比样本为 null，应检查样本数。height>0 为含内部留白的字框高度，height<0 为字符高度；数值相同不等于视觉等大。非 BMP 字符列为未检查；异名可能是本地化别名，独立测量不证明原游戏实际选中该字体。 游戏使用 GDI+ 时，在请求顶层加 renderer:\"gdiplus\"；每项 gdiplus 报告 fromDC、fromLogfontA/W、byName、privateCollection 的原生 status/statusName 与 created。后者成功不代表游戏使用了该集合；前者失败时先修正实际创建路径，不按 NotTrueTypeFont 推断文件格式或反复换字体。默认 renderer=\"gdi\"。可选 rasterMode 为 gray8 或 mono。按 text 中前 24 个不同汉字比较墨量比、横竖笔宽比和相对基线的视觉重心偏移。candidateRanking 按综合差距从小到大给出覆盖样本且至少有四个共同可测汉字的候选下标。小字号点阵、替代字体和未知渲染后端须结合原字形及实机复核。",
     "example": "// Confirm the original face/style/weight and engine request; preserve it if Chinese coverage is sufficient.\n// Otherwise compare a few already available, license-compatible fonts of the same serif/sans, weight and mono/proportional style.\nrun_engine_python(script=\"work/windows_font_metrics.py\", stdin='{\"fonts\":[{\"face\":\"Original Font\",\"file\":\"work/unpacked/font.ttf\",\"height\":-24},{\"face\":\"Suitable Chinese Font\",\"file\":\"src/tools/candidate.ttf\",\"height\":-24}],\"rasterMode\":\"gray8\",\"text\":\"日月中田木山川口、。简体译文喂么过这试！？ABC123\"}')\n// If width or visible height differs substantially, try a closer candidate or adjust the confirmed font request and remeasure.\n// Ratios are evidence, not a universal multiplier: keep measurement/rendering consistent and check baseline, line spacing and wrapping.\n// Do not accept unchanged numeric size or a warning as size preservation; avoid exhaustive font search or pixel-perfect reverse engineering.\n// Do not insert spaces, alter translations, globally increase pitch, or apply QLIE-only font metrics to other engines.\n// Report the remaining in-game checks through a small trial; local metrics do not prove game rendering.",
     "files": [
+      {"name":"glyph_rasterizer.py","path":"src/tools/glyph_rasterizer.py","binary":false},
       {
         "name": "windows_font_metrics.py",
         "path": "work/windows_font_metrics.py",
@@ -192,7 +193,7 @@
     "name": "补丁字体生成、译文覆盖与笔画对照",
     "scope": "为使用独立 TTF/OTF 字体的样式生成私有名称的字体文件，支持静态与可变字体。沿用源字体字形、字重和字宽。可用 Windows GDI 对照原版字号下的笔宽、墨量、基线及实际选中的 face。",
     "origin": "GameL10n 内置 Python 标准库组件，sources 提供可按需取用的 Noto Sans SC、Noto Serif SC 和 OFL 许可。",
-    "api": "from tools.patch_font import derive, coverage。derive(source_bytes, family, line_metrics=None) 返回字体文件内容，默认沿用源字体行度量。只有实测行高需要修正时才传 {ascent,descent,lineGap}（源字体单位，descent 为非负数）。coverage(font_bytes, translations.values()) 按不同字符检查 Unicode cmap 4/12，返回 tested、missing 和需按序列验证的 sequenceDependent。work 探针接受独立 family、work/ 输出路径和游戏实际的 reference LOGFONT，如使用 GDI+ 可加 renderer='gdiplus'。text 同时放共同汉字和真实译句，最多 512 字符。原字体允许缺翻译字。written 表示候选文件已通过样本覆盖和 GDI 名称检查并写入。字重与间距按 comparison 判读，runtimeTested 始终为 false。",
+    "api": "from tools.patch_font import derive, coverage。derive(source_bytes, family, line_metrics=None) 返回字体文件内容，默认沿用源字体行度量。只有实测行高需要修正时才传 {ascent,descent,lineGap}（源字体单位，descent 为非负数）。coverage(font_bytes, translations.values()) 按不同字符检查 Unicode cmap 4/12，返回 tested、missing 和需按序列验证的 sequenceDependent。work 探针接受独立 family、work/ 输出路径和游戏实际的 reference LOGFONT，如使用 GDI+ 可加 renderer='gdiplus'。text 同时放共同汉字和真实译句，最多 512 字符。原字体允许缺翻译字。written 表示候选文件已通过样本覆盖和 GDI 名称检查并写入。字重与间距按 comparison 判读，runtimeTested 始终为 false。 Linux/macOS 可按最终字体文件核对家族、字形覆盖和 em 度量，确认 GDI 实际选面需在 Windows 上运行。",
     "example": "copy_adapter_components(ids=[\"sfnt-patch-font\"],sourceBundle=\"NotoSansSC\")\n# Omit sourceBundle to use an existing licensed source. For a confirmed embedded slot in a translated build:\nfrom tools.patch_font import derive, coverage\nsource = adapter_directory / 'tools' / 'NotoSansSC-VF.ttf'\nfont = derive(source.read_bytes(), family)\nchecked = coverage(font, texts_for_this_face)\n# Select a covered face or an available fallback. Write it to the registered font slot, select its family for dialogue, and include tools/NotoSansSC-OFL.txt in the patch.",
     "probeCall": {
       "tool": "run_engine_python",
@@ -203,6 +204,7 @@
       "inputs": "填入允许修改及分发的候选字体、原字体 face（可带 file）、引擎实际有符号字号和字重、共同汉字与真实译句。rasterMode 默认 gray8，黑白点阵可用 mono。若使用 sources，请核对素材 SHA256 并随字体保留对应许可。"
     },
     "files": [
+      {"name":"glyph_rasterizer.py","path":"src/tools/glyph_rasterizer.py","binary":false},
       {"name":"zh-hans-probe.txt","path":"src/tools/zh-hans-probe.txt","binary":false},
       {"name":"sfnt.py","path":"src/tools/sfnt.py","binary":false},
       {"name":"patch_font.py","path":"src/tools/patch_font.py","binary":false},
@@ -430,6 +432,7 @@
       "xinput1_3.dll": {"size": 96256, "sha256": "16f35eb64132cf027058a94447c6d85ef93dc470b1c784d479775fb58ac926ce"}
     },
     "files": [
+      {"name":"glyph_rasterizer.py","path":"src/tools/glyph_rasterizer.py","binary":false},
       {
         "name": "vntextproxy_runtime.py",
         "path": "src/tools/vntextproxy_runtime.py",
@@ -561,9 +564,10 @@
     "name": "KiriKiri TFT 预渲染字库补字",
     "scope": "Unicode TFT v1，16 位 BMP 字码与 0..64 灰度位图。保留原字形、度量及未知字节，仅追加缺字；解析和覆盖检查跨平台，生成新字形需要 Windows GDI。须独立确认游戏实际加载的字库、Unicode 文本路径及对应字号，不按文件名推断兼容。",
     "origin": "根据 krkrz visual/PrerenderedFont.h、PrerenderedFont.cpp 的 TFT v1 格式实现；Python 标准库与 Windows GDI，无固定游戏路径、字体或在线依赖。",
-    "api": "run_engine_python(script='src/tools/kirikiri_tft.py', stdin=JSON)。只读 probe 接受 {operation:'probe',input:'work/original.tft',text:'原文和中文样本',sampleLimit:2}，返回格式、覆盖和至多两条字形度量；不加载字体、不写文件。适配器可导入 index/bitmap/supplement/GdiRenderer：supplement(data, codepoints, renderer) 返回 bytes，仅为缺字调用 renderer.glyph(code)，不改变已有记录和位图，无缺字返回原字节。GdiRenderer(font_file, face, size, weight=400, italic=False) 用 with 释放私有字体与 GDI 对象；size 是明确的正 em 像素高度，不从字库文件名或 GDI 正字号猜测。字体文件及其许可由适配器准备，补字结果不证明原游戏显示。",
-    "example": "copy_adapter_components(ids=[\"kirikiri-tft\"])\nrun_engine_python(script=\"src/tools/kirikiri_tft.py\", stdin='{\"operation\":\"probe\",\"input\":\"work/original.tft\",\"text\":\"原文かな、。简体译文！？ABC123\",\"sampleLimit\":2}')\n# In the adapter, after confirming the actual TFT consumer, style and pixel height:\nfrom tools.kirikiri_tft import GdiRenderer, supplement\n# Include final translations AND preserved text used by this font.\nwith GdiRenderer(font_file, face, pixel_height) as renderer:\n    patched = supplement(original_tft, required_bmp_codepoints, renderer)\n# Probe shared glyph metrics to select a matching font; preserve per-font sizing and routing.\n# Archive discovery/rebuilding and script font bindings remain the adapter's responsibility.",
+    "api": "run_engine_python(script='src/tools/kirikiri_tft.py', stdin=JSON)。只读 probe 接受 {operation:'probe',input:'work/original.tft',text:'原文和中文样本',sampleLimit:2}，返回格式、覆盖和至多两条字形度量；不加载字体、不写文件。适配器可导入 index/bitmap/supplement/GdiRenderer：supplement(data, codepoints, renderer) 返回 bytes，仅为缺字调用 renderer.glyph(code)，不改变已有记录和位图，无缺字返回原字节。GdiRenderer(font_file, face, size, weight=400, italic=False) 用 with 释放私有字体与 GDI 对象；size 是明确的正 em 像素高度，不从字库文件名或 GDI 正字号猜测。字体文件及其许可由适配器准备，补字结果不证明原游戏显示。 Linux/macOS 使用 FileRenderer(font_file, size, face_index=0, tool_paths=request[\"toolPaths\"]) 批量回填缺字。",
+    "example": "from tools.kirikiri_tft import FileRenderer, supplement\nrenderer = FileRenderer(font_file, em_pixels, face_index=face_index, tool_paths=request[\"toolPaths\"])\npatched = supplement(original_tft, required_bmp_codepoints, renderer)\n# On Windows, pass GdiRenderer instead for the GDI-selected face, weight and style.",
     "files": [
+      {"name":"glyph_rasterizer.py","path":"src/tools/glyph_rasterizer.py","binary":false},
       {
         "name": "kirikiri_tft.py",
         "path": "src/tools/kirikiri_tft.py",
@@ -578,8 +582,8 @@
     "id": "bitmap-font",
     "name": "位图字形生成",
     "scope": "Windows GDI 灰度字形生成与同字校准（bitmap font / glyph rasterizer / font atlas）。用于位图字体、游戏字库、字形缓存和图集，按字体、字符、像素字号和字重输出字形，对照原字格检查写回后的笔画粗细、位置和描边偏移。",
-    "origin": "复用 KiriKiri TFT 与图集适配器使用的 GdiRenderer，仅需 Python 标准库和 Windows GDI。",
-    "api": "复制后从 tools.kirikiri_tft 导入 GdiRenderer，可独立绘制。size 为正 em 像素。对每个 BMP 字符调用 metrics, pixels = renderer.glyph(ord(char))。pixels 为从上到下逐行、无行填充的 0..64 灰度 bytes，长度为 width*height。左上角位置为 (penX+origin_x, baselineY-origin_y)，前进量为 inc_x/inc_y。空白字可有前进量和零个像素。实际 face 不匹配、缺字或非 BMP 输入会报错。适配器负责槽位、像素范围转换、描边、原格式回写及字体许可。",
+    "origin": "Windows 使用 GDI，Linux 和 macOS 使用宿主的 FreeType 工具，按实际字体文件及 TTC 字体面生成灰度位图。",
+    "api": "复制后从 tools.kirikiri_tft 导入 GdiRenderer，可独立绘制。size 为正 em 像素。对每个 BMP 字符调用 metrics, pixels = renderer.glyph(ord(char))。pixels 为从上到下逐行、无行填充的 0..64 灰度 bytes，长度为 width*height。左上角位置为 (penX+origin_x, baselineY-origin_y)，前进量为 inc_x/inc_y。空白字可有前进量和零个像素。实际 face 不匹配、缺字或非 BMP 输入会报错。适配器负责槽位、像素范围转换、描边、原格式回写及字体许可。 Linux/macOS 使用 FileRenderer(font_file, size, face_index=0, tool_paths=request[\"toolPaths\"])。它使用所选字体面的默认轴值，可批量调用 glyphs(codes)。",
     "example": "copy_adapter_components(ids=[\"bitmap-font\"])\nfrom tools.kirikiri_tft import GdiRenderer\nwith GdiRenderer(font_file, face, em_pixels, weight=weight, italic=False) as renderer:\n    metrics, pixels = renderer.glyph(ord(ch))\n    # 8-bit alpha: round(v * 255 / 64). Place using the engine's pen and baseline.\n# In a work/ probe, redraw a few existing visible characters using the supplement writer on a scratch copy. Decode the same characters from both resources on a common canvas, retaining original margins and bearings.\nfrom work.bitmap_font_calibration import compare_bitmap_cells\nreport = compare_bitmap_cells(w, h, original_alpha, written_alpha, original_outline=old_edge, rebuilt_outline=new_edge)\n# Pass row-major alpha bytes (0..255). Omit both outline arguments for single-layer cells. Compare foreground centerX/YDelta in pixels, inkRatio, stroke ratios and outlineOffsetX/YDelta relative to the foreground.",
     "probeCall": {
       "tool": "run_engine_python",
@@ -587,6 +591,7 @@
       "inputs": "传实际字体文件、内部 face、em 像素字号、字重和少量代表字。返回逐字度量及有墨像素数，正式构建通过同一 renderer.glyph 取得完整像素。"
     },
     "files": [
+      {"name":"glyph_rasterizer.py","path":"src/tools/glyph_rasterizer.py","binary":false},
       {"name":"kirikiri_tft.py","path":"src/tools/kirikiri_tft.py","binary":false},
       {"name":"probe_bitmap_font.py","path":"work/probe_bitmap_font.py","binary":false},
       {"name":"bitmap_font_calibration.py","path":"work/bitmap_font_calibration.py","binary":false},
@@ -664,7 +669,7 @@
     "id": "system4-fnl-glyph",
     "nativeTools": true,
     "name": "System4 FNL 字库回读与点阵补字",
-    "scope": "列出 FNL 的字体与字号，用译文实际写入的码值检查字槽及可见笔画。与预期位图比对可发现槽位仍显示旧字。补字位图由 Windows GDI 宋体生成。",
+    "scope": "列出 FNL 的字体与字号，用译文实际写入的码值检查字槽及可见笔画。与预期位图比对可发现槽位仍显示旧字。补字位图由 Windows GDI 宋体或 Linux/macOS 上宿主提供的 OFL 字体生成。",
     "origin": "FNL 布局与字槽映射参考 libsys4；单色字形由 GlyphRasterizer 生成。",
     "api": "tools.system4_fnl.probe({file}) 列字体与字号。传 font、height、codes（字符到脚本实际写入的整数码值）回读对应字槽；可选 expected 是字符到预期位图 base64 的映射。使用成品 FNL 验证试译。component('render_glyphs', request, glyphs=[{character,width,height,reference}]) 批量返回 base64 values，reference 为参考字形的位图 base64。",
     "example": "from tools.system4_fnl import probe\nreport = probe(dict(file=patched_fnl, font=font_index, height=dialogue_height, codes=written_codes, expected=rendered_bitmaps))",
@@ -674,6 +679,7 @@
       "inputs": "复制组件，将 file 指向已准备的 FNL。确认文本使用的字体、字号与码位后，补充 font、height、codes 回读成品；已渲染的补字同时传 expected。"
     },
     "files": [
+      {"name":"glyph_rasterizer.py","path":"src/tools/glyph_rasterizer.py","binary":false},
       {"name": "system4_fnl.py", "path": "src/tools/system4_fnl.py", "binary": false},
       {
         "name": "gamel10n_host.py",

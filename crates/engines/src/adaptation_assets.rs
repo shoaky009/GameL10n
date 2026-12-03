@@ -55,6 +55,7 @@ const QLIE_TEMPLATE_SOURCES: &[&str] = &[
     "qlie/qlie_pack_adapter.py",
     "qlie/qlie_archive.py",
     "qlie/qlie_bitmap.py",
+    "shared/glyph_rasterizer.py",
     "qlie/qlie_pack31.py",
     "qlie/qlie_samples.py",
     "qlie/qlie_script.py",

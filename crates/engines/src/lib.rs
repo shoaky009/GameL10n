@@ -92,7 +92,11 @@ impl ToolPaths {
     }
 
     pub fn python(&self) -> PathBuf {
-        self.root.join("python/python.exe")
+        #[cfg(windows)]
+        let relative = "python/python.exe";
+        #[cfg(not(windows))]
+        let relative = "python/bin/python3.14";
+        self.root.join(relative)
     }
 
     pub fn isolated_runner(&self) -> PathBuf {

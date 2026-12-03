@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -26,7 +27,7 @@ internal static class AdvancedOperations
                 throw new InvalidDataException("不支持的固定组件协议。");
             var result = args[0] switch
             {
-                "component" => Component(request),
+                "component" => await ComponentAsync(request),
                 "inspect" => await InspectAsync(request),
                 _ => throw new InvalidDataException("未知固定工具命令。")
             };
@@ -65,7 +66,7 @@ internal static class AdvancedOperations
         return VnTextPatchJson.Node(result, VnTextPatchJson.Web);
     }
 
-    private static JsonNode Component(JsonObject request)
+    private static async Task<JsonNode> ComponentAsync(JsonObject request)
     {
         var map = request["map"]?.Deserialize(VnTextPatchJson.TypeInfo<Dictionary<int, int>>(VnTextPatchJson.Web)) ?? [];
         var operation = Text(request, "operation");
@@ -86,7 +87,8 @@ internal static class AdvancedOperations
                 QlieFont.Create(Text(request, "input"), Text(request, "output"), Text(request, "family"), map);
                 return new JsonObject { ["output"] = Text(request, "output") };
             case "render_glyphs":
-                if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("FNL 字形栅格化需要 Windows GDI 和宋体。");
+                if (!OperatingSystem.IsWindows())
+                    return await RenderPortableGlyphsAsync(request);
                 using (var raster = new GlyphRasterizer())
                 {
                     var values = new List<string>();
@@ -103,6 +105,47 @@ internal static class AdvancedOperations
                 }
             default: throw new InvalidDataException("未知编码或字体组件操作：" + operation);
         }
+    }
+
+    // Published adapters call the component worker directly. Both entry points use the
+    // same file-based renderer and the same bottom-up, DWORD-aligned monochrome format.
+    private static async Task<JsonNode> RenderPortableGlyphsAsync(JsonObject request)
+    {
+        var directory = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "glyphs"));
+        var executable = Path.Combine(directory, "gamel10n-glyph-rasterizer");
+        var font = request["fontPath"]?.GetValue<string>() ?? request["toolPaths"]?["glyphFont"]?.GetValue<string>()
+            ?? Path.Combine(directory, "NotoSerifSC-VF.ttf");
+        var input = new JsonObject {
+            ["operation"] = "render_glyphs", ["fontPath"] = font,
+            ["faceIndex"] = request["faceIndex"]?.GetValue<int>() ?? 0,
+            ["glyphs"] = request["glyphs"]?.DeepClone() ?? throw new InvalidDataException("缺少字槽。")
+        };
+        var start = new ProcessStartInfo(executable) {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
+            RedirectStandardError = true, StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+        };
+        using var child = Process.Start(start) ?? throw new IOException("无法启动字形渲染工具。");
+        var output = child.StandardOutput.ReadToEndAsync();
+        var diagnostic = child.StandardError.ReadToEndAsync();
+        IOException? inputError = null;
+        try
+        {
+            using var stdin = child.StandardInput;
+            await stdin.WriteAsync(input.ToJsonString());
+        }
+        catch (IOException ex)
+        {
+            // A rejected request can close stdin before the caller finishes writing.
+            inputError = ex;
+        }
+        await child.WaitForExitAsync();
+        var response = await output;
+        var error = (await diagnostic).Trim();
+        if (child.ExitCode != 0)
+            throw new InvalidDataException(error.Length > 0 ? error : $"字形渲染工具退出，代码 {child.ExitCode}。");
+        if (inputError != null) throw new IOException("未能发送完整的字形请求。", inputError);
+        return JsonNode.Parse(response)?.AsObject() ?? throw new InvalidDataException("字形渲染工具未返回结果。");
     }
 
     private static string Text(JsonNode request, string key) => request[key]?.GetValue<string>() ?? throw new InvalidDataException("缺少字段：" + key);

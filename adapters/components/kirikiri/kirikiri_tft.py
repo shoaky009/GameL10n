@@ -11,6 +11,7 @@ fd5c4baa6a2ef5978db1bd043634351f48667daf, visual/PrerenderedFont.{h,cpp}:
 https://github.com/krkrz/krkrz/tree/fd5c4baa6a2ef5978db1bd043634351f48667daf/visual
 Version 0, non-Unicode files, and non-BMP supplementation are unsupported.
 
+FileRenderer uses FreeType with an explicit file, face index and em-pixel size.
 GdiRenderer is an optional Windows build-time renderer. Supply the font file,
 face and pixel size explicitly and use its context manager to release private
 font registrations. This module neither installs fonts nor changes runtime
@@ -163,8 +164,9 @@ def supplement(data, codes, renderer):
     output = bytearray(data)
     table_size = (len(entries) + len(missing)) * (2 + RECORD.size)
     total_pixels = sum(item.width * item.height for item in entries.values())
-    for code in missing:
-        item, pixels = renderer.glyph(code)
+    rendered = (renderer.glyphs(missing) if hasattr(renderer, "glyphs") else
+                (renderer.glyph(code) for code in missing))
+    for code, (item, pixels) in zip(missing, rendered, strict=True):
         item = _glyph(item)
         if not isinstance(pixels, (bytes, bytearray)) or len(pixels) != item.width * item.height:
             raise ValueError(f"Rendered bitmap size does not match U+{code:04X}")
@@ -183,6 +185,25 @@ def supplement(data, codes, renderer):
         output.extend(RECORD.pack(*entries[code]))
     struct.pack_into("<III", output, 24, len(ordered), char_offset, record_offset)
     return bytes(output)
+
+
+class FileRenderer:
+    """Rasterize the specified scalable font face at its default axis settings."""
+    def __init__(self, font_file, size, *, face_index=0, tool_paths=None):
+        self.font = font_file
+        self.face_index = face_index
+        self.size = size
+        self.paths = tool_paths
+
+    def glyphs(self, codes):
+        from .glyph_rasterizer import gray
+        for g in gray(self.paths, map(chr, codes), self.size, font=self.font, face_index=self.face_index):
+            advance = g["advanceX"]
+            yield Glyph(0, g["width"], g["height"], g["originX"], g["originY"],
+                        advance, 0, advance, 0), g["pixels"]
+
+    def glyph(self, code):
+        return next(self.glyphs([code]))
 
 
 class GdiRenderer:

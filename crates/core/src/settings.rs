@@ -42,6 +42,7 @@ pub mod project_settings_keys {
 const SETTINGS_SCHEMA_VERSION: u32 = 2;
 const API_TEST_TIMEOUT: Duration = Duration::from_secs(45);
 const KEY_TRANSFORM_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(not(unix))]
 const CREDENTIALS_HELPER_PATH: &str = "host/credentials.py";
 const KEY_OP_PROTECT: &str = "protect";
 const KEY_OP_UNPROTECT: &str = "unprotect";
@@ -505,9 +506,12 @@ impl Application {
         }
     }
     async fn transform_key(&self, operation: &str, value: &str) -> Result<String, CoreError> {
-        let script = self.tools.root.join(CREDENTIALS_HELPER_PATH);
-        let response: Value = ToolProcess::new(self.tools.python())
-            .with_arguments([script.into_os_string()])
+        #[cfg(unix)]
+        let helper = ToolProcess::new(self.tools.root.join("host/gamel10n-credentials"));
+        #[cfg(not(unix))]
+        let helper = ToolProcess::new(self.tools.python())
+            .with_arguments([self.tools.root.join(CREDENTIALS_HELPER_PATH).into_os_string()]);
+        let response: Value = helper
             .with_timeout(KEY_TRANSFORM_TIMEOUT)
             .execute(
                 &json!({"operation":operation,"value":value}),
@@ -924,6 +928,33 @@ mod tests {
             [package]
         );
         assert!(game.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires the prepared credential helper and an unlocked account keyring"]
+    async fn remembered_api_key_survives_restart_and_authenticates_the_saved_value() {
+        let temporary = tempfile::tempdir().unwrap();
+        let tools = ToolPaths::development();
+        let data = temporary.path().to_path_buf();
+        let app = Application::open(data.clone(), &tools).await.unwrap();
+        let key = "credential-fixture-中文";
+        let profile = ApiProfile {
+            name: "Keyring fixture".into(),
+            endpoint: "https://example.invalid/v1".into(),
+            model: "fixture".into(),
+            protocol: PROTOCOL_CHAT_COMPLETIONS.into(),
+            ..ApiProfile::default()
+        };
+        app.save_api_profile(profile, Some(key.into()), true).await.unwrap();
+        drop(app);
+        assert!(!fs::read_to_string(data.join(SETTINGS_FILENAME)).unwrap().contains(key));
+        let app = Application::open(data, &tools).await.unwrap();
+        let mut saved = app.settings().await.unwrap().api_configuration.profiles.remove(0);
+        assert_eq!(app.decrypt_key(&saved).await.unwrap(), key);
+        let sealed = saved.encrypted_api_key.as_mut().unwrap();
+        sealed.replace_range(sealed.len()-4.., "AAAA");
+        assert!(app.decrypt_key(&saved).await.is_err());
     }
 
     #[tokio::test]

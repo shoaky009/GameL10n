@@ -2,6 +2,7 @@
 import ctypes as c
 from ctypes import wintypes as w
 from collections import defaultdict
+import os
 import re
 import struct
 
@@ -80,32 +81,77 @@ class Glyphs:
         data = (c.c_byte * n)()
         if self.gdi.GetGlyphOutlineW(self.dc, ord(ch), 6, c.byref(metrics), n, data, matrix) == 0xffffffff:
             raise ValueError('中文字形读取失败。')
-        if metrics.width > CELL - 2 or metrics.height > CELL - 2:
-            raise ValueError('中文字形超出原字库单元，不能安全裁切。')
         stride = (metrics.width + 3) & ~3
-        # Match the original square glyph cells; retain punctuation's GDI
-        # baseline/origin rather than vertically centering every glyph.
-        left = (CELL - metrics.advanceX) // 2 + metrics.origin.x
-        top = CELL - 6 - metrics.origin.y
-        alpha = [0] * (CELL * CELL)
-        for y in range(metrics.height):
-            for x in range(metrics.width):
-                value = min(255, int(data[y * stride + x]) * 255 // 64)
-                xx, yy = left + x, top + y
-                if value and not (1 <= xx < CELL - 1 and 1 <= yy < CELL - 1):
-                    raise ValueError('中文字形越过单元边界，请调整字库基线。')
-                if 0 <= xx < CELL and 0 <= yy < CELL: alpha[yy * CELL + xx] = value
-        if not any(alpha): raise ValueError('生成的中文字形为空。')
-        bgra = bytearray(CELL * CELL * 4)
-        for y in range(CELL):
-            for x in range(CELL):
-                i = y * CELL + x
-                edge = max(alpha[yy * CELL + xx] for yy in range(max(0,y-1), min(CELL,y+2))
-                           for xx in range(max(0,x-1), min(CELL,x+2)))
-                if edge:
-                    gray = 255 - alpha[i] * 255 // edge
-                    bgra[i*4:i*4+4] = bytes((gray,gray,gray,edge))
-        return bytes(bgra)
+        pixels = bytes(data)
+        rows = b''.join(pixels[y*stride:y*stride+metrics.width] for y in range(metrics.height))
+        return fkds_canvas(metrics.width, metrics.height, metrics.origin.x, metrics.origin.y, metrics.advanceX, rows)
+
+
+def fkds_canvas(width, height, origin_x, origin_y, advance, pixels, *, fit_bearings=False):
+    if width > CELL - 2 or height > CELL - 2:
+        raise ValueError('中文字形超出原字库单元，不能安全裁切。')
+    # Match the original square glyph cells; retain punctuation's GDI
+    # baseline/origin rather than vertically centering every glyph.
+    left = (CELL - advance) // 2 + origin_x
+    top = CELL - 6 - origin_y
+    if fit_bearings:
+        # A replacement face can extend below the original baseline. Keep the outline inside its cell.
+        left = min(max(1, left), CELL - 1 - width)
+        top = min(max(1, top), CELL - 1 - height)
+    alpha = [0] * (CELL * CELL)
+    for y in range(height):
+        for x in range(width):
+            value = min(255, int(pixels[y * width + x]) * 255 // 64)
+            xx, yy = left + x, top + y
+            if value and not (1 <= xx < CELL - 1 and 1 <= yy < CELL - 1):
+                raise ValueError('中文字形越过单元边界，请调整字库基线。')
+            if 0 <= xx < CELL and 0 <= yy < CELL: alpha[yy * CELL + xx] = value
+    if not any(alpha): raise ValueError('生成的中文字形为空。')
+    bgra = bytearray(CELL * CELL * 4)
+    for y in range(CELL):
+        for x in range(CELL):
+            i = y * CELL + x
+            edge = max(alpha[yy * CELL + xx] for yy in range(max(0,y-1), min(CELL,y+2))
+                       for xx in range(max(0,x-1), min(CELL,x+2)))
+            if edge:
+                gray = 255 - alpha[i] * 255 // edge
+                bgra[i*4:i*4+4] = bytes((gray,gray,gray,edge))
+    return bytes(bgra)
+
+
+class FileGlyphs:
+    def __init__(self, paths):
+        self.paths = paths
+        self.warning = None
+
+    def require(self, text):
+        import glyph_rasterizer
+        text = ''.join(dict.fromkeys(c for c in text if not c.isspace()))
+        if not text:
+            return
+        font = self.paths.get('simsunFont')
+        if not font:
+            self.warning = '普通对白配置为 SimSun（宋体）。未提供该字体文件，字形覆盖与 Windows 实际选面需在目标游戏确认。'
+            return
+        index = glyph_rasterizer.select_face(self.paths, font, ('SimSun', '宋体'))
+        missing = glyph_rasterizer.run(self.paths, 'coverage', font=font, face_index=index, text=text)['missing']
+        if missing:
+            raise ValueError('指定的 SimSun 字体面缺少译文字符：' + missing[:64])
+
+    def render_many(self, chars):
+        import glyph_rasterizer
+        for g in glyph_rasterizer.gray(self.paths, chars, CELL - 2):
+            yield g['character'], fkds_canvas(g['width'], g['height'], g['originX'], g['originY'], g['advanceX'], g['pixels'], fit_bearings=True)
+
+
+def create_font(paths):
+    return Glyphs() if os.name == 'nt' else FileGlyphs(paths or {})
+
+
+def render_many(font, chars):
+    return (font.render_many(chars) if isinstance(font, FileGlyphs)
+            else ((ch, font.render(ch)) for ch in chars))
+
 
 
 def decode_page(data):
@@ -138,13 +184,10 @@ def fill_pages(source, characters, font):
                 raise ValueError('原字库缺少页 %s；此字库版本需要进一步适配。' % relative)
             data = path.read_bytes()
             off, unp, cuts, blocks = decode_page(data)
-            replacements = {}
-            for ch in chars:
-                i = ord(ch) % PAGE_SIZE
-                canvas, _, _ = g00._render_cut_canvas(blocks[i])
-                if any(canvas[3::4]): continue
-                if ch not in glyph_cache: glyph_cache[ch] = font.render(ch)
-                replacements[i] = g00._rebuild_type2_cut_block(blocks[i], glyph_cache[ch])
+            missing = [ch for ch in sorted(chars) if not any(g00._render_cut_canvas(blocks[ord(ch) % PAGE_SIZE])[0][3::4])]
+            glyph_cache.update(render_many(font, (ch for ch in missing if ch not in glyph_cache)))
+            replacements = {ord(ch) % PAGE_SIZE: g00._rebuild_type2_cut_block(blocks[ord(ch) % PAGE_SIZE], glyph_cache[ch])
+                            for ch in missing}
             if not replacements: continue
             out = bytearray(unp[:4+PAGE_SIZE*8]); cursor = len(out)
             for i, start, size in sorted(cuts, key=lambda x:x[1]):
@@ -162,15 +205,15 @@ def fill_pages(source, characters, font):
             yield relative, result
 
 
-def validate_pages(source, output, characters):
+def validate_pages(source, output, characters, paths=None):
     rendered={}
     try:
-        _validate_pages(source, output, characters, rendered)
+        _validate_pages(source, output, characters, rendered, paths)
     finally:
-        if rendered.get('font'): rendered['font'].close()
+        if hasattr(rendered.get('font'), 'close'): rendered['font'].close()
 
 
-def _validate_pages(source, output, characters, rendered):
+def _validate_pages(source, output, characters, rendered, paths):
     for prefix in PREFIXES:
         groups = defaultdict(set)
         for ch in characters:
@@ -186,13 +229,15 @@ def _validate_pages(source, output, characters, rendered):
                     raise ValueError('补丁字库仍有缺字：%s #%s' % (name,i))
             if new == old: continue
             _, _, _, original = decode_page(old)
-            for i, blk in original.items():
-                if blocks[i] != blk and (i not in indices or any(g00._render_cut_canvas(blk)[0][3::4])):
+            edits = [i for i, blk in original.items() if blocks[i] != blk]
+            for i in edits:
+                if i not in indices or any(g00._render_cut_canvas(original[i])[0][3::4]):
                     raise ValueError('补丁修改了已有字形或与译文无关的字形。')
-                if blocks[i]!=blk:
-                    ch=chr(page*PAGE_SIZE+i)
-                    if ch not in rendered:
-                        if 'font' not in rendered: rendered['font']=Glyphs()
-                        rendered[ch]=rendered['font'].render(ch)
-                    if g00._render_cut_canvas(blocks[i])[0]!=rendered[ch]:
-                        raise ValueError('中文字形与系统字体生成结果不一致。')
+            if edits and 'font' not in rendered:
+                rendered['font'] = create_font(paths)
+            if edits:
+                chars = [chr(page * PAGE_SIZE + i) for i in edits]
+                rendered.update(render_many(rendered['font'], (ch for ch in chars if ch not in rendered)))
+                for i, ch in zip(edits, chars):
+                    if g00._render_cut_canvas(blocks[i])[0] != rendered[ch]:
+                        raise ValueError('中文字形与指定字体生成结果不一致。')

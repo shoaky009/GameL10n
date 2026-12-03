@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using GameL10n.Core.Serialization;
 
@@ -143,12 +144,17 @@ internal static class PeCodeInspection
 
         internal Capstone()
         {
-            if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
-                throw new PlatformNotSupportedException("内置反汇编工具需要 Windows x64 宿主；可分析 x86 和 x64 游戏。");
-            var path = Path.Combine(AppContext.BaseDirectory, "capstone.dll");
+            var host = OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64
+                ? "osx-universal2" : RuntimeInformation.RuntimeIdentifier;
+            using var pins = typeof(Capstone).Assembly.GetManifestResourceStream("CapstoneHosts.json")
+                ?? throw new InvalidDataException("缺少 Capstone 版本清单。");
+            using var hosts = JsonDocument.Parse(pins);
+            if (!hosts.RootElement.TryGetProperty(host, out var pin))
+                throw new PlatformNotSupportedException($"此宿主缺少固定版本的 Capstone：{host}。");
+            var path = Path.Combine(AppContext.BaseDirectory, pin.GetProperty("library").GetString()!);
             if (!File.Exists(path)) throw new FileNotFoundException("缺少内置反汇编库，请使用完整发行包。", path);
             using var input = File.OpenRead(path);
-            if (Convert.ToHexStringLower(SHA256.HashData(input)) != "651096794b3c3c2a1df24345e22844a0311fca56a4f74ea1cfa29107983760e1")
+            if (Convert.ToHexStringLower(SHA256.HashData(input)) != pin.GetProperty("sha256").GetString())
                 throw new InvalidDataException("内置 Capstone 校验失败。");
             var library = NativeLibrary.Load(path);
             T Load<T>(string name) where T : Delegate => Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(library, name));

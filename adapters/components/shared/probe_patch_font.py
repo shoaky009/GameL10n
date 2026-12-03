@@ -40,17 +40,20 @@ def probe(request):
         staged.write_bytes(font)
         candidate = dict(reference, face=family, file=str(staged))
         measurements = measure(dict(fonts=[reference, candidate], text=sample, rasterMode=raster_mode,
-                                    renderer=request.get("renderer", "gdi")))
+                                    renderer=request.get("renderer", "gdi"), toolPaths=request.get("toolPaths")))
         selected = measurements["fonts"][1]
         # Supplementary characters have cmap evidence only. The original may lack translated glyphs.
-        written = not (checked["missing"] or selected["faceNameDiffers"] or selected["missingCount"])
+        wrong_face = (selected["fileFace"].casefold() != family.casefold() if "fileFace" in selected
+                      else selected["faceNameDiffers"])
+        written = not (checked["missing"] or wrong_face or selected["missingCount"])
         if written:
             staged.replace(output)
-    fields = ("requestedFace", "selectedFace", "faceNameDiffers", "missingCount", "missingCharacters",
+    fields = ("fileFace", "windowsSelection", "requestedFace", "selectedFace", "faceNameDiffers", "missingCount", "missingCharacters",
               "unsupportedCount", "unsupportedCodepoints", "textMetrics", "gdiplus")
     faces = [{key: font[key] for key in fields if key in font} for font in measurements["fonts"]]
     return dict(written=written, output=request["output"] if written else None, coverage=checked,
-                fonts=faces, comparison=measurements["comparisons"][0],
+                fonts=faces, comparison=next(iter(measurements["comparisons"]), None),
+                renderer=measurements.get("renderer", "gdi"),
                 rasterMode=raster_mode, runtimeTested=False)
 
 

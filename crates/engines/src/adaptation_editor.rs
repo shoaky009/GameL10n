@@ -13,12 +13,23 @@ use std::{
 
 const MAX_EDIT_BYTES: usize = 512 * 1024;
 
+fn edit_relative(state: &Session, args: &Value) -> Result<String, EngineError> {
+    let requested = text(args, "path")?.replace('\\', "/");
+    // Release entries have case-insensitive identities even on case-sensitive hosts.
+    Ok(state
+        .release_files
+        .iter()
+        .map(|file| workspace_file(&file.path))
+        .find(|path| path.eq_ignore_ascii_case(&requested))
+        .unwrap_or(requested))
+}
+
 pub(super) fn write_file(
     workspace: &Path,
     state: &mut Session,
     args: &Value,
 ) -> Result<Value, EngineError> {
-    let relative = text(args, "path")?.replace('\\', "/");
+    let relative = edit_relative(state, args)?;
     let path = write_path(workspace, &relative)?;
     let content = write_content(workspace, args)?;
     let release_files = written_selection(state, &relative, args)?;
@@ -89,7 +100,7 @@ pub(super) fn replace_text(
     state: &mut Session,
     args: &Value,
 ) -> Result<Value, EngineError> {
-    let relative = text(args, "path")?.replace('\\', "/");
+    let relative = edit_relative(state, args)?;
     let path = write_path(workspace, &relative)?;
     if path.metadata()?.len() > MAX_EDIT_BYTES as u64 {
         return Err(EngineError::Protocol(
@@ -125,7 +136,7 @@ pub(super) fn remove_file(
     state: &mut Session,
     args: &Value,
 ) -> Result<Value, EngineError> {
-    let relative = text(args, "path")?.replace('\\', "/");
+    let relative = edit_relative(state, args)?;
     let path = write_path(workspace, &relative)?;
     if path.exists() {
         fs::remove_file(&path)?;

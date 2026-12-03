@@ -26,6 +26,13 @@ and LicenseRef-Slint-Software-3.0; those alternatives are not selected here.
 See https://slint.dev/license. Rust dependencies retain their respective licenses;
 the dependency versions are recorded in Cargo.lock and each standalone tool's Cargo.lock.
 
+The standalone Linux and macOS glyph rasterizer includes FreeType 2.13.2 and
+libpng 1.6.44. Portions of this software are copyright © 1996–2023 The
+FreeType Project (www.freetype.org). All rights reserved. The applicable
+FreeType License, driver notices, libpng and zlib notices and Rust binding
+licenses accompany the executable in `glyphs/GlyphRasterizer-LICENSES.txt`.
+[Font library notices](third_party/glyph-rasterizer/GlyphRasterizer-LICENSES.txt)
+
 ## KiriKiri 2 addFont
 
 The optional Windows x86 addFont plugin by わたなべごう is distributed under
@@ -34,6 +41,7 @@ the original KiriKiri 2 license. Its manual and license accompany the DLL in
 
 ## Noto Sans SC and Noto Serif SC
 
+Unix host tools include Noto Serif SC and its OFL notice for bitmap generation.
 The QLIE system-font recipe obtains pinned TrueType fonts and their notices on
 demand under the SIL Open Font License 1.1. The generated QLIE fonts have
 distinct family names and include the upstream copyright notices and licenses.
@@ -52,12 +60,13 @@ their upstream licenses, including GPLv3 and file-specific third-party notices.
 Adapters referring to this library must meet the corresponding source and distribution
 obligations. UIF binaries, fonts and hook DLLs are not installed by this integration.
 
-The portable Windows x64 Python 3.14.10 interpreter is bundled with standard releases.
-Packaging obtains its original distribution from
-https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip.
-Its original LICENSE.txt and distribution files remain in the shared runtime directory.
-Versions and content hashes are recorded with the adapter dependency; the interpreter
-is used by the translator, not installed in the game directory or required to play patches.
+The shared interpreter uses CPython 3.14.10. Windows packages use the official
+[x64 embeddable distribution](https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip).
+Linux and macOS packages use native x86_64 or aarch64 builds supplied by
+[python-build-standalone](https://github.com/astral-sh/python-build-standalone/releases/tag/20261201).
+The original Python license accompanies the interpreter. The translator uses the
+shared runtime when processing resources. Distribution hashes are recorded in
+[the interpreter manifest](third_party/python/distributions.json).
 
 ## VNTextPatch-net8 / VNTranslationTools
 
@@ -140,10 +149,10 @@ SOFTWARE.
 
 ## Capstone
 
-PE code inspection bundles the unmodified Capstone 5.0.6 Windows x64 native library from its official PyPI wheel.
+PE code inspection uses the unmodified Capstone 5.0.6 native library from the official PyPI wheel for the host. Windows x64 uses the DLL, Linux x64 and arm64 use the corresponding ELF shared object, and Intel and Apple Silicon macOS use the universal2 dynamic library.
 Source: https://github.com/capstone-engine/capstone
 Distribution: https://pypi.org/project/capstone/5.0.6/
-License: BSD 3-Clause; the complete license is distributed at `tools/analysis/Capstone-LICENSE.txt`.
+The full BSD 3-Clause license accompanies the native library in `tools/vntextpatch/Capstone.LICENSE.TXT`.
 Pinned artifact hashes and repository license: `third_party/Capstone/README.md` and `third_party/Capstone/LICENSE.TXT`.
 
 ## SiglusSceneScriptUtility

@@ -3,8 +3,9 @@ param([string]$ArchivePath)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 & (Join-Path $PSScriptRoot 'prepare-runtime.ps1')
-$version = '3.14.10'
-$expectedHash = '90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159'
+$distributions = Get-Content -LiteralPath (Join-Path $repo 'third_party/python/distributions.json') -Raw | ConvertFrom-Json
+$version = $distributions.version
+$expectedHash = $distributions.archives.'x86_64-pc-windows-msvc'
 $output = Join-Path $repo 'target/runtime/python'
 $manifestPath = Join-Path $output 'runtime.json'
 $hasInterpreter = Test-Path -LiteralPath (Join-Path $output 'python.exe') -PathType Leaf

@@ -2,12 +2,14 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: ['ci/**']
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -15,7 +17,62 @@ defaults:
     shell: pwsh
 
 jobs:
+  unix-components:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install host build dependencies on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev gnome-keyring dbus
+      - name: Prepare and verify host components
+        run: ./scripts/run-dev.sh python3 scripts/prepare_tools.py
+      - name: Test native parsers and Python components
+        run: |
+          python=target/runtime/python/bin/python3.14
+          test -x "$python"
+          for suite in tools/GameL10n.VnTextPatch/tests/test_*.py; do
+            ./scripts/run-dev.sh "$python" -I -X utf8 "$suite" --executable target/runtime/vntextpatch/GameL10n.VnTextPatch
+          done
+          ./scripts/run-dev.sh "$python" -I -X utf8 -m unittest discover -s crates/engines/python -p 'test_*.py'
+      - name: Test bitmap fonts and adapters
+        run: |
+          cargo test --manifest-path tools/GameL10n.GlyphRasterizer/Cargo.toml --locked
+          ./scripts/run-dev.sh python3 tools/GameL10n.GlyphRasterizer/tests/bitmap_roundtrip.py target/runtime/glyphs/gamel10n-glyph-rasterizer
+      - name: Test engine and application workflows
+        run: |
+          cargo test -p gamel10n-engines --locked
+          cargo test -p gamel10n-core --test kirikiri_smil_workflow --locked
+          cargo test -p gamel10n-core --test desktop_workflow --locked -- --ignored
+      - name: Test Secret Service credential persistence
+        if: runner.os == 'Linux'
+        run: |
+          dbus-run-session -- bash -ec '
+            printf %s ci-fixture | gnome-keyring-daemon --unlock --components=secrets
+            cargo test -p gamel10n-core --lib remembered_api_key_survives_restart --locked -- --ignored
+          '
+      - name: Test Keychain credential persistence
+        if: runner.os == 'macOS'
+        run: |
+          security create-keychain -p ci-fixture "$RUNNER_TEMP/ci.keychain-db"
+          security unlock-keychain -p ci-fixture "$RUNNER_TEMP/ci.keychain-db"
+          security list-keychains -d user -s "$RUNNER_TEMP/ci.keychain-db"
+          security default-keychain -d user -s "$RUNNER_TEMP/ci.keychain-db"
+          cargo test -p gamel10n-core --lib remembered_api_key_survives_restart --locked -- --ignored
+
   check:
+    if: github.event_name == 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:

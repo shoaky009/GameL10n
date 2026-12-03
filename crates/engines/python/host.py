@@ -724,11 +724,14 @@ def prepare_siglus(request):
                     text = text.replace(old, new)
                 data = text.encode('utf-8')
             files[name] = data
+    files['glyph_rasterizer.py'] = (assets / 'adapters/components/shared/glyph_rasterizer.py').read_bytes()
     for name in ('gamel10n_siglus.py', 'siglus_binary.py', 'siglus_font.py'):
         files[name] = (assets / 'adapters/siglus' / name).read_bytes()
     identity = hashlib.sha256(''.join(name + ':' + hashlib.sha256(data).hexdigest() + '\n' for name, data in sorted(files.items())).encode()).hexdigest()
     root = Path(request['shared']) / 'siglus' / identity[:20]
     for name, data in files.items():
+        if os.name != 'nt' and name.endswith('.pyd'):
+            continue
         path = safe(root, name)
         if path.exists():
             if hashlib.sha256(path.read_bytes()).digest() != hashlib.sha256(data).digest():
@@ -754,15 +757,16 @@ def prepare_siglus_zip(request):
         if target.exists() and target.read_bytes() != data:
             raise ValueError('共享 Siglus 工具内容不一致。')
         if not target.exists(): target.write_bytes(data)
-    name = 'siglus_ssu/native_accel.cp314-win_amd64.pyd'
-    with zipfile.ZipFile(library) as archive:
-        data = archive.read(name)
-        if len(data) > MAX_REFERENCE_BYTES: raise ValueError('Siglus 原生加速模块大小异常。')
-    native = safe(root / 'native', name)
-    native.parent.mkdir(parents=True, exist_ok=True)
-    if native.exists() and native.read_bytes() != data:
-        raise ValueError('Siglus 原生加速模块内容已变化。')
-    if not native.exists(): native.write_bytes(data)
+    if os.name == 'nt':
+        name = 'siglus_ssu/native_accel.cp314-win_amd64.pyd'
+        with zipfile.ZipFile(library) as archive:
+            data = archive.read(name)
+            if len(data) > MAX_REFERENCE_BYTES: raise ValueError('Siglus 原生加速模块大小异常。')
+        native = safe(root / 'native', name)
+        native.parent.mkdir(parents=True, exist_ok=True)
+        if native.exists() and native.read_bytes() != data:
+            raise ValueError('Siglus 原生加速模块内容已变化。')
+        if not native.exists(): native.write_bytes(data)
     entry = root / 'adapter.py'
     content = b'import sys\nfrom gamel10n_siglus import main\nsys.exit(main())\n'
     if entry.exists() and entry.read_bytes() != content: raise ValueError('共享 Siglus 入口已变化。')
@@ -976,6 +980,9 @@ def run(request):
     for name in ('GAMEL10N_SAMPLE_ROOT', 'GAMEL10N_SAMPLE_FILES', 'GAMEL10N_SAMPLE_EXTENSIONS'):
         environment.pop(name, None)
     paths = request.get('toolPaths') or {}
+    for field, name in (('glyphRasterizer', 'GAMEL10N_GLYPH_RASTERIZER'), ('glyphFont', 'GAMEL10N_GLYPH_FONT')):
+        if paths.get(field):
+            environment[name] = paths[field]
     if paths.get('hostCommand'): environment['GAMEL10N_ADAPTER_HOST'] = json.dumps(paths['hostCommand'])
     if paths.get('vnTextPatchCommand'): environment['GAMEL10N_VNTEXTPATCH_COMMAND'] = json.dumps(paths['vnTextPatchCommand'])
     # Reports are workspace-relative even when the probe uses a different working directory.
@@ -996,7 +1003,7 @@ def run(request):
         environment['GAMEL10N_RESOURCE_INPUTS'] = str(input_path)
         environment.update(GAMEL10N_SAMPLE_ROOT=str(workspace), GAMEL10N_SAMPLE_FILES=str(sample_path),
                            GAMEL10N_SAMPLE_EXTENSIONS=json.dumps(sample_extensions))
-        result = run_process([sys.executable, '-I', '-X', 'utf8', '-c', code, *target, *arguments], workspace, request, environment)
+        result = run_process([sys.executable, '-I', '-B', '-X', 'utf8', '-c', code, *target, *arguments], workspace, request, environment)
         if sample_path.is_file():
             try:
                 sample_path = safe(workspace, sample_path.relative_to(workspace).as_posix())
@@ -1126,6 +1133,8 @@ def run_process(command, workspace, request, environment=None):
 
 
 def run_tool(request):
+    if os.name != 'nt':
+        raise ValueError('工作区 EXE 和 Windows PowerShell 仅适用于 Windows。请使用 run_engine_python 或已登记的引擎组件。')
     request = resource_arguments(request)
     workspace = Path(request['workspace']).resolve()
     relative = request['executable']

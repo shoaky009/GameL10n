@@ -1,0 +1,24 @@
+{
+  "win-x64": {
+    "library": "capstone.dll",
+    "sha256": "651096794b3c3c2a1df24345e22844a0311fca56a4f74ea1cfa29107983760e1"
+  },
+  "linux-x64": {
+    "library": "libcapstone.so",
+    "sha256": "fb3e851989440c51fa026fa5be0441a5d5f09d3c4018f6521138762bfbf473b8",
+    "wheel": "https://files.pythonhosted.org/packages/78/7f/ec0687bbe8f6b128f1d41d90ec7cedfd1aaaa4ecb1ae8d334acc7dad8013/capstone-5.0.6-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+    "wheelSha256": "0358855773100bb91ae6681fabce7299df83156945ba943f6211061a592c54a6"
+  },
+  "linux-arm64": {
+    "library": "libcapstone.so",
+    "sha256": "64fcc5a1ee1d620c94fd6fbc5d53d24d9dba2dce1ee4f443dd796e4d3f1dce8a",
+    "wheel": "https://files.pythonhosted.org/packages/ba/a2/d1bdb7260ade8165182979ea16098ef3a37c01316140511a611e549dbfe3/capstone-5.0.6-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+    "wheelSha256": "fa7892f0c89455078c18f07d2d309fb07baa53061b8f9a63db1ea00d41a46726"
+  },
+  "osx-universal2": {
+    "library": "libcapstone.dylib",
+    "sha256": "80097e1b60456a452b94b3c8243492b98d9efff7b1475b115c31852d5766f7bf",
+    "wheel": "https://files.pythonhosted.org/packages/cd/9a/d9c11e090fa03dfc61a03a57ba44c6a07370f4ac5814f2a5804bfd40ee8b/capstone-5.0.6-py3-none-macosx_10_9_universal2.whl",
+    "wheelSha256": "0bca16e1c3ca1b928df6103b3889dcb6df7b05392d75a0b7af3508798148b899"
+  }
+}

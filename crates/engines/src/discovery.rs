@@ -620,6 +620,19 @@ pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {
 
 /// Resolve an exact path without permitting traversal, drive aliases or reparse points.
 pub fn resolve_relative(root: &Path, relative: &str) -> Result<PathBuf, EngineError> {
+    resolve_path(root, relative, false)
+}
+
+/// Game resources can retain Windows spellings in selections created on other hosts.
+pub(crate) fn resolve_game_relative(root: &Path, relative: &str) -> Result<PathBuf, EngineError> {
+    resolve_path(root, relative, true)
+}
+
+fn resolve_path(
+    root: &Path,
+    relative: &str,
+    match_case_alias: bool,
+) -> Result<PathBuf, EngineError> {
     if relative.is_empty()
         || relative.contains(':')
         || relative.contains('\0')
@@ -637,9 +650,19 @@ pub fn resolve_relative(root: &Path, relative: &str) -> Result<PathBuf, EngineEr
         return Err(EngineError::Protocol("路径包含目录穿越。".into()));
     }
     let mut result = root.to_path_buf();
-    for component in path.components() {
-        result.push(component);
-        if let Ok(metadata) = result.symlink_metadata()
+    for name in normalized.split('/') {
+        result.push(name);
+        let mut metadata = result.symlink_metadata();
+        if match_case_alias
+            && metadata
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            && let Some(actual) = case_alias(result.parent().unwrap_or(root), name)?
+        {
+            result = actual;
+            metadata = result.symlink_metadata();
+        }
+        if let Ok(metadata) = metadata
             && is_link(&metadata)
         {
             return Err(EngineError::Protocol(
@@ -648,6 +671,33 @@ pub fn resolve_relative(root: &Path, relative: &str) -> Result<PathBuf, EngineEr
         }
     }
     Ok(result)
+}
+
+fn case_alias(parent: &Path, name: &str) -> Result<Option<PathBuf>, EngineError> {
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let key = name.to_lowercase();
+    let mut found = None;
+    for entry in entries {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|value| value.to_lowercase() == key)
+        {
+            if found.is_some() {
+                return Err(EngineError::Protocol(format!(
+                    "资源路径存在多个大小写匹配项：{}",
+                    parent.join(name).display()
+                )));
+            }
+            found = Some(entry.path());
+        }
+    }
+    Ok(found)
 }
 
 pub fn validate_pattern(pattern: &str) -> Result<(), EngineError> {

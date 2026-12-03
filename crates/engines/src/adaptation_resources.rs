@@ -114,7 +114,7 @@ fn path_key(path: &str) -> String {
 }
 
 fn resource_path(root: &Path, relative: &str) -> Result<PathBuf, EngineError> {
-    resolve_relative(root, relative)
+    crate::discovery::resolve_game_relative(root, relative)
         .map_err(|error| EngineError::Protocol(format!("资源路径无效（{relative}）：{error}")))
 }
 
@@ -521,8 +521,12 @@ pub(super) fn approved_paths(
 
 pub(super) fn inputs(workspace: &Path, state: &Session) -> Result<AdaptationInputs, EngineError> {
     let mut files = approved_paths(workspace, state)?;
+    let selected: BTreeSet<_> = files.keys().map(|path| path_key(path)).collect();
     // Explicitly produced or legacy workspace samples remain available to discovery.
     for item in Inventory::scan(&workspace.join("resources"))?.files {
+        if selected.contains(&path_key(&item.path)) {
+            continue;
+        }
         files.insert(
             item.path.clone(),
             resource_path(&workspace.join("resources"), &item.path)?,
@@ -655,7 +659,7 @@ mod tests {
         fs::create_dir_all(request.game_directory.join("nested")).expect("game directory");
         fs::create_dir_all(workspace.join("resources/nested")).expect("resource directory");
         fs::write(request.game_directory.join("nested/keep.bin"), b"original").expect("game");
-        fs::write(workspace.join("resources/nested/KEEP.bin"), b"original").expect("resource");
+        fs::write(workspace.join("resources/nested/KEEP.bin"), b"retained copy").expect("resource");
         fs::write(workspace.join("resources/old.bin"), b"old patch").expect("stale resource");
         fs::write(workspace.join("resources/orphan.bin"), b"interrupted copy").expect("orphan");
         fs::write(workspace.join("src/adapter.py"), b"source").expect("source");
@@ -679,6 +683,17 @@ mod tests {
         assert_eq!(
             state.extra["resourceHashes"],
             json!({"nested\\keep.bin":"retained"})
+        );
+        let selected = inputs(&workspace, &state).expect("reconciled inputs");
+        assert_eq!(selected.files.len(), 1);
+        assert_eq!(
+            fs::read(
+                selected
+                    .file(&request.game_directory, "nested/keep.bin")
+                    .unwrap()
+            )
+            .unwrap(),
+            b"retained copy"
         );
         assert_eq!(
             fs::read(workspace.join("src/adapter.py")).expect("source"),

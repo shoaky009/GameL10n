@@ -344,7 +344,7 @@ fn parser_fingerprint(
     if runtime.is_file() {
         files.push(runtime);
     }
-    let capstone = service.tools.vntextpatch().with_file_name("capstone.dll");
+    let capstone = service.tools.vntextpatch().with_file_name(crate::native_tools::CAPSTONE_LIBRARY);
     if capstone.is_file() {
         files.push(capstone);
     }

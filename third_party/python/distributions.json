@@ -1,0 +1,12 @@
+{
+  "version": "3.14.10",
+  "release": "20261201",
+  "repository": "https://github.com/astral-sh/python-build-standalone",
+  "archives": {
+    "x86_64-pc-windows-msvc": "90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159",
+    "x86_64-unknown-linux-gnu": "5fb0ad8fb10728de5e0edc7d70b816263cbeed6760cea9d0bcd9846fd2039589",
+    "aarch64-unknown-linux-gnu": "c621a9b25eeca6cd6f5d0d7c5b555c3a5d6035703986b0e14625cc181e83a34c",
+    "x86_64-apple-darwin": "644e71fbc22f61118444e0efaa3a20ef1d427c4ebe345916acded7f02f44d8ad",
+    "aarch64-apple-darwin": "3106ec6408d5b9ebbb759ca09a1206e5191223d571af57de5fb34fe8c30fa703"
+  }
+}

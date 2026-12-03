@@ -276,7 +276,8 @@ async fn unmatched_recognition_uses_the_configured_api_and_resumes_its_session()
         };
         assert_eq!(
             result.status,
-            gamel10n_engines::AdaptationStatus::BudgetExhausted
+            gamel10n_engines::AdaptationStatus::BudgetExhausted,
+            "{result:?}"
         );
         let total_turns = run * 2;
         assert_eq!(result.api_requests, Some(total_turns));

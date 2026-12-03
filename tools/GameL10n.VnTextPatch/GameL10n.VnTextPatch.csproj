@@ -16,7 +16,8 @@
     <Compile Include="../../third_party/VNTextPatch/**/*.cs" LinkBase="VNTextPatch" />
     <None Include="../../third_party/VNTextPatch/LICENSE" Link="VNTextPatch.LICENSE" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../third_party/VNTextPatch/NOTICE.md" Link="VNTextPatch.NOTICE.md" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="../../third_party/Capstone/capstone.dll" Link="capstone.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="../../third_party/Capstone/hosts.json" LogicalName="CapstoneHosts.json" />
+    <None Condition="'$(RuntimeIdentifier)' == 'win-x64' Or ('$(RuntimeIdentifier)' == '' And '$(OS)' == 'Windows_NT')" Include="../../third_party/Capstone/capstone.dll" Link="capstone.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../../third_party/Capstone/LICENSE.TXT" Link="Capstone.LICENSE.TXT" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

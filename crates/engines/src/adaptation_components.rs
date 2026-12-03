@@ -530,6 +530,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "KiriKiri-LICENSE.txt" => Ok(include_bytes!(
             "../../../third_party/krkr2-addfont/KiriKiri-LICENSE.txt"
         )),
+        "glyph_rasterizer.py" => Ok(include_bytes!(
+            "../../../adapters/components/shared/glyph_rasterizer.py"
+        )),
         "kirikiri_tft.py" => Ok(include_bytes!(
             "../../../adapters/components/kirikiri/kirikiri_tft.py"
         )),
@@ -1324,11 +1327,11 @@ mod tests {
         );
         assert_eq!(result["files"][0]["reused"], false);
         assert_eq!(
-            result["files"][1],
+            result["files"].as_array().unwrap().iter().find(|file| file["path"] == "src/tools/xp3_adler.py").unwrap().clone(),
             json!({"path":"src/tools/xp3_adler.py","reused":true,"sha256":hash_bytes(source("xp3_adler.py").expect("source"))})
         );
-        assert_eq!(state.release_files.len(), 1);
-        assert_eq!(state.release_files[0].path, "tools/xp3_adler.py");
+        let files: BTreeSet<_> = state.release_files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(files, BTreeSet::from(["tools/glyph_rasterizer.py", "tools/xp3_adler.py"]));
     }
 
     #[test]
@@ -1363,7 +1366,7 @@ mod tests {
         assert!(root.path().join(probe).is_file());
         assert!(root.path().join("work/windows_font_metrics.py").is_file());
         let files: BTreeSet<_> = state.release_files.iter().map(|file| file.path.as_str()).collect();
-        assert_eq!(files, BTreeSet::from(["tools/patch_font.py", "tools/sfnt.py", "tools/zh-hans-probe.txt"]));
+        assert_eq!(files, BTreeSet::from(["tools/glyph_rasterizer.py", "tools/patch_font.py", "tools/sfnt.py", "tools/zh-hans-probe.txt"]));
     }
 
     #[test]
@@ -1382,8 +1385,8 @@ mod tests {
         let tft_args = json!({"ids":["kirikiri-tft"]});
         let tft = copy(&service, workspace.path(), &mut state, &tft_args).unwrap();
         assert_eq!(tft["files"][0]["reused"], true);
-        assert_eq!(state.release_files.len(), 1);
-        assert_eq!(state.release_files[0].path, "tools/kirikiri_tft.py");
+        let paths: BTreeSet<_> = state.release_files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, BTreeSet::from(["tools/glyph_rasterizer.py", "tools/kirikiri_tft.py"]));
     }
 
     #[test]
@@ -1405,7 +1408,7 @@ mod tests {
         let runtime = executable.parent().unwrap();
         fs::create_dir_all(runtime).unwrap();
         fs::write(&executable, b"native host").unwrap();
-        fs::write(runtime.join("capstone.dll"), b"native companion").unwrap();
+        fs::write(runtime.join(crate::native_tools::CAPSTONE_LIBRARY), b"native companion").unwrap();
         copy(&service, &workspace, &mut state, &args).unwrap();
         let pin = read_json(&workspace.join(super::super::workspace_file(native_tools::PIN_PATH)))
             .unwrap();

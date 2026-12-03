@@ -17,8 +17,21 @@ use crate::{
 };
 
 pub(crate) const VNTEXTPATCH_DIR: &str = "vntextpatch";
-pub(crate) const EXECUTABLE: &str = "GameL10n.VnTextPatch.exe";
-const RUNTIME_FILES: [&str; 2] = [EXECUTABLE, "capstone.dll"];
+const WINDOWS_WORKER: &str = "GameL10n.VnTextPatch.exe";
+const UNIX_WORKER: &str = "GameL10n.VnTextPatch";
+pub(crate) const EXECUTABLE: &str = if cfg!(windows) {
+    WINDOWS_WORKER
+} else {
+    UNIX_WORKER
+};
+pub(crate) const CAPSTONE_LIBRARY: &str = if cfg!(windows) {
+    "capstone.dll"
+} else if cfg!(target_os = "macos") {
+    "libcapstone.dylib"
+} else {
+    "libcapstone.so"
+};
+const RUNTIME_FILES: [&str; 2] = [EXECUTABLE, CAPSTONE_LIBRARY];
 pub(crate) const RUNTIME_MANIFEST: &str = "runtime.json";
 pub(crate) const PIN_PATH: &str = "tools/vntextpatch-reference.json";
 pub(crate) const PIN_PURPOSE: &str = "记录验收时使用的原生解析器与组件宿主版本。";
@@ -53,9 +66,6 @@ impl NativePin {
         }
         if schema != Some(NATIVE_PIN_SCHEMA)
             || value.get("runtime").and_then(Value::as_str) != Some(NATIVE_RUNTIME)
-            || value
-                .get("entryPoint")
-                .is_some_and(|entry| entry.as_str() != Some(EXECUTABLE))
         {
             return Err(EngineError::Protocol("原生解析器依赖记录无效。".into()));
         }
@@ -63,6 +73,14 @@ impl NativePin {
             .get("files")
             .and_then(Value::as_object)
             .ok_or_else(|| EngineError::Protocol("原生解析器依赖缺少文件哈希。".into()))?;
+        if let Some(entry) = value.get("entryPoint") {
+            let name = entry.as_str().unwrap_or("");
+            if !matches!(name, WINDOWS_WORKER | UNIX_WORKER) || !files.contains_key(name) {
+                return Err(EngineError::Protocol(
+                    "原生解析器入口与依赖记录不符。".into(),
+                ));
+            }
+        }
         let mut hashes = BTreeMap::new();
         for (relative, expected) in files {
             // A runtime manifest cannot be its own hashed dependency.
@@ -72,10 +90,23 @@ impl NativePin {
             let expected = expected
                 .as_str()
                 .filter(|hash| {
-                    hash.len() == SHA256_HEX_LEN && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    hash.len() == SHA256_HEX_LEN
+                        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
                 })
                 .ok_or_else(|| EngineError::Protocol("原生解析器依赖文件哈希无效。".into()))?;
-            hashes.insert(relative.clone(), expected.to_ascii_lowercase());
+            // Verification receipts name the host files used at publication. A compatible
+            // worker uses the current platform's binaries and a distinct verification hash.
+            let local_name = match relative.as_str() {
+                WINDOWS_WORKER | UNIX_WORKER => EXECUTABLE,
+                "capstone.dll" | "libcapstone.so" | "libcapstone.dylib" => CAPSTONE_LIBRARY,
+                other => other,
+            };
+            if hashes
+                .insert(local_name.to_owned(), expected.to_ascii_lowercase())
+                .is_some()
+            {
+                return Err(EngineError::Protocol("原生解析器依赖文件重复。".into()));
+            }
         }
         if !hashes.contains_key(EXECUTABLE) {
             return Err(EngineError::Protocol("原生解析器依赖缺少入口哈希。".into()));
@@ -176,12 +207,42 @@ mod tests {
     fn native_runtime(root: &Path, executable: &[u8]) {
         fs::create_dir_all(root).expect("native directory");
         fs::write(root.join(EXECUTABLE), executable).expect("executable");
-        fs::write(root.join("capstone.dll"), b"fixture decoder").expect("decoder");
+        fs::write(root.join(CAPSTONE_LIBRARY), b"fixture decoder").expect("decoder");
     }
 
     fn old_pin(root: &Path) -> Value {
         // Published schema-2 records can omit entryPoint and the companion DLL.
         json!({"schemaVersion":2,"runtime":"native","files":{EXECUTABLE:file_hash(root,EXECUTABLE).expect("hash")}})
+    }
+
+    #[test]
+    fn foreign_worker_receipt_resolves_the_installed_host_binaries() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let installed = service.tools.root.join(VNTEXTPATCH_DIR);
+        native_runtime(&installed, b"current worker");
+        let (entry, library) = if cfg!(windows) {
+            (UNIX_WORKER, "libcapstone.so")
+        } else {
+            (WINDOWS_WORKER, "capstone.dll")
+        };
+        let foreign = json!({
+            "schemaVersion": 2, "runtime": "native", "entryPoint": entry,
+            "files": {entry: "0".repeat(64), library: "1".repeat(64)}
+        });
+        assert_eq!(
+            service.resolve_native_tools(&foreign).unwrap(),
+            installed.join(EXECUTABLE)
+        );
+        assert_eq!(
+            service.updated_native_pin(&foreign).unwrap(),
+            Some(service.create_native_pin().unwrap())
+        );
+        fs::remove_file(installed.join(CAPSTONE_LIBRARY)).unwrap();
+        assert!(matches!(
+            service.resolve_native_tools(&foreign),
+            Err(EngineError::ToolMissing(_))
+        ));
     }
 
     fn package(root: &Path, pin: &Value) -> PathBuf {
@@ -296,8 +357,8 @@ mod tests {
         let complete = service.create_native_pin().expect("complete pin");
         assert_eq!(complete["schemaVersion"], 2);
         assert_eq!(complete["runtime"], "native");
-        assert!(complete["files"]["capstone.dll"].is_string());
-        fs::write(source.join("capstone.dll"), b"changed companion").expect("change companion");
+        assert!(complete["files"][CAPSTONE_LIBRARY].is_string());
+        fs::write(source.join(CAPSTONE_LIBRARY), b"changed companion").expect("change companion");
         for pin in [&old, &complete] {
             assert_eq!(
                 service.resolve_native_tools(pin).expect("current runtime"),

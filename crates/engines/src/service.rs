@@ -619,24 +619,36 @@ impl EngineService {
         &self,
         cancellation: &CancellationToken,
     ) -> Result<Value, EngineError> {
-        self.siglus_checked(false, cancellation).await
+        self.siglus_checked(None, false, cancellation).await
     }
 
     async fn siglus_checked(
         &self,
+        pinned: Option<&Value>,
         force_rehash: bool,
         cancellation: &CancellationToken,
     ) -> Result<Value, EngineError> {
         let pin = self.tools.root.join(ENGINE_TOOLS_DIR).join("siglus.json");
-        if pin.is_file() {
-            let reference: Value =
-                read_json(&pin).map_err(|error| EngineError::Protocol(error.to_string()))?;
+        if pin.is_file() || pinned.is_some_and(|value| self.reference_library(value).is_ok()) {
+            let current;
+            let reference = match pinned {
+                Some(reference) => reference,
+                None => {
+                    current = read_json(&pin).map_err(|error| EngineError::Protocol(error.to_string()))?;
+                    &current
+                }
+            };
             let library = self
-                .reference_library_checked(&reference, force_rehash)
+                .reference_library_checked(reference, force_rehash)
                 .await?;
             return self.helper(&json!({"operation":"prepare_siglus_zip","library":library,"shared":self.shared_directory,"reference":reference}),cancellation).await;
         }
-        self.helper(&json!({"operation":"prepare_siglus","assets":self.asset_root,"shared":self.shared_directory}), cancellation).await
+        let prepared = self.helper(&json!({"operation":"prepare_siglus","assets":self.asset_root,"shared":self.shared_directory}), cancellation).await?;
+        if pinned.is_some_and(|pin| pin["revision"] != prepared["revision"]
+            || pin["librarySha256"] != prepared["librarySha256"]) {
+            return Err(EngineError::Rejected("缺少此版本的 Siglus 工具，请恢复原工具文件。".into()));
+        }
+        Ok(prepared)
     }
 
     pub(crate) fn sfa16_entry(&self) -> Result<PathBuf, EngineError> {
@@ -769,13 +781,30 @@ impl EngineService {
         self.tool_paths_checked(package, false, cancellation).await
     }
 
+    fn host_tool_paths(&self) -> Value {
+        let paths = json!({"python": self.tools.python()});
+        #[cfg(unix)]
+        {
+            let mut paths = paths;
+            let glyphs = self.tools.root.join("glyphs");
+            paths["glyphRasterizer"] = json!(glyphs.join("gamel10n-glyph-rasterizer"));
+            paths["glyphFont"] = json!(glyphs.join("NotoSerifSC-VF.ttf"));
+            if let Some(font) = std::env::var_os("GAMEL10N_SIMSUN_FONT") {
+                paths["simsunFont"] = json!(PathBuf::from(font));
+            }
+            paths
+        }
+        #[cfg(not(unix))]
+        paths
+    }
+
     async fn tool_paths_checked(
         &self,
         package: Option<&Path>,
         force_rehash: bool,
         cancellation: &CancellationToken,
     ) -> Result<Value, EngineError> {
-        let mut paths = json!({"python":self.tools.python()});
+        let mut paths = self.host_tool_paths();
         let mut native = Some(self.tools.vntextpatch());
         if let Some(package) = package {
             let native_pin = package.join(crate::native_tools::PIN_PATH);
@@ -795,10 +824,7 @@ impl EngineService {
                 let runtime: Value =
                     read_json(&self.tools.root.join("python").join(RUNTIME_MANIFEST))
                         .map_err(|error| EngineError::Protocol(error.to_string()))?;
-                if pin.get("pythonSha256").and_then(Value::as_str)
-                    != runtime.get("archiveSha256").and_then(Value::as_str)
-                    || pin.get("pythonVersion").and_then(Value::as_str) != Some("3.14.10")
-                {
+                if !crate::python::pinned_runtime_matches(&pin, &runtime) {
                     return Err(EngineError::Rejected(
                         "适配器固定的 Python 版本与当前工具不一致，请恢复原版本。".into(),
                     ));
@@ -829,12 +855,7 @@ impl EngineService {
                     .get("reference")
                     .ok_or_else(|| EngineError::Protocol("依赖缺少 reference。".into()))?;
                 let library = if reference.get("kind").and_then(Value::as_str) == Some("siglus") {
-                    let prepared = self.siglus_checked(force_rehash, cancellation).await?;
-                    if reference.get("revision") != prepared.get("revision") {
-                        return Err(EngineError::Rejected(
-                            "缺少此版本的 Siglus 工具，请恢复原工具文件。".into(),
-                        ));
-                    }
+                    let prepared = self.siglus_checked(Some(reference), force_rehash, cancellation).await?;
                     PathBuf::from(
                         prepared["library"]
                             .as_str()
@@ -1003,10 +1024,9 @@ impl EngineService {
                         .as_str()
                         .ok_or_else(|| EngineError::Protocol("Siglus 入口无效。".into()))?,
                 );
-                request.extra.insert(
-                    "toolPaths".into(),
-                    json!({"engineLibrary":prepared["library"],"python":self.tools.python()}),
-                );
+                let mut paths = self.host_tool_paths();
+                paths["engineLibrary"] = json!(prepared["library"]);
+                request.extra.insert("toolPaths".into(), paths);
                 PythonAdapter::new(&self.tools, &entry)?
                     .with_execution_isolation(false)
                     .execute(&request, cancellation)
@@ -1024,10 +1044,9 @@ impl EngineService {
                     "../../../third_party/engine-tools/current.json"
                 ))?;
                 let library = self.reference_library(&reference)?;
-                request.extra.insert(
-                    "toolPaths".into(),
-                    json!({"engineLibrary":library,"python":self.tools.python()}),
-                );
+                let mut paths = self.host_tool_paths();
+                paths["engineLibrary"] = json!(library);
+                request.extra.insert("toolPaths".into(), paths);
                 PythonAdapter::new(&self.tools, &entry)?
                     .with_execution_isolation(false)
                     .execute(&request, cancellation)
@@ -2838,6 +2857,32 @@ with open(r['responseFile'],'w',encoding='utf-8') as output:
         assert!(
             matches!(result,Err(EngineError::Rejected(message)) if message.contains("校验期间修改了补丁"))
         );
+    }
+
+    #[tokio::test]
+    async fn siglus_package_resolves_its_original_archive_after_an_upgrade() {
+        let root = tempfile::tempdir().unwrap();
+        let tools = ToolPaths::development();
+        if !tools.python().is_file() {
+            return;
+        }
+        let shared = root.path().join("references");
+        let pins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/engine-tools");
+        let previous: Value = read_json(&pins.join("siglus-legacy.json")).unwrap();
+        let current: Value = read_json(&pins.join("siglus.json")).unwrap();
+        assert_ne!(previous["revision"], current["revision"]);
+        let revision = previous["revision"].as_str().unwrap();
+        let relative = Path::new("references").join(revision).join("library.zip");
+        let archive = shared.join(&relative);
+        fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        fs::copy(pins.join(relative), &archive).unwrap();
+        let service = EngineService::new(root.path(), tools).with_shared_directory(shared);
+        let cancel = CancellationToken::new();
+        let prepared = service.siglus_checked(Some(&previous), true, &cancel).await.unwrap();
+        assert_eq!(prepared["librarySha256"], previous["librarySha256"]);
+        assert_eq!(prepared["library"], json!(archive));
+        fs::write(&archive, b"edited").unwrap();
+        assert!(service.siglus_checked(Some(&previous), true, &cancel).await.is_err());
     }
 
     #[tokio::test]

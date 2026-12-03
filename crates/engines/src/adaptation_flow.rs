@@ -2459,7 +2459,7 @@ mod tests {
             .unwrap();
         let native_path = workspace.join(workspace_file(native_tools::PIN_PATH));
         let mut old_pin: Value = read_json(&native_path).unwrap();
-        old_pin["files"]["GameL10n.VnTextPatch.exe"] = json!(hash_text("previous tool build"));
+        old_pin["files"][crate::native_tools::EXECUTABLE] = json!(hash_text("previous tool build"));
         write_json(&native_path, &old_pin).unwrap();
         state.family = json!({"kind":"engine","key":"fixture","name":"Fixture"});
         state.resource_patterns = vec!["*.json".into()];
@@ -2619,7 +2619,7 @@ mod tests {
         // These pinned bytes are never executed: the fixture uses only its Python JSON adapter.
         fs::write(tools.vntextpatch(), b"unused native fixture").unwrap();
         fs::write(
-            tools.root.join("vntextpatch/capstone.dll"),
+            tools.root.join("vntextpatch").join(crate::native_tools::CAPSTONE_LIBRARY),
             b"unused capstone fixture",
         )
         .unwrap();
