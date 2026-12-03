@@ -51,7 +51,9 @@ pub(super) async fn connect(ctx: Context) {
 
 fn dispatch(ctx: &Context, event: AppEvent) {
     match event {
-        AppEvent::OperationEnded(operation) => notify_task_end(operation),
+        AppEvent::OperationEnded(operation) => {
+            ctx.update(move |ui| notify_task_end(ui.window(), operation));
+        }
         AppEvent::EngineLibraryChanged => {
             *ctx.catalog
                 .lock()
@@ -68,9 +70,6 @@ fn dispatch(ctx: &Context, event: AppEvent) {
                 .invoke_action("projects".into(), "".into());
         }),
         AppEvent::TaskChanged(state) => {
-            if !state.running {
-                notify_task_end(&state.operation);
-            }
             let catalog_changed = !state.running
                 && matches!(
                     state.operation.as_str(),
@@ -81,7 +80,12 @@ fn dispatch(ctx: &Context, event: AppEvent) {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = None;
             }
-            ctx.update(move |ui| update_task(&ui.global::<App>(), state, catalog_changed));
+            ctx.update(move |ui| {
+                if !state.running {
+                    notify_task_end(ui.window(), &state.operation);
+                }
+                update_task(&ui.global::<App>(), state, catalog_changed);
+            });
         }
         AppEvent::ReviewChanged { project_id, state } => ctx.update(move |ui| {
             let app = ui.global::<App>();
@@ -148,7 +152,7 @@ fn dispatch(ctx: &Context, event: AppEvent) {
     }
 }
 
-fn notify_task_end(operation: &str) {
+fn notify_task_end(_window: &slint::Window, operation: &str) {
     if !matches!(
         operation,
         task_op::RECOGNIZE
@@ -167,6 +171,15 @@ fn notify_task_end(operation: &str) {
         if process_id != 0 && process_id != std::process::id() {
             let _ = winsafe::MessageBeep(winsafe::co::MBP::OK);
         }
+    }
+    #[cfg(unix)]
+    {
+        use slint::winit_030::{WinitWindowAccessor, winit::window::UserAttentionType};
+        _window.with_winit_window(|native| {
+            if !native.has_focus() {
+                native.request_user_attention(Some(UserAttentionType::Informational));
+            }
+        });
     }
 }
 

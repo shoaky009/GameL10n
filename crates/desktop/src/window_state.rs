@@ -133,6 +133,11 @@ impl WindowState {
         let mut redraw = crate::window_redraw::event_filter();
         // Slint accepts one native event filter; geometry and surface recovery share it.
         window.on_winit_window_event(move |window, event| {
+            #[cfg(target_os = "linux")]
+            if matches!(event, WindowEvent::Focused(true)) {
+                // X11 retains its urgency hint until the application clears it.
+                window.with_winit_window(|native| native.request_user_attention(None));
+            }
             if !restored {
                 restored = window
                     .with_winit_window(|native| {
