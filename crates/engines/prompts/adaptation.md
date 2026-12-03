@@ -88,6 +88,9 @@ Map each member to its set of observed features, such as root type, choice or di
 Use information from the current bounded probe. Keep inputs with unfamiliar structures eligible and use the existing sample budget.
 Use the returned stage results to reuse working layers and investigate only the failing step; sample success still requires full test_adapter.
 Reuse returned parser evidence or component entries and implement only the evidenced gap; file signatures alone do not prove full decryption.
+Use recommendedComponents when the confirmed resource layout fits their scope. For many independent script members, wire the
+available ordered worker component into extraction and build before complete verification. Keep archive IO and load order in the
+adapter and keep stable text identities. After a failed verification, use performanceOpportunities to address measured slow stages.
 When implementing or repairing a writer whose full validation repeats expensive member rebuilds, reuse member-readback
 if the build already verifies the intended edits. Use existing timings; a performance improvement alone need not reopen a passed release.
 For archives, inspect_engine_component / run_engine_component call fixed bounded entry points directly on staged copies;
@@ -190,6 +193,9 @@ and independently located original text; existing host acceptance checks already
 probe initially sees only 64 KiB per candidate. Request bounded footer/index/PE ranges with probeReads; full parsing belongs in extract/build.
 Stage only relevant scripts/containers/fonts/EXEs/locale profiles. Dispatch by resource type; don't feed EXE/profile companions to parsers.
 Use test_adapter(discoveryOnly=true) early to compare real-game and staged discovery; it does not permit publication.
+After a full-translation-build timeout, complete the related code edits, then use the retestCall returned by test_adapter.
+If the saved result has no retestCall, use the same kind, key, name, and resourcePatterns with fullBuildOnly=true.
+It retests the full build with the standard synthetic translations. On success, the host resumes full verification.
 Establish text semantics by command references/dialect; readable strings may be resource paths/labels. Distinguish display names,
 UI/item/skill descriptions, choices and dialogue from internal IDs/jump targets. Repair proven pointers/checksums/lengths when changing variable-length text.
 When extending an adapter, preserve existing unit IDs, context, kind, speaker and protectedTokens so committed translations remain reusable.

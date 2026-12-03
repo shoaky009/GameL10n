@@ -117,10 +117,12 @@ pub(super) const MAX_READBACK_CHARS: i64 = 24_000;
 pub(super) const VERIFICATION_CACHE_KEY: &str = "verificationCache";
 pub(super) const TRIAL_VERIFICATION_CACHE_KEY: &str = "trialVerificationCache";
 pub(super) const DISCOVERY_VERIFICATION_CACHE_KEY: &str = "discoveryVerificationCache";
-pub(super) const VERIFICATION_CACHE_KEYS: [&str; 3] = [
+pub(super) const FULL_BUILD_VERIFICATION_CACHE_KEY: &str = "fullBuildVerificationCache";
+pub(super) const VERIFICATION_CACHE_KEYS: [&str; 4] = [
     VERIFICATION_CACHE_KEY,
     TRIAL_VERIFICATION_CACHE_KEY,
     DISCOVERY_VERIFICATION_CACHE_KEY,
+    FULL_BUILD_VERIFICATION_CACHE_KEY,
 ];
 
 const MAX_COVERAGE_CHECK_ITEMS: usize = 24;
@@ -319,6 +321,8 @@ pub(crate) struct Session {
     pub verified_package: Option<Value>,
     pub verified_fingerprint: Option<String>,
     pub verification: Option<VerificationResult>,
+    #[serde(skip)]
+    coverage_retry: Option<verification::PreviousVerification>,
     #[serde(skip)]
     sample_checks: automatic::SampleCheckMetrics,
     #[serde(skip)]

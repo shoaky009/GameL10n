@@ -699,6 +699,9 @@ async fn try_component_sample(
         let mut result = trial.clone();
         result["cached"] = json!(true);
         parser_reuse(workspace, format, &mut result);
+        if result["status"] == "passed" {
+            components::recommend_for_sample(format, &mut result)?;
+        }
         return Ok(result);
     }
     let mut result = components::check_sample(service, &library, source,
@@ -740,6 +743,9 @@ async fn try_component_sample(
     }
     parser_reuse(workspace, format, &mut result);
     remember_trial(state, directory, &[relative.into()], &result);
+    if result["status"] == "passed" {
+        components::recommend_for_sample(format, &mut result)?;
+    }
     Ok(result)
     }.await;
     state.sample_checks.record(
@@ -2820,6 +2826,11 @@ for name in select_script_samples({key: tree.keys() for key, tree in trees.items
             .unwrap();
         let trial = &result["builtinSamples"]["trials"][0];
         assert_eq!(trial["format"], "kirikiri-scn-text", "{result}");
+        assert_eq!(
+            trial["recommendedComponents"][0]["id"],
+            "kirikiri-scn-parallel",
+            "{result}"
+        );
         for field in ["parseStatus", "roundtripStatus", "translationStatus"] {
             assert_eq!(trial[field], "passed", "{field}: {result}");
         }
@@ -2836,6 +2847,11 @@ for name in select_script_samples({key: tree.keys() for key, tree in trees.items
         .await
         .unwrap();
         assert_eq!(result["trials"][0]["cached"], true, "{result}");
+        assert_eq!(
+            result["trials"][0]["recommendedComponents"],
+            trial["recommendedComponents"],
+            "{result}"
+        );
         let result = service
             .adaptation_tool(
                 &request,

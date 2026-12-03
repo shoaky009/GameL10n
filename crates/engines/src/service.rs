@@ -237,6 +237,21 @@ pub struct VerifiedExtraction {
 }
 
 impl VerifiedExtraction {
+    pub(crate) fn matches(
+        &self,
+        service: &EngineService,
+        adapter: &AdapterHandle,
+        resource_hashes: &BTreeMap<String, String>,
+    ) -> Result<bool, EngineError> {
+        Ok(&self.resource_hashes == resource_hashes
+            && verified_adapter_fingerprint(service, adapter)?.as_deref()
+                == Some(self.adapter_fingerprint.as_str()))
+    }
+
+    pub(crate) fn check_coverage_samples(&self, coverage: &Value) -> Result<(), EngineError> {
+        check_coverage_samples(&self.extraction.units, coverage)
+    }
+
     /// The caller supplies freshly checked snapshot hashes. Changed inputs use normal extraction.
     pub fn into_matching_extraction(
         self: Arc<Self>,
@@ -244,16 +259,29 @@ impl VerifiedExtraction {
         adapter: &AdapterHandle,
         resource_hashes: &BTreeMap<String, String>,
     ) -> Result<Option<ExtractionResult>, EngineError> {
-        if &self.resource_hashes != resource_hashes
-            || verified_adapter_fingerprint(service, adapter)?.as_deref()
-                != Some(self.adapter_fingerprint.as_str())
-        {
+        if !self.matches(service, adapter, resource_hashes)? {
             return Ok(None);
         }
         Ok(Some(Arc::unwrap_or_clone(
             Arc::unwrap_or_clone(self).extraction,
         )))
     }
+}
+
+fn check_coverage_samples(units: &[TranslationUnit], coverage: &Value) -> Result<(), EngineError> {
+    for sample in coverage["samples"].as_array().into_iter().flatten() {
+        if !units.iter().any(|unit| {
+            Some(unit.resource_path.as_str()) == sample["resourcePath"].as_str()
+                && Some(unit.locator.as_str()) == sample["locator"].as_str()
+                && Some(unit.source_text.as_str()) == sample["sourceText"].as_str()
+        }) {
+            return Err(EngineError::Rejected(format!(
+                "独立覆盖锚点不匹配：{} {}",
+                sample["resourcePath"], sample["locator"]
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn verified_adapter_fingerprint(

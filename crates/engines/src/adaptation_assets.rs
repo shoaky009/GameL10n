@@ -1088,6 +1088,11 @@ fn kirikiri_guidance() -> Value {
         "ksFields":"KS 小样若漏掉标签内的选项或把跳转目标当成译文，可用 kirikiri-kag-fields 按已确认的标签和属性读写静态显示值。普通对白仍沿用原入口，每个字段只提取和回填一次。",
         "scn":"PSB / KAGEX SCN 使用现有 kirikiri-scn-text 组件：inspect_adapter_component(id='kirikiri-scn-text')，复制后对已解密样本运行其 verify 入口。混合 PSB 卷用 SceneText.try_open(data) 直接取得场景，None 表示合法非场景。PSB 头或头部校验通过不能证明全文已解密；先依据解析器的具体错误定位过滤器或布局缺口，不重新实现字符串池、偏移表及场景语义。KS/SOC/TJS 则分别试用对应内置解析器。",
         "smilProfile":"File/smil 索引先用 xp3-smil 恢复名称并保留原始别名；同名启动成员可能含保护用伪条目。SMIL 不代表某个固定过滤器，须对多个实际成员验证参数及明文校验，再区分 TJS2100、TJS 源码、KS 和 PSB SCN。内置 SMIL/SmileCrypt 配置只接受其有界样本验证通过的变体。",
+        "senReadback":{
+            "condition":"已确认 XP3 v2 的 sen: 名称段，写入器保留原卷并追加修改成员、名称表和索引。普通补丁校验可复用已验证成员的构建记录，只解码修改成员。",
+            "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"xp3-sen-readback"}},
+            "copyCall":{"tool":"copy_adapter_components","arguments":{"ids":["xp3-sen-readback"]}}
+        },
         "archiveSupport":"XP3 容器、脚本语义、中文编码和字体是不同能力。现有适配器失败时先检查可复制的源码；容器组件拒绝过滤标记或超出预算，不代表 KS 解析器不可复用。TJS 源码与 TJS2100 编译脚本分别处理。",
         "patchArchives":"若现有初始化脚本或已验证的同类运行时资料已明确 patch 卷或裸文件覆盖及搜索优先级，优先复用已有 writer 与加载路径输出修改脚本、配置和必要字体。已掌握过滤器时沿用，不能为做小包改成无过滤器或另加 DLL；仅已确认无过滤器时可用 python.archives.xp3.build。规则或现成能力不明时保留 replace，不为体积另开研究、下载、Hook 开发或额外验收。",
         "minimalTrial":"先选一个短 KS 和含姓名/选项的代表样本：原文往返、少量中文及保留符号（如 ♪、・）、局部修改后复提。比较实际译文、ID、位置和所有未修改项；封包重建另核对修改与未修改条目的清单及内容。小样通过后再完整 test_adapter。",

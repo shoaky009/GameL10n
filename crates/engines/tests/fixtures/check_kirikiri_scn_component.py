@@ -1,15 +1,21 @@
 """Synthetic PSB reference aliasing, SCN derived-field and language checks."""
-import importlib.util
+from importlib import import_module
+from pathlib import Path
+import concurrent.futures
+import struct
 import sys
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+import zlib
 
 
-spec = importlib.util.spec_from_file_location('component', sys.argv[1])
-component = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(component)
+component_path = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(component_path.parent))
+component = import_module(component_path.stem)
 
 
-from kirikiri_scn_fixture import psb
+import kirikiri_scn_parallel as parallel
+from kirikiri_scn_fixture import build_with_literal_closing_bracket, psb
+from kirikiri_scn_parallel import map_scene_tasks
 
 
 message = r'Hello\n%f123;world.'
@@ -43,8 +49,14 @@ assert [after.locate(path)[0].value for path in [first['length']]] == [len('中�
 assert [after.p.text(after.locate(path)[0]) for path in first['caches']] == ['中文正文。'] * 2
 assert after.records[1]['row']['message'] == message.replace('\\n', '\n')  # Aliased source strings remain local.
 
-changes = {'scenes/0/title': '开场', 'scenes/0/texts/1/1/0/0': '爱丽丝', 'scenes/0/selects/0/text': '继续'}
-changed = component.SceneText(scene.build(changes))
+changes = {body: translated, 'scenes/0/title': '开场',
+           'scenes/0/texts/1/1/0/0': '爱丽丝', 'scenes/0/selects/0/text': '继续'}
+with patch.object(scene.p, 'patch', wraps=scene.p.patch) as write:
+    with patch.object(component.Psb, '__init__', autospec=True) as parse:
+        rebuilt = scene.build(changes)
+    parse.assert_not_called()
+    write.assert_called_once()
+changed = component.SceneText(rebuilt)
 assert {p: t for p, t, _, _ in changed.fields} == paths | changes
 
 def rejects(action):
@@ -54,8 +66,28 @@ def rejects(action):
         return
     raise AssertionError('invalid SCN edit was accepted')
 
+# Detect changes to an untouched node even if a different string ID is valid.
+instructions, _ = component.scn.fields(changed.p, changed.p.root, ())['instructions']
+bad = bytearray(rebuilt)
+bad[instructions.pos + 1] += 1
+with patch.object(scene.p, 'patch', return_value=bytes(bad)):
+    rejects(lambda: scene.build(changes))
+
+# Unreferenced string-pool padding is valid input for the original PSB reader.
+padded = bytearray(raw)
+pool_end, lengths, end = struct.unpack_from('<3I', padded, 24)
+padded[pool_end:pool_end] = b'\0'
+struct.pack_into('<3I', padded, 24, pool_end + 1, lengths + 1, end + 1)
+struct.pack_into('<I', padded, 40, zlib.adler32(padded[8:40]))
+padded_scene = component.SceneText(bytes(padded))
+with patch.object(component.scn, 'fingerprint', wraps=component.scn.fingerprint) as fingerprint:
+    padded_result = padded_scene.build(changes)
+assert fingerprint.call_count == 2
+assert {p: t for p, t, _, _ in component.SceneText(padded_result).fields} == paths | changes
+
 rejects(lambda: scene.build({'scenes/0/texts/0/1/0/3': 'independent-cache-translation'}))
 rejects(lambda: scene.build({body: 'control token removed'}))
+rejects(lambda: scene.build({'scenes/0/title': '  '}))
 bad = scene.p.patch({scene.records[0]['message']: 'desynchronized body'})
 rejects(lambda: component.SceneText(bad))
 rejects(lambda: component.SceneText.try_open(bad))
@@ -72,6 +104,66 @@ french_path = 'scenes/0/texts/0/1/1/1'
 result = french.build({french_path: '你好'})
 assert component.SceneText(result, language_index=0).records[0]['row']['message'] == message.replace('\\n', '\n')
 assert component.SceneText(result, language_index=1).records[0]['row']['message'] == '你好'
+
+# The parallel worker preserves member identity and the exact serial writer result.
+scene_options = {'language_index': 1}
+tasks = [
+    ('base.xp3', 'intro.scn', multilingual, {french_path: '你好'}, scene_options),
+    ('update.xp3', 'intro.scn', multilingual, {french_path: 'Bonjour'}, scene_options),
+]
+assert list(map_scene_tasks(component.build_scene_task, iter(tasks), len(tasks))) == [
+    ('base.xp3', 'intro.scn', result),
+    ('update.xp3', 'intro.scn', None),
+]
+unknown = ('update.xp3', 'intro.scn', multilingual, {body: '错误语言'}, scene_options)
+rejects(lambda: list(map_scene_tasks(component.build_scene_task, [tasks[0], unknown], 2)))
+assert set(component.tokens(message)) == {r'\n', '%f123;'}
+
+# Install the custom control rule inside the importable worker in each interpreter.
+literal = 'Literal]'
+custom_source = psb(dict(scenes=[dict(texts=[
+    ['id', [[None, literal, len(literal), literal, literal]], None, None, None]])]))
+custom_jobs = [(volume, 'intro.scn', custom_source, {body: '译文]'}, {}) for volume in
+               ('base.xp3', 'update.xp3')]
+rejects(lambda: component.build_scene_task(custom_jobs[0]))
+expected = [build_with_literal_closing_bracket(task)[1] for task in custom_jobs]
+with patch.object(parallel.os, 'process_cpu_count', return_value=2, create=True):
+    actual = list(map_scene_tasks(build_with_literal_closing_bracket, custom_jobs, len(custom_jobs)))
+    if hasattr(concurrent.futures, 'InterpreterPoolExecutor'):
+        assert all(interpreter != id(sys.modules) for interpreter, _ in actual)
+    assert [built for _, built in actual] == expected
+    missing_bracket = ('update.xp3', 'intro.scn', custom_source, {body: '译文'}, {})
+    rejects(lambda: list(map_scene_tasks(build_with_literal_closing_bracket,
+                                         [custom_jobs[0], missing_bracket], 2)))
+rejects(lambda: component.build_scene_task(custom_jobs[0]))
+
+# A simulated executor keeps the queue checks deterministic, without worker timing.
+with patch.object(parallel.os, 'process_cpu_count', return_value=2, create=True), \
+        patch.object(parallel, 'MAX_INPUT_BYTES', 8), \
+        patch.object(concurrent.futures, 'InterpreterPoolExecutor', create=True) as factory:
+    executor = factory.return_value.__enter__.return_value
+    pending = {}
+
+    def submit(_, task):
+        name, size = task[1], len(task[2])
+        assert len(pending) < 4
+        assert not pending or sum(pending.values()) + size <= 8
+        pending[name] = size
+
+        def complete():
+            del pending[name]
+            return name
+
+        return Mock(result=Mock(side_effect=complete))
+
+    executor.submit.side_effect = submit
+    for sizes, queued_before_first in [([1, 1, 1, 1, 1, 1], 4), ([3, 3, 3, 9, 1], 2)]:
+        executor.submit.reset_mock()
+        jobs = [('base.xp3', i, bytes(size)) for i, size in enumerate(sizes)]
+        ordered = map_scene_tasks(str, iter(jobs), len(jobs))
+        assert next(ordered) == 0 and executor.submit.call_count == queued_before_first
+        assert list(ordered) == list(range(1, len(jobs)))
+        assert not pending
 
 # Partial mode isolates unknown controls and inconsistent caches to their message.
 for bad_message, bad_cache in [('Unmatched]', 'Unmatched]'), ('Original', 'different-cache')]:
@@ -97,7 +189,6 @@ for bad_message, bad_cache in [('Unmatched]', 'Unmatched]'), ('Original', 'diffe
     assert named.p.text(named.locate(first['message'][:-1] + (3,))[0]) == bad_cache
     rejects(lambda: partial.build({'scenes/0/texts/0/1/0/1': 'uncertain body'}))
 import tempfile
-from pathlib import Path
 
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / 'sample.scn'

@@ -18,6 +18,7 @@ pub(crate) enum Status {
 pub(crate) enum Scope {
     Discovery,
     Trial(Vec<String>),
+    FullBuildRetest,
     Full,
 }
 
@@ -35,6 +36,8 @@ impl Scope {
                     .into_iter()
                     .collect(),
             )
+        } else if args["fullBuildOnly"] == true {
+            Self::FullBuildRetest
         } else {
             Self::Full
         }
@@ -233,6 +236,17 @@ mod tests {
     use super::*;
     fn failure() -> Value {
         json!({"passed":false,"issues":[{"code":"text-mismatch","stage":"partial-translation-re-extraction","resourcePath":"text.json","unitId":"7","expected":"中文","actual":"原文"}],"diagnostics":["counterexample"]})
+    }
+
+    #[test]
+    fn full_build_retest_success_keeps_full_repair_open() {
+        let mut state = Session::default();
+        observe(&mut state, Scope::Full, "writer-1", &failure());
+        patched(&mut state);
+        let scope = Scope::from_args(&json!({"fullBuildOnly":true}));
+        begin(&mut state, &scope);
+        observe(&mut state, scope, "writer-2", &json!({"passed":true}));
+        assert_eq!(state.repairs[0].status, Status::Patched);
     }
 
     #[test]

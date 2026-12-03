@@ -7,8 +7,8 @@
 | EAGLS 脚本、KaGuYa 表格、Unity 容器 | `eagls-script`、`kaguya-tblstr`、`unity-serialized-file` |
 | AliceSoft System4 消息表 | `system4-ain` 检查 AI2 封装的 MSG1，按槽位变长回填 |
 | 局部回填 | `patch-locations` 按资源分组本次译文的原始文本位置 |
-| XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理 SMIL 映射，`xp3-yuz-cx` 读取和局部回填已确认配置的 Yuz CX 场景 |
-| KiriKiri 场景、对白字体和预渲染字库 | `kirikiri-kag-fields`、`kirikiri-scn-text`、`kirikiri-puppet-dialogue-font`、`kirikiri-addfont`、`kirikiri-tft` |
+| XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理 SMIL 映射，`xp3-yuz-cx` 读取和局部回填已确认配置的 Yuz CX 场景，`xp3-sen-readback` 校验 `sen:` 追加式回填 |
+| KiriKiri 场景、对白字体和预渲染字库 | `kirikiri-kag-fields`、`kirikiri-scn-text`、`kirikiri-scn-parallel`、`kirikiri-puppet-dialogue-font`、`kirikiri-addfont`、`kirikiri-tft` |
 | CP932 与隧道编码 | `cp932-glyph-map`、`sjis-tunnel`、`vntextproxy-runtime` |
 | 字体诊断 | `inspect_font_coverage` 检查 SFNT/TTC 覆盖，`windows-font-metrics` 检查 GDI 和 GDI+ |
 | 位图字库与图集 | `bitmap-font` 按指定字体和字号生成灰度字形、基线偏移及前进量 |
@@ -26,6 +26,8 @@
 用 `copy_adapter_components` 取得所需组件。分析探针放在 `work/`，正式依赖放在 `src/tools/` 并登记发布清单。需要 VNTextPatch 的组件会自动绑定该工具。使用 `use_engine_reference` 固定共享库。预编译组件由项目工具准备脚本构建。[正式适配器](artifacts.md#正式适配器) · [工具准备](../development.md#工具准备)
 
 从 `inspect_adapter_component` 获取参数、配置示例和可用的 `probeCall`。宿主管理预编译启动器的随附源码并一起发布。排查组件故障时，可以通过组件 ID 和具体源码路径检查所需片段。
+
+组件可登记 `recommendedWith`。检查或复制配套解析器，或者通过解析器的小样检查时，工具会返回建议组件的适用范围和接入入口。模型根据实际资源决定是否采用。
 
 具有 `sampleCheck` 的组件可用完整小样检查解析、原文往返和中文复提。小样通过后仍需验收当前适配器和全部选中资源。
 
@@ -49,6 +51,8 @@
 
 带 `yuz:` 名称段、使用随附 RiddleCxCrypt 配置的 XP3 可用 `xp3-yuz-cx` 读取具名 SCN。适配器提供已确认的卷加载顺序和提取函数后，`patch_scene_volumes` 可按本次译文定位并追加受影响的场景，回读译文和保留字段，核对原封包字节、索引和名称表。位置失效时返回完整处理路径。涉及同卷内的字体或其他资源改写时，由适配器统一重建和校验该卷。[场景读取接口](../../adapters/components/kirikiri/xp3_yuz.py) · [局部回填接口](../../adapters/components/kirikiri/xp3_yuz_patch.py)
 
+含 `sen:` 名称段且索引指针位于偏移 32 的 XP3 v2 采用追加式回填时，普通补丁校验可用 `xp3-sen-readback` 检查最终归档。适配器提供原卷和成品的索引读取器，以及构建时已核验译文和保留字段的成员明文摘要。组件只解码修改成员，并检查成品有效索引、名称表、追加区间和原卷字节。卷加载顺序及伴随文件仍由适配器校验。[追加式归档校验接口](../../adapters/components/kirikiri/xp3_sen_readback.py)
+
 Hxv4 适配器若已确认成员 ID、SCN 字段及原卷的追加写入方式，可用 `xp3-hxv4-scn` 只解析选中的场景。组件复用适配器的提取规则与封包写入函数，回读修改后的场景并核对原卷字节与索引。位置失效时执行完整处理。伴随文件及同卷的其他修改仍由适配器负责。[Hxv4 局部回填接口](../../adapters/components/kirikiri/xp3_hxv4_patch.py)
 
 排查缺字时，`xp3-member-index` 的 `list_members` 可以按通配符搜索完整 XP3 索引中的字体、注册脚本和配置，只读取索引。按游戏的注册关系找到该样式实际使用的字体，用试译或全量译文检查字符覆盖。成员名称只用于定位，读取和回填仍使用该封包已验证的过滤器。
@@ -67,7 +71,13 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 
 ## SCN 文本语义
 
-`kirikiri-scn-text` 处理已解密、无嵌入资源的 PSB v2/v3 SCN，按原树位置定位显示字段。混合资源卷可用 `SceneText.try_open(data)` 一次解析并提取场景；合法非场景返回 `None`，损坏的输入仍会报错。已确定类型的场景可直接用 `SceneText(data)`。用 `verify` 检查原字节往返及中文复提。部分回填会保留未确认的结构，组件记录跳过的字段。[SCN 接口](../../adapters/components/kirikiri/kirikiri_scn_text.py)
+`kirikiri-scn-text` 处理已解密、无嵌入资源的 PSB v2/v3 SCN，按原树位置定位显示字段。混合资源卷可用 `SceneText.try_open(data)` 一次解析并提取场景；合法非场景返回 `None`，损坏的输入仍会报错。已确定类型的场景可直接用 `SceneText(data)`。提取时用 `tokens(text)` 填写 `protectedTokens`，让试译保留换行转义和场景控制。用 `verify` 检查原字节往返及中文复提。部分回填会保留未确认的结构，组件记录跳过的字段。[SCN 接口](../../adapters/components/kirikiri/kirikiri_scn_text.py)
+
+适配器在大量独立场景的编解码上耗时明显时，可用 `kirikiri-scn-parallel` 并行提取、复提和构建。构建时按卷和成员分组译文，仅解码选中的场景。将场景字节、按语义路径索引的译文和提取时的解析选项交给 `build_scene_task`，按卷和成员合并已修改的结果。[并行处理接口](../../adapters/components/kirikiri/kirikiri_scn_parallel.py)
+
+每个 CPython 3.14 子解释器独立导入处理函数。适配器有自定义控制规则时，将自己模块中的包装函数传给 `map_scene_tasks`，在导入该模块时或在函数内装配规则，并在提取和回填中复用同一规则。运行时选择的规则参数可随任务传入。
+
+预取窗口是工作线程数的两倍，让队首场景较慢时其余线程能继续做后续场景。结果按输入顺序交付，窗口内解码输入的预算为 32 MiB。超出预算的单个场景独占提交。单项任务、单核运行或缺少子解释器时串行执行。
 
 `kirikiri-tft` 可为 Unicode TFT v1 追加 BMP 缺字并保留原有字形。Windows 可通过 GDI 生成字形，Linux 和 macOS 可使用宿主的 FreeType 工具。字体绑定和加载路径须用游戏试译确认。[TFT 接口](../../adapters/components/kirikiri/kirikiri_tft.py)
 

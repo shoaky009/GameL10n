@@ -115,6 +115,14 @@ pub struct ProbeResult {
 }
 
 impl ProbeResult {
+    /// An empty translation map produces the same build as supplying every original string.
+    pub(crate) fn accepts_unchanged_build(&self) -> bool {
+        self.build_hints
+            .get("acceptsUnchangedBuild")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+    }
+
     pub fn accepts_patch_locations(&self) -> bool {
         self.build_hints
             .get(PATCH_LOCATIONS_VERSION_HINT)

@@ -91,6 +91,8 @@ Write files only inside outputDirectory and declare all outputs.
 In replace mode, original-text build must reproduce every source resource byte for byte under its original path;
 translated builds must also preserve every source resource path.
 Original-text verification supplies source strings as translations. Compare the supplied text with the source before re-encoding or repacking a member.
+Set buildHints.acceptsUnchangedBuild=true if an empty translation map yields the same build result and companion files
+as supplying every source string. The host can then pass an empty map in the original-text verification build and check the output as usual.
 Declare generated companions (e.g. encoding maps) in build.files even when absent from original inputs.
 Validation receives buildMode and outputFiles from build.mode/files in both replace and overlay modes.
 For archive writers that already verify decoded edits, the optional member-readback component carries build.memberReadback

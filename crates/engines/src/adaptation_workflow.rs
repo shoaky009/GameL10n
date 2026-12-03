@@ -8,6 +8,8 @@ pub(crate) struct Workflow {
     pub needs_verification: bool,
     pub last_attempt: Option<String>,
     pub running: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    full_build_retest_scope: Option<String>,
 }
 
 pub(super) struct Step {
@@ -17,6 +19,26 @@ pub(super) struct Step {
 
 fn key(state: &Session, workspace: &Path, args: &Value) -> Result<String, EngineError> {
     Ok(hash_text(&json!({"implementation":workspace_fingerprint(workspace,state)?,"inputs":repair::input_key(state),"arguments":args,"coverageSamples":state.text_coverage["samples"]}).to_string()))
+}
+
+fn full_build_scope_key(state: &Session) -> String {
+    hash_text(
+        &json!({
+            "inputs": repair::input_key(state),
+            "kind": state.family["kind"],
+            "key": state.family["key"],
+            "resourcePatterns": state.resource_patterns,
+        })
+        .to_string(),
+    )
+}
+
+pub(super) fn awaiting_full_build_retest(state: &Session) -> bool {
+    state
+        .workflow
+        .full_build_retest_scope
+        .as_ref()
+        .is_some_and(|scope| scope == &full_build_scope_key(state))
 }
 
 pub(super) fn register(state: &mut Session, arguments: Value) {
@@ -44,24 +66,43 @@ pub(super) fn observe(
         state.workflow.needs_verification = true;
     } else if name == "test_adapter" && state.family["key"].is_string() {
         // Use host state after argument validation; never replay an unvalidated release selection.
-        let mut normalized = json!({"kind":state.family["kind"],"key":state.family["key"],"name":state.family["name"],"resourcePatterns":state.resource_patterns});
+        let mut normalized = verification::current_test_arguments(state);
         for property in ["trialFiles", "discoveryOnly"] {
             if let Some(value) = args.get(property) {
                 normalized[property] = value.clone();
             }
         }
+        let scope = repair::Scope::from_args(args);
+        let build_retest = scope == repair::Scope::FullBuildRetest;
+        if build_retest {
+            normalized["fullBuildOnly"] = json!(true);
+        }
         state.workflow.last_attempt = key(state, workspace, &normalized).ok();
-        if result["passed"] == true
-            && (args["discoveryOnly"] == true || args["trialFiles"].is_array())
-        {
-            if let Some(args) = normalized.as_object_mut() {
+        let promote_to_full = result["passed"] == true
+            && match scope {
+                repair::Scope::Discovery | repair::Scope::Trial(_) => true,
+                repair::Scope::FullBuildRetest => result["stage"] == "full-build-retest",
+                repair::Scope::Full => false,
+            };
+        if let Some(args) = normalized.as_object_mut() {
+            args.remove("fullBuildOnly");
+            if promote_to_full {
                 args.remove("trialFiles");
                 args.remove("discoveryOnly");
             }
-            state.workflow.needs_verification = true;
-        } else {
-            state.workflow.needs_verification = false;
         }
+        if build_retest && promote_to_full {
+            state.workflow.full_build_retest_scope = None;
+        } else if scope == repair::Scope::Full
+            && matches!(
+                result["stage"].as_str(),
+                Some("verification" | "finish-ready")
+            )
+        {
+            state.workflow.full_build_retest_scope =
+                verification::full_build_timed_out(result).then(|| full_build_scope_key(state));
+        }
+        state.workflow.needs_verification = promote_to_full;
         // Source edits alone do not establish which of the staged files hold the main text.
         let needs_scope_confirmation = result["coveragePending"] == true
             && state.text_coverage["samples"]
@@ -93,9 +134,11 @@ pub(super) fn next(state: &mut Session, workspace: &Path) -> Result<Option<Step>
     if !state.workflow.needs_verification
         || state.workflow.running.is_some()
         || !state.pending_calls.is_empty()
+        || awaiting_full_build_retest(state)
     {
         return Ok(None);
     }
+    state.workflow.full_build_retest_scope = None;
     let Some(arguments) = state.workflow.verification_args.clone() else {
         return Ok(None);
     };
@@ -199,6 +242,92 @@ mod tests {
             &json!({"path":"src/adapter.py"}),
             &json!({"success":true,"changed":true}),
         );
+        assert!(next(&mut state, root.path()).unwrap().is_some());
+    }
+
+    #[test]
+    fn explicit_false_build_only_matches_the_full_verification_fingerprint() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = fixture(root.path());
+        observe(
+            &mut state,
+            root.path(),
+            "test_adapter",
+            &json!({"fullBuildOnly":false}),
+            &json!({"passed":true,"stage":"finish-ready"}),
+        );
+        state.workflow.needs_verification = true;
+        assert!(next(&mut state, root.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn full_build_timeout_waits_for_successful_build_retest_after_source_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = fixture(root.path());
+        observe(
+            &mut state,
+            root.path(),
+            "test_adapter",
+            &json!({}),
+            &json!({"passed":false,"stage":"verification","issues":[{"code":"timeout","stage":"full-translation-build"}]}),
+        );
+        let mut state: Session =
+            serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+        fs::write(root.path().join("src/adapter.py"), "# edited writer").unwrap();
+        observe(
+            &mut state,
+            root.path(),
+            "replace_text",
+            &json!({"path":"src/adapter.py"}),
+            &json!({"success":true,"changed":true}),
+        );
+        assert!(next(&mut state, root.path()).unwrap().is_none());
+        let retest_args = json!({"fullBuildOnly":true});
+        observe(
+            &mut state,
+            root.path(),
+            "test_adapter",
+            &retest_args,
+            &json!({"passed":false,"stage":"full-build-retest"}),
+        );
+        fs::write(root.path().join("src/adapter.py"), "# repaired writer").unwrap();
+        observe(
+            &mut state,
+            root.path(),
+            "replace_text",
+            &json!({"path":"src/adapter.py"}),
+            &json!({"success":true,"changed":true}),
+        );
+        assert!(next(&mut state, root.path()).unwrap().is_none());
+        observe(
+            &mut state,
+            root.path(),
+            "test_adapter",
+            &retest_args,
+            &json!({"passed":true,"stage":"full-build-retest"}),
+        );
+        let step = next(&mut state, root.path()).unwrap().unwrap();
+        assert_eq!(
+            repair::Scope::from_args(&step.arguments),
+            repair::Scope::Full
+        );
+    }
+
+    #[test]
+    fn full_build_timeout_does_not_defer_verification_for_changed_resources() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = fixture(root.path());
+        observe(
+            &mut state,
+            root.path(),
+            "test_adapter",
+            &json!({}),
+            &json!({"passed":false,"stage":"verification","issues":[{"code":"timeout","stage":"full-translation-build"}]}),
+        );
+        state
+            .extra
+            .insert("resourceHashes".into(), json!({"text.json":"new input"}));
+        state.workflow.needs_verification = true;
         assert!(next(&mut state, root.path()).unwrap().is_some());
     }
 

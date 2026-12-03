@@ -228,7 +228,7 @@ function Tool-Reference($row) {
         if ($null -ne $row.entry.result.$field) { $item[$field] = $row.entry.result.$field }
     }
     if ($row.entry.tool -eq 'test_adapter') {
-        foreach ($field in @('reused', 'coveragePending', 'units', 'extractedSourceCount', 'extractedSources', 'compileMs', 'discoveryMs', 'verificationMs', 'fingerprintMs', 'fingerprintStats', 'verificationStagesMs')) {
+        foreach ($field in @('reused', 'coveragePending', 'units', 'extractedSourceCount', 'extractedSources', 'compileMs', 'discoveryMs', 'verificationMs', 'fingerprintMs', 'fingerprintStats', 'verificationStagesMs', 'performanceOpportunities')) {
             if ($null -ne $row.entry.result.$field) { $item[$field] = $row.entry.result.$field }
         }
     }
@@ -307,6 +307,7 @@ function Verification-Scope($row) {
     $stage = $row.entry.result.stage
     if ($selectors.discoveryOnly -eq $true -or $stage -eq 'discovery') { 'discovery' }
     elseif ($stage -eq 'member-retest') { 'member-retest' }
+    elseif ($selectors.fullBuildOnly -eq $true -or $stage -eq 'full-build-retest') { 'full-build-retest' }
     elseif ($stage -eq 'trial' -or $selectors.trialFilesCount -gt 0 -or ($null -ne $selectors.trialFiles -and @($selectors.trialFiles).Count -gt 0)) { 'trial' }
     elseif ($stage -in @('full', 'verification', 'finish-ready') -or $null -ne $selectors) { 'full' }
     else { 'unknown' }
@@ -367,6 +368,7 @@ $result = [ordered]@{
         discoveryVerificationCalls = @($verificationTests | Where-Object { (Verification-Scope $_) -eq 'discovery' }).Count
         trialVerificationCalls = @($verificationTests | Where-Object { (Verification-Scope $_) -eq 'trial' }).Count
         memberRetestCalls = @($verificationTests | Where-Object { (Verification-Scope $_) -eq 'member-retest' }).Count
+        fullBuildRetestCalls = @($verificationTests | Where-Object { (Verification-Scope $_) -eq 'full-build-retest' }).Count
         unknownVerificationCalls = @($verificationTests | Where-Object { (Verification-Scope $_) -eq 'unknown' }).Count
         checkpoints = @($toolRows | Where-Object { $_.entry.tool -eq 'checkpoint' -and $_.entry.status -eq 'completed' }).Count
         checkpointRequests = @($rows | Where-Object { $_.entry.operation -eq 'checkpoint-request' }).Count

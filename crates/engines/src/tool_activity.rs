@@ -111,7 +111,7 @@ pub(crate) fn message(name: &str, args: &Value) -> String {
             parameters(args, &["workingDirectory"]),
             command_arguments(args),
         ]),
-        "test_adapter" => parameters(args, &["discoveryOnly"]),
+        "test_adapter" => parameters(args, &["discoveryOnly", "fullBuildOnly"]),
         _ => String::new(),
     };
     let details = join(&[short(&subject, 152), options]);

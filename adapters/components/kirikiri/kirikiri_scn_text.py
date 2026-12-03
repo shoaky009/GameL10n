@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import struct
 import sys
+import zlib
 
 from python.engines.kirikiri_psb import Psb
 from python.engines import kirikiri_scn as scn
@@ -18,6 +19,142 @@ def tokens(text):
     """Protect SCN controls, including the on-disk spelling of line breaks."""
     return list(dict.fromkeys(scn.controls(text.replace('\\n', '\n'))
                               + re.findall(r'\\n', text)))
+
+
+class _SceneEdits:
+    """Collect the scalar edits prepared by the pinned SCN writer."""
+
+    def patch(self, edits):
+        return edits
+
+
+def _compact_string_offsets(psb):
+    offsets, _ = psb.read_array(psb.strings_at)
+    position = psb.pool_at
+    for offset in offsets:
+        if psb.pool_at + offset != position:
+            return None
+        position = psb.data.index(b'\0', position, psb.pool_end) + 1
+    if position != psb.pool_end:
+        return None
+    return offsets
+
+
+class _SceneReadback:
+    """Verify an append-only string pool and the write's exact scalar routes."""
+
+    def __init__(self, source, data, original_offsets):
+        self.source = source
+        self.data = data
+        length, names, strings, pool, chunks, lengths, end, root = struct.unpack_from('<8I', data, 8)
+        if not (data[:8] == source.data[:8] and length == source.header[0]
+                and names == source.header_size <= root < strings < pool <= chunks < lengths < end == len(data)
+                and data[names:root] == source.data[names:source.root_at]
+                and data[chunks:] == source.data[source.pool_end:]):
+            self.invalid()
+        if source.version == 3 and struct.unpack_from('<I', data, 40)[0] != zlib.adler32(data[8:40]):
+            self.invalid()
+        self.root = root
+        self.strings = strings
+        self.pool = pool
+        self.pool_end = chunks
+        self.offsets, index_end = self.array(strings, pool)
+        self.original_count = len(original_offsets)
+        self.appended_ids = set()
+        old_pool = source.data[source.pool_at:source.pool_end]
+        if not (index_end == pool and self.offsets[:self.original_count] == tuple(original_offsets)
+                and data[pool:pool + len(old_pool)] == old_pool):
+            self.invalid()
+        position = pool + len(old_pool)
+        for offset in self.offsets[self.original_count:]:
+            if pool + offset != position:
+                self.invalid()
+            position = data.index(b'\0', position, chunks) + 1
+        if position != chunks:
+            self.invalid()
+
+    @staticmethod
+    def invalid():
+        raise ValueError('SCN rebuild changed data outside the selected fields and their derived values')
+
+    def array(self, at, limit):
+        if at >= limit:
+            self.invalid()
+        count_width = self.data[at] - 12
+        width_at = at + 1 + count_width
+        if not 1 <= count_width <= 4 or width_at >= limit:
+            self.invalid()
+        count = int.from_bytes(self.data[at + 1:width_at], 'little')
+        width = self.data[width_at] - 12
+        start = width_at + 1
+        end = start + width * count
+        if not 1 <= width <= 4 or count > 2_000_000 or end > limit:
+            self.invalid()
+        if width == 3:
+            return tuple(int.from_bytes(self.data[i:i + width], 'little')
+                         for i in range(start, end, width)), end
+        types = {1: 'B', 2: 'H', 4: 'I'}
+        return struct.unpack_from(f'<{count}{types[width]}', self.data, start), end
+
+    def check_scalar(self, expected, start, end):
+        tag = self.data[start]
+        if isinstance(expected, str):
+            if not 21 <= tag <= 24 or end - start != tag - 19:
+                self.invalid()
+            index = int.from_bytes(self.data[start + 1:end], 'little')
+            if index >= len(self.offsets):
+                self.invalid()
+            position = self.pool + self.offsets[index]
+            encoded = expected.encode('utf-8') + b'\0'
+            if position + len(encoded) > self.pool_end or not self.data.startswith(encoded, position):
+                self.invalid()
+            if index >= self.original_count:
+                self.appended_ids.add(index)
+        elif tag == 4:
+            if expected != 0 or end - start != 1:
+                self.invalid()
+        elif not (5 <= tag <= 12 and end - start == tag - 3
+                  and int.from_bytes(self.data[start + 1:end], 'little', signed=True) == expected):
+            self.invalid()
+
+    def check(self, edits):
+        prefixes = {path[:depth] for path in edits for depth in range(len(path))}
+        original = self.source.data
+
+        def compare(node, path, start, end):
+            if not self.root <= start < end <= self.strings:
+                self.invalid()
+            if path in edits:
+                self.check_scalar(edits[path], start, end)
+                return
+            if path not in prefixes:
+                if original[node.pos:node.end] != self.data[start:end]:
+                    self.invalid()
+                return
+            if self.data[start] != node.tag or node.tag not in (32, 33):
+                self.invalid()
+            at = start + 1
+            if node.tag == 33:
+                keys, at = self.array(at, end)
+                if keys != tuple(key for key, _ in node.value):
+                    self.invalid()
+                children = [child for _, child in node.value]
+            else:
+                children = node.value
+            offsets, base = self.array(at, end)
+            if len(offsets) != len(children) or not offsets or min(offsets) != 0:
+                self.invalid()
+            starts = [base + offset for offset in offsets]
+            boundaries = sorted(set(starts))
+            if boundaries[-1] >= end:
+                self.invalid()
+            stops = dict(zip(boundaries, [*boundaries[1:], end]))
+            for index, (child, child_start) in enumerate(zip(children, starts)):
+                compare(child, path + (index,), child_start, stops[child_start])
+
+        compare(self.source.root, (), self.root, self.strings)
+        if len(self.appended_ids) != len(self.offsets) - self.original_count:
+            self.invalid()
 
 
 class SceneText:
@@ -131,11 +268,32 @@ class SceneText:
             if record['name'] is not None:
                 if record['name'] in changed:
                     row['name'] = changed[record['name']]
-        rebuilt, _ = scn.patch(self.p, selected, rows)
         # Scene titles are not part of the upstream message/choice table.
         titles = {path: text for path, text in changed.items() if path not in semantic_paths}
-        if titles:
-            rebuilt = Psb(rebuilt).patch(titles)
+        edits, _ = scn.patch(_SceneEdits(), selected, rows)
+        edits.update(titles)
+        if any(not value.strip() or edits.get(path) != value for path, value in changed.items()):
+            raise ValueError('SCN re-extraction changed a translated or untouched field')
+        # The pinned writer can propose an unchanged message when only its name changes.
+        effective = {}
+        for path, value in edits.items():
+            node, _ = self.locate(path)
+            if isinstance(value, str):
+                previous = self.p.text(node)
+            else:
+                previous = 0 if node.tag == 4 else node.value
+            if previous != value:
+                effective[path] = value
+        if effective.keys() - allowed:
+            raise ValueError('SCN edit plan changed data outside the selected fields and their derived values')
+        rebuilt = self.p.patch(effective)
+        offsets = _compact_string_offsets(self.p)
+        if offsets is not None:
+            try:
+                _SceneReadback(self.p, rebuilt, offsets).check(effective)
+            except (IndexError, struct.error) as error:
+                raise ValueError('Invalid SCN readback') from error
+            return rebuilt
         after = SceneText(rebuilt, self.language_index, speaker_name=self.speaker_name,
                           allow_partial=self.allow_partial)
         expected = original | translations
@@ -144,6 +302,19 @@ class SceneText:
         if scn.fingerprint(self.p, allowed) != scn.fingerprint(after.p, allowed):
             raise ValueError('SCN rebuild changed data outside the selected fields and their derived values')
         return rebuilt
+
+
+def build_scene_task(task):
+    """Build one selected scene from (volume, member, bytes, edits, scene_options).
+
+    Edits map the scene's semantic paths to translations. Use the same parser
+    options as extraction. The result preserves the volume and member names.
+    A worker that uses custom parser rules should initialize them before calling
+    this function.
+    """
+    volume, member, data, edits, scene_options = task
+    scene = SceneText(data, **scene_options)
+    return volume, member, scene.build(edits)
 
 
 def main(request=None):

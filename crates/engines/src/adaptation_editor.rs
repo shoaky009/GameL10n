@@ -191,6 +191,8 @@ fn write_source_file(path: &Path, content: &[u8]) -> Result<(), EngineError> {
 fn editing_next_action(state: &Session, relative: &str) -> &'static str {
     if relative.starts_with("work/") && relative.ends_with(".py") {
         "新建或更新探针可直接用 run_engine_python(script, content, reportFile) 合并写入与运行；已保存脚本可直接运行。"
+    } else if relative.starts_with("src/") && workflow::awaiting_full_build_retest(state) {
+        "完成构建修复所需的编辑后，执行 test_adapter(fullBuildOnly=true) 复测全量写回，通过后宿主继续完整验收。"
     } else if relative == "src/adapter.py" && state.workflow.verification_args.is_none() {
         "正式入口已保存；用 write_file 的 testArguments 登记 kind/key/name/resourcePatterns，或调用 test_adapter 进入宿主验收。"
     } else if state.workflow.needs_verification {

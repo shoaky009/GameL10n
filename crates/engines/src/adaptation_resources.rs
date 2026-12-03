@@ -173,6 +173,7 @@ pub(super) fn invalidate(state: &mut Session) {
     state.verified_package = None;
     state.verified_fingerprint = None;
     state.verification = None;
+    state.coverage_retry = None;
     for key in VERIFICATION_CACHE_KEYS {
         state.extra.remove(key);
     }

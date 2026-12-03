@@ -272,6 +272,7 @@ struct DiscoveryInputs {
 
 struct InputFingerprint {
     digest: String,
+    base_digest: String,
     staged_hashes: BTreeMap<String, String>,
 }
 
@@ -583,42 +584,68 @@ fn fingerprint(
         (json!(game_hashes), json!(staged_hashes), staged_hashes)
     };
     let (coverage, baseline) = evidence(request, state, trial);
-    // Preserve the JSON field order used by saved fingerprints without materializing the baseline.
-    let mut hash = Sha256::new();
-    let mut serializer = serde_json::Serializer::new(&mut hash);
-    let mut inputs = serializer.serialize_map(None)?;
-    inputs.serialize_entry("cacheSchema", &4)?;
-    inputs.serialize_entry("verifierRevision", &VERIFIER_REVISION)?;
-    inputs.serialize_entry("host", "rust-python-v2")?;
-    inputs.serialize_entry("implementation", &workspace_fingerprint(workspace, state)?)?;
-    inputs.serialize_entry("gameDirectory", &request.game_directory)?;
-    inputs.serialize_entry("discovery", &discovery.evidence)?;
-    inputs.serialize_entry("gameResources", &game_inputs)?;
-    inputs.serialize_entry("stagedResources", &staged_inputs)?;
-    inputs.serialize_entry(
-        "approvedResources",
-        &approved
-            .iter()
-            .filter(|(path, _)| {
-                trial.is_none_or(|files| files.iter().any(|file| file.eq_ignore_ascii_case(path)))
-            })
-            .collect::<BTreeMap<_, _>>(),
-    )?;
-    inputs.serialize_entry("objective", &request.objective)?;
-    inputs.serialize_entry("baseline", &baseline)?;
-    inputs.serialize_entry("coverage", &samples(&coverage))?;
-    inputs.serialize_entry("launchInspection", &state.extra.get("launchInspection"))?;
-    inputs.serialize_entry("discoveryOnly", &discovery_only)?;
-    inputs.serialize_entry("trialFiles", &trial)?;
-    if let Some(check) = state.extra.get("dialogueFontRepair") {
-        inputs.serialize_entry("dialogueFontRepair", check)?;
-    }
-    inputs.end()?;
-    let digest = format!("{:x}", hash.finalize());
+    let implementation = workspace_fingerprint(workspace, state)?;
+    let approved = approved
+        .iter()
+        .filter(|(path, _)| {
+            trial.is_none_or(|files| files.iter().any(|file| file.eq_ignore_ascii_case(path)))
+        })
+        .collect::<BTreeMap<_, _>>();
+    // Preserve the saved fingerprint and separately identify the inputs to the roundtrip checks.
+    let digest_inputs = |include_coverage| -> Result<String, EngineError> {
+        let mut hash = Sha256::new();
+        let mut serializer = serde_json::Serializer::new(&mut hash);
+        let mut inputs = serializer.serialize_map(None)?;
+        inputs.serialize_entry("cacheSchema", &4)?;
+        inputs.serialize_entry("verifierRevision", &VERIFIER_REVISION)?;
+        inputs.serialize_entry("host", "rust-python-v2")?;
+        inputs.serialize_entry("implementation", &implementation)?;
+        inputs.serialize_entry("gameDirectory", &request.game_directory)?;
+        inputs.serialize_entry("discovery", &discovery.evidence)?;
+        inputs.serialize_entry("gameResources", &game_inputs)?;
+        inputs.serialize_entry("stagedResources", &staged_inputs)?;
+        inputs.serialize_entry("approvedResources", &approved)?;
+        inputs.serialize_entry("objective", &request.objective)?;
+        inputs.serialize_entry("baseline", &baseline)?;
+        if include_coverage {
+            inputs.serialize_entry("coverage", &samples(&coverage))?;
+        }
+        inputs.serialize_entry("launchInspection", &state.extra.get("launchInspection"))?;
+        inputs.serialize_entry("discoveryOnly", &discovery_only)?;
+        inputs.serialize_entry("trialFiles", &trial)?;
+        if let Some(check) = state.extra.get("dialogueFontRepair") {
+            inputs.serialize_entry("dialogueFontRepair", check)?;
+        }
+        inputs.end()?;
+        Ok(format!("{:x}", hash.finalize()))
+    };
     Ok(InputFingerprint {
-        digest,
+        digest: digest_inputs(true)?,
+        base_digest: digest_inputs(false)?,
         staged_hashes,
     })
+}
+
+pub(super) fn current_test_arguments(state: &Session) -> Value {
+    json!({
+        "kind": state.family["kind"],
+        "key": state.family["key"],
+        "name": state.family["name"],
+        "resourcePatterns": state.resource_patterns,
+    })
+}
+
+pub(super) fn full_build_timed_out(result: &Value) -> bool {
+    result["passed"] == false
+        && matches!(
+            result["stage"].as_str(),
+            Some("verification" | "full-build-retest")
+        )
+        && result["issues"].as_array().is_some_and(|issues| {
+            issues.iter().any(|issue| {
+                issue["stage"] == "full-translation-build" && issue["code"] == "timeout"
+            })
+        })
 }
 
 fn refresh_result(mut result: Value, state: &Session, reused: bool) -> Value {
@@ -626,7 +653,16 @@ fn refresh_result(mut result: Value, state: &Session, reused: bool) -> Value {
     result["runtimeTested"] = json!(false);
     result["pendingCoverage"] = json!(coverage_list(state, "pending"));
     result["runtimeChecks"] = json!(coverage_list(state, "runtimeChecks"));
-    if result["passed"] == false
+    let continuing_full_build_retest = result["passed"] == false
+        && result["stage"] == "full-build-retest"
+        && workflow::awaiting_full_build_retest(state);
+    if full_build_timed_out(&result) || continuing_full_build_retest {
+        let mut arguments = current_test_arguments(state);
+        arguments["fullBuildOnly"] = json!(true);
+        result["retestCall"] = json!({"tool":"test_adapter","arguments":arguments});
+        result["nextAction"] =
+            json!("完成构建修复后，用 retestCall 复测全量构建。构建复测通过后宿主继续完整验收。");
+    } else if result["passed"] == false
         && matches!(
             result["issues"]
                 .get(0)
@@ -869,8 +905,13 @@ pub(super) async fn test_adapter(
         );
         state.extra.insert("resourceChanges".into(), json!(changes));
     }
+    // Applying new coverage samples invalidates publication eligibility immediately.
+    let previous_receipt = state
+        .verified_package
+        .clone()
+        .zip(state.verified_fingerprint.clone());
     let scope = TestScope::configure(workspace, state, args)?;
-    let full = !scope.discovery_only && scope.trial.is_none();
+    let full = !scope.discovery_only && scope.trial.is_none() && !scope.full_build_only;
     let previous_member_failure = if full && state.workflow.running.is_some() {
         state
             .verification
@@ -881,33 +922,33 @@ pub(super) async fn test_adapter(
         None
     };
     let previous_full_verification = if full {
-        state
-            .verification
-            .take()
-            .filter(|verification| {
+        state.coverage_retry.take().or_else(|| {
+            let verification = state.verification.take().filter(|verification| {
                 verification.passed
                     && verification.original_roundtrip_passed
                     && verification.verified_extraction.is_some()
+            })?;
+            let (package, implementation) = previous_receipt?;
+            Some(PreviousVerification {
+                package,
+                implementation,
+                input: state
+                    .extra
+                    .get(VERIFICATION_CACHE_KEY)?
+                    .get("fingerprint")?
+                    .clone(),
+                result: verification,
             })
-            .and_then(|verification| {
-                Some(PreviousVerification {
-                    package: state.verified_package.take()?,
-                    implementation: state.verified_fingerprint.take()?,
-                    input: state
-                        .extra
-                        .get("verificationCache")?
-                        .get("fingerprint")?
-                        .clone(),
-                    result: verification,
-                })
-            })
+        })
     } else {
         None
     };
     state.verified_package = None;
     state.verified_fingerprint = None;
     if scope.trial.is_none() {
-        state.verification = None;
+        if !scope.full_build_only {
+            state.verification = None;
+        }
         require_launch_resources(state, &request.inputs)?;
     }
     let package = prepare_test_package(service, workspace, state, &scope, cancellation).await?;
@@ -924,6 +965,7 @@ pub(super) async fn test_adapter(
         cacheable: true,
         reused: false,
         input: None,
+        base_input: None,
         probe: None,
         verification: None,
         verification_ms: 0,
@@ -944,6 +986,7 @@ struct TestScope {
     id: String,
     trial: Option<Vec<String>>,
     discovery_only: bool,
+    full_build_only: bool,
 }
 
 impl TestScope {
@@ -973,6 +1016,13 @@ impl TestScope {
             .get("discoveryOnly")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let full_build_only = args["fullBuildOnly"] == true;
+        if full_build_only && (discovery_only || args.get("trialFiles").is_some()) {
+            return Err(EngineError::Rejected(
+                "fullBuildOnly 需要使用完整资源范围，不能与 discoveryOnly 或 trialFiles 同时使用。"
+                    .into(),
+            ));
+        }
         let trial = args
             .get("trialFiles")
             .map(|value| serde_json::from_value::<Vec<String>>(value.clone()))
@@ -1008,12 +1058,15 @@ impl TestScope {
         Ok(Self {
             id: format!("{}.{}", parameters.kind, parameters.key),
             discovery_only,
+            full_build_only,
             trial,
         })
     }
     fn cache_key(&self) -> &'static str {
         if self.discovery_only {
             DISCOVERY_VERIFICATION_CACHE_KEY
+        } else if self.full_build_only {
+            FULL_BUILD_VERIFICATION_CACHE_KEY
         } else if self.trial.is_some() {
             TRIAL_VERIFICATION_CACHE_KEY
         } else {
@@ -1189,7 +1242,8 @@ pub(super) fn checked_package(
     Ok((manifest, handle))
 }
 
-struct PreviousVerification {
+#[derive(Clone, Debug)]
+pub(super) struct PreviousVerification {
     package: Value,
     implementation: String,
     input: Value,
@@ -1209,6 +1263,7 @@ struct AdapterTest<'a, 'r> {
     cacheable: bool,
     reused: bool,
     input: Option<String>,
+    base_input: Option<String>,
     probe: Option<ProbeResult>,
     verification: Option<VerificationResult>,
     verification_ms: u128,
@@ -1248,18 +1303,23 @@ impl AdapterTest<'_, '_> {
             ));
         }
         self.input = Some(fingerprint.digest);
+        self.base_input = Some(fingerprint.base_digest);
         self.cacheable &= discovery.complete;
         let resources = discovery.resources;
         self.probe = Some(discovery.probe);
-        if let Some(cached) = self.package.cached.as_ref().filter(|cached| {
-            self.package.reused_package
-                && self
-                    .input
-                    .as_ref()
-                    .is_some_and(|input| cached["fingerprint"] == *input)
-                && cached["result"].is_object()
-                && !legacy_exit_only_failure(cached)
-        }) {
+        let cached = self.package.cached.as_ref().filter(|cached| {
+            self.package.reused_package && cached["result"].is_object() && !legacy_exit_only_failure(cached)
+        });
+        let previous_full_verification = previous_full_verification.filter(|previous| {
+            cached.is_some_and(|cached| {
+                cached["package"] == previous.package
+                    && cached["implementation"] == previous.implementation
+                    && cached["fingerprint"] == previous.input
+            })
+        });
+        if let Some(cached) = cached
+            && self.input.as_ref().is_some_and(|input| cached["fingerprint"] == *input)
+        {
             self.reused = true;
             if !self.scope.discovery_only {
                 self.stage = cached["result"]["stage"].as_str().unwrap_or("discovery");
@@ -1275,9 +1335,6 @@ impl AdapterTest<'_, '_> {
                         verification.passed && verification.original_roundtrip_passed
                     })
                     && let Some(previous) = &previous_full_verification
-                    && cached["package"] == previous.package
-                    && cached["implementation"] == previous.implementation
-                    && cached["fingerprint"] == previous.input
                     && result.resource_hashes == previous.result.resource_hashes
                 {
                     result
@@ -1287,6 +1344,55 @@ impl AdapterTest<'_, '_> {
             }
             return Ok(cached["result"]["passed"] == true);
         }
+        if let Some(previous) = previous_full_verification
+            && let Some(cached) = cached
+            && discovery.complete
+            && cached["result"]["stage"] == "finish-ready"
+            && cached["result"]["passed"] == true
+            && self
+                .base_input
+                .as_ref()
+                .is_some_and(|base| cached["baseFingerprint"] == *base)
+            && resources.len() == previous.result.resource_hashes.len()
+            && resources.iter().all(|resource| {
+                previous
+                    .result
+                    .resource_hashes
+                    .get(resource)
+                    .is_some_and(|hash| fingerprint.staged_hashes.get(resource) == Some(hash))
+            })
+            && let Some(extraction) = &previous.result.verified_extraction
+            && extraction.matches(
+                self.service,
+                &self.package.handle,
+                &previous.result.resource_hashes,
+            )?
+        {
+            self.reused = true;
+            let coverage = extraction.check_coverage_samples(&state.text_coverage);
+            let (passed, result) = match coverage {
+                Ok(()) => {
+                    self.stage = "finish-ready";
+                    (true, previous.result)
+                }
+                Err(error) => {
+                    self.stage = "verification";
+                    let mut result = previous.result.clone();
+                    result.issues.push(crate::VerificationIssue::from_error(
+                        "initial-extraction",
+                        &error,
+                    ));
+                    result.diagnostics = vec![format!("[initial-extraction] {error}")];
+                    result.verified_extraction = None;
+                    state.coverage_retry = Some(previous);
+                    // Keep the resource evidence available for a corrected sample.
+                    state.extra.insert(VERIFICATION_CACHE_KEY.into(), cached.clone());
+                    (false, result)
+                }
+            };
+            self.verification = Some(result);
+            return Ok(passed);
+        }
         if self.scope.trial.is_none() {
             progress(state, MILESTONE_DISCOVERY);
         }
@@ -1295,6 +1401,8 @@ impl AdapterTest<'_, '_> {
         }
         self.stage = if self.scope.trial.is_some() {
             "trial"
+        } else if self.scope.full_build_only {
+            "full-build-retest"
         } else {
             "verification"
         };
@@ -1403,29 +1511,47 @@ impl AdapterTest<'_, '_> {
             .get("dialogueFontRepair")
             .map(|v| serde_json::from_value::<crate::service::glyph_repair::GlyphRepair>(v.clone()))
             .transpose()?;
-        let result = self
-            .service
-            .verify_with_coverage_cleanup(
-                &self.package.handle,
-                source.directory(),
-                resources,
-                output.path(),
-                baseline,
-                &coverage,
-                Some(staged_hashes),
-                self.probe.as_ref(),
-                glyph_repair
-                    .as_ref()
-                    .filter(|check| resources.contains(&check.resource)),
-                (self.scope.trial.is_none() && complete && self.callback.is_some())
-                    .then_some(&publish_preview),
-                self.cancellation,
-                Some(&forward),
-            )
-            .await?;
+        let glyph_repair = glyph_repair
+            .as_ref()
+            .filter(|check| resources.contains(&check.resource));
+        let result = if self.scope.full_build_only {
+            self.service
+                .verify_full_build(
+                    &self.package.handle,
+                    source.directory(),
+                    resources,
+                    output.path(),
+                    baseline,
+                    &coverage,
+                    Some(staged_hashes),
+                    self.probe.as_ref(),
+                    glyph_repair,
+                    self.cancellation,
+                    Some(&forward),
+                )
+                .await?
+        } else {
+            self.service
+                .verify_with_coverage_cleanup(
+                    &self.package.handle,
+                    source.directory(),
+                    resources,
+                    output.path(),
+                    baseline,
+                    &coverage,
+                    Some(staged_hashes),
+                    self.probe.as_ref(),
+                    glyph_repair,
+                    (self.scope.trial.is_none() && complete && self.callback.is_some())
+                        .then_some(&publish_preview),
+                    self.cancellation,
+                    Some(&forward),
+                )
+                .await?
+        };
         self.verification_ms = started.elapsed().as_millis();
         self.cacheable &= result.cacheable;
-        if self.scope.trial.is_none() {
+        if self.scope.trial.is_none() && !self.scope.full_build_only {
             if result.original_roundtrip_passed {
                 progress(state, MILESTONE_ORIGINAL_ROUNDTRIP);
             }
@@ -1501,6 +1627,7 @@ impl AdapterTest<'_, '_> {
             cacheable,
             reused,
             input,
+            base_input,
             stage,
             stats,
             probe,
@@ -1526,7 +1653,7 @@ impl AdapterTest<'_, '_> {
                 // Full issue lists belong to the report rather than recurring session snapshots.
                 verification.adapter_issues.clear();
             }
-            if trial.is_none() {
+            if trial.is_none() && !scope.full_build_only {
                 state.verification = Some(verification.clone());
             }
         }
@@ -1551,6 +1678,10 @@ impl AdapterTest<'_, '_> {
             )?;
         }
         let mut result = json!({"passed":passed,"stage":stage,"diagnostics":diagnostics,"id":id,"version":version,"compileMs":compile_ms,"verificationMs":verification_ms,"verificationStagesMs":if reused {None}else{verification.as_ref().map(|result|&result.stage_timings_ms)},"trialFiles":trial,"probe":probe,"nextAction":if !passed{"修复 diagnostics 后重新验收。"}else if stage=="trial"{"小范围试验通过；省略 trialFiles 执行完整验收后才能 finish。"}else if stage=="discovery"{"资源发现通过；执行完整 test_adapter 后才能发布。"}else{"完整资源验收通过，当前目标完成后 finish；已知遗漏需要 allowPartial 并明确披露。"}});
+        if scope.full_build_only && passed {
+            result["nextAction"] =
+                json!("全量构建复测通过。继续完整验收，检查成品回读及其余阶段。");
+        }
         result["issues"] = json!(
             verification
                 .as_ref()
@@ -1612,16 +1743,28 @@ impl AdapterTest<'_, '_> {
         );
         result["compileMs"] = json!(compile_ms);
         stats.apply(&mut result);
-        if cacheable && input.is_some() {
-            state.extra.insert(cache_key.into(),json!({"fingerprint":input,"implementation":implementation,"revision":VERIFIER_REVISION,"readsAdapterFailureResponse":true,"package":package_info,"verification":verification,"result":result}));
+        if cacheable
+            && input.is_some()
+            && !(cache_key == VERIFICATION_CACHE_KEY && state.coverage_retry.is_some())
+        {
+            state.extra.insert(cache_key.into(),json!({"fingerprint":input,"baseFingerprint":base_input,"implementation":implementation,"revision":VERIFIER_REVISION,"readsAdapterFailureResponse":true,"package":package_info,"verification":verification,"result":result}));
         }
         if !reused
             && trial.is_none()
             && let Some(verification) = &verification
         {
-            components::offer_validation_units(state, verification, &mut result);
+            if !scope.full_build_only {
+                components::offer_validation_units(state, verification, &mut result);
+            }
+            components::offer_performance_components(
+                state,
+                &package.parsed.package_files,
+                verification,
+                &mut result,
+            );
         }
         if trial.is_none()
+            && !scope.full_build_only
             && !state.extra.contains_key("partialBuildAdviceShown")
             && let (Some(probe), Some(verification)) = (&probe, &verification)
             && let Some(opportunity) = components::partial_build_opportunity(
@@ -1700,6 +1843,228 @@ mod tests {
 
     fn arguments() -> Value {
         json!({"kind":"engine","key":"fixture","name":"Fixture","resourcePatterns":["*.json","*.bin"]})
+    }
+
+    #[test]
+    fn full_build_timeouts_offer_a_callable_retest_with_the_current_scope() {
+        let mut state = Session::default();
+        let workspace = Path::new("unused");
+        TestScope::configure(workspace, &mut state, &arguments()).unwrap();
+        for stage in ["verification", "full-build-retest"] {
+            let failure = json!({"passed":false,"stage":stage,"issues":[
+                {"code":"timeout","stage":"full-translation-build"}
+            ]});
+            let result = refresh_result(failure, &state, false);
+            let call = &result["retestCall"];
+            assert_eq!(call["tool"], "test_adapter");
+            let scope = TestScope::configure(workspace, &mut state, &call["arguments"]).unwrap();
+            assert!(scope.full_build_only);
+            assert_eq!(current_test_arguments(&state), arguments());
+        }
+    }
+
+    #[test]
+    fn failed_build_retest_keeps_its_call_while_full_verification_is_deferred() {
+        let mut state = Session::default();
+        let workspace = Path::new("unused");
+        TestScope::configure(workspace, &mut state, &arguments()).unwrap();
+        let failure = json!({"passed":false,"stage":"full-build-retest","issues":[
+            {"code":"adapter-operation","stage":"full-translation-build"}
+        ]});
+        let standalone = refresh_result(failure.clone(), &state, false);
+        assert!(standalone.get("retestCall").is_none());
+
+        workflow::observe(
+            &mut state,
+            workspace,
+            "test_adapter",
+            &arguments(),
+            &json!({"passed":false,"stage":"verification","issues":[
+                {"code":"timeout","stage":"full-translation-build"}
+            ]}),
+        );
+        let result = refresh_result(failure, &state, false);
+        let mut retest = arguments();
+        retest["fullBuildOnly"] = json!(true);
+        assert_eq!(
+            result["retestCall"],
+            json!({"tool":"test_adapter","arguments":retest})
+        );
+    }
+
+    #[test]
+    fn trial_build_timeout_does_not_suggest_a_full_build_retest() {
+        let result = refresh_result(
+            json!({"passed":false,"stage":"trial","issues":[
+                {"code":"timeout","stage":"full-translation-build"}
+            ]}),
+            &Session::default(),
+            false,
+        );
+        assert!(result.get("retestCall").is_none());
+    }
+
+    #[tokio::test]
+    async fn coverage_samples_reuse_the_verified_extraction_and_reject_mismatches() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        if !service.tools.python().is_file() {
+            return;
+        }
+        let token = CancellationToken::new();
+        let mut args = arguments();
+        let initial = service
+            .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+            .await
+            .unwrap();
+        assert_eq!(initial["stage"], "finish-ready", "{initial}");
+
+        let mut restored: Session =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        args["coverageSamples"] = json!([
+            {"resourcePath":"text.json","locator":"0","sourceText":"原文"}
+        ]);
+        let rechecked = service
+            .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+            .await
+            .unwrap();
+        assert_eq!(rechecked["stage"], "finish-ready", "{rechecked}");
+        assert_eq!(rechecked["reused"], true);
+        assert_eq!(rechecked["verificationMs"], 0);
+        assert!(rechecked["verificationStagesMs"].is_null());
+        assert!(state.verified_package.is_some());
+
+        let after_restart = service
+            .test_adapter(&request, &workspace, &mut restored, &args, &token, None)
+            .await
+            .unwrap();
+        assert_eq!(after_restart["stage"], "finish-ready", "{after_restart}");
+        assert_eq!(after_restart["reused"], false);
+
+        let mut wrong = args.clone();
+        wrong["coverageSamples"] = json!([
+            {"resourcePath":"text.json","locator":"1","sourceText":"wrong anchor"}
+        ]);
+        let rejected = service
+            .test_adapter(&request, &workspace, &mut state, &wrong, &token, None)
+            .await
+            .unwrap();
+        assert_eq!(rejected["passed"], false);
+        assert_eq!(rejected["reused"], true);
+        assert!(
+            rejected["diagnostics"]
+                .to_string()
+                .contains("独立覆盖锚点不匹配")
+        );
+        assert!(state.verified_package.is_none());
+        assert!(state.verified_fingerprint.is_none());
+        assert_eq!(state.extra[VERIFICATION_CACHE_KEY]["result"]["passed"], true);
+
+        args["coverageSamples"][0] = json!(
+            {"resourcePath":"text.json","locator":"1","sourceText":"second"}
+        );
+        let recovered = service
+            .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+            .await
+            .unwrap();
+        assert_eq!(recovered["stage"], "finish-ready", "{recovered}");
+        assert_eq!(recovered["reused"], true);
+        assert_eq!(recovered["verificationMs"], 0);
+        assert!(state.verified_package.is_some());
+    }
+
+    #[tokio::test]
+    async fn coverage_changes_cannot_reuse_verification_after_the_baseline_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, mut request, workspace, mut state) = fixture(root.path());
+        if !service.tools.python().is_file() {
+            return;
+        }
+        request.objective = "Repair".into();
+        let token = CancellationToken::new();
+        let mut args = arguments();
+        let initial = service
+            .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+            .await
+            .unwrap();
+        assert_eq!(initial["stage"], "finish-ready", "{initial}");
+
+        let baseline = [TranslationUnit {
+            id: "0".into(),
+            resource_path: "text.json".into(),
+            locator: "0".into(),
+            source_text: "原文".into(),
+            context: "different context".into(),
+            speaker: None,
+            kind: "dialogue".into(),
+            protected_tokens: None,
+        }];
+        let request = AdaptationRequest {
+            baseline_units: &baseline,
+            ..request
+        };
+        args["coverageSamples"] = json!([
+            {"resourcePath":"text.json","locator":"0","sourceText":"原文"}
+        ]);
+        let changed = service
+            .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+            .await
+            .unwrap();
+        assert_eq!(changed["passed"], false, "{changed}");
+        assert_eq!(changed["reused"], false);
+        assert_eq!(changed["issues"][0]["code"], "identity-mismatch");
+    }
+
+    #[tokio::test]
+    async fn full_build_retest_runs_only_extraction_and_build_before_full_verification() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        if !service.tools.python().is_file() {
+            return;
+        }
+        let cancellation = CancellationToken::new();
+        let mut retest = arguments();
+        retest["fullBuildOnly"] = json!(true);
+        let result = service
+            .test_adapter(
+                &request,
+                &workspace,
+                &mut state,
+                &retest,
+                &cancellation,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["passed"], true, "{result}");
+        assert_eq!(result["stage"], "full-build-retest");
+        let stages = result["verificationStagesMs"].as_object().unwrap();
+        assert!(stages.contains_key("initial-extraction"));
+        assert!(stages.contains_key("full-translation-build"));
+        for phase in [
+            "repeated-extraction",
+            "original-byte-roundtrip",
+            "partial-translation-build",
+            "full-translation-re-extraction",
+        ] {
+            assert!(!stages.contains_key(phase), "{result}");
+        }
+        assert!(state.verified_package.is_none());
+
+        let result = service
+            .test_adapter(
+                &request,
+                &workspace,
+                &mut state,
+                &arguments(),
+                &cancellation,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["stage"], "finish-ready", "{result}");
+        assert_eq!(result["reused"], false);
+        assert!(state.verified_package.is_some());
     }
 
     #[tokio::test]

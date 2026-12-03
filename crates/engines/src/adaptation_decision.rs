@@ -444,6 +444,17 @@ fn verification_summary(state: &Session, key: &str) -> Option<Value> {
         return Some(json!({"stage":"compilation","passed":false,"error":bounded(error,2048)}));
     }
     let result = cache.get("result")?;
+    if key == VERIFICATION_CACHE_KEY
+        && result["passed"] == true
+        && let Some(failure) = state.verification.as_ref().filter(|result| !result.passed)
+    {
+        return Some(json!({
+            "stage":"verification",
+            "passed":false,
+            "diagnostics":bounded(&json!(failure.diagnostics),2048),
+            "issues":bounded(&json!(failure.issues),2048),
+        }));
+    }
     let mut summary = serde_json::Map::new();
     for key in [
         "passed",

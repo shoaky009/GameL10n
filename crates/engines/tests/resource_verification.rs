@@ -30,6 +30,105 @@ fn service(shared: PathBuf) -> EngineService {
 }
 
 #[tokio::test]
+async fn unchanged_build_opt_in_preserves_translation_checks_and_original_bytes() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let service = service(fixture.path().join("shared"));
+    assert!(
+        service.tools.python().is_file(),
+        "portable Python is required"
+    );
+    for (case, accepts_unchanged, corrupt_original) in [
+        ("legacy", false, false),
+        ("unchanged", true, false),
+        ("corrupt-original", true, true),
+    ] {
+        let directory = fixture.path().join(case);
+        let source = directory.join("source");
+        fs::create_dir_all(&source).expect("source");
+        fs::write(source.join("text.json"), r#"["one","two","three","four"]"#).expect("text");
+        let entry = directory.join("adapter.py");
+        let hint = if accepts_unchanged {
+            ",'acceptsUnchangedBuild':True"
+        } else {
+            ""
+        };
+        let script = ADAPTER
+            .replace(
+                "'requiredFiles':['text.json']",
+                &format!(
+                    "'requiredFiles':['text.json'],'buildHints':{{'patchLocationsVersion':1{hint}}}"
+                ),
+            )
+            .replace(
+                " changed=[",
+                &format!(
+                    r#" stage=target.name
+ source={{str(i):v for i,v in enumerate(data)}}
+ assert 'translationsFile' in r or 'translations' in r
+ if stage=='original':
+  assert translations==({{}} if {accepts} else source), translations
+ elif stage=='partial':
+  assert len(translations)==2 and translations.keys()<=source.keys(), translations
+  assert all(v!=source[k] for k,v in translations.items()), translations
+ else:
+  assert stage=='changed' and translations.keys()==source.keys(), translations
+  assert all(v!=source[k] for k,v in translations.items()), translations
+ assert ('patchLocationsFile' in r)==(stage=='partial')
+ changed=["#,
+                    accepts = if accepts_unchanged { "True" } else { "False" },
+                ),
+            );
+        let script = if corrupt_original {
+            script.replace(
+                " out['build']=",
+                " if stage=='original':\n  with (target/'text.json').open('ab') as file: file.write(b'\\n')\n out['build']=",
+            )
+        } else {
+            script
+        };
+        fs::write(&entry, script).expect("adapter");
+        let adapter = AdapterHandle::Python {
+            entry,
+            package_directory: None,
+            id: "engine.fixture".into(),
+            version: "1".into(),
+        };
+        let token = CancellationToken::new();
+        let mut request = AdapterRequest::new("probe", &source);
+        request.resource_files = Some(vec!["text.json".into()]);
+        let probe = service
+            .execute(&adapter, &request, &token)
+            .await
+            .expect("probe")
+            .probe
+            .expect("probe result");
+        let result = service
+            .verify_probed(
+                &adapter,
+                &source,
+                &probe,
+                &directory.join("verification"),
+                &[],
+                &token,
+                None,
+            )
+            .await
+            .expect("verification");
+        assert_eq!(result.passed, !corrupt_original, "{case}: {result:?}");
+        assert_eq!(result.original_roundtrip_passed, !corrupt_original);
+        if corrupt_original {
+            assert!(
+                result
+                    .diagnostics
+                    .iter()
+                    .any(|message| message.contains("原文回填改变了资源字节")),
+                "{case}: {result:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn overlay_verification_checks_effective_text_and_binds_read_only_patch_bytes() {
     let fixture = tempfile::tempdir().expect("fixture");
     let service = service(fixture.path().join("shared"));

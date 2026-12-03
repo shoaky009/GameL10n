@@ -342,6 +342,20 @@
     "engineFamilies": ["kirikiri"]
   },
   {
+    "id": "xp3-sen-readback",
+    "searchAliases": ["sen:", "kirikiri_senren"],
+    "name": "KiriKiri sen: XP3 追加式回填校验",
+    "scope": "适用于已确认 sen: 名称段和偏移 32 索引指针的 XP3 v2。写入器保留原卷，追加修改成员、新名称表和压缩索引。普通补丁校验可通过构建记录直接回读修改成员。适配器负责选择实际加载的卷和成员，并在构建中核对译文和保留字段。",
+    "origin": "GameL10n 的追加式 XP3 校验与成员回读协议。",
+    "api": "tools.xp3_sen_readback.verify_append_only_archive(original, output, expected_members) 从实际成品索引回读已修改成员，核对明文 SHA-256、名称表、索引及原卷字节。expected_members 是区分大小写的成员名到摘要映射；空映射核对整个卷逐字节一致。original、output 使用适配器自己的 sen: 索引读取器，须提供 path、records、names、entries、by_name 和 read(entry)。by_name 的值是 (entry, (索引位置, File 子记录)) 列表。",
+    "example": "from tools.member_readback import expected_members\nfrom tools.xp3_sen_readback import verify_append_only_archive\nrecord = expected_members(request, translations, volumes)\n# A missing record uses the adapter's ordinary validation path.\nif record is not None:\n    for volume in volumes:\n        verify_append_only_archive(original_archives[volume], output_archives[volume], record[volume])",
+    "files": [
+      {"name":"xp3_sen_readback.py","path":"src/tools/xp3_sen_readback.py","binary":false},
+      {"name":"member_readback.py","path":"src/tools/member_readback.py","binary":false}
+    ],
+    "engineFamilies": ["kirikiri"]
+  },
+  {
     "id": "xp3-hxv4-scn",
     "partialBuildMatch": {"familyKeys":["kirikiri-hxv4","kirikiri-hxv4-scn","hxv4"],"componentFile":"kirikiri_scn_text.py"},
     "searchAliases": ["Hxv4", "HxCrypt"],
@@ -501,8 +515,8 @@
     "name": "Kirikiri PSB / KAGEX SCN 文本",
     "scope": "已解密、无资源的 PSB v2/v3 SCN；显式选择 language_index，内部 speaker ID 默认仅作上下文。只提取正文、显示名、选项和场景标题，派生朗读/搜索缓存不送翻译。未知元组、控制语法或缓存规则会明确失败，不猜测回填。",
     "origin": "连接固定 GalTransl python.engines.kirikiri_psb / kirikiri_scn 语义读写器；不复制或改写 PSB 编解码算法。",
-    "api": "use_engine_reference 固定依赖。混合 PSB 成员用 SceneText.try_open(data, language_index=0, speaker_name=False) 一次解析并提取。合法非场景返回 None，损坏输入或不支持的场景结构报错。已确认是场景时用 SceneText(data)。fields 为 (path,text,kind,node)，语义路径用于稳定 ID；build({path:translation}) 返回 bytes 或无修改时 None，重算派生字段并独立复提成品。",
-    "example": "// Verify one complete, decrypted scene after copying kirikiri-scn-text:\nrun_engine_python(script=\"src/tools/kirikiri_scn_text.py\", stdin='{\"operation\":\"verify\",\"input\":\"work/sample.scn\"}')\n# In src/adapter.py, for a container with mixed PSB members:\nfrom tools.kirikiri_scn_text import SceneText\nfor member, data in psb_members:\n    scene = SceneText.try_open(data)\n    if scene is not None:\n        yield member, scene",
+    "api": "use_engine_reference 固定依赖。混合 PSB 成员用 SceneText.try_open(data, language_index=0, speaker_name=False) 一次解析并提取。合法非场景返回 None，损坏输入或不支持的场景结构报错。已确认是场景时用 SceneText(data)。fields 为 (path,text,kind,node)，语义路径用于稳定 ID。第一次 extract 即把 tokens(text) 写入每条记录的 protectedTokens，保留换行转义和 SCN 控制。build({path:translation}) 返回 bytes 或无修改时 None，重算并核对派生字段。build_scene_task 可直接交给 map_scene_tasks，使用提取时的解析参数。",
+    "example": "// Verify one complete, decrypted scene after copying kirikiri-scn-text:\nrun_engine_python(script=\"src/tools/kirikiri_scn_text.py\", stdin='{\"operation\":\"verify\",\"input\":\"work/sample.scn\"}')\n# For a container with mixed PSB members. Use the same scene_options when building.\nfrom tools.kirikiri_scn_text import SceneText, tokens\nfor member, data in psb_members:\n    scene = SceneText.try_open(data, **scene_options)\n    if scene is not None:\n        for path, text, kind, _ in scene.fields:\n            yield member, path, {'sourceText': text, 'kind': kind, 'protectedTokens': tokens(text)}",
     "files": [
       {
         "name": "kirikiri_scn_text.py",
@@ -513,6 +527,27 @@
     "engineFamilies": [
       "kirikiri"
     ]
+  },
+  {
+    "id": "kirikiri-scn-parallel",
+    "recommendedWith": ["kirikiri-scn-text"],
+    "performanceStages": [
+      "initial-extraction",
+      "repeated-extraction",
+      "partial-translation-re-extraction",
+      "full-translation-build",
+      "full-translation-re-extraction"
+    ],
+    "searchAliases": ["SCN", "PSB", "subinterpreter"],
+    "name": "KiriKiri SCN 按成员并行处理",
+    "scope": "适用于场景成员可独立解析、回填和校验，且处理时间主要花在 SCN 编解码的适配器。使用 CPython 3.14 同一进程内的子解释器，限制在途任务数量与批量输入大小，按输入顺序返回。单项任务、单核运行或缺少此能力时串行执行。",
+    "origin": "GameL10n 的按场景成员处理组件，使用 Python 标准库。",
+    "api": "tools.kirikiri_scn_parallel.map_scene_tasks(worker, tasks, count) 接收模块顶层定义的可导入 worker、惰性任务迭代器和任务总数。任务元组第三项为已解码的场景 bytes。worker 的参数与返回值须可序列化。对提取、复提和全量构建中相互独立的场景均可使用。kirikiri-scn-text 提供 build_scene_task((volume, member, decoded_bytes, edits_by_path, scene_options))，返回 (volume, member, rebuilt_bytes_or_none)，并拒绝未知定位符。适配器有自定义语法或控制规则时，应传入自己的包装函数，让每个子解释器在导入该模块时或在函数中安装规则。将运行时配置作为可序列化参数随任务传入。适配器负责选卷、读取成员以及依次合并和写入结果。",
+    "example": "from tools.kirikiri_scn_parallel import map_scene_tasks\nfrom tools.kirikiri_scn_text import build_scene_task\n# Resolve the adapter's stable IDs before starting workers.\nedits_by_member = {}\nfor text_id, translation in translations.items():\n    volume, name, path = locate_text_id(text_id)\n    member = (volume, name)\n    if member not in winning_scene_entries:\n        raise ValueError('unknown SCN member for ' + text_id)\n    edits = edits_by_member.setdefault(member, {})\n    if path in edits:\n        raise ValueError('duplicate SCN locator for ' + text_id)\n    edits[path] = translation\n# Read only selected members. Use the same scene_options as extraction.\ntasks = ((volume, name, archives[volume].read(winning_scene_entries[volume, name]), edits, scene_options)\n         for (volume, name), edits in edits_by_member.items())\nfor volume, name, content in map_scene_tasks(build_scene_task, tasks, len(edits_by_member)):\n    if content is not None:\n        changes[volume][name] = content\n\n# With custom rules, pass build_with_rules from src/scn_worker.py to map_scene_tasks.\n# src/scn_worker.py\nfrom scn_rules import install_scn_rules\nfrom tools.kirikiri_scn_text import build_scene_task\n\ninstall_scn_rules()\n\ndef build_with_rules(task):\n    return build_scene_task(task)",
+    "files": [
+      {"name":"kirikiri_scn_parallel.py","path":"src/tools/kirikiri_scn_parallel.py","binary":false}
+    ],
+    "engineFamilies": ["kirikiri"]
   },
   {
     "id": "kirikiri-kag-fields",

@@ -1559,6 +1559,10 @@
             "discoveryOnly": {
               "type": "boolean"
             },
+            "fullBuildOnly": {
+              "type": "boolean",
+              "description": "After a full-translation-build timeout, retest the full synthetic translation build against the complete resource scope. Performs a single extraction to get current IDs. Mutually exclusive with trialFiles and discoveryOnly. Requires a subsequent full verification before publication."
+            },
             "recognition": {
               "type": "object",
               "properties": {

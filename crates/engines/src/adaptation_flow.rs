@@ -404,6 +404,7 @@ fn selectors(args: &Value) -> Value {
         "tool",
         "directory",
         "discoveryOnly",
+        "fullBuildOnly",
         "script",
         "copyFrom",
         "module",
@@ -491,11 +492,15 @@ fn result_trace(value: &Value) -> Value {
         "fingerprintStats",
         "verificationStagesMs",
         "partialBuildOpportunity",
+        "performanceOpportunities",
         "validationUnitsOpportunity",
     ] {
         if let Some(field) = value.get(key) {
             result.insert(key.into(), field.clone());
         }
+    }
+    if value["retestCall"].is_object() {
+        result.insert("retestCallOffered".into(), json!(true));
     }
     for key in ["error", "reportError"] {
         if let Some(error) = value[key].as_str() {

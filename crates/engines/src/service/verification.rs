@@ -1,11 +1,18 @@
 //! Extraction compatibility and resource roundtrip verification.
 use super::*;
-use crate::protocol::{OP_BUILD, VALIDATION_CONTEXT_VERSION};
+use crate::protocol::{BuildResult, OP_BUILD, VALIDATION_CONTEXT_VERSION};
 use std::borrow::Cow;
 
 const PHASE_ORIGINAL_RESOURCE_CHECK: &str = "original-resource-check";
 const PHASE_INITIAL_EXTRACTION: &str = "initial-extraction";
 const PHASE_PARTIAL_REEXTRACTION: &str = "partial-translation-re-extraction";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VerificationMode {
+    Complete,
+    CompleteWithCleanup,
+    FullBuildOnly,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RoundtripStage {
@@ -129,7 +136,7 @@ impl EngineService {
             probe,
             preview,
             None,
-            false,
+            VerificationMode::Complete,
             cancellation,
             progress,
         )
@@ -166,7 +173,43 @@ impl EngineService {
             probe,
             preview,
             glyph_repair,
-            true,
+            VerificationMode::CompleteWithCleanup,
+            cancellation,
+            progress,
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The diagnostic uses the same protected inputs and build settings as complete verification."
+    )]
+    pub(crate) async fn verify_full_build<'a>(
+        &self,
+        adapter: &AdapterHandle,
+        source: &Path,
+        resources: &[String],
+        directory: &Path,
+        baseline: impl IntoIterator<Item = &'a TranslationUnit>,
+        coverage: &Value,
+        expected_source_hashes: Option<&BTreeMap<String, String>>,
+        probe: Option<&ProbeResult>,
+        glyph_repair: Option<&glyph_repair::GlyphRepair>,
+        cancellation: &CancellationToken,
+        progress: ProgressCallback<'_>,
+    ) -> Result<VerificationResult, EngineError> {
+        self.verify_with_coverage_options(
+            adapter,
+            source,
+            resources,
+            directory,
+            baseline,
+            coverage,
+            expected_source_hashes,
+            probe,
+            None,
+            glyph_repair,
+            VerificationMode::FullBuildOnly,
             cancellation,
             progress,
         )
@@ -189,7 +232,7 @@ impl EngineService {
         probe: Option<&ProbeResult>,
         preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
         glyph_repair: Option<&glyph_repair::GlyphRepair>,
-        cleanup_stage_outputs: bool,
+        mode: VerificationMode,
         cancellation: &CancellationToken,
         progress: ProgressCallback<'_>,
     ) -> Result<VerificationResult, EngineError> {
@@ -242,13 +285,17 @@ impl EngineService {
             preparation_started.elapsed().as_millis() as u64,
         );
         let phase_started = Instant::now();
-        let adapter_fingerprint = verified_adapter_fingerprint(self, adapter)?;
-        let display_check = display::QlieDisplay::detect(
-            adapter,
-            source_directory,
-            resources,
-            &Default::default(),
-        )?;
+        let full_build_only = mode == VerificationMode::FullBuildOnly;
+        let adapter_fingerprint = if full_build_only {
+            None
+        } else {
+            verified_adapter_fingerprint(self, adapter)?
+        };
+        let display_check = if full_build_only {
+            None
+        } else {
+            display::QlieDisplay::detect(adapter, source_directory, resources, &Default::default())?
+        };
         let mut run = Verification {
             service: self,
             adapter,
@@ -265,9 +312,11 @@ impl EngineService {
             phase: PHASE_INITIAL_EXTRACTION,
             phase_started,
             issue: None,
-            cleanup_stage_outputs,
+            cleanup_stage_outputs: mode != VerificationMode::Complete,
         };
-        let verified = run.verify(baseline, coverage, preview).await;
+        let verified = run
+            .verify(baseline, coverage, preview, full_build_only)
+            .await;
         let phase = run.phase;
         run.enter(PHASE_ORIGINAL_RESOURCE_CHECK);
         let mut result = run.result;
@@ -276,7 +325,12 @@ impl EngineService {
             Ok(extraction) => {
                 verified_extraction = Some(extraction);
                 result.passed = true;
-                result.diagnostics.push("文本提取、原文逐字节回填、中文修改及部分翻译验收通过；游戏启动与显示尚未测试。".into());
+                result.diagnostics.push(if full_build_only {
+                    "全量测试译文构建完成，仍需执行完整验收。".into()
+                } else {
+                    "文本提取、原文逐字节回填、中文修改及部分翻译验收通过；游戏启动与显示尚未测试。"
+                        .into()
+                });
             }
             Err(error @ (EngineError::Cancelled | EngineError::Isolation(_))) => return Err(error),
             Err(error) => {
@@ -377,6 +431,7 @@ impl Verification<'_> {
         baseline: impl IntoIterator<Item = &'a TranslationUnit>,
         coverage: &Value,
         preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
+        full_build_only: bool,
     ) -> Result<Arc<ExtractionResult>, EngineError> {
         EngineService::report(
             self.progress,
@@ -412,6 +467,18 @@ impl Verification<'_> {
         let extracted = Arc::new(extracted);
         let units = extracted.units.as_slice();
         self.check_extraction(units, coverage, baseline)?;
+        if full_build_only {
+            let stage = RoundtripStage::Full;
+            self.enter(stage.build_phase());
+            let mut translations = full_roundtrip_translations(units)?;
+            include_glyph_translations(&mut translations, self.glyph_repair, stage, units.len());
+            EngineService::report(self.progress, "复测全量构建", "正在生成全量测试译文补丁。");
+            let (_, _, output) = self
+                .build_roundtrip(stage, units, Arc::new(translations))
+                .await?;
+            let _ = fs::remove_dir_all(&output);
+            return Ok(extracted);
+        }
         self.enter("repeated-extraction");
         self.check_repeat(units, &request).await?;
         if let Some(publish) = preview {
@@ -420,22 +487,14 @@ impl Verification<'_> {
         let mut changed = BTreeMap::new();
         for stage in RoundtripStage::ALL {
             self.enter(stage.build_phase());
-            let mut translations = roundtrip_translations(stage, units, &mut changed)?;
-            if let Some(check) = self.glyph_repair
-                && stage == glyph_repair_stage(check, units.len())
+            let mut translations = if stage == RoundtripStage::Original
+                && self.probe.is_some_and(ProbeResult::accepts_unchanged_build)
             {
-                translations.extend(check.translations.clone());
-                // Keep an untouched control in the partial roundtrip whenever possible.
-                if translations.len() == units.len()
-                    && units.len() > 1
-                    && let Some(id) = translations
-                        .keys()
-                        .find(|id| !check.translations.contains_key(*id))
-                        .cloned()
-                {
-                    translations.remove(&id);
-                }
-            }
+                BTreeMap::new()
+            } else {
+                roundtrip_translations(stage, units, &mut changed)?
+            };
+            include_glyph_translations(&mut translations, self.glyph_repair, stage, units.len());
             self.roundtrip(stage, units, Arc::new(translations)).await?;
         }
         Ok(extracted)
@@ -457,18 +516,7 @@ impl Verification<'_> {
             .into_iter()
             .map(|(path, count)| (path.to_owned(), count))
             .collect();
-        for sample in coverage["samples"].as_array().into_iter().flatten() {
-            if !units.iter().any(|unit| {
-                Some(unit.resource_path.as_str()) == sample["resourcePath"].as_str()
-                    && Some(unit.locator.as_str()) == sample["locator"].as_str()
-                    && Some(unit.source_text.as_str()) == sample["sourceText"].as_str()
-            }) {
-                return Err(EngineError::Rejected(format!(
-                    "独立覆盖锚点不匹配：{} {}",
-                    sample["resourcePath"], sample["locator"]
-                )));
-            }
-        }
+        check_coverage_samples(units, coverage)?;
         let by_id: BTreeMap<_, _> = units.iter().map(|unit| (unit.id.as_str(), unit)).collect();
         self.enter("existing-text-compatibility");
         for previous in baseline {
@@ -570,17 +618,12 @@ impl Verification<'_> {
         Ok(())
     }
 
-    async fn roundtrip(
+    async fn build_roundtrip(
         &mut self,
         stage: RoundtripStage,
         units: &[TranslationUnit],
         translations: Arc<BTreeMap<String, String>>,
-    ) -> Result<(), EngineError> {
-        EngineService::report(
-            self.progress,
-            "验收资源回填",
-            format!("正在检查{}和未改动文本。", stage.label()),
-        );
+    ) -> Result<(AdapterRequest, BuildResult, PathBuf), EngineError> {
         let output = self.directory.join(stage.dir_name());
         if output.exists() {
             return Err(EngineError::Rejected(
@@ -591,7 +634,7 @@ impl Verification<'_> {
         let mut build = AdapterRequest::new(OP_BUILD, self.source_directory);
         build.resource_files = Some(self.resources.to_vec());
         build.output_directory = Some(output.clone());
-        build.translations = Some(translations.clone());
+        build.translations = Some(translations);
         if let Some(probe) = self.probe {
             build.set_probe_context(probe);
             if probe.accepts_patch_locations() {
@@ -615,8 +658,25 @@ impl Verification<'_> {
             .await?
             .build
             .ok_or_else(|| EngineError::Protocol("缺少回填结果。".into()))?;
+        self.check_output_files(stage, &output, built.mode == BuildMode::Overlay)?;
+        Ok((build, built, output))
+    }
+
+    async fn roundtrip(
+        &mut self,
+        stage: RoundtripStage,
+        units: &[TranslationUnit],
+        translations: Arc<BTreeMap<String, String>>,
+    ) -> Result<(), EngineError> {
+        EngineService::report(
+            self.progress,
+            "验收资源回填",
+            format!("正在检查{}和未改动文本。", stage.label()),
+        );
+        let (build, built, output) = self
+            .build_roundtrip(stage, units, Arc::clone(&translations))
+            .await?;
         let overlay = built.mode == BuildMode::Overlay;
-        self.check_output_files(stage, &output, overlay)?;
         if let Some(check) = self.glyph_repair
             && stage == glyph_repair_stage(check, units.len())
         {
@@ -862,6 +922,49 @@ fn glyph_repair_stage(check: &glyph_repair::GlyphRepair, unit_count: usize) -> R
     }
 }
 
+fn include_glyph_translations(
+    translations: &mut BTreeMap<String, String>,
+    glyph_repair: Option<&glyph_repair::GlyphRepair>,
+    stage: RoundtripStage,
+    unit_count: usize,
+) {
+    if let Some(check) = glyph_repair.filter(|check| stage == glyph_repair_stage(check, unit_count))
+    {
+        translations.extend(check.translations.clone());
+        // Keep an untouched control in the partial roundtrip whenever possible.
+        if translations.len() == unit_count
+            && unit_count > 1
+            && let Some(id) = translations
+                .keys()
+                .find(|id| !check.translations.contains_key(*id))
+                .cloned()
+        {
+            translations.remove(&id);
+        }
+    }
+}
+
+fn full_roundtrip_translations(
+    units: &[TranslationUnit],
+) -> Result<BTreeMap<String, String>, EngineError> {
+    let mut has_edit = false;
+    let translations = units
+        .iter()
+        .enumerate()
+        .map(|(index, unit)| {
+            let translation = gamel10n_translation::text::verification_text(unit, index, false);
+            has_edit |= translation != unit.source_text;
+            (unit.id.clone(), translation)
+        })
+        .collect();
+    if !has_edit {
+        return Err(EngineError::Rejected(
+            "所有提取文本均为保护标记或空白，无法生成有效测试译文；请提取可见文字。".into(),
+        ));
+    }
+    Ok(translations)
+}
+
 fn roundtrip_translations(
     stage: RoundtripStage,
     units: &[TranslationUnit],
@@ -873,26 +976,12 @@ fn roundtrip_translations(
             .map(|unit| (unit.id.clone(), unit.source_text.clone()))
             .collect(),
         RoundtripStage::Partial => {
-            *changed = units
-                .iter()
-                .enumerate()
-                .map(|(index, unit)| {
-                    (
-                        unit.id.clone(),
-                        gamel10n_translation::text::verification_text(unit, index, false),
-                    )
-                })
-                .collect();
+            *changed = full_roundtrip_translations(units)?;
             let mutable: Vec<_> = units
                 .iter()
                 .enumerate()
                 .filter(|(_, unit)| changed[&unit.id] != unit.source_text)
                 .collect();
-            if mutable.is_empty() {
-                return Err(EngineError::Rejected(
-                    "所有提取文本均为保护标记或空白，无法生成有效测试译文；请提取可见文字。".into(),
-                ));
-            }
             let mut partial = BTreeMap::new();
             if let Some(&(index, unit)) = mutable.first() {
                 partial.insert(

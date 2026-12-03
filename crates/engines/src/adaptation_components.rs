@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.29.0";
+const VERSION: &str = "2.30.0";
 const SLOW_STAGE_MS: u64 = 10_000;
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
@@ -73,6 +73,10 @@ struct Component {
     probe_call: Option<Value>,
     partial_build_match: Option<PartialBuildMatch>,
     #[serde(default)]
+    recommended_with: Vec<String>,
+    #[serde(default)]
+    performance_stages: Vec<String>,
+    #[serde(default)]
     native_tools: bool,
 }
 
@@ -81,6 +85,17 @@ struct Component {
 struct PartialBuildMatch {
     family_keys: Vec<String>,
     component_file: String,
+}
+
+impl Component {
+    fn recommendation(&self) -> Value {
+        json!({
+            "id": self.id,
+            "scope": self.scope,
+            "inspectCall": {"tool":"inspect_adapter_component","arguments":{"id":self.id}},
+            "copyCall": {"tool":"copy_adapter_components","arguments":{"ids":[self.id]}}
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -93,12 +108,12 @@ struct ComponentFile {
 }
 
 impl ComponentFile {
+    fn package_path(&self) -> Option<&str> {
+        self.path.strip_prefix("src/")
+    }
+
     fn matches_package(&self, files: &BTreeMap<String, String>) -> bool {
-        let Some(digest) = self
-            .path
-            .strip_prefix("src/")
-            .and_then(|path| files.get(path))
-        else {
+        let Some(digest) = self.package_path().and_then(|path| files.get(path)) else {
             return false;
         };
         source(&self.name).is_ok_and(|bytes| hash_bytes(bytes) == *digest)
@@ -225,6 +240,70 @@ pub(super) fn offer_validation_units(
     }
 }
 
+pub(super) fn offer_performance_components(
+    state: &mut Session,
+    package_files: &BTreeMap<String, String>,
+    verification: &crate::VerificationResult,
+    result: &mut Value,
+) {
+    if verification.passed {
+        return;
+    }
+    let Ok(components) = catalog() else {
+        return;
+    };
+    let mut shown = state
+        .extra
+        .get("performanceAdviceShown")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut opportunities = Vec::new();
+    for component in &components {
+        let evidence = component.performance_stages.iter().filter_map(|stage| {
+            let timed_out = verification.issues.iter().any(|issue| {
+                issue.stage == *stage && issue.code == crate::VerificationIssueCode::Timeout
+            });
+            let elapsed = verification.stage_timings_ms.get(stage).copied();
+            (timed_out || elapsed.is_some_and(|ms| ms >= SLOW_STAGE_MS))
+                .then_some((timed_out, elapsed, stage))
+        });
+        let Some((timed_out, elapsed, stage)) = evidence.max() else {
+            continue;
+        };
+        if shown.iter().any(|id| id == &component.id)
+            || component.files.iter().all(|file| {
+                file.package_path()
+                    .is_some_and(|path| package_files.contains_key(path))
+            })
+            || !components.iter().any(|companion| {
+                component.recommended_with.contains(&companion.id)
+                    && companion
+                        .files
+                        .iter()
+                        .any(|file| {
+                            file.package_path()
+                                .is_some_and(|path| package_files.contains_key(path))
+                        })
+            })
+        {
+            continue;
+        }
+        let mut advice = component.recommendation();
+        advice["stage"] = json!(stage);
+        advice["elapsedMs"] = json!(elapsed);
+        advice["timedOut"] = json!(timed_out);
+        opportunities.push(advice);
+        shown.push(json!(component.id));
+    }
+    if !opportunities.is_empty() {
+        result["performanceOpportunities"] = json!(opportunities);
+        state
+            .extra
+            .insert("performanceAdviceShown".into(), json!(shown));
+    }
+}
+
 fn find<'a>(components: &'a [Component], id: &str) -> Result<&'a Component, EngineError> {
     components
         .iter()
@@ -333,6 +412,28 @@ pub(super) fn list(query: &str) -> Result<Vec<Value>, EngineError> {
 
 pub(super) fn related(root: Option<&str>) -> Result<Vec<Value>, EngineError> {
     Ok(catalog()?.into_iter().filter(|component| root.is_some_and(|root|component.engine_families.iter().any(|family|family.eq_ignore_ascii_case(root)))).map(|component|json!({"id":component.id,"version":VERSION,"scope":component.scope,"inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":component.id}}})).collect())
+}
+
+fn recommendations(components: &[Component], ids: &[&str]) -> Vec<Value> {
+    components
+        .iter()
+        .filter(|component| {
+            !ids.contains(&component.id.as_str())
+                && component
+                    .recommended_with
+                    .iter()
+                    .any(|reader| ids.contains(&reader.as_str()))
+        })
+        .map(Component::recommendation)
+        .collect()
+}
+
+pub(super) fn recommend_for_sample(id: &str, result: &mut Value) -> Result<(), EngineError> {
+    let recommendations = recommendations(&catalog()?, &[id]);
+    if !recommendations.is_empty() {
+        result["recommendedComponents"] = json!(recommendations);
+    }
+    Ok(())
 }
 
 pub(super) fn sample_source(id: &str) -> Result<Option<&'static [u8]>, EngineError> {
@@ -473,6 +574,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "xp3_yuz_patch.py" => Ok(include_bytes!(
             "../../../adapters/components/kirikiri/xp3_yuz_patch.py"
         )),
+        "xp3_sen_readback.py" => Ok(include_bytes!(
+            "../../../adapters/components/kirikiri/xp3_sen_readback.py"
+        )),
         "patch_locations.py" => Ok(include_bytes!(
             "../../../adapters/components/shared/patch_locations.py"
         )),
@@ -514,6 +618,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         )),
         "kirikiri_scn_text.py" => Ok(include_bytes!(
             "../../../adapters/components/kirikiri/kirikiri_scn_text.py"
+        )),
+        "kirikiri_scn_parallel.py" => Ok(include_bytes!(
+            "../../../adapters/components/kirikiri/kirikiri_scn_parallel.py"
         )),
         "kirikiri_kag_fields.py" => Ok(include_bytes!(
             "../../../adapters/components/kirikiri/kirikiri_kag_fields.py"
@@ -593,6 +700,10 @@ pub(super) fn inspect(
         let mut description = describe(component, service);
         if let Some(sources) = crate::adapter_assets::sources(&component.id)? {
             description["sources"] = json!(sources);
+        }
+        let recommendations = recommendations(&components, &[component.id.as_str()]);
+        if !recommendations.is_empty() {
+            description["recommendedComponents"] = json!(recommendations);
         }
         return Ok(description);
     };
@@ -850,12 +961,18 @@ fn copy_files(
         write_json(&path, &pin).map_err(super::file_error)?;
     }
     state.release_files = selection;
-    Ok(json!({
+    let mut result = json!({
         "components":selected.iter().map(|component|describe(component,service)).collect::<Vec<_>>(),
         "files":files.iter().filter(|(relative,_)| !is_release_source(relative))
             .map(|(relative,content)|json!({"path":relative,"reused":reused.contains(relative),"sha256":hash_bytes(content)}))
             .collect::<Vec<_>>()
-    }))
+    });
+    let selected_ids: Vec<_> = selected.iter().map(|component| component.id.as_str()).collect();
+    let recommendations = recommendations(&components, &selected_ids);
+    if !recommendations.is_empty() {
+        result["recommendedComponents"] = json!(recommendations);
+    }
+    Ok(result)
 }
 
 /// A template can keep using its base capabilities when optional assets are absent.
@@ -932,6 +1049,69 @@ mod tests {
                 expected.then_some("validation-units")
             );
         }
+    }
+
+    #[test]
+    fn performance_advice_uses_observed_stages_and_registered_companion_paths_once() {
+        let component_id = "kirikiri-scn-parallel";
+        let companion_name = "kirikiri_scn_text.py";
+        let companion_path = format!("tools/{companion_name}");
+        let companion_hash = hash_bytes(source(companion_name).unwrap());
+        let companion = BTreeMap::from([(companion_path.clone(), companion_hash)]);
+        let custom = BTreeMap::from([(companion_path, "custom".into())]);
+        let mut installed = companion.clone();
+        installed.insert("tools/kirikiri_scn_parallel.py".into(), "custom".into());
+        let mut state = Session::default();
+        let mut verification = crate::VerificationResult {
+            stage_timings_ms: BTreeMap::from([
+                ("initial-extraction".into(), SLOW_STAGE_MS - 1),
+                ("resource-preparation".into(), SLOW_STAGE_MS * 100),
+            ]),
+            ..Default::default()
+        };
+        let mut result = json!({});
+        verification.issues.push(crate::VerificationIssue::new(
+            crate::VerificationIssueCode::AdapterOperation,
+            "initial-extraction",
+        ));
+        offer_performance_components(&mut state, &companion, &verification, &mut result);
+        assert_eq!(result, json!({}));
+
+        verification
+            .stage_timings_ms
+            .insert("initial-extraction".into(), SLOW_STAGE_MS);
+        verification.passed = true;
+        offer_performance_components(&mut state, &companion, &verification, &mut result);
+        assert_eq!(result, json!({}));
+
+        verification.passed = false;
+        verification.issues[0].stage = "resource-preparation".into();
+        for files in [&BTreeMap::new(), &installed] {
+            offer_performance_components(&mut state, files, &verification, &mut result);
+            assert_eq!(result, json!({}));
+        }
+        offer_performance_components(&mut state, &custom, &verification, &mut result);
+        let advice = &result["performanceOpportunities"][0];
+        assert_eq!(advice["id"], component_id);
+        assert_eq!(advice["stage"], "initial-extraction");
+        assert_eq!(advice["elapsedMs"], SLOW_STAGE_MS);
+        assert_eq!(advice["timedOut"], false);
+        assert_eq!(advice["inspectCall"]["arguments"]["id"], component_id);
+        assert_eq!(advice["copyCall"]["arguments"]["ids"], json!([component_id]));
+
+        let mut result = json!({});
+        offer_performance_components(&mut state, &companion, &verification, &mut result);
+        assert_eq!(result, json!({}));
+
+        let mut state = Session::default();
+        verification.issues.push(crate::VerificationIssue::new(
+            crate::VerificationIssueCode::Timeout,
+            "full-translation-build",
+        ));
+        offer_performance_components(&mut state, &companion, &verification, &mut result);
+        let advice = &result["performanceOpportunities"][0];
+        assert_eq!(advice["stage"], "full-translation-build");
+        assert_eq!(advice["timedOut"], true);
     }
 
     #[test]
@@ -1091,8 +1271,10 @@ mod tests {
                 "xp3-member-index",
                 "xp3-smil",
                 "xp3-yuz-cx",
+                "xp3-sen-readback",
                 "xp3-hxv4-scn",
                 "kirikiri-scn-text",
+                "kirikiri-scn-parallel",
                 "kirikiri-kag-fields",
                 "kirikiri-puppet-dialogue-font",
                 "kirikiri-addfont",
@@ -1147,6 +1329,32 @@ mod tests {
         )
         .expect("suggested component");
         assert_eq!(description["id"], "vntextproxy-runtime");
+    }
+
+    #[test]
+    fn scn_reader_recommends_parallel_processing_before_build() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let reader = "kirikiri-scn-text";
+        let inspected = inspect(&service, &json!({"id": reader}), &CancellationToken::new())
+            .unwrap();
+        let mut state = Session::default();
+        let copied = copy(&service, root.path(), &mut state, &json!({"ids":[reader]})).unwrap();
+        let advice = &inspected["recommendedComponents"];
+        assert_eq!(copied["recommendedComponents"], *advice);
+        let call = &advice[0]["copyCall"];
+        assert_eq!(call["tool"], "copy_adapter_components");
+        let parallel = copy(&service, root.path(), &mut state, &call["arguments"]).unwrap();
+        assert_eq!(parallel["components"][0]["id"], "kirikiri-scn-parallel");
+        let pair = copy(
+            &service,
+            root.path(),
+            &mut state,
+            &json!({"ids":[reader, "kirikiri-scn-parallel"]}),
+        )
+        .unwrap();
+        assert!(pair.get("recommendedComponents").is_none());
+        assert!(!root.path().join("src/tools/xp3_sen_readback.py").exists());
     }
 
     #[test]

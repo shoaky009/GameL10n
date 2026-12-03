@@ -1,8 +1,24 @@
 """Synthetic, game-independent PSB trees for KiriKiri format tests."""
 import struct
+import sys
 import zlib
 
 from python.engines.kirikiri_psb import array
+
+
+def build_with_literal_closing_bracket(task):
+    from kirikiri_scn_text import build_scene_task, scn
+
+    original_controls = scn.controls
+
+    def controls(text):
+        return original_controls(text.replace(']', '］')) + [']'] * text.count(']')
+
+    scn.controls = controls
+    try:
+        return id(sys.modules), build_scene_task(task)
+    finally:
+        scn.controls = original_controls
 
 
 def psb(tree):

@@ -15,6 +15,8 @@ Python 适配器入口为 `src/adapter.py`。从标准输入读取一份 UTF-8 J
 
 `build` 使用按文本 ID 索引的译文字典。如果有 `translationsFile`，从该文件读取，其他请求使用内联 `translations`。缺少译文的文本保留原文和身份。
 
+当空译文字典与逐条传入原文产生相同的构建结果和伴随文件时，适配器可在探测结果中声明 `buildHints.acceptsUnchangedBuild: true`。宿主在原文回填阶段传入空字典并检查输出。替换模式仍需逐字节复现原资源。未声明该能力时，原文回填传入所有原文。
+
 构建结果依赖目标语言的适配器可在探测结果中声明 `buildHints.usesTargetLanguage: true`。生成补丁及校验时的 `targetLanguage` 与所选译文使用同一项目语言设置，按语言区分补丁缓存。内置中文回填验收使用 `zh-Hans`。
 
 重复解析开销明显时，适配器可在探测结果中声明 `buildHints.patchLocationsVersion: 1`。部分翻译的构建与校验可收到 `patchLocationsFile`，内容为本次所有译文 ID 对应的原始提取条目，包括关联副本。宿主核对原始资源和适配器版本，位置的含义由适配器解释。`patch-locations` 组件按资源分组。缺少完整位置时使用原有构建与校验。使用位置时需核对原文和身份，回读受影响的字段与共享引用，并按格式验证其余数据的完整性。发布验收仍对最终产物做完整复提。
