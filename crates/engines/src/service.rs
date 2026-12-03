@@ -30,7 +30,7 @@ use crate::{
     discovery::{Inventory, PACKAGE_MANIFEST_FILE, resolve_relative},
     native_tools::RUNTIME_MANIFEST,
     protocol::{
-        AdapterRequest, AdapterResponse, BuildMode, EXE_EXTENSION, ExtractionResult, OP_EXTRACT,
+        AdapterRequest, AdapterResponse, BuildMode, ExtractionResult, OP_EXTRACT,
         OP_PROBE, OP_VALIDATE, PROTOCOL_VERSION, ProbeResult, STAGE_EXTRACTION,
     },
     python::{ISOLATED_FLAG, MAX_PYTHON_TIMEOUT_SECS, PYTHON_BASE_ARGS, PythonAdapter},
@@ -1239,14 +1239,6 @@ impl EngineService {
             {
                 return Err(EngineError::Protocol(
                     "补丁启动程序必须包含在声明输出中。".into(),
-                ));
-            }
-            if let Some(executable) = &build.launch_executable
-                && (!declared.contains(&executable.to_lowercase())
-                    || !executable.to_lowercase().ends_with(EXE_EXTENSION))
-            {
-                return Err(EngineError::Protocol(
-                    "补丁启动程序必须是声明输出中的 EXE。".into(),
                 ));
             }
             let inventory = Inventory::scan(output)?;

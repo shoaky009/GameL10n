@@ -11,7 +11,10 @@ use gamel10n_core::{
 use gamel10n_engines::protocol::{GAME_ROOT_DIR, LaunchConfiguration};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-pub const METHODS: [LaunchMethod; 2] = [LaunchMethod::Direct, LaunchMethod::LocaleEmulator];
+#[cfg(windows)]
+pub const METHODS: &[LaunchMethod] = &[LaunchMethod::Direct, LaunchMethod::LocaleEmulator];
+#[cfg(not(windows))]
+pub const METHODS: &[LaunchMethod] = &[LaunchMethod::Direct];
 
 pub fn method_index(method: LaunchMethod) -> i32 {
     METHODS.iter().position(|item| *item == method).unwrap_or(0) as i32
@@ -126,18 +129,19 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
         }
         "launch-browse" => {
             let project = ctx.app().await.open_project(&input.project_id).await?;
-            let selected = rfd::AsyncFileDialog::new()
+            let dialog = rfd::AsyncFileDialog::new()
                 .set_title("选择游戏或启动器")
-                .set_directory(&project.game_directory)
-                .add_filter("可执行程序", &["exe"])
-                .pick_file()
-                .await;
-            if let Some(selected) = selected {
+                .set_directory(&project.game_directory);
+            #[cfg(windows)]
+            let dialog = dialog.add_filter("可执行程序", &["exe"]);
+            if let Some(selected) = dialog.pick_file().await {
                 let path = selected
                     .path()
                     .strip_prefix(&project.game_directory)
-                    .map(|path| path.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_else(|_| selected.path().display().to_string());
+                    .ok()
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .map(|path| path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"))
+                    .unwrap_or_else(|| selected.path().display().to_string());
                 let id = input.project_id.clone();
                 ctx.update(move |ui| {
                     let app = ui.global::<App>();

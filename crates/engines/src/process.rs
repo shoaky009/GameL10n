@@ -688,32 +688,28 @@ mod tests {
             .expect("saturate slots");
         let budget = ProcessBudget::new(Duration::from_millis(250));
         let cancellation = CancellationToken::new();
-        let deadline = cancellation.child_token();
-        let release = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(450)).await;
-            drop(permits);
-        });
         let payload = json!({});
         let operation = ProcessBudget::scope(
             Arc::clone(&budget),
-            process.execute::<_, Value>(&payload, &deadline),
+            process.execute::<_, Value>(&payload, &cancellation),
         );
         tokio::pin!(operation);
-        let response = tokio::select! {
-            result = &mut operation => result.expect("queued execution should not exhaust budget"),
-            () = budget.expired() => {
-                deadline.cancel();
-                let _ = operation.await;
-                panic!("slot queueing must not exhaust ProcessBudget");
-            }
-        };
-        release.await.expect("release task");
-        assert_eq!(response["ok"], true);
+        // Poll once with all slots held. Interpreter startup time after release varies by host.
+        tokio::select! {
+            biased;
+            result = &mut operation => panic!("process completed with all slots held: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        let queued_at = budget.active_elapsed();
         assert!(
-            budget.active_elapsed() < Duration::from_millis(250),
-            "active elapsed {:?} should exclude 450ms slot wait",
-            budget.active_elapsed()
+            tokio::time::timeout(Duration::from_millis(450), budget.expired())
+                .await
+                .is_err(),
+            "slot queueing must not exhaust ProcessBudget"
         );
+        assert_eq!(budget.active_elapsed(), queued_at);
+        drop(permits);
+        assert_eq!(operation.await.expect("queued execution")["ok"], true);
     }
 
     #[tokio::test]

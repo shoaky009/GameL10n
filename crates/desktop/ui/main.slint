@@ -12,7 +12,8 @@ export { App, ProjectRow, TextRow, NamedRow, EngineRow, TermRow, TokenDisplay, C
 export component MainWindow inherits Window {
     title: "GameL10n"; preferred-width: 1420px; preferred-height: 900px; min-width: 1120px; min-height: 720px;
     icon: @image-url("../assets/GameL10n.png");
-    default-font-family: "Microsoft YaHei UI"; default-font-size: 14px; background: Theme.background;
+    in property <string> interface-font;
+    default-font-family: root.interface-font; default-font-size: 14px; background: Theme.background;
     private property <bool> logs-expanded: true;
     clipboard := ClipboardBuffer {}
     HorizontalLayout { padding: 16px; spacing: 20px;
@@ -24,6 +25,12 @@ export component MainWindow inherits Window {
                     tooltip: "添加游戏目录";
                     enabled: App.ready && !App.adding-game;
                     clicked => { App.action("browse", ""); }
+                }
+                if App.can-add-app-bundle: IconButton {
+                    icon: "package"; button-size: 28px; icon-size: 15px;
+                    tooltip: "添加游戏应用（.app）";
+                    enabled: App.ready && !App.adding-game;
+                    clicked => { App.action("browse", "app"); }
                 }
                 IconButton {
                     icon: "list-checks"; button-size: 28px; icon-size: 15px;
@@ -192,11 +199,16 @@ export component MainWindow inherits Window {
                                 Heading { text: "选择或添加游戏"; font-size: 22px; horizontal-alignment: center; }
                                 Label { text: "从左侧选择已有项目，或添加一个游戏目录开始翻译。"; color: Theme.secondary; horizontal-alignment: center; }
                                 Caption { text: "1. 识别引擎与文本  →  2. 翻译与校对  →  3. 生成并安装补丁"; horizontal-alignment: center; }
-                                HorizontalLayout { alignment: center; padding-top: 6px;
+                                HorizontalLayout { alignment: center; padding-top: 6px; spacing: 8px;
                                     ActionButton {
                                         text: "添加游戏目录"; icon: "plus"; primary: true;
                                         enabled: App.ready && !App.adding-game;
                                         clicked => { App.action("browse", ""); }
+                                    }
+                                    if App.can-add-app-bundle: ActionButton {
+                                        text: "添加游戏应用（.app）"; icon: "package";
+                                        enabled: App.ready && !App.adding-game;
+                                        clicked => { App.action("browse", "app"); }
                                     }
                                 }
                             }
@@ -222,8 +234,8 @@ export component MainWindow inherits Window {
                                     text: "启动游戏"; icon: "play";
                                     primary: App.project-completed && !App.busy;
                                     compact: true;
-                                    enabled: !App.busy;
-                                    tooltip: App.launch-summary;
+                                    enabled: !App.busy && App.launch-can-run;
+                                    tooltip: App.launch-can-run ? App.launch-summary : App.launch-reason;
                                     clicked => { App.action("launch-game", ""); }
                                 }
                                 ActionButton {
@@ -310,8 +322,8 @@ export component MainWindow inherits Window {
                                 Caption { text: "默认启动方式"; vertical-alignment: center; }
                                 ComboBox { model: App.launch-methods; current-index <=> App.default-launch-method; horizontal-stretch: 1; }
                             }
-                            Caption { text: "Locale Emulator 程序"; }
-                            HorizontalLayout { spacing: 8px;
+                            if App.launch-methods.length > 1: Caption { text: "Locale Emulator 程序"; }
+                            if App.launch-methods.length > 1: HorizontalLayout { spacing: 8px;
                                 LineEdit { text <=> App.locale-emulator-path; placeholder-text: "选择已安装的 LEProc.exe"; horizontal-stretch: 1; }
                                 ActionButton { text: "浏览…"; icon: "folder"; clicked => { App.action("browse-locale-emulator", ""); } }
                             }

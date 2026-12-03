@@ -5,8 +5,8 @@ use crate::{
     engine_tasks::{LATEST_PATCH_RESULT_FILE, PATCH_RESULT_SUFFIX},
     patching::RUNTIME_TEST_FILENAME,
     projects::{
-        APP_DATA_DIR_NAME, APP_LOCK_FILENAME, ENV_DATA_DIR, ENV_LEGACY_DATA_DIR,
-        ENV_LOCAL_APP_DATA, LOCATION_FILENAME,
+        APP_LOCK_FILENAME, ENV_DATA_DIR, ENV_LEGACY_DATA_DIR, LOCATION_FILENAME,
+        application_directory,
     },
 };
 use gamel10n_translation::files::{hash_file, read_json, write_json};
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::{
     fs::{self, FileTimes},
     io::{self, BufWriter, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 impl Application {
@@ -87,15 +87,12 @@ impl Application {
         }
         // Validate copied project metadata before committing the application's location pointer.
         next.store.reload().await?;
-        let local = std::env::var_os(ENV_LOCAL_APP_DATA)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
         if std::env::var_os(ENV_DATA_DIR)
             .or_else(|| std::env::var_os(ENV_LEGACY_DATA_DIR))
             .is_none()
         {
             write_json(
-                &local.join(APP_DATA_DIR_NAME).join(LOCATION_FILENAME),
+                &application_directory().join(LOCATION_FILENAME),
                 &json!({"dataDirectory":destination}),
             )?;
         }

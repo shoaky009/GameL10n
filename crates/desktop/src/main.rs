@@ -44,7 +44,9 @@ const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) const REPOSITORY_URL: &str = env!("CARGO_PKG_REPOSITORY");
 #[cfg(windows)]
 pub(crate) const OPEN_COMMAND: &str = "explorer.exe";
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub(crate) const OPEN_COMMAND: &str = "open";
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) const OPEN_COMMAND: &str = "xdg-open";
 
 #[expect(
@@ -610,6 +612,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn install_actions(ui: &MainWindow, context: &Context) {
+    let font = if cfg!(windows) {
+        "Microsoft YaHei UI"
+    } else if cfg!(target_os = "macos") {
+        "PingFang SC"
+    } else {
+        "sans-serif"
+    };
+    ui.set_interface_font(font.into());
+    ui.global::<App>()
+        .set_can_add_app_bundle(cfg!(target_os = "macos"));
     font_feedback_ui::install_callbacks(ui, context);
     let ctx = context.clone();
     ui.global::<App>().on_action(move |action, argument| {

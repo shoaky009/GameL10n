@@ -1,0 +1,51 @@
+//! Identify processes running executable code from the game directory.
+use std::{io, os::unix::ffi::OsStrExt, path::Path};
+
+#[cfg(target_os = "linux")]
+pub(super) fn game_running(game: &Path) -> io::Result<bool> {
+    use std::fs;
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
+        if entry.file_name().as_bytes().iter().all(u8::is_ascii_digit)
+            && fs::read_link(entry.path().join("exe")).is_ok_and(|exe| exe.starts_with(game))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn game_running(game: &Path) -> io::Result<bool> {
+    use std::{ffi::OsStr, process::Command};
+    let output = Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-w", "-d", "txt", "-F0n"])
+        .output()?;
+    if !output.status.success() && output.stdout.is_empty() {
+        return Err(io::Error::other("无法检查正在运行的游戏进程。"));
+    }
+    Ok(output.stdout.split(|byte| *byte == 0).any(|field| {
+        let field = field.strip_prefix(b"\n").unwrap_or(field);
+        field.strip_prefix(b"n").is_some_and(|name| Path::new(OsStr::from_bytes(name)).starts_with(game))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn native_game_blocks_patch_changes_until_exit() {
+        use std::{fs, process::Command};
+
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir(&game).unwrap();
+        let binary = game.join("Game");
+        fs::copy("/bin/sleep", &binary).unwrap();
+        let mut child = Command::new(&binary).arg("30").current_dir(root.path()).spawn().unwrap();
+        let busy = crate::patching::ensure_game_closed(&game);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(busy.unwrap_err().to_string().contains("仍在运行"));
+        crate::patching::ensure_game_closed(&game).unwrap();
+    }
+}

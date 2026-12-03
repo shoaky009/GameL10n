@@ -74,11 +74,11 @@ impl GameLaunchSettings {
                     use std::os::windows::process::CommandExt;
                     command.raw_arg(arguments);
                 }
-                #[cfg(not(windows))]
-                if !arguments.is_empty() {
-                    return Err(CoreError::InvalidData(
-                        "原样启动参数仅支持 Windows。".into(),
-                    ));
+                #[cfg(unix)]
+                {
+                    command.args(shlex::split(arguments).ok_or_else(|| CoreError::InvalidData(
+                        "启动参数中的引号或转义不完整。".into()
+                    ))?);
                 }
             }
             LaunchMethod::LocaleEmulator => {

@@ -881,13 +881,33 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         assert!(scope.completed);
         assert_eq!(scope.unit_ids, Some(vec![editor_id.to_string()]));
 
-        std::fs::write(game_directory.join("game.exe"), "launch fixture").unwrap();
-        std::fs::write(game_directory.join("Config.exe"), "configuration fixture").unwrap();
+        let executable = if cfg!(windows) { "game.exe" } else { "game" };
+        #[cfg(windows)]
+        {
+            std::fs::write(game_directory.join(executable), "launch fixture").unwrap();
+            std::fs::write(game_directory.join("Config.exe"), "configuration fixture").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = game_directory.join(executable);
+            std::fs::write(&path, "#!/bin/sh\n: > game-launched\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         invoke_action(&ui, &ctx, "launch-settings", "").await;
         assert_eq!(app.get_modal(), "launch");
-        assert_eq!(app.get_launch_candidates().row_count(), 2);
-        assert_eq!(app.get_launch_executable(), "game.exe");
+        assert_eq!(app.get_launch_candidates().row_count(), if cfg!(windows) { 2 } else { 1 });
+        assert_eq!(app.get_launch_executable(), executable);
         assert!(app.get_launch_can_run());
+        #[cfg(unix)]
+        {
+            invoke_action(&ui, &ctx, "launch-game", "").await;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !game_directory.join("game-launched").is_file() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+        }
         app.set_launch_arguments("--name \"空格 参数\" \"\"".into());
         invoke_action(&ui, &ctx, "confirm", "launch").await;
         assert_eq!(app.get_modal(), "");
@@ -918,13 +938,13 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         assert!(app.get_error().contains("启动程序不存在"));
         assert!(app.get_launch_reason().contains("启动程序不存在"));
         invoke_action(&ui, &ctx, "launch-reset", "").await;
-        assert_eq!(app.get_launch_executable(), "game.exe");
+        assert_eq!(app.get_launch_executable(), executable);
         assert!(app.get_error().is_empty());
 
         let baseline = app.get_launch_revision();
         app.set_launch_arguments("--draft".into());
         let configuration = gamel10n_engines::protocol::LaunchConfiguration {
-            executable: "game.exe".into(),
+            executable: executable.into(),
             arguments: "--background".into(),
             working_directory: ".".into(),
         };

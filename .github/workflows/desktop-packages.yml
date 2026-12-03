@@ -1,0 +1,94 @@
+name: Desktop packages
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: ['ci/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and verify Windows package
+        shell: pwsh
+        run: |
+          ./scripts/publish.ps1
+          & ./target/runtime/python/python.exe -I -X utf8 ./scripts/build_vntextpatch.py --verify-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/build-fontbridge.ps1 -Test
+          ./scripts/run-dev.cmd .\target\runtime\python\python.exe -I -X utf8 ./crates/engines/python/test_gdiplus_font_bridge.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -LiteralPath ./artifacts/GameL10n -DestinationPath ./artifacts/GameL10n-win-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: artifacts/GameL10n-win-x64.zip
+          if-no-files-found: error
+
+  unix:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-release-${{ matrix.os }}
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev pkg-config libfontconfig1-dev libxkbcommon-x11-0 xvfb xauth xdotool fonts-noto-cjk
+      - name: Build desktop package
+        shell: bash
+        run: |
+          set -o pipefail
+          ./scripts/run-dev.sh python3 scripts/publish_unix.py 2>&1 | tee "$RUNNER_TEMP/build.log" || {
+            python3 - "$RUNNER_TEMP/build.log" <<'PYLOG'
+          import sys
+          from pathlib import Path
+          lines = Path(sys.argv[1]).read_text(errors="replace").splitlines()
+          errors = [line for line in lines if "error" in line.lower()]
+          print("::error::" + "%0A".join(line[:500].replace("%", "%25") for line in (errors[-15:] or lines[-8:])))
+          PYLOG
+            exit 1
+          }
+      - name: Launch the archived desktop
+        shell: bash
+        run: |
+          mkdir -p target/tmp/package
+          tar -xzf artifacts/GameL10n-*.tar.gz -C target/tmp/package
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            ./scripts/run-dev.sh python3 crates/desktop/tests/packaged_window.py target/tmp/package/GameL10n.app/Contents/MacOS/GameL10n
+          else
+            xvfb-run -a ./scripts/run-dev.sh python3 crates/desktop/tests/packaged_window.py target/tmp/package/GameL10n/GameL10n
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: artifacts/GameL10n-*.tar.gz
+          if-no-files-found: error

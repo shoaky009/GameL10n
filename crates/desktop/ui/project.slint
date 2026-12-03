@@ -507,7 +507,7 @@ export component PatchPage inherits ScrollView {
                 if App.patch-launch != "": Label { text: App.patch-launch; }
                 Caption { text: App.launch-summary; }
                 HorizontalLayout { spacing: 8px; alignment: start;
-                    ActionButton { text: "启动游戏"; icon: "play"; enabled: App.has-launch-path; clicked => { App.action("launch-game", ""); } }
+                    ActionButton { text: "启动游戏"; icon: "play"; enabled: App.launch-can-run; clicked => { App.action("launch-game", ""); } }
                     ActionButton { text: "配置启动入口…"; icon: "settings"; clicked => { App.action("launch-settings", ""); } }
                     VerticalLayout { alignment: center; padding-left: 4px; padding-right: 4px;
                         Rectangle { width: 1px; height: 18px; background: Theme.line; }

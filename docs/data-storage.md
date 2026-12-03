@@ -1,6 +1,12 @@
 # 数据目录与迁移
 
-默认数据目录是 `%LOCALAPPDATA%\GameL10n`。在“程序设置 → 打开数据目录”可查看当前实际位置。
+在“程序设置 → 打开数据目录”可查看正在使用的位置。首次启动时，程序使用当前用户的默认目录。
+
+| 系统 | 默认数据目录 |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\GameL10n` |
+| Linux | `$XDG_DATA_HOME/GameL10n`，变量未设为绝对路径时使用 `~/.local/share/GameL10n` |
+| macOS | `~/Library/Application Support/GameL10n` |
 
 ## 保存位置
 
@@ -13,7 +19,9 @@
 
 切换前暂停任务并保存状态。两个目录须彼此独立，且与游戏安装目录分开。迁移失败时仍使用原目录，可选择同一目标继续。
 
-启动时，`GAMEL10N_DATA` 优先于兼容变量 `AVG_TRANSLATOR_DATA` 和界面保存的位置。使用环境变量时，界面切换仅对本次运行生效。程序也支持读取旧版 `%LOCALAPPDATA%\AvgTranslator` 的数据。窗口位置独立于游戏数据目录保存。
+启动时，`GAMEL10N_DATA` 优先于兼容变量 `AVG_TRANSLATOR_DATA` 和界面保存的位置。使用环境变量时，界面切换仅对本次运行生效。默认目录中的 `location.json` 记录切换后的位置，`ui-state.json` 保存窗口状态，切换游戏数据目录后仍从此处读取。
+
+Windows 也支持读取旧版 `%LOCALAPPDATA%\AvgTranslator` 的数据。曾在 Linux 或 macOS 从源码运行、将数据保存在工作目录下的用户，可用“仅切换”打开原有的 `GameL10n` 目录。
 
 ## 备份与恢复
 

@@ -6,11 +6,12 @@ use crate::{
     task_op,
 };
 use gamel10n_engines::{
-    discovery::Inventory,
     protocol::{
         EXE_EXTENSION, GAME_ROOT_DIR, LaunchConfiguration, MAX_LAUNCH_ARGUMENTS_BYTES, ProbeResult,
     },
 };
+#[cfg(windows)]
+use gamel10n_engines::discovery::Inventory;
 use gamel10n_translation::files::hash_text;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -24,6 +25,8 @@ const LEGACY_LOCALE_PROFILE_REASON: &str =
     "发现此 EXE 的转区配置，请手动选择所需启动器并填写启动参数。";
 
 mod method;
+#[cfg(unix)]
+mod native;
 pub use method::{GameLaunchSettings, LaunchMethod};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -91,8 +94,19 @@ fn path_from(root: &Path, value: &str) -> Result<PathBuf, CoreError> {
     } else if Path::new(value).is_absolute() {
         PathBuf::from(value)
     } else {
-        root.join(value)
+        root.join(value.replace('\\', "/"))
     })
+}
+
+pub(crate) fn validate_program(path: &Path) -> Result<PathBuf, CoreError> {
+    // Existing Windows patch manifests remain installable on every host.
+    if path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+        return Ok(path.into());
+    }
+    #[cfg(unix)]
+    return native::program(path);
+    #[cfg(not(unix))]
+    Err(CoreError::InvalidData(format!("启动程序不存在或不是 EXE：{}", path.display())))
 }
 
 pub(crate) fn validate_configuration(
@@ -104,17 +118,10 @@ pub(crate) fn validate_configuration(
     }
     let executable = path_from(root, &configuration.executable)?;
     let directory = path_from(root, &configuration.working_directory)?;
-    if !executable.is_file()
-        || !configuration
-            .executable
-            .to_ascii_lowercase()
-            .ends_with(EXE_EXTENSION)
-    {
-        return Err(CoreError::InvalidData(format!(
-            "启动程序不存在或不是 EXE：{}",
-            executable.display()
-        )));
-    }
+    #[cfg(unix)]
+    let executable = native::program(&executable)?;
+    #[cfg(not(unix))]
+    let executable = validate_program(&executable)?;
     if !directory.is_dir() {
         return Err(CoreError::InvalidData(format!(
             "启动工作目录不存在：{}",
@@ -149,6 +156,7 @@ pub(crate) fn discover(
                 })
         })
     });
+    let declared = declared.filter(|cfg| cfg!(windows) || !cfg.executable.to_ascii_lowercase().ends_with(EXE_EXTENSION));
     if let Some(configuration) = declared {
         configuration.validate_relative()?;
         saved.candidates = vec![configuration.executable.clone()];
@@ -173,13 +181,13 @@ pub(crate) fn discover(
             }
         }
     } else {
-        let inventory = Inventory::scan(&project.game_directory)?;
-        let executables: Vec<_> = inventory
-            .files
-            .iter()
-            .filter(|file| file.path.to_ascii_lowercase().ends_with(EXE_EXTENSION))
-            .map(|file| file.path.clone())
-            .collect();
+        #[cfg(windows)]
+        let (executables, complete): (Vec<_>, _) = {
+            let inventory = Inventory::scan(&project.game_directory)?;
+            (inventory.files.into_iter().map(|file| file.path).filter(|path| path.to_ascii_lowercase().ends_with(EXE_EXTENSION)).collect(), inventory.complete)
+        };
+        #[cfg(unix)]
+        let (executables, complete) = (native::candidates(&project.game_directory)?, true);
         saved.candidates = executables
             .iter()
             .take(MAX_LAUNCH_CANDIDATES)
@@ -221,9 +229,9 @@ pub(crate) fn discover(
             .filter(|path| !auxiliary(path))
             .cloned()
             .collect();
-        let selected = if inventory.complete && paired.len() == 1 {
+        let selected = if complete && paired.len() == 1 {
             paired.first()
-        } else if inventory.complete && paired.is_empty() && possible.len() == 1 {
+        } else if complete && paired.is_empty() && possible.len() == 1 {
             possible.first()
         } else {
             None
@@ -239,16 +247,16 @@ pub(crate) fn discover(
             } else {
                 "已找到唯一的游戏启动候选。"
             }
-        } else if !inventory.complete {
+        } else if !complete {
             "目录检查不完整，请手动选择启动程序。"
         } else if possible.is_empty() {
-            "未找到明确的游戏 EXE，请手动选择游戏或启动器。"
+            "未找到明确的游戏入口，请手动选择游戏或启动器。"
         } else {
             "存在多个启动候选，无法明确区分游戏入口，请手动选择。"
         }
         .into();
     }
-    saved.detected_locale_profile = probe.and_then(|probe| probe.launch.as_ref()).is_none()
+    saved.detected_locale_profile = cfg!(windows) && probe.and_then(|probe| probe.launch.as_ref()).is_none()
         && saved.detected.as_ref().is_some_and(|configuration| {
             project
                 .game_directory
@@ -300,7 +308,14 @@ impl Application {
             project.settings[crate::settings::project_settings_keys::LAUNCH_METHOD].clone(),
         )
         .map_err(|e| CoreError::InvalidData(format!("项目启动方式无效：{e}")))?;
-        let mut method = project_method.unwrap_or(global.default_method);
+        let project_method =
+            project_method.filter(|method| cfg!(windows) || *method == LaunchMethod::Direct);
+        let default_method = if cfg!(windows) {
+            global.default_method
+        } else {
+            LaunchMethod::Direct
+        };
+        let mut method = project_method.unwrap_or(default_method);
         let journal = PatchInstaller::new(self.project_directory(id)?)
             .read_journal(&project.game_directory)?;
         let revision = revision(&saved, &journal)?;
@@ -369,15 +384,12 @@ impl Application {
         }
         let plan = if pending {
             Err("上次补丁安装或恢复未完成，请先完成安装或恢复。".to_owned())
-        } else if using_detected
+        } else if cfg!(windows) && using_detected
             && (saved.detected_locale_profile || saved.reason == LEGACY_LOCALE_PROFILE_REASON)
             && method == LaunchMethod::Direct
             && project_method.is_none()
         {
-            Err(
-                "此游戏有转区配置，请在程序设置中启用 Locale Emulator，或为此项目指定启动方式。"
-                    .to_owned(),
-            )
+            Err("此游戏有转区配置，请在程序设置中启用 Locale Emulator，或为此项目指定启动方式。".to_owned())
         } else if let Some(configuration) = &configuration {
             validate_configuration(&project.game_directory, configuration)
                 .and_then(|(target, directory)| {

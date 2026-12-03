@@ -372,7 +372,7 @@ async fn handle_project_action(
             }
         }
         "project-reference" => follow_project_reference(ctx, input).await?,
-        "browse" => browse_game(ctx).await?,
+        "browse" => browse_game(ctx, input.argument == "app").await?,
         "project" => select_project(ctx, input).await?,
         "refresh-project" => refresh_project(ctx, &input.project_id, false).await?,
         "logs" => crate::log_ui::refresh(ctx, &input.project_id).await?,
@@ -663,9 +663,16 @@ async fn follow_project_reference(ctx: &Context, input: &UiInput) -> Result<(), 
     Ok(())
 }
 
-async fn browse_game(ctx: &Context) -> Result<(), CoreError> {
-    let folder = tokio::task::spawn_blocking(|| {
-        rfd::FileDialog::new()
+async fn browse_game(ctx: &Context, app_bundle: bool) -> Result<(), CoreError> {
+    let folder = tokio::task::spawn_blocking(move || {
+        let dialog = rfd::FileDialog::new();
+        if app_bundle {
+            return dialog
+                .set_title("选择游戏应用（.app）")
+                .add_filter("macOS 应用", &["app"])
+                .pick_file();
+        }
+        dialog
             .set_title("选择游戏安装目录")
             .pick_folder()
     })

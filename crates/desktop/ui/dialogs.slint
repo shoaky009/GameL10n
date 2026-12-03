@@ -81,7 +81,7 @@ export component DialogLayer inherits FocusScope {
                     if App.launch-candidates.length > 0: Caption { text: "检测到的候选入口"; }
                     if App.launch-candidates.length > 0: ComboBox { model: App.launch-candidates; current-index <=> App.launch-candidate-index; selected(value) => { App.launch-executable = value; } }
                     Caption { text: "启动程序"; }
-                    HorizontalLayout { spacing: 8px; LineEdit { text <=> App.launch-executable; placeholder-text: "游戏目录下的相对路径或完整 EXE 路径"; horizontal-stretch: 1; } ActionButton { text: "浏览…"; icon: "folder"; clicked => { App.action("launch-browse", ""); } } }
+                    HorizontalLayout { spacing: 8px; LineEdit { text <=> App.launch-executable; placeholder-text: "游戏目录下的相对路径或启动程序的完整路径"; horizontal-stretch: 1; } ActionButton { text: "浏览…"; icon: "folder"; clicked => { App.action("launch-browse", ""); } } }
                     Caption { text: "启动参数（可留空）"; } LineEdit { text <=> App.launch-arguments; placeholder-text: "按启动器要求填写，含空格的参数使用引号"; }
                     Caption { text: "工作目录（留空使用游戏目录）"; } LineEdit { text <=> App.launch-directory; }
                     HorizontalLayout { spacing: 8px; ActionButton { text: "检测入口"; icon: "search"; clicked => { App.action("launch-detect", ""); } } ActionButton { text: "使用自动配置"; icon: "rotate-ccw"; clicked => { App.action("launch-reset", ""); } } Rectangle { horizontal-stretch: 1; } }

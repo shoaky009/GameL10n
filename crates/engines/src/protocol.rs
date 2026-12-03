@@ -188,7 +188,7 @@ pub struct LaunchTarget {
 }
 
 impl LaunchConfiguration {
-    /// Adapter paths are relative to the game root; arguments are a Windows command-line tail.
+    /// Adapter paths are relative to the game root. Arguments follow the target host's quoting rules.
     pub fn validate_relative(&self) -> Result<(), EngineError> {
         use std::path::{Component, Path};
         let relative = |value: &str| {
@@ -200,13 +200,14 @@ impl LaunchConfiguration {
                     .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
         };
         if !relative(&self.executable)
-            || !self.executable.to_ascii_lowercase().ends_with(EXE_EXTENSION)
+            || (cfg!(windows) && !self.executable.to_ascii_lowercase().ends_with(EXE_EXTENSION))
+            || self.executable == GAME_ROOT_DIR
             || !relative(&self.working_directory)
             || self.arguments.len() > MAX_LAUNCH_ARGUMENTS_BYTES
             || self.arguments.chars().any(|c| c.is_control() && c != '\t')
         {
             return Err(EngineError::Protocol(
-                "启动配置需要相对 EXE 路径、有效工作目录和启动参数。".into(),
+                "启动配置需要相对可执行入口、有效工作目录和启动参数。".into(),
             ));
         }
         Ok(())
@@ -241,17 +242,18 @@ impl BuildResult {
             }
             return Ok(Some(launch.clone()));
         }
-        Ok(self
-            .launch_executable
-            .as_ref()
-            .map(|executable| LaunchTarget {
+        let launch = self.launch_executable.as_ref().map(|executable| LaunchTarget {
                 location: LaunchLocation::Patch,
                 configuration: LaunchConfiguration {
                     executable: executable.clone(),
                     arguments: String::new(),
                     working_directory: GAME_ROOT_DIR.into(),
                 },
-            }))
+            });
+        if let Some(launch) = &launch {
+            launch.configuration.validate_relative()?;
+        }
+        Ok(launch)
     }
     pub fn set_output_context(&self, request: &mut AdapterRequest) {
         request.extra.remove("memberReadback");
@@ -465,7 +467,6 @@ mod tests {
             "/outside.exe",
             "C:/outside.exe",
             "folder\\game.exe",
-            "launch.cmd",
         ] {
             let configuration = LaunchConfiguration {
                 executable: executable.into(),
@@ -474,6 +475,8 @@ mod tests {
             };
             assert!(configuration.validate_relative().is_err(), "{executable}");
         }
+        let native = LaunchConfiguration { executable: "bin/game".into(), working_directory: ".".into(), ..Default::default() };
+        assert_eq!(native.validate_relative().is_ok(), cfg!(unix));
         let mut configuration = LaunchConfiguration {
             executable: "game.exe".into(),
             arguments: String::new(),

@@ -116,6 +116,10 @@ impl ToolPaths {
     pub fn beside_executable() -> Result<Self, EngineError> {
         let executable = std::env::current_exe()?;
         let parent = executable.parent().unwrap_or_else(|| Path::new("."));
+        #[cfg(target_os = "macos")]
+        if parent.ends_with("Contents/MacOS") {
+            return Ok(Self::new(parent.with_file_name("Resources").join("tools")));
+        }
         Ok(Self::new(parent.join("tools")))
     }
 

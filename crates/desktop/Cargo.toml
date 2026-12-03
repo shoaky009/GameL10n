@@ -19,6 +19,9 @@ gamel10n-translation.workspace = true
 gamel10n-engines.workspace = true
 rfd = { version = "0.15", default-features = false }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 winsafe = { version = "0.0.29", features = ["user"] }
 # Match Slint exactly: window restoration needs renderer damage invalidation.

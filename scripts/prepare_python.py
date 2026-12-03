@@ -94,7 +94,7 @@ def install_python(archive, runtime, target):
                 # Runtime file verification accepts regular files; materialize library aliases.
                 with source.extractfile(entry) as reader, dest.open("xb") as out:
                     shutil.copyfileobj(reader, out)
-                dest.chmod(entry.mode & 0o777)
+                dest.chmod(entry.mode & 0o755)
                 files[relative.as_posix()] = digest(dest)
         files[stdlib_zip] = digest(staged / stdlib_zip)
         result = subprocess.check_output([staged / executable, "-I", "-B", "-c",

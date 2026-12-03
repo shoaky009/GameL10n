@@ -579,25 +579,39 @@ fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
-/// Environment overrides remain compatible with the existing desktop application.
+/// Platform location for the data-directory preference and desktop window state.
+pub fn application_directory() -> PathBuf {
+    #[cfg(windows)]
+    let local = std::env::var_os(ENV_LOCAL_APP_DATA).map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let local = std::env::home_dir().map(|home| home.join("Library/Application Support"));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let local = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")));
+    local
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(APP_DATA_DIR_NAME)
+}
+
+/// Environment overrides take precedence over the saved data-directory preference.
 pub fn default_data_directory() -> PathBuf {
     if let Some(path) =
         std::env::var_os(ENV_DATA_DIR).or_else(|| std::env::var_os(ENV_LEGACY_DATA_DIR))
     {
         return path.into();
     }
-    let local = std::env::var_os(ENV_LOCAL_APP_DATA)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let current = local.join(APP_DATA_DIR_NAME);
-    let old = local.join(LEGACY_APP_DATA_DIR_NAME);
-    let base = if current.join(LOCATION_FILENAME).is_file()
-        || current.join(GAMES_DIR).is_dir()
-        || !old.is_dir()
-    {
-        current
-    } else {
-        old
+    let base = application_directory();
+    #[cfg(windows)]
+    let base = {
+        let old = base.with_file_name(LEGACY_APP_DATA_DIR_NAME);
+        if base.join(LOCATION_FILENAME).is_file() || base.join(GAMES_DIR).is_dir() || !old.is_dir()
+        {
+            base
+        } else {
+            old
+        }
     };
     if let Ok(location) = read_json::<Value>(&base.join(LOCATION_FILENAME))
         && let Some(path) = location.get("dataDirectory").and_then(Value::as_str)

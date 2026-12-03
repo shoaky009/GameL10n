@@ -19,6 +19,9 @@ use tempfile::NamedTempFile;
 
 use crate::{CoreError, logs::FileProgress};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix_process;
+
 pub const MANIFEST_FILENAME: &str = "patch-manifest.json";
 pub const PAYLOAD_DIRECTORY: &str = "files";
 pub const PATCHES_DIR: &str = "patches";
@@ -591,7 +594,15 @@ impl PatchInstaller {
                 }
             }
             self.report_file("正在复制补丁到游戏目录", &source, &file.relative_path);
-            atomic_copy(&source, &target, &file.sha256, expected_current)?;
+            #[cfg(unix)]
+            let original = entry.backup_relative_path.as_deref()
+                .map(|relative| safe_path(&game, relative))
+                .transpose()?;
+            atomic_copy(
+                &source, &target, &file.sha256, expected_current,
+                #[cfg(unix)]
+                original.as_deref(),
+            )?;
             journal.entries[position].installed_sha256 = Some(file.sha256.clone());
             journal.entries[position].pending_sha256 = None;
             self.save_journal(&game, &journal)?;
@@ -1752,6 +1763,7 @@ fn atomic_copy(
     target: &Path,
     expected_hash: &str,
     expected_current: Option<&str>,
+    #[cfg(unix)] original: Option<&Path>,
 ) -> Result<(), CoreError> {
     check_path(source)?;
     check_path(target)?;
@@ -1761,6 +1773,26 @@ fn atomic_copy(
     let mut temporary = NamedTempFile::new_in(parent)?;
     let mut input = File::open(source)?;
     io::copy(&mut input, temporary.as_file_mut())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let payload_mode = input.metadata()?.permissions().mode();
+        let mut mode = payload_mode;
+        if let Some(original) = original {
+            match fs::metadata(original) {
+                Ok(metadata) => {
+                    mode = metadata.permissions().mode();
+                    if mode & 0o111 == 0 {
+                        mode |= payload_mode & 0o111;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        // Rebuilt game executables retain their original access. New launchers use the payload mode.
+        temporary.as_file().set_permissions(fs::Permissions::from_mode(mode & 0o777))?;
+    }
     temporary.flush()?;
     temporary.as_file().sync_all()?;
     ensure_hash(temporary.path(), Some(expected_hash))?;
@@ -1904,21 +1936,9 @@ pub fn ensure_game_closed(game_directory: &Path) -> Result<(), CoreError> {
             )));
         }
     }
-    #[cfg(target_os = "linux")]
-    {
-        for entry in fs::read_dir("/proc")? {
-            let entry = entry?;
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .bytes()
-                .all(|byte| byte.is_ascii_digit())
-                && let Ok(executable) = fs::read_link(entry.path().join("exe"))
-                && executable.starts_with(game_directory)
-            {
-                return Err(invalid("游戏或补丁启动器仍在运行，请关闭后重试。"));
-            }
-        }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if unix_process::game_running(&game_directory.canonicalize()?)? {
+        return Err(invalid("游戏或补丁启动器仍在运行，请关闭后重试。"));
     }
     Ok(())
 }
@@ -3106,6 +3126,37 @@ mod tests {
         assert!(fs::metadata(&path).unwrap().permissions().readonly());
         assert!(!fixture.game.join("data.bin.bak").exists());
         make_writable(&path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installation_preserves_new_launcher_and_replaced_game_executable_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new();
+        let game = fixture.game.join("game");
+        let launcher = fixture.game.join("launch");
+        let payload_game = fixture.payload.join("game");
+        let payload_launcher = fixture.payload.join("launch");
+        fs::write(&game, b"#!/bin/sh\nprintf original").unwrap();
+        fs::set_permissions(&game, fs::Permissions::from_mode(0o750)).unwrap();
+        fs::write(&payload_game, b"#!/bin/sh\nprintf translated").unwrap();
+        fs::set_permissions(&payload_game, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(&payload_launcher, b"#!/bin/sh\nexec ./game").unwrap();
+        fs::set_permissions(&payload_launcher, fs::Permissions::from_mode(0o751)).unwrap();
+        build_manifest(&fixture.patch, &BTreeMap::new()).unwrap();
+
+        for _ in 0..2 {
+            fixture.installer.install(&fixture.game, &fixture.patch).unwrap();
+            assert_eq!(fs::metadata(&game).unwrap().permissions().mode() & 0o777, 0o750);
+            assert_eq!(fs::metadata(&launcher).unwrap().permissions().mode() & 0o777, 0o751);
+            let output = std::process::Command::new(&launcher).current_dir(&fixture.game).output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, b"translated");
+        }
+        fixture.installer.restore(&fixture.game).unwrap();
+        assert_eq!(fs::metadata(&game).unwrap().permissions().mode() & 0o777, 0o750);
+        assert!(!launcher.exists());
+        assert_eq!(std::process::Command::new(&game).output().unwrap().stdout, b"original");
     }
 
     #[test]

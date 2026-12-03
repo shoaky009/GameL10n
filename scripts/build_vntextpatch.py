@@ -79,6 +79,8 @@ def prepare_capstone(repo, output, rid):
     pin = hosts['osx-universal2' if rid.startswith('osx-') else rid]
     library = output / pin['library']
     if library.is_file() and hashlib.sha256(library.read_bytes()).hexdigest() == pin['sha256']:
+        if os.name != 'nt':
+            library.chmod(0o644)
         return
     if 'wheel' in pin:
         with urllib.request.urlopen(pin['wheel'], timeout=90) as response:
