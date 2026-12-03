@@ -2277,7 +2277,8 @@ impl EngineService {
     ) -> Result<Value, EngineError> {
         let scope = repair::Scope::from_args(args);
         repair::begin(state, &scope);
-        let result = verification::test_adapter(
+        // Full verification also runs inside the desktop's small worker stack.
+        let result = Box::pin(verification::test_adapter(
             self,
             request,
             workspace,
@@ -2285,7 +2286,7 @@ impl EngineService {
             args,
             cancellation,
             progress,
-        )
+        ))
         .await;
         let implementation = workspace_fingerprint(workspace, state).unwrap_or_default();
         match result {

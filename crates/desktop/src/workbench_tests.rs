@@ -89,7 +89,8 @@ async fn invoke_action(ui: &MainWindow, ctx: &Context, action: &str, argument: &
 }
 
 async fn wait_for_actions(ui: &MainWindow, ctx: &Context, action: &str) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    // Confirming adaptation can start several native and Python processes.
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if ctx.active_actions.load(Ordering::Acquire) == 0 {
                 // Actions enqueue their UI updates before dropping PendingAction.

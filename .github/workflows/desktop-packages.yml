@@ -93,4 +93,6 @@ jobs:
           path: artifacts/GameL10n-*.tar.gz
           if-no-files-found: error
       - name: Test native desktop interactions
-        run: cargo test --locked --release -p gamel10n-desktop
+        run: |
+          cargo test --locked --release -p gamel10n-desktop
+          cargo test --locked --release -p gamel10n-desktop confirmed_adaptation_rechecks_source_on_a_small_worker_stack -- --ignored
