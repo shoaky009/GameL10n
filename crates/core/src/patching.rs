@@ -217,8 +217,18 @@ pub struct PatchInstaller {
 }
 
 struct InstallationLock {
-    _current: File,
-    _legacy: Option<File>,
+    current: File,
+    legacy: Option<File>,
+}
+
+impl Drop for InstallationLock {
+    fn drop(&mut self) {
+        // A concurrent fork can retain the open file descriptions until the child executes.
+        if let Some(file) = &self.legacy {
+            let _ = file.unlock();
+        }
+        let _ = self.current.unlock();
+    }
 }
 
 impl PatchInstaller {
@@ -943,23 +953,22 @@ impl PatchInstaller {
             .open(path)?;
         lock.try_lock()
             .map_err(|error| invalid(format!("另一个进程正在安装或恢复此游戏：{error}")))?;
+        let mut guard = InstallationLock {
+            current: lock,
+            legacy: None,
+        };
         let legacy_path = game.join(LEGACY_INSTALLER_DIR).join("install.lock");
         check_path(&legacy_path)?;
-        let legacy = if legacy_path.is_file() {
+        if legacy_path.is_file() {
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .open(legacy_path)?;
             file.try_lock()
                 .map_err(|error| invalid(format!("旧版安装进程仍在使用游戏：{error}")))?;
-            Some(file)
-        } else {
-            None
-        };
-        Ok(InstallationLock {
-            _current: lock,
-            _legacy: legacy,
-        })
+            guard.legacy = Some(file);
+        }
+        Ok(guard)
     }
 
     fn load_journal(&self, game: &Path, migrate: bool) -> Result<InstallationJournal, CoreError> {
@@ -2704,6 +2713,36 @@ mod tests {
                     .is_empty()
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finished_installation_releases_locks_with_outstanding_duplicate_descriptors() {
+        let fixture = Fixture::new();
+        fixture.prepare();
+        let legacy = fixture.game.join(LEGACY_INSTALLER_DIR);
+        fs::create_dir(&legacy).unwrap();
+        File::create(legacy.join("install.lock")).unwrap();
+        let held = fixture.installer.operation_lock(&fixture.game).unwrap();
+        // Forked children can retain the same open file descriptions until exec.
+        let _current_copy = held.current.try_clone().unwrap();
+        let _legacy_copy = held.legacy.as_ref().unwrap().try_clone().unwrap();
+        let blocked = fixture
+            .installer
+            .install(&fixture.game, &fixture.patch)
+            .unwrap_err();
+        assert!(blocked.to_string().contains("另一个进程正在安装或恢复"));
+        drop(held);
+
+        fixture
+            .installer
+            .install(&fixture.game, &fixture.patch)
+            .unwrap();
+        fixture.installer.restore(&fixture.game).unwrap();
+        assert_eq!(
+            fs::read(fixture.game.join("data.bin")).unwrap(),
+            b"original"
+        );
     }
 
     #[test]
