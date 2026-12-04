@@ -1,19 +1,53 @@
-"""Check that a packaged desktop process presents its main window in a GUI session."""
+"""Check that a packaged desktop process opens its main window and renders frames."""
 import argparse
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import time
 
 
+def wait_for_rendering(app, log, mode):
+    expected = {"software"}
+    if sys.platform == "darwin" and mode == "default":
+        expected.add("FemtoVG renderer with WGPU backend")
+
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and app.poll() is None:
+        output = log.read_text(encoding="utf-8", errors="replace")
+        # Count frames from the final renderer if startup retried with another backend.
+        _, marker, rendered = output.rpartition("Backend: ")
+        if marker and re.search(r"average frames per second: [1-9][0-9]*", rendered):
+            backend = rendered.splitlines()[0].strip()
+            if backend not in expected:
+                raise RuntimeError(f"Expected renderer {sorted(expected)}, got {backend}")
+            return
+        time.sleep(0.25)
+    raise RuntimeError(f"GameL10n rendered no frames, process status {app.poll()}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("application", type=Path)
+    parser.add_argument("--mode", choices=("default", "software"), default="default",
+                        help="Check normal startup or explicitly select Slint software rendering.")
     args = parser.parse_args()
     binary = args.application.resolve()
+    environment = os.environ.copy()
+    environment.pop("SLINT_BACKEND", None)
+    environment.pop("WGPU_BACKEND", None)
+    environment.pop("GAMEL10N_RETRY_RENDERER", None)
+    environment.pop("SLINT_WGPU_CPU", None)
+    environment["SLINT_DEBUG_PERFORMANCE"] = "refresh_full_speed,console"
+    if args.mode == "software":
+        environment["SLINT_BACKEND"] = "winit-software"
     with tempfile.TemporaryDirectory() as folder:
-        app = subprocess.Popen([binary, "--data-directory", folder], cwd=folder)
+        log = Path(folder) / "renderer.log"
+        with log.open("wb") as output:
+            app = subprocess.Popen([binary, "--data-directory", folder], cwd=folder, env=environment,
+                                   stdout=output, stderr=subprocess.STDOUT)
         try:
             if sys.platform == "win32":
                 script = f"$game = Get-Process -Id {app.pid} -ErrorAction Stop\n" + """
@@ -58,12 +92,15 @@ exit(1)
                                              "--name", "^GameL10n$"], capture_output=True)
                     if window.returncode == 0:
                         print("GameL10n window", window.stdout.decode().strip())
-                        return
+                        break
                     time.sleep(0.5)
-                raise RuntimeError(f"Missing GameL10n window, process status {app.poll()}")
+                else:
+                    raise RuntimeError(f"Missing GameL10n window, process status {app.poll()}")
+            wait_for_rendering(app, log, args.mode)
         finally:
             app.terminate()
             app.wait(timeout=10)
+            print(log.read_text(encoding="utf-8", errors="replace"), end="")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ mod log_ui;
 mod metrics_ui;
 mod project_ui;
 mod recognition_ui;
+#[cfg(target_os = "macos")]
+mod rendering;
 mod settings_ui;
 mod terminology_ui;
 mod time_ui;
@@ -25,7 +27,11 @@ use gamel10n_core::{
     Application, CoreError, ToolPaths, catalog::EngineCatalog, default_data_directory,
     workbench::FILTER_ALL,
 };
+#[cfg(target_os = "macos")]
+use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
+#[cfg(target_os = "macos")]
+use std::{cell::Cell, rc::Rc};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -482,6 +488,10 @@ fn main() {
 }
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = Arguments::parse();
+    #[cfg(target_os = "macos")]
+    let renderer = rendering::StartupRenderer::select()?;
+    #[cfg(target_os = "macos")]
+    let ui = MainWindow::new()?;
     let runtime = tokio::runtime::Runtime::new()?;
     let data = args.data_directory.unwrap_or_else(default_data_directory);
     let tools = match args.tools_directory {
@@ -489,6 +499,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => ToolPaths::for_application()?,
     };
     let host = runtime.block_on(Application::open(data.clone(), &tools))?;
+    #[cfg(not(target_os = "macos"))]
     let ui = MainWindow::new()?;
     let window_state = window_state::WindowState::install(ui.window());
     ui.global::<App>()
@@ -524,9 +535,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .set_data_directory(data.display().to_string().into());
     ui.global::<App>().set_ready(true);
     install_actions(&ui, &context);
-    {
+    let load_initial_view = {
         let ctx = context.clone();
-        runtime.spawn(async move {
+        async move {
             events::connect(ctx.clone()).await;
             if let Err(error) = refresh_projects(&ctx, "").await {
                 ctx.show_error("", error.to_string());
@@ -542,8 +553,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         .invoke_action("project".into(), id.into())
                 });
             }
-        });
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let window_initialized = Rc::new(Cell::new(false));
+    #[cfg(target_os = "macos")]
+    {
+        let window = ui.as_weak();
+        let handle = runtime.handle().clone();
+        let window_initialized = window_initialized.clone();
+        slint::spawn_local(async move {
+            let Some(ui) = window.upgrade() else {
+                return;
+            };
+            if ui.window().winit_window().await.is_err() {
+                return;
+            }
+            window_initialized.set(true);
+            handle.spawn(load_initial_view);
+        })?;
     }
+    #[cfg(not(target_os = "macos"))]
+    runtime.spawn(load_initial_view);
     {
         let ctx = context.clone();
         let window_state = window_state.clone();
@@ -603,7 +634,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             slint::CloseRequestResponse::KeepWindowShown
         });
     }
-    ui.run()?;
+    if let Err(error) = ui.run() {
+        runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+        #[cfg(target_os = "macos")]
+        if !window_initialized.get()
+            && let Some(result) = renderer.retry(&error)
+        {
+            return Ok(result?);
+        }
+        return Err(error.into());
+    }
     if let Err(error) = window_state.save() {
         eprintln!("无法保存窗口状态：{error}");
     }

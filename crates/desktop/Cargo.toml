@@ -27,6 +27,12 @@ winsafe = { version = "0.0.29", features = ["user"] }
 # Match Slint exactly: window restoration needs renderer damage invalidation.
 i-slint-core = { version = "=1.18.1", default-features = false }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+slint = { workspace = true, features = ["renderer-femtovg-wgpu", "unstable-wgpu-30"] }
+# Match Slint exactly for Metal selection and its software fallback.
+i-slint-backend-winit = { version = "=1.18.1", default-features = false }
+i-slint-core = { version = "=1.18.1", default-features = false }
+
 [build-dependencies]
 slint-build.workspace = true
 winresource = "0.1"

@@ -41,6 +41,7 @@ jobs:
         run: |
           Expand-Archive -LiteralPath ./artifacts/GameL10n-win-x64.zip -DestinationPath ./target/tmp/package
           ./scripts/run-dev.cmd .\target\runtime\python\python.exe -I -X utf8 ./crates/desktop/tests/packaged_window.py ./target/tmp/package/GameL10n/GameL10n.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows
@@ -89,6 +90,7 @@ jobs:
           tar -xzf artifacts/GameL10n-*.tar.gz -C target/tmp/package
           if [[ "$RUNNER_OS" == macOS ]]; then
             ./scripts/run-dev.sh python3 crates/desktop/tests/packaged_window.py target/tmp/package/GameL10n.app/Contents/MacOS/GameL10n
+            ./scripts/run-dev.sh python3 crates/desktop/tests/packaged_window.py target/tmp/package/GameL10n.app/Contents/MacOS/GameL10n --mode software
           else
             xvfb-run -a ./scripts/run-dev.sh python3 crates/desktop/tests/packaged_window.py target/tmp/package/GameL10n/GameL10n
           fi

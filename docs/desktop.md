@@ -1,5 +1,7 @@
 # 桌面操作
 
+Windows 和 Linux 使用 Slint 软件渲染。macOS 通过 FemtoVG 优先使用 Metal，启动阶段的图形后端初始化失败时回退到 Slint 软件渲染。macOS 上可设置 `SLINT_BACKEND=winit-software` 后启动程序，直接使用软件渲染。
+
 ## 从识别到试译
 
 1. 在“添加游戏目录”选择具体游戏的安装目录，再打开该项目的“识别游戏”。macOS 上，资源位于应用包内的游戏可用“添加游戏应用（.app）”直接选择应用。已有项目的译文和校对可继续使用。[识别与智能适配](adapters/automatic-adaptation.md)
