@@ -24,7 +24,7 @@
 ## 快速开始
 
 1. **下载运行**  
-   Windows x64 发行包完整解压后运行 `GameL10n.exe`。Linux 和 macOS 开发版支持 x86_64 和 ARM64，Linux 解压后运行 `GameL10n/GameL10n`，macOS 打开 `GameL10n.app`。[正式发行包](https://github.com/shoaky009/GameL10n/releases) · [桌面构建](docs/development.md#构建与打包)
+   Windows x64 发行包完整解压后运行 `GameL10n.exe`。Linux 提供 x86_64 和 ARM64 构建，解压后运行 `GameL10n/GameL10n`。macOS 提供 Apple Silicon（ARM64）构建，解压后打开 `GameL10n.app`。[正式发行包](https://github.com/shoaky009/GameL10n/releases) · [桌面构建](docs/development.md#构建与打包)
 
 2. **配置模型**  
    在 **模型配置** 中接入远程 API 或本地翻译服务。如需使用智能适配功能，请额外配置支持工具调用（Tool Calling）的分析模型。  
