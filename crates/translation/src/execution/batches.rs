@@ -39,20 +39,52 @@ struct InFlightBatch<'a> {
     groups: Batch<'a>,
     batch: ProviderBatch<'a>,
     provider_index: usize,
+    remaining_providers: Vec<usize>,
     intent: TranslationIntent,
     retries: usize,
     failure: ExecutionError,
+    outcome_unknown: bool,
 }
 
-type ReadyBatch<'a> = (usize, Batch<'a>, ExecutionError);
+struct ReadyBatch<'a> {
+    providers: Vec<usize>,
+    groups: Batch<'a>,
+    failure: ExecutionError,
+}
+
+enum Slot {
+    Available(usize),
+    Busy,
+    Exhausted,
+}
 
 impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
-    fn provider_concurrency(&self, index: usize) -> usize {
-        if self.options.candidate_only {
-            1
-        } else {
-            self.providers[index].max_concurrency().max(1)
+    fn select_slot(&self, route: &[usize]) -> Slot {
+        let mut eligible = route
+            .iter()
+            .copied()
+            .filter(|&index| !self.provider_states[index].disabled)
+            .peekable();
+        let Some(first) = eligible.peek().copied() else {
+            return Slot::Exhausted;
+        };
+        if first >= self.options.primary_provider_count {
+            // The first available backup remains the batch's next choice until it responds.
+            let state = &self.provider_states[first];
+            return if state.in_flight < state.max_concurrency {
+                Slot::Available(first)
+            } else {
+                Slot::Busy
+            };
         }
+        eligible
+            .take_while(|&index| index < self.options.primary_provider_count)
+            .filter(|&index| {
+                let state = &self.provider_states[index];
+                state.in_flight < state.max_concurrency
+            })
+            .min_by_key(|&index| self.provider_states[index].in_flight)
+            .map_or(Slot::Busy, Slot::Available)
     }
 
     pub(super) async fn execute_batches(
@@ -61,216 +93,239 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         edit_store: &EditStore,
         mut state: CommitState,
     ) -> Result<CommitState, ExecutionError> {
-        let batch_size = self.providers[0]
-            .maximum_batch_size()
-            .min(self.options.batch_size);
+        let route: Vec<_> = (0..self.providers.len()).collect();
         // Row refusals survive regrouping on resume and belong to one provider and operation.
         let refusal_scopes: Vec<_> = self
             .providers
             .iter()
             .map(|provider| request_key(provider.identity(), &[], self.policy, self.options))
             .collect();
-        let mut groups = groups.into_iter();
+        let mut groups = groups.into_iter().peekable();
         let mut ready: VecDeque<ReadyBatch<'_>> = VecDeque::new();
         let mut in_flight: HashMap<u64, InFlightBatch<'_>> = HashMap::new();
-        let mut in_flight_by_provider = vec![0usize; self.providers.len()];
         let mut join_set = tokio::task::JoinSet::new();
         let mut next_task_id: u64 = 0;
         let run_cancel = self.cancellation.child_token();
         let mut stopping_error: Option<ExecutionError> = None;
+        let mut last_disabled_reason = None;
+        let disabled_signals: Vec<_> = self
+            .providers
+            .iter()
+            .map(|_| CancellationToken::new())
+            .collect();
 
         loop {
-            // Fill available provider concurrency slots while not stopping.
+            // A pending fallback gets priority over new work whenever its next provider is available.
             while stopping_error.is_none() && !run_cancel.is_cancelled() {
-                let next_item = if let Some(pos) = ready.iter().position(|(idx, _, _)| {
-                    *idx >= self.providers.len()
-                        || in_flight_by_provider[*idx] < self.provider_concurrency(*idx)
-                }) {
+                if self.options.candidate_only && !in_flight.is_empty() {
+                    break;
+                }
+                let next_item = if let Some(pos) = ready
+                    .iter()
+                    .position(|batch| !matches!(self.select_slot(&batch.providers), Slot::Busy))
+                {
                     ready.remove(pos)
-                } else if in_flight_by_provider[0] < self.provider_concurrency(0) {
-                    let batch: Batch = groups.by_ref().take(batch_size).collect();
-                    if batch.is_empty() {
-                        None
-                    } else {
-                        Some((0, batch, ExecutionError::Refused))
-                    }
                 } else {
-                    None
+                    match self.select_slot(&route) {
+                        Slot::Available(index) => {
+                            let batch_size = self.providers[index]
+                                .maximum_batch_size()
+                                .min(self.options.batch_size);
+                            let batch: Batch = groups.by_ref().take(batch_size).collect();
+                            (!batch.is_empty()).then(|| ReadyBatch {
+                                providers: route.clone(),
+                                groups: batch,
+                                failure: ExecutionError::Refused,
+                            })
+                        }
+                        Slot::Exhausted if groups.peek().is_some() && in_flight.is_empty() => {
+                            Some(ReadyBatch {
+                                providers: Vec::new(),
+                                groups: groups.by_ref().collect(),
+                                failure: ExecutionError::Invalid(
+                                    last_disabled_reason
+                                        .clone()
+                                        .unwrap_or_else(|| "没有可用的翻译 API。".into()),
+                                ),
+                            })
+                        }
+                        _ => None,
+                    }
                 };
 
-                let Some((start_provider, mut batch_groups, failure)) = next_item else {
+                let Some(mut next) = next_item else {
                     break;
                 };
-                let mut failure = Some(failure);
-
-                if let Err(err) = self.apply_manual_edits(&mut batch_groups, edit_store) {
+                if let Err(err) = self.apply_manual_edits(&mut next.groups, edit_store) {
                     stopping_error = Some(err);
                     run_cancel.cancel();
                     break;
                 }
-                if batch_groups.is_empty() {
+                if next.groups.is_empty() {
                     continue;
                 }
 
-                let mut index = start_provider;
-                let mut pending_batch = Some(batch_groups);
-                while index < self.providers.len() {
-                    let mut current = pending_batch.take().expect("batch present");
-                    let scope = &refusal_scopes[index];
-                    if let Some(keys) = self.journal.refused_units.get(scope) {
-                        let (refused, remaining): (Batch, Batch) = current
-                            .into_iter()
-                            .partition(|group| keys.contains(&memory_key(group[0], self.policy)));
-                        if !refused.is_empty() {
-                            ready.push_front((
-                                index + 1,
-                                refused,
-                                failure.take().unwrap_or(ExecutionError::Refused),
-                            ));
-                            if !remaining.is_empty() {
-                                ready.push_front((index, remaining, ExecutionError::Refused));
-                            }
-                            break;
+                let index = match self.select_slot(&next.providers) {
+                    Slot::Available(index) => index,
+                    Slot::Exhausted => {
+                        if let Err(err) =
+                            self.fail_batch(next.groups, next.failure, &mut state.issues)
+                        {
+                            stopping_error = Some(err);
+                            run_cancel.cancel();
                         }
-                        current = remaining;
-                    }
-                    let provider = &self.providers[index];
-                    if current.len() > provider.maximum_batch_size() {
-                        // Keep split batches in source order.
-                        for chunk in current.chunks(provider.maximum_batch_size()).rev() {
-                            ready.push_front((index, chunk.to_vec(), ExecutionError::Refused));
-                        }
-                        break;
-                    }
-                    if in_flight_by_provider[index] >= self.provider_concurrency(index) {
-                        ready.push_front((
-                            index,
-                            current,
-                            failure.take().unwrap_or(ExecutionError::Refused),
-                        ));
-                        break;
-                    }
-
-                    let provider_batch = ProviderBatch::new(&current, &state.issues, self.policy);
-                    let key = request_key(
-                        provider.identity(),
-                        &provider_batch.units,
-                        self.policy,
-                        self.options,
-                    );
-                    let legacy_refusal = self
-                        .engine
-                        .directory
-                        .join(LEGACY_RESPONSES_DIR)
-                        .join(format!("{key}{LEGACY_REFUSAL_SUFFIX}"));
-                    if self.journal.refusals.contains_key(&key) || legacy_refusal.is_file() {
-                        pending_batch = Some(current);
-                        index += 1;
                         continue;
                     }
-                    if self
-                        .journal
-                        .pending
-                        .get(&key)
-                        .is_some_and(|receipt| receipt.response.is_some())
-                    {
-                        match self
-                            .commit_batch(current, index, &mut ready, &key, state)
-                            .await
-                        {
-                            Ok(next_state) => state = next_state,
-                            Err(err) => {
-                                run_cancel.cancel();
-                                while join_set.join_next().await.is_some() {}
-                                return Err(err);
-                            }
-                        }
+                    Slot::Busy => {
+                        ready.push_front(next);
                         break;
                     }
+                };
+                let provider = &self.providers[index];
+                let mut remaining_providers = next.providers.clone();
+                remaining_providers.retain(|&candidate| candidate != index);
+                let scope = &refusal_scopes[index];
 
-                    let intent = TranslationIntent {
-                        request_key: key.clone(),
-                        provider: provider.identity().into(),
-                        sent_at: now(),
-                        units: provider_batch
-                            .units
-                            .iter()
-                            .map(|unit| PendingTranslation {
-                                id: unit.id.clone(),
-                                memory_key: memory_key(unit, self.policy),
-                            })
-                            .collect(),
-                        candidate_only: self.options.candidate_only,
-                        retranslation_id: self.options.retranslation_id.clone(),
-                    };
-                    self.journal.pending.insert(
-                        key,
-                        Receipt {
-                            request: intent.clone(),
-                            response: None,
-                        },
-                    );
-                    if let Err(err) = self.save_journal() {
-                        stopping_error = Some(err);
-                        run_cancel.cancel();
-                        break;
+                let mut current = next.groups;
+                if let Some(keys) = self.journal.refused_units.get(scope) {
+                    let (refused, remaining): (Batch, Batch) = current
+                        .into_iter()
+                        .partition(|group| keys.contains(&memory_key(group[0], self.policy)));
+                    if !refused.is_empty() {
+                        ready.push_front(ReadyBatch {
+                            providers: remaining_providers.clone(),
+                            groups: refused,
+                            failure: next.failure,
+                        });
+                        next.failure = ExecutionError::Refused;
                     }
-                    self.emit(
-                        STAGE_TRANSLATING,
-                        format!(
-                            "正在使用 {}（{}/{}）翻译 {} 条新文本。",
-                            provider.display_name(),
-                            index + 1,
-                            self.providers.len(),
-                            provider_batch.units.len()
-                        ),
-                    );
-
-                    let task_id = next_task_id;
-                    next_task_id += 1;
-                    let owned_units: Vec<TranslationUnit> = provider_batch
-                        .units
-                        .iter()
-                        .map(|unit| (*unit).clone())
-                        .collect();
-                    let owned_policy = self.policy.clone();
-                    let owned_feedback = provider_batch.feedback.clone();
-                    let owned_provider = provider.clone();
-                    let cancel = run_cancel.clone();
-                    in_flight_by_provider[index] += 1;
-                    in_flight.insert(
-                        task_id,
-                        InFlightBatch {
-                            groups: current,
-                            batch: provider_batch,
-                            provider_index: index,
-                            intent,
-                            retries: 0,
-                            failure: failure.take().unwrap_or(ExecutionError::Refused),
-                        },
-                    );
-                    join_set.spawn(async move {
-                        let result = owned_provider
-                            .translate_batch(&owned_units, &owned_policy, &owned_feedback, &cancel)
-                            .await;
-                        (task_id, Some(result))
+                    current = remaining;
+                    if current.is_empty() {
+                        continue;
+                    }
+                }
+                let batch_size = provider.maximum_batch_size().min(self.options.batch_size);
+                if current.len() > batch_size {
+                    ready.push_front(ReadyBatch {
+                        providers: next.providers,
+                        groups: current.split_off(batch_size),
+                        failure: ExecutionError::Refused,
                     });
-                    break;
                 }
 
-                if let Some(remaining) = pending_batch
-                    && let Err(err) = self.fail_batch(
-                        remaining,
-                        failure.take().unwrap_or(ExecutionError::Refused),
-                        &mut state.issues,
-                    )
+                let provider_batch = ProviderBatch::new(&current, &state.issues, self.policy);
+                let key = request_key(
+                    provider.identity(),
+                    &provider_batch.units,
+                    self.policy,
+                    self.options,
+                );
+                let legacy_refusal = self
+                    .engine
+                    .directory
+                    .join(LEGACY_RESPONSES_DIR)
+                    .join(format!("{key}{LEGACY_REFUSAL_SUFFIX}"));
+                if self.journal.refusals.contains_key(&key) || legacy_refusal.is_file() {
+                    ready.push_front(ReadyBatch {
+                        providers: remaining_providers,
+                        groups: current,
+                        failure: next.failure,
+                    });
+                    continue;
+                }
+                if self
+                    .journal
+                    .pending
+                    .get(&key)
+                    .is_some_and(|receipt| receipt.response.is_some())
                 {
+                    match self
+                        .commit_batch(current, None, remaining_providers, &mut ready, &key, state)
+                        .await
+                    {
+                        Ok(next_state) => state = next_state,
+                        Err(err) => {
+                            run_cancel.cancel();
+                            while join_set.join_next().await.is_some() {}
+                            return Err(err);
+                        }
+                    }
+                    continue;
+                }
+
+                let intent = TranslationIntent {
+                    request_key: key.clone(),
+                    provider: provider.identity().into(),
+                    sent_at: now(),
+                    units: provider_batch
+                        .units
+                        .iter()
+                        .map(|unit| PendingTranslation {
+                            id: unit.id.clone(),
+                            memory_key: memory_key(unit, self.policy),
+                        })
+                        .collect(),
+                    candidate_only: self.options.candidate_only,
+                    retranslation_id: self.options.retranslation_id.clone(),
+                };
+                self.journal.pending.insert(
+                    key,
+                    Receipt {
+                        request: intent.clone(),
+                        response: None,
+                        prior_outcome_unknown: false,
+                    },
+                );
+                if let Err(err) = self.save_journal() {
                     stopping_error = Some(err);
                     run_cancel.cancel();
                     break;
                 }
-            }
+                self.rate_tracker
+                    .get_or_insert_with(|| RateTracker::start(Instant::now()));
+                self.provider_states[index].in_flight += 1;
+                self.emit(
+                    STAGE_TRANSLATING,
+                    format!(
+                        "正在使用 {}（{}/{}）翻译 {} 条新文本。",
+                        provider.display_name(),
+                        index + 1,
+                        self.providers.len(),
+                        provider_batch.units.len()
+                    ),
+                );
 
+                let task_id = next_task_id;
+                next_task_id += 1;
+                let owned_units: Vec<TranslationUnit> = provider_batch
+                    .units
+                    .iter()
+                    .map(|unit| (*unit).clone())
+                    .collect();
+                let owned_policy = self.policy.clone();
+                let owned_feedback = provider_batch.feedback.clone();
+                let owned_provider = provider.clone();
+                let cancel = run_cancel.clone();
+                in_flight.insert(
+                    task_id,
+                    InFlightBatch {
+                        groups: current,
+                        batch: provider_batch,
+                        provider_index: index,
+                        remaining_providers,
+                        intent,
+                        retries: 0,
+                        failure: next.failure,
+                        outcome_unknown: false,
+                    },
+                );
+                join_set.spawn(async move {
+                    let result = owned_provider
+                        .translate_batch(&owned_units, &owned_policy, &owned_feedback, &cancel)
+                        .await;
+                    (task_id, Some(result))
+                });
+            }
             let Some(joined) = join_set.join_next().await else {
                 if let Some(err) = stopping_error {
                     return Err(err);
@@ -282,7 +337,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             let (task_id, result) =
                 joined.map_err(|err| ExecutionError::Invalid(err.to_string()))?;
             let mut task = in_flight.remove(&task_id).expect("in-flight batch exists");
-            in_flight_by_provider[task.provider_index] -= 1;
+            self.provider_states[task.provider_index].in_flight -= 1;
             let provider = &self.providers[task.provider_index];
             let scope = &refusal_scopes[task.provider_index];
 
@@ -290,6 +345,31 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                 None => {
                     if self.cancellation.is_cancelled() {
                         stopping_error.get_or_insert(ExecutionError::Cancelled);
+                    } else if !run_cancel.is_cancelled()
+                        && self.provider_states[task.provider_index].disabled
+                    {
+                        if task.outcome_unknown {
+                            if let Err(err) = self.fail_batch(
+                                task.groups,
+                                ExecutionError::Uncertain,
+                                &mut state.issues,
+                            ) {
+                                stopping_error = Some(err);
+                                run_cancel.cancel();
+                            }
+                        } else {
+                            self.journal.pending.remove(&task.intent.request_key);
+                            if let Err(err) = self.save_journal() {
+                                stopping_error = Some(err);
+                                run_cancel.cancel();
+                                continue;
+                            }
+                            ready.push_front(ReadyBatch {
+                                providers: task.remaining_providers,
+                                groups: task.groups,
+                                failure: task.failure,
+                            });
+                        }
                     }
                 }
                 Some(Ok(response)) => {
@@ -300,13 +380,14 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         response.translations.len(),
                         response.refused_ids.len()
                     );
-                    match self.record_response(scope, task.intent, response) {
+                    match self.record_response(scope, task.intent, response, task.outcome_unknown) {
                         Ok(key) => {
                             self.emit(STAGE_TRANSLATING, message);
                             match self
                                 .commit_batch(
                                     task.groups,
-                                    task.provider_index,
+                                    Some(task.provider_index),
+                                    task.remaining_providers,
                                     &mut ready,
                                     &key,
                                     state,
@@ -334,10 +415,11 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     }
                 }
                 Some(Err(error)) => {
+                    task.outcome_unknown |= error.outcome_unknown;
                     self.add_usage(&error.usage);
-                    if let Err(err) = self
-                        .engine
-                        .log_provider_error(&task.intent, task.retries + 1, &error)
+                    if let Err(err) =
+                        self.engine
+                            .log_provider_error(&task.intent, task.retries + 1, &error)
                     {
                         stopping_error.get_or_insert(err);
                         run_cancel.cancel();
@@ -355,11 +437,11 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                             );
                             task.failure
                         } else {
-                            ExecutionError::Invalid(format!(
-                                "翻译 API 链未返回有效结果。{reason}。"
-                            ))
+                            ExecutionError::Invalid(format!("翻译 API 未返回有效结果。{reason}。"))
                         };
-                        self.journal.pending.remove(key);
+                        if !task.outcome_unknown {
+                            self.journal.pending.remove(key);
+                        }
                         if let Err(err) = self.save_journal() {
                             stopping_error.get_or_insert(err);
                             run_cancel.cancel();
@@ -372,12 +454,21 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                                 task.provider_index + 1
                             ),
                         );
-                        if stopping_error.is_none() && !run_cancel.is_cancelled() {
-                            ready.push_front((
-                                task.provider_index + 1,
+                        if task.outcome_unknown {
+                            if let Err(err) = self.fail_batch(
                                 task.groups,
-                                next_failure,
-                            ));
+                                ExecutionError::Uncertain,
+                                &mut state.issues,
+                            ) {
+                                stopping_error = Some(err);
+                                run_cancel.cancel();
+                            }
+                        } else if stopping_error.is_none() && !run_cancel.is_cancelled() {
+                            ready.push_front(ReadyBatch {
+                                providers: task.remaining_providers,
+                                groups: task.groups,
+                                failure: next_failure,
+                            });
                         }
                     } else if error.is_non_retryable_client_error()
                         || matches!(
@@ -385,12 +476,14 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                             diagnostic_codes::CONFIGURATION | diagnostic_codes::REQUEST_SIZE_LIMIT
                         )
                     {
-                        self.journal.pending.remove(key);
-                        let _ = self.save_journal();
-                        stopping_error.get_or_insert(ExecutionError::Invalid(reason));
-                        run_cancel.cancel();
-                    } else if task.retries == MAX_BATCH_RETRIES {
-                        if !error.outcome_unknown {
+                        let disable = matches!(error.status_code, Some(401 | 403 | 404))
+                            || error.diagnostic.code == diagnostic_codes::CONFIGURATION;
+                        if disable {
+                            self.provider_states[task.provider_index].disabled = true;
+                            disabled_signals[task.provider_index].cancel();
+                            last_disabled_reason = Some(reason.clone());
+                        }
+                        if !task.outcome_unknown {
                             self.journal.pending.remove(key);
                         }
                         if let Err(err) = self.save_journal() {
@@ -398,9 +491,54 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                             run_cancel.cancel();
                             continue;
                         }
-                        if let Err(err) = self.fail_batch(
+                        self.emit(
+                            "切换翻译 API",
+                            format!("{} 请求失败。{reason}。", provider.display_name()),
+                        );
+                        if task.outcome_unknown {
+                            if let Err(err) = self.fail_batch(
+                                task.groups,
+                                ExecutionError::Uncertain,
+                                &mut state.issues,
+                            ) {
+                                stopping_error = Some(err);
+                                run_cancel.cancel();
+                            }
+                        } else if stopping_error.is_none() && !run_cancel.is_cancelled() {
+                            ready.push_front(ReadyBatch {
+                                providers: task.remaining_providers,
+                                groups: task.groups,
+                                failure: ExecutionError::Invalid(reason),
+                            });
+                        }
+                    } else if task.retries == MAX_BATCH_RETRIES
+                        || self.provider_states[task.provider_index].disabled
+                    {
+                        if !task.outcome_unknown {
+                            self.journal.pending.remove(key);
+                        }
+                        if let Err(err) = self.save_journal() {
+                            stopping_error.get_or_insert(err);
+                            run_cancel.cancel();
+                            continue;
+                        }
+                        if !task.outcome_unknown
+                            && stopping_error.is_none()
+                            && !run_cancel.is_cancelled()
+                            && !task.remaining_providers.is_empty()
+                        {
+                            ready.push_front(ReadyBatch {
+                                providers: task.remaining_providers,
+                                groups: task.groups,
+                                failure: ExecutionError::Retries(reason),
+                            });
+                        } else if let Err(err) = self.fail_batch(
                             task.groups,
-                            ExecutionError::Retries(reason),
+                            if task.outcome_unknown {
+                                ExecutionError::Uncertain
+                            } else {
+                                ExecutionError::Retries(reason)
+                            },
                             &mut state.issues,
                         ) {
                             stopping_error.get_or_insert(err);
@@ -414,6 +552,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         } else {
                             ("等待重试", format!("{RETRY_DELAY_SECS} 秒后"))
                         };
+                        self.provider_states[task.provider_index].in_flight += 1;
                         self.emit(
                             stage,
                             format!(
@@ -435,7 +574,8 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         let owned_feedback = task.batch.feedback.clone();
                         let owned_provider = provider.clone();
                         let cancel = run_cancel.clone();
-                        in_flight_by_provider[task.provider_index] += 1;
+                        let disabled = disabled_signals[task.provider_index].clone();
+                        task.failure = ExecutionError::Retries(reason);
                         in_flight.insert(new_task_id, task);
                         join_set.spawn(async move {
                             if let Some(delay) = retry_delay {
@@ -444,8 +584,14 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                                     _ = cancel.cancelled() => {
                                         return (new_task_id, None);
                                     }
+                                    _ = disabled.cancelled() => {
+                                        return (new_task_id, None);
+                                    }
                                     _ = tokio::time::sleep(delay) => {}
                                 }
+                            }
+                            if disabled.is_cancelled() {
+                                return (new_task_id, None);
                             }
                             let result = owned_provider
                                 .translate_batch(
@@ -498,10 +644,10 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         issues: &mut Vec<RecordedIssue>,
     ) -> Result<(), ExecutionError> {
         let units: Vec<_> = groups.into_iter().flatten().collect();
-        let code = if matches!(error, ExecutionError::Refused) {
-            ISSUE_PROVIDER_REFUSAL
-        } else {
-            ISSUE_PROVIDER_REQUEST_FAILED
+        let code = match error {
+            ExecutionError::Refused => ISSUE_PROVIDER_REFUSAL,
+            ExecutionError::Uncertain => ISSUE_REQUEST_OUTCOME_UNKNOWN,
+            _ => ISSUE_PROVIDER_REQUEST_FAILED,
         };
         mark_failed(
             &units,
@@ -532,7 +678,8 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
     async fn commit_batch<'a>(
         &mut self,
         mut groups: Batch<'a>,
-        index: usize,
+        provider_index: Option<usize>,
+        remaining_providers: Vec<usize>,
         ready: &mut VecDeque<ReadyBatch<'a>>,
         key: &str,
         state: CommitState,
@@ -541,23 +688,37 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         let Some(Receipt {
             request,
             response: Some(response),
+            prior_outcome_unknown,
         }) = self.journal.pending.remove(key)
         else {
             return Err(ExecutionError::Invalid("翻译回执缺少响应。".into()));
         };
-        if !response.refused_ids.is_empty() {
+        if !prior_outcome_unknown && !response.refused_ids.is_empty() {
             let (refused, remaining) = groups
                 .into_iter()
                 .partition(|group| response.refused_ids.contains(&group[0].id));
-            ready.push_front((index + 1, refused, ExecutionError::Refused));
+            ready.push_front(ReadyBatch {
+                providers: remaining_providers,
+                groups: refused,
+                failure: ExecutionError::Refused,
+            });
             groups = remaining;
         }
         let units: Vec<_> = groups.iter().flatten().copied().collect();
-        let (state, updates) = self
+        let unresolved_request = prior_outcome_unknown.then(|| request.clone());
+        let (mut state, updates) = self
             .engine
             .commit_response(&units, self.policy, self.options, request, response, state)
             .await?;
+        let before_completed = self.completed.len();
         self.completed.extend(&updates)?;
+        if let Some(index) = provider_index {
+            let delta = self.completed.len().saturating_sub(before_completed);
+            self.provider_states[index].completed += delta;
+            if let Some(tracker) = &mut self.rate_tracker {
+                tracker.record(Instant::now(), delta);
+            }
+        }
         for group in &groups {
             if self.completed.contains_key(&group[0].id) {
                 self.cache_hits += group.len() - 1;
@@ -568,6 +729,37 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                 } else {
                     self.failed.insert(unit.id.clone());
                 }
+            }
+        }
+        if let Some(mut request) = unresolved_request {
+            let unresolved: Vec<_> = units
+                .iter()
+                .copied()
+                .filter(|unit| !self.completed.contains_key(&unit.id))
+                .collect();
+            let keys: HashSet<_> = unresolved
+                .iter()
+                .map(|unit| memory_key(unit, self.policy))
+                .collect();
+            request.units.retain(|unit| keys.contains(&unit.memory_key));
+            if !request.units.is_empty() {
+                mark_failed(
+                    &unresolved,
+                    self.policy,
+                    ISSUE_REQUEST_OUTCOME_UNKNOWN,
+                    &ExecutionError::Uncertain.to_string(),
+                    &mut state.issues,
+                    &mut self.failed,
+                );
+                self.save_issues(&state.issues)?;
+                self.journal.pending.insert(
+                    key.to_owned(),
+                    Receipt {
+                        request,
+                        response: None,
+                        prior_outcome_unknown: true,
+                    },
+                );
             }
         }
         self.save_journal()?;
@@ -595,6 +787,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         scope: &str,
         intent: TranslationIntent,
         response: TranslationResponse,
+        prior_outcome_unknown: bool,
     ) -> Result<String, ExecutionError> {
         self.add_usage(&response.usage);
         if !response.refused_ids.is_empty() {
@@ -618,6 +811,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             Receipt {
                 request: intent,
                 response: Some(response),
+                prior_outcome_unknown,
             },
         );
         self.save_journal()?;

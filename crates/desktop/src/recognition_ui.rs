@@ -288,7 +288,7 @@ pub fn recognition_task(operation: &str) -> bool {
 pub fn task_api<'a>(operation: &str, summary: &'a str) -> &'a str {
     let prefix = match operation {
         task_op::ADAPT | task_op::REVIEW => "分析 API：",
-        task_op::TRANSLATE | task_op::RETRANSLATE | task_op::CANDIDATE => "翻译 API 链：",
+        task_op::TRANSLATE | task_op::RETRANSLATE | task_op::CANDIDATE => "翻译 API：",
         _ => return "",
     };
     summary

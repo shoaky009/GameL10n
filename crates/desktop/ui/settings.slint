@@ -55,47 +55,84 @@ export component ApiTestControls inherits VerticalLayout {
 }
 
 component ApiSelection inherits VerticalLayout {
+    in property <bool> project-context;
     spacing: 10px; alignment: start;
     if App.apis.length > 0: Label { text: "智能识别与适配 API"; font-weight: 600; }
     if App.apis.length > 0: ComboBox { model: App.api-names; current-index <=> App.analysis-index; selected => { App.action("analysis-api", ""); } }
     if App.apis.length > 0: Divider {}
-    if App.apis.length > 0 || App.chain.length > 0: HorizontalLayout { spacing: 8px;
-        Label { text: "文本翻译 API 链"; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-        if App.chain.length > 0: IconButton {
-            icon: "arrow-up"; button-size: 28px; icon-size: 15px;
-            tooltip: "上移所选接口";
-            enabled: App.chain-index > 0;
-            clicked => { App.action("chain-up", ""); }
+    HorizontalLayout { spacing: 8px;
+        Label { text: "文本翻译 API"; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+        if root.project-context: Caption { text: App.translation-api-inherited ? "使用全局配置" : "项目自定义"; vertical-alignment: center; }
+        if root.project-context && !App.translation-api-inherited: ActionButton {
+            text: "恢复全局配置"; compact: true;
+            clicked => { App.action("chain-inherit", ""); }
         }
-        if App.chain.length > 0: IconButton {
-            icon: "arrow-down"; button-size: 28px; icon-size: 15px;
-            tooltip: "下移所选接口";
-            enabled: App.chain-index >= 0 && App.chain-index < App.chain.length - 1;
-            clicked => { App.action("chain-down", ""); }
+    }
+    Caption { text: "主力接口并行领取翻译批次，失败的条目优先由其他主力接口接手，仍失败时依次尝试备用接口。各 API 并发上限由所有项目共享。"; }
+    HorizontalLayout { spacing: 8px;
+        Label { text: "主力接口"; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
+        if App.primary-chain.length > 0: Caption { text: "配置并发上限合计 " + App.primary-concurrency; vertical-alignment: center; }
+        if App.primary-chain.length > 0: ActionButton {
+            text: "设为备用"; compact: true; tooltip: "移至备用列表末尾，在主力接口尝试失败后按备用顺序尝试";
+            enabled: App.chain-index >= 0 && App.chain-index < App.primary-chain.length && App.primary-chain.length > 1;
+            clicked => { App.action("chain-demote", ""); }
         }
-        if App.chain.length > 0: IconButton {
-            icon: "trash"; danger: true; button-size: 28px; icon-size: 15px;
-            tooltip: "从翻译链中移除所选接口";
-            enabled: App.chain-index >= 0;
+        if App.primary-chain.length > 0: IconButton {
+            icon: "trash"; danger: true; button-size: 28px;
+            tooltip: "移除所选主力接口";
+            enabled: App.chain-index >= 0 && App.chain-index < App.primary-chain.length;
             clicked => { App.action("chain-remove", ""); }
         }
     }
-    if App.apis.length > 0 || App.chain.length > 0: Caption { text: "拒译条目或格式无效的 JSON 批次转到下一接口。网络故障和限流在当前接口重试。"; }
-    if App.chain.length > 0: ListPanel { height: min(176px, 2px + App.chain.length * 58px);
-        chain-list := ListView { horizontal-scrollbar-policy: always-off;
-            for item[index] in App.chain: ModelOption {
-                width: chain-list.visible-width; selected: App.chain-index == index;
-                title: (index + 1) + ". " + item.name; detail: item.detail;
+    if App.primary-chain.length > 0: ListPanel { height: min(176px, 2px + App.primary-chain.length * 58px);
+        primary-list := ListView { horizontal-scrollbar-policy: always-off;
+            for item[index] in App.primary-chain: ModelOption {
+                width: primary-list.visible-width; selected: App.chain-index == index;
+                title: item.name; detail: item.detail;
                 choose => { App.chain-index = index; }
             }
         }
     }
-    if App.chain.length == 0 && App.apis.length > 0: Caption { text: "尚未配置翻译 API。"; }
-    if App.apis.length > 0: HorizontalLayout { spacing: 8px;
-        ComboBox { model: App.api-names; current-index <=> App.candidate-api-index; horizontal-stretch: 1; }
-        ActionButton { text: "添加到链末尾"; icon: "plus"; enabled: App.candidate-api-index >= 0; clicked => { App.action("chain-add", ""); } }
+    if App.primary-chain.length == 0: Caption { text: "尚未配置翻译 API。"; }
+    HorizontalLayout { spacing: 8px;
+        Label { text: "备用接口"; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+        if App.fallback-chain.length > 0: IconButton {
+            icon: "arrow-up"; button-size: 28px; tooltip: "上移所选备用接口";
+            enabled: App.chain-index > App.primary-chain.length;
+            clicked => { App.action("chain-up", ""); }
+        }
+        if App.fallback-chain.length > 0: IconButton {
+            icon: "arrow-down"; button-size: 28px; tooltip: "下移所选备用接口";
+            enabled: App.chain-index >= App.primary-chain.length && App.chain-index < App.primary-chain.length + App.fallback-chain.length - 1;
+            clicked => { App.action("chain-down", ""); }
+        }
+        if App.fallback-chain.length > 0: ActionButton {
+            text: "设为主力"; compact: true; tooltip: "与其他主力接口并行处理翻译批次，并接手主力接口失败的条目";
+            enabled: App.chain-index >= App.primary-chain.length && App.chain-index < App.primary-chain.length + App.fallback-chain.length;
+            clicked => { App.action("chain-promote", ""); }
+        }
+        if App.fallback-chain.length > 0: IconButton {
+            icon: "trash"; danger: true; button-size: 28px; tooltip: "移除所选备用接口";
+            enabled: App.chain-index >= App.primary-chain.length && App.chain-index < App.primary-chain.length + App.fallback-chain.length;
+            clicked => { App.action("chain-remove", ""); }
+        }
     }
-    if App.apis.length > 0 || App.chain.length > 0: Divider {}
+    if App.fallback-chain.length > 0: ListPanel { height: min(176px, 2px + App.fallback-chain.length * 58px);
+        fallback-list := ListView { horizontal-scrollbar-policy: always-off;
+            for item[index] in App.fallback-chain: ModelOption {
+                width: fallback-list.visible-width; selected: App.chain-index == App.primary-chain.length + index;
+                title: (index + 1) + ". " + item.name; detail: item.detail;
+                choose => { App.chain-index = App.primary-chain.length + index; }
+            }
+        }
+    }
+    if App.fallback-chain.length == 0: Caption { text: "暂无备用接口。"; }
+    if App.available-translation-api-names.length > 0: HorizontalLayout { spacing: 8px;
+        ComboBox { model: App.available-translation-api-names; current-index <=> App.candidate-api-index; horizontal-stretch: 1; }
+        ActionButton { text: "加入主力"; icon: "plus"; tooltip: "并行分配翻译批次，尝试接手其他主力接口失败的条目"; enabled: App.candidate-api-index >= 0; clicked => { App.action("chain-add-primary", ""); } }
+        ActionButton { text: "加入备用"; icon: "plus"; tooltip: "主力接口尝试失败后，按备用接口顺序回退"; enabled: App.candidate-api-index >= 0 && App.primary-chain.length > 0; clicked => { App.action("chain-add-fallback", ""); } }
+    }
+    Divider {}
     Label { text: "智能适配预算"; font-weight: 600; }
     VerticalLayout { spacing: 5px;
         Caption { text: "每次运行的 Token 预算（最多 20M）"; }
@@ -114,7 +151,7 @@ export component ProjectSettings inherits SettingsForm {
                 ActionButton { text: "管理全局配置"; icon: "sliders"; compact: true; clicked => { App.action("navigate", "apis"); } }
             }
             Caption { text: "未单独配置的项自动使用全局设置，修改后仅对当前项目生效。"; }
-            ApiSelection {}
+            ApiSelection { project-context: true; }
         }
     }
     Card {

@@ -202,6 +202,39 @@ fn render_desktop_preview_fixtures() {
     app.set_log_text(
         "[信息] 已载入项目与保存的校对结果\n[信息] 自动译文与人工修订分别显示来源".into(),
     );
+    let api_rows: Vec<_> = [
+        ("provider-a", "主力模型 A", "model-a · 并发上限 4"),
+        ("provider-b", "主力模型 B", "model-b · 并发上限 2"),
+        ("provider-c", "备用模型 C", "model-c · 并发上限 1"),
+        ("provider-d", "备用模型 D", "model-d · 并发上限 1"),
+        ("provider-e", "其他模型 E", "model-e · 并发上限 1"),
+    ]
+    .into_iter()
+    .map(|(id, name, detail)| NamedRow {
+        id: id.into(),
+        name: name.into(),
+        detail: detail.into(),
+        enabled: true,
+    })
+    .collect();
+    app.set_apis(ModelRc::new(VecModel::from(api_rows.clone())));
+    app.set_api_names(ModelRc::new(VecModel::from(
+        api_rows
+            .iter()
+            .map(|row| row.name.clone())
+            .collect::<Vec<_>>(),
+    )));
+    app.set_analysis_index(0);
+    app.set_primary_chain(ModelRc::new(VecModel::from(api_rows[..2].to_vec())));
+    app.set_fallback_chain(ModelRc::new(VecModel::from(api_rows[2..4].to_vec())));
+    app.set_available_translation_apis(ModelRc::new(VecModel::from(api_rows[4..].to_vec())));
+    app.set_available_translation_api_names(ModelRc::new(VecModel::from(vec![
+        api_rows[4].name.clone(),
+    ])));
+    app.set_primary_concurrency(6);
+    app.set_translation_api_inherited(false);
+    app.set_candidate_api_index(0);
+    app.set_chain_index(0);
     ui.show().unwrap();
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-preview");
     std::fs::create_dir_all(&directory).unwrap();
@@ -263,6 +296,16 @@ fn render_desktop_preview_fixtures() {
                 capture(&format!("{name}{suffix}"), width, height);
             }
         }
+        app.set_page(crate::ui_contract::page::APIS);
+        capture(&format!("global-apis{suffix}"), 1420, 900);
+        ui.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(900.0, 750.0),
+                delta_x: 0.0,
+                delta_y: -520.0,
+            });
+        capture(&format!("global-apis-groups{suffix}"), 1420, 900);
+        app.set_page(crate::ui_contract::page::PROJECT);
         app.set_selected_texts(0);
         app.set_texts(ModelRc::new(VecModel::from(
             rows.iter()
@@ -293,7 +336,7 @@ fn render_desktop_preview_fixtures() {
         app.set_task_operation("translate".into());
         app.set_activity("正在翻译所选文本 · 12 / 24".into());
         app.set_task_message("正在翻译 scenario/chapter01.ks；保留角色占位符和换行结构。".into());
-        app.set_task_api_summary("翻译 API 链：主翻译接口 · 本地测试配置".into());
+        app.set_task_api_summary("翻译 API：主翻译接口 · 本地测试配置".into());
         app.set_task_usage(TokenDisplay {
             text: "Token · 输入 12.4K · 输出 2.1K · 缓存 8.2K".into(),
             exact: "输入 12,400 · 输出 2,100 · 缓存 8,200".into(),

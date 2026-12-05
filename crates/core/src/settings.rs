@@ -24,6 +24,7 @@ pub mod project_settings_keys {
     pub const ANALYSIS_PROFILE_ID: &str = "analysisProfileId";
     pub const TRANSLATION_PROFILE_ID: &str = "translationProfileId";
     pub const TRANSLATION_PROFILE_IDS: &str = "translationProfileIds";
+    pub const TRANSLATION_PRIMARY_PROFILE_COUNT: &str = "translationPrimaryProfileCount";
     pub const TARGET_LANGUAGE: &str = "targetLanguage";
     pub const STYLE: &str = "style";
     pub const TERMINOLOGY: &str = "terminology";
@@ -32,10 +33,11 @@ pub mod project_settings_keys {
     pub const RECOGNITION_GOAL: &str = "recognitionGoal";
     pub const LAUNCH_METHOD: &str = "launchMethod";
 
-    pub const INDEXED_API_SETTINGS: [&str; 3] = [
+    pub const INDEXED_API_SETTINGS: [&str; 4] = [
         ANALYSIS_PROFILE_ID,
         TRANSLATION_PROFILE_IDS,
         TRANSLATION_PROFILE_ID,
+        TRANSLATION_PRIMARY_PROFILE_COUNT,
     ];
 }
 
@@ -82,9 +84,39 @@ impl ApiProfile {
     pub const MAX_CONCURRENCY: usize =
         gamel10n_translation::provider::OpenAiProvider::MAX_CONCURRENCY;
 
+    pub(crate) fn translation_provider(
+        &self,
+        key: String,
+    ) -> Result<gamel10n_translation::provider::OpenAiProvider, CoreError> {
+        use gamel10n_translation::provider::{
+            ApiProtocol, OpenAiProvider, ProviderSettings, TranslationFormat,
+        };
+        OpenAiProvider::new(ProviderSettings {
+            endpoint: self.endpoint.clone(),
+            api_key: key,
+            model: self.model.clone(),
+            protocol: if self.protocol == PROTOCOL_RESPONSES {
+                ApiProtocol::Responses
+            } else {
+                ApiProtocol::ChatCompletions
+            },
+            translation_format: if self.translation_format == FORMAT_PLAIN_TEXT {
+                TranslationFormat::PlainText
+            } else {
+                TranslationFormat::JsonBatch
+            },
+            analysis_reasoning_effort: self.analysis_reasoning_effort.clone(),
+            max_concurrency: Some(self.concurrency_limit()?),
+        })
+        .map(|provider| provider.with_display_name(self.name.clone()))
+        .map_err(|error| CoreError::InvalidData(error.to_string()))
+    }
+
     /// Global maximum concurrent requests allowed for this API profile across all projects.
     pub fn concurrency_limit(&self) -> Result<usize, CoreError> {
-        let limit = self.max_concurrency.unwrap_or(Self::DEFAULT_MAX_CONCURRENCY);
+        let limit = self
+            .max_concurrency
+            .unwrap_or(Self::DEFAULT_MAX_CONCURRENCY);
         if !(1..=Self::MAX_CONCURRENCY).contains(&limit) {
             return Err(CoreError::InvalidData(format!(
                 "API 最大并行请求数应为 1–{}。",
@@ -119,6 +151,8 @@ pub struct ApiConfiguration {
     pub analysis_profile_id: Option<String>,
     pub translation_profile_id: Option<String>,
     pub translation_profile_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translation_primary_profile_count: Option<usize>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -129,19 +163,67 @@ impl ApiConfiguration {
             .unwrap_or_else(|| self.translation_profile_id.clone().into_iter().collect())
     }
 
-    /// An explicit empty project chain disables translation. Only an absent override inherits the global chain.
+    /// Returns the selected IDs and the boundary between parallel primaries and ordered backups.
+    /// An explicit empty project list disables translation. Old lists have one primary.
+    pub fn project_translation_groups(&self, settings: &Value) -> (Vec<String>, usize) {
+        let (configured, primary_count): (Vec<&str>, _) = if let Some(ids) =
+            settings[project_settings_keys::TRANSLATION_PROFILE_IDS].as_array()
+        {
+            let count = settings[project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT]
+                .as_u64()
+                .and_then(|count| usize::try_from(count).ok());
+            (
+                ids.iter().map(|id| id.as_str().unwrap_or("")).collect(),
+                count,
+            )
+        } else if let Some(id) = settings[project_settings_keys::TRANSLATION_PROFILE_ID].as_str() {
+            (vec![id], None)
+        } else {
+            let ids = match &self.translation_profile_ids {
+                Some(ids) => ids.iter().map(String::as_str).collect(),
+                None => self.translation_profile_id.as_deref().into_iter().collect(),
+            };
+            (ids, self.translation_primary_profile_count)
+        };
+        let primary_count = primary_count.unwrap_or(1);
+        let mut selected = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut primaries = 0;
+        for (index, id) in configured.into_iter().enumerate() {
+            if !id.is_empty() && seen.insert(id) {
+                selected.push(id.to_owned());
+                primaries += usize::from(index < primary_count);
+            }
+        }
+        let primaries = primaries.max(usize::from(!selected.is_empty()));
+        (selected, primaries)
+    }
+
+    pub(crate) fn project_translation_profiles(
+        &self,
+        settings: &Value,
+    ) -> (Vec<&ApiProfile>, usize) {
+        let (selected, primary_count) = self.project_translation_groups(settings);
+        let mut available = Vec::new();
+        let mut primaries = 0;
+        for (index, id) in selected.iter().enumerate() {
+            if let Some(profile) = self.profiles.iter().find(|profile| profile.id == *id) {
+                available.push(profile);
+                primaries += usize::from(index < primary_count);
+            }
+        }
+        let primaries = primaries.max(usize::from(!available.is_empty()));
+        (available, primaries)
+    }
+
     pub fn project_translation_chain(&self, settings: &Value) -> Vec<String> {
-        if let Some(ids) = settings[project_settings_keys::TRANSLATION_PROFILE_IDS].as_array() {
-            return ids
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
-        }
-        match settings[project_settings_keys::TRANSLATION_PROFILE_ID].as_str() {
-            Some(id) => vec![id.to_owned()],
-            None => self.chain(),
-        }
+        self.project_translation_groups(settings).0
+    }
+
+    fn set_translation_groups(&mut self, ids: Vec<String>, primary_count: usize) {
+        self.translation_profile_id = ids.first().cloned();
+        self.translation_profile_ids = Some(ids);
+        self.translation_primary_profile_count = Some(primary_count);
     }
 }
 
@@ -182,31 +264,17 @@ impl Application {
         kind: ConnectionTestKind,
         cancellation: &crate::CancellationToken,
     ) -> Result<ApiConnectionTest, CoreError> {
-        use gamel10n_translation::provider::{
-            ApiProtocol, OpenAiProvider, ProviderSettings, TranslationFormat,
-        };
         let key = match key {
             Some(key) => key,
             None => self.decrypt_key(profile).await?,
         };
-        let provider = OpenAiProvider::new(ProviderSettings {
-            endpoint: profile.endpoint.clone(),
-            api_key: key,
-            model: profile.model.clone(),
-            protocol: match profile.protocol.as_str() {
-                PROTOCOL_CHAT_COMPLETIONS => ApiProtocol::ChatCompletions,
-                PROTOCOL_RESPONSES => ApiProtocol::Responses,
-                _ => return Err(CoreError::InvalidData("API 协议无效。".into())),
-            },
-            translation_format: if profile.translation_format == FORMAT_PLAIN_TEXT {
-                TranslationFormat::PlainText
-            } else {
-                TranslationFormat::JsonBatch
-            },
-            analysis_reasoning_effort: profile.analysis_reasoning_effort.clone(),
-            max_concurrency: Some(profile.concurrency_limit()?),
-        })
-        .map_err(|error| CoreError::InvalidData(error.to_string()))?;
+        if !matches!(
+            profile.protocol.as_str(),
+            PROTOCOL_CHAT_COMPLETIONS | PROTOCOL_RESPONSES
+        ) {
+            return Err(CoreError::InvalidData("API 协议无效。".into()));
+        }
+        let provider = profile.translation_provider(key)?;
         let started = std::time::Instant::now();
         let result = tokio::time::timeout(
             API_TEST_TIMEOUT,
@@ -303,12 +371,25 @@ impl Application {
         chain: Vec<String>,
         budget: u64,
     ) -> Result<(), CoreError> {
+        let primary_count = usize::from(!chain.is_empty());
+        self.save_grouped_defaults(analysis, chain, primary_count, budget)
+            .await
+    }
+
+    pub async fn save_grouped_defaults(
+        &self,
+        analysis: Option<String>,
+        ids: Vec<String>,
+        primary_count: usize,
+        budget: u64,
+    ) -> Result<(), CoreError> {
         validate_token_budget(budget)?;
         self.update_settings(|s| {
-            validate_profiles(&s.api_configuration, analysis.as_deref(), &chain)?;
+            validate_profiles(&s.api_configuration, analysis.as_deref(), &ids)?;
+            validate_primary_count(ids.len(), primary_count)?;
             s.api_configuration.analysis_profile_id = analysis;
-            s.api_configuration.translation_profile_id = chain.first().cloned();
-            s.api_configuration.translation_profile_ids = Some(chain);
+            s.api_configuration
+                .set_translation_groups(ids, primary_count);
             s.adaptation_token_budget = budget;
             Ok(())
         })
@@ -389,27 +470,7 @@ impl Application {
             return Err(CoreError::InvalidData("API 协议无效。".into()));
         }
         profile.analysis_output_limit()?;
-        use gamel10n_translation::provider::{
-            ApiProtocol, OpenAiProvider, ProviderSettings, TranslationFormat,
-        };
-        OpenAiProvider::new(ProviderSettings {
-            endpoint: profile.endpoint.clone(),
-            api_key: new_key.clone().unwrap_or_default(),
-            model: profile.model.clone(),
-            protocol: if profile.protocol == PROTOCOL_RESPONSES {
-                ApiProtocol::Responses
-            } else {
-                ApiProtocol::ChatCompletions
-            },
-            translation_format: if profile.translation_format == FORMAT_PLAIN_TEXT {
-                TranslationFormat::PlainText
-            } else {
-                TranslationFormat::JsonBatch
-            },
-            analysis_reasoning_effort: profile.analysis_reasoning_effort.clone(),
-            max_concurrency: Some(profile.concurrency_limit()?),
-        })
-        .map_err(|e| CoreError::InvalidData(e.to_string()))?;
+        profile.translation_provider(new_key.clone().unwrap_or_default())?;
         if profile.id.is_empty() {
             profile.id = hash_text(&format!(
                 "{}{}",
@@ -442,8 +503,7 @@ impl Application {
             }
             if config.profiles.is_empty() {
                 config.analysis_profile_id = Some(profile.id.clone());
-                config.translation_profile_ids = Some(vec![profile.id.clone()]);
-                config.translation_profile_id = Some(profile.id.clone());
+                config.set_translation_groups(vec![profile.id.clone()], 1);
             }
             if let Some(existing) = config.profiles.iter_mut().find(|p| p.id == profile.id) {
                 *existing = profile;
@@ -467,17 +527,16 @@ impl Application {
     pub async fn delete_api_profile(&self, id: &str) -> Result<(), CoreError> {
         self.update_settings(|s| {
             let c = &mut s.api_configuration;
-            let chain = c
-                .chain()
-                .into_iter()
-                .filter(|p| p != id)
-                .collect::<Vec<_>>();
             c.profiles.retain(|p| p.id != id);
             if c.analysis_profile_id.as_deref() == Some(id) {
                 c.analysis_profile_id = None;
             }
-            c.translation_profile_id = chain.first().cloned();
-            c.translation_profile_ids = Some(chain);
+            let (profiles, primary_count) = c.project_translation_profiles(&Value::Null);
+            let ids = profiles
+                .into_iter()
+                .map(|profile| profile.id.clone())
+                .collect();
+            c.set_translation_groups(ids, primary_count);
             Ok(())
         })
         .await?;
@@ -541,6 +600,14 @@ impl Application {
         let Some(map) = updates.as_object() else {
             return Err(CoreError::InvalidData("项目设置无效。".into()));
         };
+        if let Some(ids) = map.get(project_settings_keys::TRANSLATION_PROFILE_IDS)
+            && previous_settings.get(project_settings_keys::TRANSLATION_PROFILE_IDS) != Some(ids)
+            && !map.contains_key(project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT)
+            && let Some(settings) = project.settings.as_object_mut()
+        {
+            // A legacy writer supplies a new ordered chain without a primary boundary.
+            settings.remove(project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT);
+        }
         for (key, value) in map {
             if value.is_null() {
                 project.settings.as_object_mut().map(|m| m.remove(key));
@@ -549,13 +616,27 @@ impl Application {
             }
         }
         let s = &project.settings;
+        if map.contains_key(project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT)
+            && let Some(count) = s.get(project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT)
+        {
+            let count = count
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| CoreError::InvalidData("主力翻译 API 数量无效。".into()))?;
+            let ids = s[project_settings_keys::TRANSLATION_PROFILE_IDS]
+                .as_array()
+                .ok_or_else(|| CoreError::InvalidData("请同时设置项目的翻译 API 列表。".into()))?;
+            validate_primary_count(ids.len(), count)?;
+        }
         if s.get(project_settings_keys::TARGET_LANGUAGE)
             .and_then(Value::as_str)
             .is_some_and(|v| v.trim().is_empty())
         {
             return Err(CoreError::InvalidData("目标语言不能为空。".into()));
         }
-        if let Some(batch) = s.get(project_settings_keys::BATCH_SIZE).and_then(Value::as_u64)
+        if let Some(batch) = s
+            .get(project_settings_keys::BATCH_SIZE)
+            .and_then(Value::as_u64)
             && !(1..=TranslationOptions::MAX_BATCH_SIZE as u64).contains(&batch)
         {
             return Err(CoreError::InvalidData(format!(
@@ -656,7 +737,16 @@ fn validate_profiles(
         || analysis.is_some_and(|id| !c.profiles.iter().any(|p| p.id == id))
     {
         return Err(CoreError::InvalidData(
-            "API 配置不存在或翻译链有重复项。".into(),
+            "API 配置不存在或翻译 API 有重复项。".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_primary_count(total: usize, primary_count: usize) -> Result<(), CoreError> {
+    if primary_count > total || (total > 0 && primary_count == 0) {
+        return Err(CoreError::InvalidData(
+            "请至少选择一个主力翻译 API，或清空翻译 API 列表。".into(),
         ));
     }
     Ok(())
@@ -670,6 +760,96 @@ mod tests {
     fn old_settings_use_the_platform_isolation_default() {
         let settings: GlobalSettings = serde_json::from_value(json!({"schemaVersion":2})).unwrap();
         assert_eq!(settings.isolate_llm_execution, cfg!(windows));
+    }
+
+    #[test]
+    fn project_translation_groups_inherit_the_list_and_roles_together() {
+        let config: ApiConfiguration = serde_json::from_value(json!({
+            "translationProfileIds": ["a", "b", "c"],
+            "translationPrimaryProfileCount": 2
+        }))
+        .unwrap();
+        let global = config.project_translation_groups(&Value::Null);
+        assert_eq!(global.0, ["a", "b", "c"]);
+        assert_eq!(global.1, 2);
+        for (settings, count) in [
+            (json!({"translationProfileIds": ["c", "a"]}), 1),
+            (json!({"translationProfileId": "c"}), 1),
+            (json!({"translationProfileIds": []}), 0),
+            (json!({"translationPrimaryProfileCount": 1}), 2),
+        ] {
+            assert_eq!(config.project_translation_groups(&settings).1, count);
+        }
+        let old: ApiConfiguration = serde_json::from_value(json!({
+            "translationProfileIds": ["a", "b"]
+        }))
+        .unwrap();
+        assert_eq!(old.project_translation_groups(&Value::Null).1, 1);
+    }
+
+    #[tokio::test]
+    async fn deleting_primary_profiles_preserves_roles_until_only_backups_remain() {
+        let root = tempfile::tempdir().unwrap();
+        let app = Application::open(root.path().join("data"), &crate::ToolPaths::new("missing"))
+            .await
+            .unwrap();
+        let game = root.path().join("game");
+        fs::create_dir(&game).unwrap();
+        let project = app.add_project(&game).await.unwrap();
+        for id in ["a", "b", "c", "d"] {
+            app.save_api_profile(
+                ApiProfile {
+                    id: id.into(),
+                    name: id.into(),
+                    model: id.into(),
+                    protocol: PROTOCOL_CHAT_COMPLETIONS.into(),
+                    endpoint: "http://127.0.0.1:9/v1".into(),
+                    ..Default::default()
+                },
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        }
+        let ids = ["a", "b", "c", "d"].map(str::to_owned).to_vec();
+        let budget = app.settings().await.unwrap().adaptation_token_budget;
+        app.save_grouped_defaults(None, ids, 2, budget)
+            .await
+            .unwrap();
+        let project_settings = json!({
+            "translationProfileIds": ["b", "b", "a", "d", "c"],
+            "translationPrimaryProfileCount": 3
+        });
+        app.save_project_settings(&project.id, project_settings.clone())
+            .await
+            .unwrap();
+        for (removed, expected_global, expected_project) in [
+            ("a", vec!["b", "c", "d"], vec!["b", "d", "c"]),
+            ("b", vec!["c", "d"], vec!["d", "c"]),
+        ] {
+            app.delete_api_profile(removed).await.unwrap();
+            let config = app.settings().await.unwrap().api_configuration;
+            let (ids, count) = config.project_translation_groups(&Value::Null);
+            assert_eq!(ids, expected_global);
+            assert_eq!(count, 1);
+            let (profiles, count) = config.project_translation_profiles(&project_settings);
+            assert_eq!(
+                profiles.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+                expected_project
+            );
+            assert_eq!(count, 1);
+        }
+        app.save_project_settings(&project.id, json!({"translationProfileIds": ["d", "c"]}))
+            .await
+            .unwrap();
+        let saved = app.open_project(&project.id).await.unwrap();
+        assert!(
+            saved
+                .settings
+                .get(project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT)
+                .is_none()
+        );
     }
 
     #[tokio::test]

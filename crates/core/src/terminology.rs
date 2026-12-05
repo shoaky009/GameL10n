@@ -215,24 +215,19 @@ fn count_term_occurrences(units: &[TranslationUnit], term: &str) -> usize {
 }
 
 impl Application {
-    /// Reports whether the project's translation chain includes at least one JsonBatch profile.
+    /// Reports whether a selected primary or backup supports JsonBatch.
     pub async fn has_batch_translation_api(&self, id: &str) -> Result<bool, CoreError> {
         let project = self.store.get(id).await?;
         let settings = self.settings().await?;
-        let chain = settings
+        let (profiles, _) = settings
             .api_configuration
-            .project_translation_chain(&project.settings);
-        Ok(chain.iter().any(|profile_id| {
-            settings
-                .api_configuration
-                .profiles
-                .iter()
-                .find(|profile| profile.id == *profile_id)
-                .is_some_and(|profile| profile.translation_format != FORMAT_PLAIN_TEXT)
-        }))
+            .project_translation_profiles(&project.settings);
+        Ok(profiles
+            .iter()
+            .any(|profile| profile.translation_format != FORMAT_PLAIN_TEXT))
     }
 
-    /// Uses the first JsonBatch translation API in the project's chain to suggest glossary terms.
+    /// Uses the first selected JsonBatch API, checking primaries before backups.
     pub async fn extract_project_terminology(
         &self,
         id: &str,
@@ -309,7 +304,7 @@ impl Application {
                 CoreError::Engine(gamel10n_engines::EngineError::Cancelled)
             } else if error.diagnostic.code == diagnostic_codes::OUTPUT_TOKEN_LIMIT {
                 CoreError::InvalidData(
-                    "术语提取失败：模型输出达到长度上限，结果被截断（常见于推理模型思考过长），请重试或在项目翻译链中优先配置非推理模型。"
+                    "术语提取失败：模型输出达到长度上限，结果被截断（常见于推理模型思考过长），请重试，或将支持批量 JSON 的非推理模型设为第一个主力翻译 API。"
                         .into(),
                 )
             } else {
@@ -386,8 +381,11 @@ impl Application {
         let affected_unit_ids = self
             .translated_unit_ids_matching_terms(id, &changed_terms)
             .await?;
-        self.save_project_settings(id, json!({ project_settings_keys::TERMINOLOGY: terminology }))
-            .await?;
+        self.save_project_settings(
+            id,
+            json!({ project_settings_keys::TERMINOLOGY: terminology }),
+        )
+        .await?;
         Ok(TerminologySaveResult {
             terminology,
             term_count: after.len(),

@@ -308,6 +308,7 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
             },
             adapter: None,
             probe: None,
+            fixed_output_encoding: None,
         },
     )
     .unwrap();
@@ -642,7 +643,11 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         );
 
         let host = ctx.app().await;
-        for (id, protocol) in [("first", "ChatCompletions"), ("second", "Responses")] {
+        for (id, protocol, concurrency) in [
+            ("first", "ChatCompletions", 2),
+            ("second", "Responses", 3),
+            ("third", "ChatCompletions", 4),
+        ] {
             host.save_api_profile(
                 ApiProfile {
                     id: id.into(),
@@ -650,6 +655,7 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
                     model: format!("{id}-model"),
                     endpoint: "http://127.0.0.1:1/v1".into(),
                     protocol: protocol.into(),
+                    max_concurrency: Some(concurrency),
                     ..Default::default()
                 },
                 Some(String::new()),
@@ -665,15 +671,77 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         .await
         .unwrap();
         invoke_action(&ui, &ctx, "tab", "3").await;
-        assert_eq!(app.get_chain().row_count(), 1);
-        assert_eq!(app.get_chain().row_data(0).unwrap().id, "second");
+        assert_eq!(app.get_primary_chain().row_count(), 1);
+        assert_eq!(app.get_primary_chain().row_data(0).unwrap().id, "second");
+        assert_eq!(app.get_fallback_chain().row_count(), 0);
         assert!(
             app.get_task_api_summary()
-                .contains("翻译 API 链：second（second-model · Responses）")
+                .contains("翻译 API：second（second-model · Responses）")
         );
         let providers = host.translation_providers(&other_project.id).await.unwrap();
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].display_name(), "second");
+        assert!(!app.get_translation_api_inherited());
+        assert_eq!(app.get_primary_concurrency(), 3);
+        assert_eq!(app.get_available_translation_apis().row_count(), 2);
+        assert_eq!(app.get_available_translation_apis().row_data(0).unwrap().id, "first");
+        app.set_candidate_api_index(0);
+        invoke_action(&ui, &ctx, "chain-add-fallback", "").await;
+        assert_eq!(app.get_fallback_chain().row_data(0).unwrap().id, "first");
+        assert_eq!(app.get_available_translation_apis().row_data(0).unwrap().id, "third");
+        invoke_action(&ui, &ctx, "chain-add-fallback", "").await;
+        assert_eq!(app.get_fallback_chain().row_count(), 2);
+        app.set_chain_index(2);
+        invoke_action(&ui, &ctx, "chain-up", "").await;
+        assert_eq!(app.get_fallback_chain().row_data(0).unwrap().id, "third");
+        assert_eq!(app.get_chain_index(), 1);
+        invoke_action(&ui, &ctx, "chain-down", "").await;
+        assert_eq!(app.get_fallback_chain().row_data(0).unwrap().id, "first");
+        assert_eq!(app.get_chain_index(), 2);
+        invoke_action(&ui, &ctx, "chain-promote", "").await;
+        assert_eq!(app.get_primary_chain().row_count(), 2);
+        assert_eq!(app.get_primary_chain().row_data(1).unwrap().id, "third");
+        assert_eq!(app.get_primary_concurrency(), 7);
+        assert_eq!(
+            host.open_project(&other_project.id).await.unwrap().settings["translationPrimaryProfileCount"],
+            2,
+        );
+        invoke_action(&ui, &ctx, "chain-demote", "").await;
+        assert_eq!(app.get_primary_chain().row_count(), 1);
+        assert_eq!(app.get_fallback_chain().row_data(1).unwrap().id, "third");
+        app.set_chain_index(0);
+        invoke_action(&ui, &ctx, "chain-remove", "").await;
+        assert_eq!(app.get_primary_chain().row_data(0).unwrap().id, "first");
+        assert_eq!(app.get_fallback_chain().row_data(0).unwrap().id, "third");
+        invoke_action(&ui, &ctx, "chain-inherit", "").await;
+        assert!(app.get_translation_api_inherited());
+        assert_eq!(app.get_primary_chain().row_data(0).unwrap().id, "first");
+        assert_eq!(app.get_fallback_chain().row_count(), 0);
+        assert_eq!(host.open_project(&other_project.id).await.unwrap().settings["translationPrimaryProfileCount"], serde_json::Value::Null);
+        invoke_action(&ui, &ctx, "navigate", "apis").await;
+        assert_eq!(app.get_available_translation_apis().row_data(0).unwrap().id, "second");
+        app.set_candidate_api_index(0);
+        invoke_action(&ui, &ctx, "chain-add-primary", "").await;
+        assert_eq!(app.get_primary_chain().row_count(), 2);
+        assert_eq!(app.get_primary_concurrency(), 5);
+        invoke_action(&ui, &ctx, "chain-add-fallback", "").await;
+        assert_eq!(app.get_fallback_chain().row_data(0).unwrap().id, "third");
+        invoke_action(&ui, &ctx, "tab", "3").await;
+        assert!(app.get_translation_api_inherited());
+        assert_eq!(app.get_primary_chain().row_count(), 2);
+        assert_eq!(app.get_fallback_chain().row_data(0).unwrap().id, "third");
+        invoke_action(&ui, &ctx, "navigate", "apis").await;
+        app.set_chain_index(2);
+        invoke_action(&ui, &ctx, "chain-remove", "").await;
+        app.set_chain_index(1);
+        invoke_action(&ui, &ctx, "chain-remove", "").await;
+        assert_eq!(app.get_primary_chain().row_count(), 1);
+        assert_eq!(app.get_fallback_chain().row_count(), 0);
+        host.save_project_settings(
+            &other_project.id,
+            serde_json::json!({"translationProfileId": "second"}),
+        ).await.unwrap();
+        invoke_action(&ui, &ctx, "tab", "3").await;
         app.set_task_operation("adapt".into());
         app.set_task_api_summary(
             host.task_api_summary(&other_project.id)

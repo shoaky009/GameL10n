@@ -180,7 +180,10 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
         .position(|p| Some(p.id.as_str()) == analysis)
         .map(|i| i as i32)
         .unwrap_or(NO_SELECTION);
-    let ids = config.project_translation_chain(&ps);
+    let (ids, primary_count) = config.project_translation_groups(&ps);
+    let inherited = project_id.is_some()
+        && !ps[project_settings_keys::TRANSLATION_PROFILE_IDS].is_array()
+        && !ps[project_settings_keys::TRANSLATION_PROFILE_ID].is_string();
     let has_json_batch_api = ids.iter().any(|profile_id| {
         config
             .profiles
@@ -189,6 +192,11 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
             .is_some_and(|profile| profile.translation_format != FORMAT_PLAIN_TEXT)
     });
     let chain = chain_rows(&settings, &ids);
+    let primary_concurrency: usize = ids[..primary_count]
+        .iter()
+        .filter_map(|id| config.profiles.iter().find(|profile| profile.id == *id))
+        .filter_map(|profile| profile.concurrency_limit().ok())
+        .sum();
     let apis = config
         .profiles
         .iter()
@@ -218,6 +226,12 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
         .iter()
         .map(|p| p.name.clone().into())
         .collect::<Vec<_>>();
+    let available_apis: Vec<_> = apis
+        .iter()
+        .filter(|row| !ids.iter().any(|id| id == row.id.as_str()))
+        .cloned()
+        .collect();
+    let available_names: Vec<_> = available_apis.iter().map(|row| row.name.clone()).collect();
     let project_id = project_id.map(str::to_owned);
     ctx.update(move |ui| {
         let a = ui.global::<App>();
@@ -227,21 +241,31 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
         {
             return;
         }
-        if project_id.is_none()
-            && a.get_page() == page::PROJECT
-            && !a.get_project_id().is_empty()
-        {
+        if project_id.is_none() && a.get_page() == page::PROJECT && !a.get_project_id().is_empty() {
             return;
         }
         a.set_apis(ModelRc::new(VecModel::from(apis)));
         a.set_api_names(ModelRc::new(VecModel::from(names)));
         let previous_index = a.get_chain_index().max(0) as usize;
-        let selected_api = a.get_chain().row_data(previous_index);
+        let previous_primary = a.get_primary_chain();
+        let previous_fallback = a.get_fallback_chain();
+        let selected_api = if previous_index < previous_primary.row_count() {
+            previous_primary.row_data(previous_index)
+        } else {
+            previous_fallback.row_data(previous_index - previous_primary.row_count())
+        };
         let chain_index = selected_api
             .and_then(|api| chain.iter().position(|row| row.id == api.id))
             .unwrap_or(previous_index);
         a.set_chain_index((chain_index as i32).min(chain.len() as i32 - 1));
-        a.set_chain(ModelRc::new(VecModel::from(chain)));
+        let mut primary = chain;
+        let fallback = primary.split_off(primary_count);
+        a.set_primary_chain(ModelRc::new(VecModel::from(primary)));
+        a.set_fallback_chain(ModelRc::new(VecModel::from(fallback)));
+        a.set_primary_concurrency(primary_concurrency as i32);
+        a.set_translation_api_inherited(inherited);
+        a.set_available_translation_apis(ModelRc::new(VecModel::from(available_apis)));
+        a.set_available_translation_api_names(ModelRc::new(VecModel::from(available_names)));
         a.set_analysis_index(index);
         a.set_loaded_analysis_index(index);
         if !a.get_busy()
@@ -249,7 +273,7 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
         {
             a.set_task_api_summary(api_summary.into());
         }
-        a.set_candidate_api_index(if settings.api_configuration.profiles.is_empty() {
+        a.set_candidate_api_index(if a.get_available_translation_apis().row_count() == 0 {
             NO_SELECTION
         } else {
             0
@@ -339,14 +363,26 @@ fn project_settings_updates(
     input: &UiInput,
     analysis: Option<String>,
     chain: Vec<String>,
+    primary_count: usize,
 ) -> Result<Value, CoreError> {
     let mut updates = json!({});
     match action {
         "analysis-api" if input.analysis_index != input.loaded_analysis_index => {
             updates[project_settings_keys::ANALYSIS_PROFILE_ID] = json!(analysis);
         }
-        "chain-add" | "chain-remove" | "chain-up" | "chain-down" if chain != input.chain => {
+        "chain-add-primary" | "chain-add-fallback" | "chain-remove" | "chain-up" | "chain-down"
+        | "chain-promote" | "chain-demote"
+            if chain != input.chain || primary_count != input.primary_profile_count =>
+        {
             updates[project_settings_keys::TRANSLATION_PROFILE_IDS] = json!(chain);
+            updates[project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT] =
+                json!(primary_count);
+            updates[project_settings_keys::TRANSLATION_PROFILE_ID] = Value::Null;
+        }
+        "chain-inherit" => {
+            updates[project_settings_keys::TRANSLATION_PROFILE_IDS] = Value::Null;
+            updates[project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT] = Value::Null;
+            updates[project_settings_keys::TRANSLATION_PROFILE_ID] = Value::Null;
         }
         "save-project-settings" => {
             updates = adaptation_budget_updates(input)?;
@@ -374,11 +410,72 @@ fn chain_rows(settings: &GlobalSettings, ids: &[String]) -> Vec<NamedRow> {
                     .map(|p| p.name.as_str())
                     .unwrap_or("已删除的 API，请重新选择")
                     .into(),
-                detail: profile.map(|p| p.model.as_str()).unwrap_or("").into(),
+                detail: profile
+                    .map(|p| match p.concurrency_limit() {
+                        Ok(limit) => format!("{} · 并发上限 {}", p.model, limit),
+                        Err(_) => format!("{} · 并发配置无效", p.model),
+                    })
+                    .unwrap_or_default()
+                    .into(),
                 enabled: profile.is_some(),
             }
         })
         .collect()
+}
+
+fn edit_translation_chain(
+    action: &str,
+    input: &UiInput,
+    settings: &GlobalSettings,
+) -> (Vec<String>, usize) {
+    let mut chain = input.chain.clone();
+    let mut count = input.primary_profile_count;
+    let index = usize::try_from(input.chain_index).unwrap_or(usize::MAX);
+    match action {
+        "chain-add-primary" | "chain-add-fallback" => {
+            if settings
+                .api_configuration
+                .profiles
+                .iter()
+                .any(|profile| profile.id == input.candidate_api_id)
+                && !chain.contains(&input.candidate_api_id)
+            {
+                if action == "chain-add-primary" {
+                    chain.insert(count, input.candidate_api_id.clone());
+                    count += 1;
+                } else if count > 0 {
+                    chain.push(input.candidate_api_id.clone());
+                }
+            }
+        }
+        "chain-remove" if index < chain.len() => {
+            chain.remove(index);
+            if index < count {
+                count -= 1;
+            }
+            if count == 0 && !chain.is_empty() {
+                count = 1;
+            }
+        }
+        "chain-promote" if index >= count && index < chain.len() => {
+            let id = chain.remove(index);
+            chain.insert(count, id);
+            count += 1;
+        }
+        "chain-demote" if count > 1 && index < count => {
+            let id = chain.remove(index);
+            count -= 1;
+            chain.push(id);
+        }
+        "chain-up" if index > count && index < chain.len() => {
+            chain.swap(index, index - 1);
+        }
+        "chain-down" if index >= count && index < chain.len().saturating_sub(1) => {
+            chain.swap(index, index + 1);
+        }
+        _ => {}
+    }
+    (chain, count)
 }
 
 pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool, CoreError> {
@@ -590,7 +687,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             ctx,
             modal::API_DELETE,
             "删除模型配置",
-            "项目中对此配置的独立引用会显示为不可用，可重新选择其他 API。".into(),
+            "项目中已选的该接口将显示为不可用。翻译会使用其他可用主力接口或顺序备用接口。".into(),
         ),
         "api-delete" => {
             ctx.app().await.delete_api_profile(&input.api_id).await?;
@@ -602,38 +699,19 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             refresh(ctx, None).await?;
         }
         "analysis-api"
-        | "chain-add"
+        | "chain-add-primary"
+        | "chain-add-fallback"
         | "chain-remove"
         | "chain-up"
         | "chain-down"
+        | "chain-promote"
+        | "chain-demote"
+        | "chain-inherit"
         | "save-defaults"
         | "save-project-settings" => {
             let host = ctx.app().await;
             let settings = host.settings().await?;
-            let mut chain = input.chain.clone();
-            let index = input.chain_index.max(0) as usize;
-            match action {
-                "chain-add" => {
-                    if let Some(p) = settings
-                        .api_configuration
-                        .profiles
-                        .get(input.candidate_api_index.max(0) as usize)
-                        && !chain.contains(&p.id)
-                    {
-                        chain.push(p.id.clone());
-                    }
-                }
-                "chain-remove" if index < chain.len() => {
-                    chain.remove(index);
-                }
-                "chain-up" if index > 0 && index < chain.len() => {
-                    chain.swap(index, index - 1);
-                }
-                "chain-down" if index + 1 < chain.len() => {
-                    chain.swap(index, index + 1);
-                }
-                _ => {}
-            }
+            let (chain, primary_count) = edit_translation_chain(action, input, &settings);
             let analysis = settings
                 .api_configuration
                 .profiles
@@ -650,10 +728,12 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 settings.adaptation_token_budget
             };
             if input.page == page::APIS {
-                host.save_defaults(analysis, chain, budget).await?;
+                host.save_grouped_defaults(analysis, chain, primary_count, budget)
+                    .await?;
                 refresh(ctx, None).await?;
             } else {
-                let updates = project_settings_updates(action, input, analysis, chain)?;
+                let updates =
+                    project_settings_updates(action, input, analysis, chain, primary_count)?;
                 let saved = host
                     .save_project_settings_with_terminology_impact(&input.project_id, updates)
                     .await?;
@@ -762,6 +842,7 @@ mod tests {
             analysis_index: 0,
             loaded_analysis_index: 0,
             chain: vec!["translation-default".into()],
+            primary_profile_count: 1,
             budget: "1000000".into(),
             loaded_budget: "1000000".into(),
             language: "简体中文".into(),
@@ -781,6 +862,7 @@ mod tests {
             &input,
             Some("analysis-default".into()),
             input.chain.clone(),
+            input.primary_profile_count,
         )
         .unwrap();
 
@@ -815,13 +897,21 @@ mod tests {
                 "analysis-api",
                 &input,
                 Some("analysis-default".into()),
-                input.chain.clone()
+                input.chain.clone(),
+                input.primary_profile_count
             )
             .unwrap(),
             json!({})
         );
         assert_eq!(
-            project_settings_updates("chain-add", &input, None, input.chain.clone()).unwrap(),
+            project_settings_updates(
+                "chain-add-primary",
+                &input,
+                None,
+                input.chain.clone(),
+                input.primary_profile_count,
+            )
+            .unwrap(),
             json!({})
         );
         input.analysis_index = 1;
@@ -830,14 +920,20 @@ mod tests {
                 "analysis-api",
                 &input,
                 Some("analysis-custom".into()),
-                input.chain.clone()
+                input.chain.clone(),
+                input.primary_profile_count
             )
             .unwrap(),
             json!({"analysisProfileId": "analysis-custom"})
         );
         assert_eq!(
-            project_settings_updates("chain-remove", &input, None, Vec::new()).unwrap(),
-            json!({"translationProfileIds": []})
+            project_settings_updates("chain-remove", &input, None, Vec::new(), 0).unwrap(),
+            json!({"translationProfileIds": [], "translationPrimaryProfileCount": 0, "translationProfileId": null})
+        );
+        assert_eq!(
+            project_settings_updates("chain-inherit", &input, None, input.chain.clone(), 1)
+                .unwrap(),
+            json!({"translationProfileIds": null, "translationPrimaryProfileCount": null, "translationProfileId": null})
         );
     }
 }

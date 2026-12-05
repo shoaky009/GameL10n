@@ -5,7 +5,7 @@ use gamel10n_core::{
     task_op::{self, locks_editor},
 };
 use gamel10n_engines::EngineProgress;
-use gamel10n_translation::execution::TranslationProgress;
+use gamel10n_translation::execution::{TranslationProgress, TranslationProviderProgress};
 use slint::{ComponentHandle, Model};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -217,18 +217,25 @@ fn update_current_task(app: &App, state: TaskState) {
     let recognition = recognition_ui::recognition_task(&state.operation);
     let was_busy = app.get_busy();
     let was_recognition = app.get_recognition_running();
+    let is_translation = is_translation_operation(&state.operation);
     if state.running && (!was_busy || (recognition && !was_recognition)) {
         if !was_busy {
             app.set_error("".into());
             app.set_activity("".into());
         }
         app.set_progress(0.0);
+        app.set_task_rate("".into());
+        app.set_task_provider_progress("".into());
         app.set_task_usage(Default::default());
         if recognition && !was_recognition {
             recognition_ui::clear_failure(app);
             app.set_adaptation_progress("".into());
             app.set_adaptation_notes("".into());
         }
+    }
+    if !state.running || !is_translation {
+        app.set_task_rate("".into());
+        app.set_task_provider_progress("".into());
     }
     app.set_busy(state.running);
     app.set_task_operation(state.operation.clone().into());
@@ -291,6 +298,47 @@ pub(super) fn update_review(app: &App, state: &gamel10n_core::ReviewState) {
     }
 }
 
+pub(crate) fn is_translation_operation(operation: &str) -> bool {
+    matches!(
+        operation,
+        task_op::TRANSLATE | task_op::RETRANSLATE | task_op::CANDIDATE
+    )
+}
+
+pub(crate) fn translation_rate(units_per_second: Option<f64>) -> String {
+    let Some(rate) = units_per_second.filter(|rate| rate.is_finite() && *rate > 0.0) else {
+        return String::new();
+    };
+    let per_minute = rate * 60.0;
+    if per_minute < 1.0 {
+        "< 1 条/分".into()
+    } else {
+        let rounded = per_minute.round().min(u64::MAX as f64) as u64;
+        format!("{} 条/分", token_ui::exact(rounded))
+    }
+}
+
+pub(crate) fn provider_progress(providers: &[TranslationProviderProgress]) -> String {
+    providers
+        .iter()
+        .map(|provider| {
+            let role = if provider.is_primary { "主力" } else { "备用" };
+            let disabled = if provider.disabled { " · 已停用" } else { "" };
+            let mut name = provider.display_name.clone();
+            if name != provider.model {
+                name.push_str(&format!("（{}）", provider.model));
+            }
+            format!(
+                "{role} {name} · 并发 {}/{} · 已完成 {} 条{disabled}",
+                provider.in_flight,
+                provider.max_concurrency,
+                token_ui::exact(provider.completed as u64)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn update_translation(app: &App, progress: TranslationProgress, parallel: bool) {
     if app.get_tab() == project_tab::WORKBENCH
         && (!progress.updates.is_empty() || !progress.failure_updates.is_empty())
@@ -302,9 +350,13 @@ fn update_translation(app: &App, progress: TranslationProgress, parallel: bool) 
     } else {
         progress.completed as f32 / progress.total as f32
     };
+    let rate = translation_rate(progress.units_per_second);
+    let providers = slint::SharedString::from(provider_progress(&progress.provider_states));
     if parallel {
         app.set_preview_translation_message(progress.message.as_str().into());
         app.set_preview_translation_progress(fraction);
+        app.set_preview_translation_rate(rate.as_str().into());
+        app.set_preview_provider_progress(providers.clone());
         app.set_preview_translation_usage(token_ui::usage(
             progress.usage.input_tokens,
             progress.usage.output_tokens,
@@ -315,6 +367,8 @@ fn update_translation(app: &App, progress: TranslationProgress, parallel: bool) 
         }
     }
     app.set_progress(fraction);
+    app.set_task_rate(rate.into());
+    app.set_task_provider_progress(providers);
     app.set_task_message(progress.message.into());
     app.set_task_usage(token_ui::usage(
         progress.usage.input_tokens,
@@ -374,12 +428,30 @@ mod tests {
                 cache_hits: 0,
                 failed: 0,
                 usage: Default::default(),
+                units_per_second: Some(3.0),
+                provider_states: vec![TranslationProviderProgress {
+                    provider_index: 0,
+                    display_name: "本地模型".into(),
+                    model: "local".into(),
+                    is_primary: true,
+                    in_flight: 1,
+                    max_concurrency: 2,
+                    completed: 1,
+                    disabled: false,
+                }],
                 updates: Default::default(),
                 failure_updates: Default::default(),
             },
             true,
         );
         assert_eq!(app.get_preview_translation_progress(), 0.5);
+        assert_eq!(app.get_preview_translation_rate(), "180 条/分");
+        assert_eq!(
+            app.get_preview_provider_progress(),
+            "主力 本地模型（local） · 并发 1/2 · 已完成 1 条"
+        );
+        assert_eq!(app.get_task_provider_progress(), "");
+        assert_eq!(app.get_task_rate(), "");
         assert_eq!(app.get_task_message(), "正在验证回填");
         app.set_preview_translation_running(false);
         app.set_task_operation("build".into());
@@ -522,5 +594,54 @@ mod tests {
         // Once recognition finishes, auto-install button hides.
         app.set_recognition_running(false);
         assert!(!app.get_can_auto_install_after_adapt());
+    }
+
+    #[test]
+    fn translation_rate_formats_and_clears_when_leaving_translation() {
+        assert_eq!(translation_rate(None), "");
+        assert_eq!(translation_rate(Some(0.0)), "");
+        assert_eq!(translation_rate(Some(-1.0)), "");
+        assert_eq!(translation_rate(Some(f64::NAN)), "");
+        assert_eq!(translation_rate(Some(f64::INFINITY)), "");
+        assert_eq!(translation_rate(Some(0.01)), "< 1 条/分");
+        assert_eq!(translation_rate(Some(2.5)), "150 条/分");
+        assert_eq!(translation_rate(Some(20.0)), "1,200 条/分");
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = crate::view::MainWindow::new().unwrap();
+        let app = ui.global::<App>();
+        app.set_busy(true);
+        app.set_task_operation("translate".into());
+        update_translation(
+            &app,
+            TranslationProgress {
+                stage: "翻译".into(),
+                message: "已完成 50 / 100 条文本，失败 0 条。".into(),
+                completed: 50,
+                total: 100,
+                cache_hits: 0,
+                failed: 0,
+                usage: Default::default(),
+                units_per_second: Some(2.5),
+                provider_states: Vec::new(),
+                updates: Default::default(),
+                failure_updates: Default::default(),
+            },
+            false,
+        );
+        assert_eq!(app.get_task_rate(), "150 条/分");
+
+        // Switching to build clears the translation rate.
+        update_current_task(
+            &app,
+            TaskState {
+                project_id: "p1".into(),
+                operation: task_op::BUILD.into(),
+                running: true,
+                message: "正在生成补丁".into(),
+                succeeded: None,
+            },
+        );
+        assert_eq!(app.get_task_rate(), "");
     }
 }

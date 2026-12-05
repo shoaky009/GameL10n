@@ -58,8 +58,10 @@ component RunningProgressBar inherits Rectangle {
 
 component RunningTask inherits VerticalLayout {
     in property <string> title;
+    in property <string> rate;
     in property <string> message;
     in property <string> api;
+    in property <string> provider-progress;
     in property <TokenDisplay> usage;
     in property <float> progress;
     in property <bool> determinate: false;
@@ -71,6 +73,7 @@ component RunningTask inherits VerticalLayout {
     HorizontalLayout { spacing: 8px;
         Label { text: App.project-name; color: Theme.secondary; max-width: 180px; min-width: 0px; overflow: elide; wrap: no-wrap; vertical-alignment: center; }
         Label { text: root.title; color: Theme.ink; font-weight: 600; min-width: 0px; horizontal-stretch: 1; overflow: elide; wrap: no-wrap; vertical-alignment: center; }
+        if root.rate != "": Caption { text: root.rate; color: Theme.secondary; wrap: no-wrap; vertical-alignment: center; horizontal-stretch: 0; }
         ActionButton { text: root.stop-label; icon: root.stop-icon; danger: true; compact: true; clicked => { root.stop(); } }
         IconButton {
             icon: root.expanded ? "chevron-up" : "chevron-down";
@@ -81,10 +84,13 @@ component RunningTask inherits VerticalLayout {
     }
     RunningProgressBar { progress: root.progress; determinate: root.determinate; }
     if root.expanded: VerticalLayout { spacing: 4px; padding-top: 2px;
-        if root.api != "": Caption { text: "API：" + root.api; }
+        if root.api != "" && root.provider-progress == "": Caption { text: "API：" + root.api; }
         if root.usage.text != "": TokenCaption { value: root.usage; }
-        ScrollView { height: 64px; horizontal-scrollbar-policy: always-off; content-width: self.visible-width;
-            ReportText { text: root.message; }
+        ScrollView { height: root.provider-progress == "" ? 64px : min(138px, details.preferred-height + 4px); horizontal-scrollbar-policy: always-off; content-width: self.visible-width;
+            details := VerticalLayout { alignment: start; spacing: 4px;
+                if root.provider-progress != "": ReportText { text: root.provider-progress; }
+                ReportText { text: root.message; }
+            }
         }
     }
 }
@@ -104,15 +110,18 @@ export component TaskFeedback inherits Rectangle {
     border-radius: 6px;
     feedback-content := VerticalLayout { x: 12px; y: 9px; width: parent.width - 24px; height: self.preferred-height; spacing: 6px;
         if root.show-task: RunningTask {
-            title: App.status; message: App.task-message; api: App.task-api; usage: App.task-usage; progress: App.progress;
+            title: App.status; rate: root.task-is-translation ? App.task-rate : "";
+            message: App.task-message; api: App.task-api; usage: App.task-usage; progress: App.progress;
+            provider-progress: root.task-is-translation ? App.task-provider-progress : "";
             determinate: root.task-is-translation || App.progress > 0;
             stop-label: root.task-is-translation ? "暂停翻译" : "停止任务";
             stop-icon: root.task-is-translation ? "pause" : "stop";
             stop => { App.action("cancel", ""); }
         }
         if App.preview-translation-running && App.task-operation != "translate": RunningTask {
-            title: "正在翻译"; message: App.preview-translation-message;
+            title: "正在翻译"; rate: App.preview-translation-rate; message: App.preview-translation-message;
             api: App.task-api-for("translate", App.task-api-summary);
+            provider-progress: App.preview-provider-progress;
             usage: App.preview-translation-usage; progress: App.preview-translation-progress;
             determinate: true;
             stop-label: "暂停翻译"; stop-icon: "pause"; stop => { App.action("cancel-preview-translation", ""); }

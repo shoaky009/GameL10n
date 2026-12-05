@@ -22,7 +22,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufReader, BufWriter, Seek, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -40,11 +40,15 @@ const LEGACY_REQUEST_SUFFIX: &str = ".request.json";
 const LEGACY_REFUSAL_SUFFIX: &str = ".refusal.json";
 const STAGE_CACHE_LOOKUP: &str = "查询缓存";
 const STAGE_TRANSLATING: &str = "翻译";
+const RATE_WINDOW: Duration = Duration::from_secs(60);
+const MIN_RATE_ELAPSED_SECS: f64 = 0.1;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TranslationOptions {
     pub batch_size: usize,
+    /// The initial providers accept new batches in parallel. Later providers are ordered backups.
+    pub primary_provider_count: usize,
     pub unit_ids: Option<Vec<String>>,
     pub candidate_only: bool,
     pub retranslation_id: Option<String>,
@@ -66,6 +70,7 @@ impl Default for TranslationOptions {
     fn default() -> Self {
         Self {
             batch_size: Self::DEFAULT_BATCH_SIZE,
+            primary_provider_count: 1,
             unit_ids: None,
             candidate_only: false,
             retranslation_id: None,
@@ -87,10 +92,26 @@ pub struct TranslationProgress {
     pub failed: usize,
     pub usage: TokenUsage,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units_per_second: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider_states: Vec<TranslationProviderProgress>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub updates: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub failure_updates: BTreeMap<String, Option<String>>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslationProviderProgress {
+    pub provider_index: usize,
+    pub display_name: String,
+    pub model: String,
+    pub is_primary: bool,
+    pub max_concurrency: usize,
+    pub in_flight: usize,
+    pub completed: usize,
+    pub disabled: bool,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,7 +138,7 @@ pub enum ExecutionError {
     Cancelled,
     #[error("上次请求结果未知，服务商可能已处理或计费。请确认是否重新发送；已保存译文不会重发。")]
     Uncertain,
-    #[error("翻译 API 链已用尽，仍有内容被拒译。已完成译文已保存。")]
+    #[error("所有可用翻译 API 均未返回该批次译文。已完成译文已保存。")]
     Refused,
     #[error("API 请求重试 5 次后仍失败。已完成译文已保存。最后一次失败：{0}")]
     Retries(String),
@@ -160,6 +181,8 @@ struct Receipt {
     request: TranslationIntent,
     #[serde(default)]
     response: Option<TranslationResponse>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    prior_outcome_unknown: bool,
 }
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -213,7 +236,62 @@ struct TranslationRun<'a, F> {
     cache_hits: usize,
     usage: TokenUsage,
     total: usize,
+    rate_tracker: Option<RateTracker>,
+    provider_states: Vec<TranslationProviderProgress>,
     report: F,
+}
+
+struct RateTracker {
+    window_start: Instant,
+    samples: VecDeque<(Instant, usize)>,
+    window_units: usize,
+}
+
+impl RateTracker {
+    fn start(now: Instant) -> Self {
+        Self {
+            window_start: now,
+            samples: VecDeque::new(),
+            window_units: 0,
+        }
+    }
+
+    fn record(&mut self, now: Instant, delta: usize) {
+        if delta == 0 {
+            return;
+        }
+        self.samples.push_back((now, delta));
+        self.window_units += delta;
+        while self.samples.len() > 1
+            && let Some(&(at, count)) = self.samples.front()
+            && now.saturating_duration_since(at) > RATE_WINDOW
+        {
+            self.samples.pop_front();
+            self.window_units = self.window_units.saturating_sub(count);
+            self.window_start = at;
+        }
+    }
+
+    fn units_per_second(&self, now: Instant) -> Option<f64> {
+        if self.window_units == 0 || self.samples.is_empty() {
+            return None;
+        }
+        let mut window_start = self.window_start;
+        let mut window_units = self.window_units;
+        for &(at, count) in self.samples.iter().take(self.samples.len() - 1) {
+            if now.saturating_duration_since(at) <= RATE_WINDOW {
+                break;
+            }
+            window_units = window_units.saturating_sub(count);
+            window_start = at;
+        }
+        let elapsed = now.saturating_duration_since(window_start).as_secs_f64();
+        if window_units == 0 || elapsed < MIN_RATE_ELAPSED_SECS {
+            return None;
+        }
+        let rate = window_units as f64 / elapsed;
+        (rate.is_finite() && rate > 0.0).then_some(rate)
+    }
 }
 struct CommitState {
     memory: TranslationMemory,
@@ -337,6 +415,25 @@ impl TranslationEngine {
             cache_hits: 0,
             usage: TokenUsage::default(),
             total: units.len(),
+            rate_tracker: None,
+            provider_states: providers
+                .iter()
+                .enumerate()
+                .map(|(index, provider)| TranslationProviderProgress {
+                    provider_index: index,
+                    display_name: provider.display_name().into(),
+                    model: provider.model().into(),
+                    is_primary: index < options.primary_provider_count,
+                    max_concurrency: if options.candidate_only {
+                        1
+                    } else {
+                        provider.max_concurrency()
+                    },
+                    in_flight: 0,
+                    completed: 0,
+                    disabled: false,
+                })
+                .collect(),
             report,
         };
 
@@ -505,6 +602,7 @@ impl TranslationEngine {
                     Receipt {
                         request: intent,
                         response,
+                        prior_outcome_unknown: false,
                     },
                 );
             }
@@ -544,6 +642,11 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             cache_hits: self.cache_hits,
             failed: self.failed.len(),
             usage: self.usage.clone(),
+            units_per_second: self
+                .rate_tracker
+                .as_ref()
+                .and_then(|tracker| tracker.units_per_second(Instant::now())),
+            provider_states: self.provider_states.clone(),
             updates: BTreeMap::new(),
             failure_updates: BTreeMap::new(),
         }
@@ -1641,6 +1744,259 @@ mod tests {
         assert_eq!(result.translations["duplicate-id"], "你好");
     }
     #[tokio::test]
+    async fn parallel_primary_providers_share_initial_batches_and_report_committed_rows() {
+        let first = mock_once(200, chat_reply(r#"{"0":"甲","1":"乙"}"#));
+        let second = mock_once(200, chat_reply("丙"));
+        let providers = [
+            local_provider(first.0),
+            local_provider_with_format(second.0, TranslationFormat::PlainText),
+            provider(),
+        ];
+        let directory = tempfile::tempdir().unwrap();
+        let units = [
+            unit("first", "hello"),
+            unit("duplicate", "hello"),
+            unit("second", "bye"),
+            unit("third", "thanks"),
+        ];
+        let options = TranslationOptions {
+            batch_size: 2,
+            primary_provider_count: 2,
+            ..Default::default()
+        };
+        let engine = TranslationEngine::new(directory.path().into(), None);
+        let mut progress = Vec::new();
+        let result = engine
+            .run(
+                &units,
+                &providers,
+                &TranslationPolicy::default(),
+                &options,
+                &CancellationToken::new(),
+                |update| progress.push(update),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (result.completed, result.failed, result.cache_hits),
+            (4, 0, 1)
+        );
+        assert_eq!(result.translations["first"], "甲");
+        assert_eq!(result.translations["duplicate"], "甲");
+        assert_eq!(result.translations["second"], "乙");
+        assert_eq!(result.translations["third"], "丙");
+        assert!(
+            progress
+                .iter()
+                .any(|update| update.provider_states[0].in_flight == 1
+                    && update.provider_states[1].in_flight == 1)
+        );
+        let states = &progress.last().unwrap().provider_states;
+        assert_eq!(
+            states
+                .iter()
+                .map(|state| state.completed)
+                .collect::<Vec<_>>(),
+            [3, 1, 0]
+        );
+        assert!(states.iter().all(|state| state.in_flight == 0));
+        assert_eq!(providers[2].request_count(), 0);
+        first.2.join().unwrap();
+        second.2.join().unwrap();
+        let cached = engine
+            .run(
+                &units,
+                &providers,
+                &TranslationPolicy::default(),
+                &options,
+                &CancellationToken::new(),
+                |update| {
+                    assert!(
+                        update
+                            .provider_states
+                            .iter()
+                            .all(|state| state.completed == 0)
+                    )
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(cached.cache_hits, 4);
+    }
+
+    #[tokio::test]
+    async fn rejected_batch_tries_remaining_primary_providers_before_ordered_backups() {
+        let refusal = json!({"choices":[{"finish_reason":"stop","message":{"refusal":"Content is restricted"}}]});
+        let first = mock_once(200, refusal.clone());
+        let second = mock_once(200, refusal.clone());
+        let backup = mock_once(200, refusal);
+        let last = mock_once(200, chat_reply(r#"{"0":"译文"}"#));
+        let providers = [
+            local_provider(first.0),
+            local_provider(second.0),
+            local_provider(backup.0),
+            local_provider(last.0),
+        ];
+        let directory = tempfile::tempdir().unwrap();
+        let result = TranslationEngine::new(directory.path().into(), None)
+            .run(
+                &[unit("one", "hello")],
+                &providers,
+                &TranslationPolicy::default(),
+                &TranslationOptions {
+                    primary_provider_count: 2,
+                    ..Default::default()
+                },
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!((result.completed, result.failed), (1, 0));
+        assert!(
+            providers
+                .iter()
+                .all(|provider| provider.request_count() == 1)
+        );
+        first.2.join().unwrap();
+        second.2.join().unwrap();
+        backup.2.join().unwrap();
+        last.2.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn unavailable_primary_is_disabled_and_backup_continues_pending_work() {
+        let unavailable = mock_once(401, json!({"error":{"message":"unauthorized"}}));
+        let reply = chat_reply(r#"{"0":"译文"}"#);
+        let backup = mock_sequence(vec![
+            (200, reply.clone()),
+            (200, reply.clone()),
+            (200, reply),
+        ]);
+        let providers = [local_provider(unavailable.0), local_provider(backup.0)];
+        let directory = tempfile::tempdir().unwrap();
+        let mut progress = Vec::new();
+        let result = TranslationEngine::new(directory.path().into(), None)
+            .run(
+                &[
+                    unit("one", "hello"),
+                    unit("two", "bye"),
+                    unit("three", "thanks"),
+                ],
+                &providers,
+                &TranslationPolicy::default(),
+                &TranslationOptions {
+                    batch_size: 1,
+                    ..Default::default()
+                },
+                &CancellationToken::new(),
+                |update| progress.push(update),
+            )
+            .await
+            .unwrap();
+        assert_eq!((result.completed, result.failed), (3, 0));
+        assert_eq!(providers[0].request_count(), 1);
+        assert_eq!(providers[1].request_count(), 3);
+        let states = &progress.last().unwrap().provider_states;
+        assert!(states[0].disabled);
+        assert_eq!(states[1].completed, 3);
+        unavailable.2.join().unwrap();
+        backup.2.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn disabled_pool_marks_unassigned_rows_failed() {
+        let unavailable = mock_once(401, json!({"error":{"message":"unauthorized"}}));
+        let directory = tempfile::tempdir().unwrap();
+        let result = TranslationEngine::new(directory.path().into(), None)
+            .run(
+                &[unit("a", "one"), unit("b", "two"), unit("c", "three")],
+                &[local_provider(unavailable.0)],
+                &TranslationPolicy::default(),
+                &TranslationOptions {
+                    batch_size: 1,
+                    ..Default::default()
+                },
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!((result.completed, result.failed), (0, 3));
+        assert!(
+            load_issues(directory.path())
+                .iter()
+                .all(|issue| issue.code == ISSUE_PROVIDER_REQUEST_FAILED)
+        );
+        unavailable.2.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn prior_unknown_result_retains_unresolved_rows_after_retry() {
+        let refusal = json!({"choices":[{"finish_reason":"stop","message":{"refusal":"Content is restricted"}}]});
+        let partial = chat_reply(r#"{"0":"译文","1":null}"#);
+        for (response, expected_completed) in [(refusal, 0), (partial, 1)] {
+            let first = mock_sequence(vec![(503, json!({"error":"unavailable"})), (200, response)]);
+            let backup = provider();
+            let providers = [local_provider(first.0), backup];
+            let directory = tempfile::tempdir().unwrap();
+            let units = [unit("one", "hello"), unit("two", "bye")];
+            let engine = TranslationEngine::new(directory.path().into(), None);
+            let policy = TranslationPolicy::default();
+            let options = TranslationOptions {
+                retry_uncertain_requests: false,
+                ..Default::default()
+            };
+            let result = engine
+                .run(
+                    &units,
+                    &providers,
+                    &policy,
+                    &options,
+                    &CancellationToken::new(),
+                    |_| {},
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                (result.completed, result.failed),
+                (expected_completed, 2 - expected_completed)
+            );
+            assert_eq!(providers[0].request_count(), 2);
+            assert_eq!(providers[1].request_count(), 0);
+            let journal: ExecutionJournal =
+                read_json(&directory.path().join("translation-execution.json")).unwrap();
+            assert_eq!(journal.pending.len(), 1);
+            let pending = journal.pending.values().next().unwrap();
+            assert!(pending.response.is_none());
+            assert_eq!(pending.request.units.len(), 2 - expected_completed);
+            assert!(
+                load_issues(directory.path())
+                    .iter()
+                    .all(|issue| issue.code == ISSUE_REQUEST_OUTCOME_UNKNOWN)
+            );
+            let resumed = engine
+                .run(
+                    &units,
+                    &providers,
+                    &policy,
+                    &options,
+                    &CancellationToken::new(),
+                    |_| {},
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                (resumed.completed, resumed.failed),
+                (expected_completed, 2 - expected_completed)
+            );
+            assert_eq!(providers[0].request_count(), 2);
+            assert_eq!(providers[1].request_count(), 0);
+            first.2.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn uncertain_request_is_not_resent_when_batch_size_changes() {
         let directory = tempfile::tempdir().unwrap();
         let units = vec![unit("1", "hello"), unit("2", "bye")];
@@ -1666,6 +2022,7 @@ mod tests {
                 Receipt {
                     request: intent,
                     response: None,
+                    prior_outcome_unknown: false,
                 },
             )]),
             ..Default::default()
@@ -1678,10 +2035,11 @@ mod tests {
         let result = TranslationEngine::new(directory.path().into(), None)
             .run(
                 &units,
-                &[provider],
+                &[provider.clone(), provider],
                 &policy,
                 &TranslationOptions {
                     batch_size: 1,
+                    primary_provider_count: 2,
                     retry_uncertain_requests: false,
                     ..Default::default()
                 },
@@ -1718,6 +2076,7 @@ mod tests {
                 intent.request_key.clone(),
                 Receipt {
                     request: intent,
+                    prior_outcome_unknown: false,
                     response: Some(TranslationResponse {
                         translations: BTreeMap::from([("1".into(), "你好".into())]),
                         refused_ids: BTreeSet::new(),
@@ -1948,5 +2307,46 @@ mod tests {
         assert_eq!(result.translations["u2"], "zh:three");
         assert_eq!(result.translations["u3"], "zh:four");
         assert_eq!(max_seen.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn rate_tracker_tracks_recent_window_and_ignores_short_spikes() {
+        let start = Instant::now();
+        let mut tracker = RateTracker::start(start);
+        assert_eq!(tracker.units_per_second(start), None);
+
+        // Sub-100ms completions do not report unstable spike rates.
+        tracker.record(start + Duration::from_millis(20), 50);
+        assert_eq!(
+            tracker.units_per_second(start + Duration::from_millis(20)),
+            None
+        );
+
+        let mut tracker = RateTracker::start(start);
+        tracker.record(start + Duration::from_secs(10), 50);
+        assert_eq!(
+            tracker.units_per_second(start + Duration::from_secs(10)),
+            Some(5.0)
+        );
+        // Zero-delta batches do not alter the window.
+        tracker.record(start + Duration::from_secs(15), 0);
+        tracker.record(start + Duration::from_secs(20), 50);
+        assert_eq!(
+            tracker.units_per_second(start + Duration::from_secs(20)),
+            Some(5.0)
+        );
+
+        // Stalling beyond the window decays using the last completion anchor.
+        let stalled = tracker
+            .units_per_second(start + Duration::from_secs(100))
+            .unwrap();
+        assert!((stalled - (50.0 / 90.0)).abs() < 1e-6);
+
+        // After a slower batch completes beyond the 60s window, older fast samples are dropped.
+        tracker.record(start + Duration::from_secs(110), 50);
+        let slowed = tracker
+            .units_per_second(start + Duration::from_secs(110))
+            .unwrap();
+        assert!((slowed - (50.0 / 90.0)).abs() < 1e-6);
     }
 }

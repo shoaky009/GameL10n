@@ -13,7 +13,7 @@ use gamel10n_core::{
     task_op::{self, locks_editor},
 };
 use serde_json::Value;
-use slint::{ComponentHandle, Model, ModelRc};
+use slint::{ComponentHandle, Model, ModelRc, SharedString};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::atomic::Ordering};
 
 const BYTES_PER_KIB: f64 = 1024.0;
@@ -748,13 +748,17 @@ async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError>
         a.set_progress(0.0);
         a.set_task_message("".into());
         a.set_task_operation("".into());
+        a.set_task_rate("".into());
         a.set_task_api_summary("".into());
+        a.set_task_provider_progress("".into());
         a.set_task_usage(Default::default());
         a.set_source_materials_cleared(false);
         a.set_can_resume_adaptation(false);
         a.set_has_review_evidence(false);
         a.set_translation_preview(false);
         a.set_preview_translation_running(false);
+        a.set_preview_translation_rate("".into());
+        a.set_preview_provider_progress("".into());
         a.set_preview_translation_resumable(false);
         a.set_has_preview_translated(false);
         a.set_auto_install_after_adapt(false);
@@ -1472,6 +1476,10 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
         a.set_preview_translation_resumable(preview_resumable);
         a.set_has_preview_translated(has_preview_translated);
         a.set_auto_install_after_adapt(auto_install_after_adapt);
+        a.set_preview_translation_rate("".into());
+        a.set_preview_provider_progress("".into());
+        a.set_task_rate("".into());
+        a.set_task_provider_progress("".into());
         if let Some(run) = &preview_run {
             let fraction = if run.total == 0 {
                 0.0
@@ -1483,8 +1491,13 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
                 run.usage.output_tokens,
                 run.usage.cached_tokens.unwrap_or(0),
             );
+            let rate = crate::events::translation_rate(run.units_per_second);
+            let providers =
+                SharedString::from(crate::events::provider_progress(&run.provider_states));
             a.set_preview_translation_message(run.task.message.as_str().into());
             a.set_preview_translation_progress(fraction);
+            a.set_preview_translation_rate(rate.as_str().into());
+            a.set_preview_provider_progress(providers.clone());
             a.set_preview_translation_usage(usage.clone());
             if state
                 .as_ref()
@@ -1492,6 +1505,8 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
             {
                 a.set_task_message(run.task.message.as_str().into());
                 a.set_progress(fraction);
+                a.set_task_rate(rate.into());
+                a.set_task_provider_progress(providers);
                 a.set_task_usage(usage);
             }
         }
@@ -1543,6 +1558,15 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
                 live.completed as f32 / live.total as f32
             };
             a.set_progress(fraction);
+            if state
+                .as_ref()
+                .is_some_and(|task| crate::events::is_translation_operation(&task.operation))
+            {
+                a.set_task_rate(crate::events::translation_rate(live.units_per_second).into());
+                a.set_task_provider_progress(
+                    crate::events::provider_progress(&live.provider_states).into(),
+                );
+            }
             a.set_task_usage(crate::token_ui::usage(
                 live.usage.input_tokens,
                 live.usage.output_tokens,

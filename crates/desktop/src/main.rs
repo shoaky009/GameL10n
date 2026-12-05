@@ -286,8 +286,9 @@ pub struct UiInput {
     pub api_concurrency: i32,
     pub analysis_index: i32,
     pub chain_index: i32,
-    pub candidate_api_index: i32,
+    pub candidate_api_id: String,
     pub chain: Vec<String>,
+    pub primary_profile_count: usize,
     pub loaded_analysis_index: i32,
     pub budget: String,
     pub loaded_budget: String,
@@ -397,8 +398,18 @@ impl UiInput {
             api_concurrency: a.get_api_concurrency(),
             analysis_index: a.get_analysis_index(),
             chain_index: a.get_chain_index(),
-            candidate_api_index: a.get_candidate_api_index(),
-            chain: a.get_chain().iter().map(|r| r.id.to_string()).collect(),
+            candidate_api_id: a
+                .get_available_translation_apis()
+                .row_data(a.get_candidate_api_index() as usize)
+                .map(|row| row.id.to_string())
+                .unwrap_or_default(),
+            chain: a
+                .get_primary_chain()
+                .iter()
+                .chain(a.get_fallback_chain().iter())
+                .map(|r| r.id.to_string())
+                .collect(),
+            primary_profile_count: a.get_primary_chain().row_count(),
             loaded_analysis_index: a.get_loaded_analysis_index(),
             budget: a.get_budget().into(),
             loaded_budget: a.get_loaded_budget().into(),

@@ -294,6 +294,8 @@ pub struct PreviewTranslationStatus {
     pub completed: usize,
     pub total: usize,
     pub usage: gamel10n_translation::TokenUsage,
+    pub units_per_second: Option<f64>,
+    pub provider_states: Vec<gamel10n_translation::execution::TranslationProviderProgress>,
 }
 
 #[derive(Clone, Debug)]
@@ -303,6 +305,8 @@ pub struct LiveTranslationProgress {
     pub cache_hits: usize,
     pub failed: usize,
     pub usage: gamel10n_translation::TokenUsage,
+    pub units_per_second: Option<f64>,
+    pub provider_states: Vec<gamel10n_translation::execution::TranslationProviderProgress>,
 }
 
 #[derive(Clone)]
@@ -912,6 +916,8 @@ impl Application {
                 cache_hits: progress.cache_hits,
                 failed: progress.failed,
                 usage: progress.usage.clone(),
+                units_per_second: progress.units_per_second,
+                provider_states: progress.provider_states.clone(),
             });
         }
     }
@@ -984,6 +990,8 @@ impl Application {
                 completed: 0,
                 total: 0,
                 usage: Default::default(),
+                units_per_second: None,
+                provider_states: Vec::new(),
             },
         });
         let _ = self.events.send(AppEvent::PreviewChanged {
@@ -1145,6 +1153,8 @@ impl Application {
                 run.status.completed = progress.completed;
                 run.status.total = progress.total;
                 run.status.usage = progress.usage.clone();
+                run.status.units_per_second = progress.units_per_second;
+                run.status.provider_states.clone_from(&progress.provider_states);
             }
         }
         self.log_task_message(id, message).await;
@@ -2399,6 +2409,8 @@ mod tests {
                 cached_tokens: Some(300),
                 estimated: false,
             },
+            units_per_second: Some(2.5),
+            provider_states: Vec::new(),
             updates: Default::default(),
             failure_updates: Default::default(),
         };
@@ -2416,8 +2428,9 @@ mod tests {
                 live.usage.input_tokens,
                 live.usage.output_tokens,
                 live.usage.cached_tokens,
+                live.units_per_second,
             ),
-            (12, 50, 4, 1, 1200, 400, Some(300))
+            (12, 50, 4, 1, 1200, 400, Some(300), Some(2.5))
         );
 
         app.finish(&project.id, "translate", Ok("done".into()))

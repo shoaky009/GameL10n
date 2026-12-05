@@ -4,16 +4,14 @@ use crate::{
     Application, CancellationToken, CoreError,
     application::{CachedAnalysis, EXTRACTION_DIR},
     metrics::{MODE_CONTINUED, MODE_NEW},
-    settings::{
-        FORMAT_PLAIN_TEXT, MAX_CONCURRENT_TRANSLATIONS, PROTOCOL_RESPONSES, project_settings_keys,
-    },
+    settings::{MAX_CONCURRENT_TRANSLATIONS, project_settings_keys},
     task_op,
 };
 use gamel10n_engines::protocol::ExtractionResult;
 use gamel10n_translation::files::{read_json, write_json, write_json_compact};
 use gamel10n_translation::{
     execution::{MEMORY_DIR, TranslationEngine, TranslationOptions, TranslationRunResult},
-    provider::{ApiProtocol, OpenAiProvider, ProviderSettings, TranslationFormat},
+    provider::OpenAiProvider,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -116,6 +114,101 @@ mod tests {
             ..Default::default()
         };
         (root, app, project.id, options)
+    }
+
+    #[tokio::test]
+    async fn project_primary_apis_receive_distinct_requests_concurrently() {
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+        };
+        let (_root, app, project, _) = trial_fixture().await;
+        let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for (id, listener) in [("first", &first), ("second", &second)] {
+            app.save_api_profile(
+                crate::settings::ApiProfile {
+                    id: id.into(),
+                    name: id.into(),
+                    model: id.into(),
+                    endpoint: format!("http://{}/v1", listener.local_addr().unwrap()),
+                    protocol: "ChatCompletions".into(),
+                    translation_format: crate::settings::FORMAT_PLAIN_TEXT.into(),
+                    max_concurrency: Some(1),
+                    ..Default::default()
+                },
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        }
+        app.save_project_settings(
+            &project,
+            serde_json::json!({
+                "translationProfileIds": ["first", "second", "unused"],
+                "translationPrimaryProfileCount": 2
+            }),
+        )
+        .await
+        .unwrap();
+        let options = TranslationOptions {
+            unit_ids: Some(vec!["line-1".into(), "line-2".into()]),
+            retranslation_id: Some("a".repeat(32)),
+            ..Default::default()
+        };
+        let respond = async {
+            // Hold both connections open before answering either API.
+            let ((first, _), (second, _)) =
+                tokio::try_join!(first.accept(), second.accept()).unwrap();
+            for stream in [first, second] {
+                let mut reader = BufReader::new(stream);
+                let mut length = None;
+                loop {
+                    let mut header = String::new();
+                    assert!(reader.read_line(&mut header).await.unwrap() > 0);
+                    if header == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = Some(value.trim().parse().unwrap());
+                    }
+                }
+                let mut request = vec![0; length.unwrap()];
+                reader.read_exact(&mut request).await.unwrap();
+                let request: Value = serde_json::from_slice(&request).unwrap();
+                let source = request["messages"].as_array().unwrap().last().unwrap()["content"]
+                    .as_str()
+                    .unwrap();
+                let translation = if source.contains("Hello") {
+                    "你好呀"
+                } else {
+                    assert!(source.contains("Goodbye"), "{source}");
+                    "再见啦"
+                };
+                let body = serde_json::json!({"choices":[{"finish_reason":"stop","message":{"content":translation}}]}).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                reader
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(app.translate_project(&project, options), respond)
+        })
+        .await
+        .unwrap();
+        let result = result.unwrap();
+        assert_eq!((result.completed, result.failed), (2, 0));
+        assert_eq!(result.translations["line-1"], "你好呀");
+        assert_eq!(result.translations["line-2"], "再见啦");
     }
 
     #[test]
@@ -420,7 +513,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_install_after_adaptation_requires_preview_translation_and_tracks_toggle_and_wait() {
+    async fn auto_install_after_adaptation_requires_preview_translation_and_tracks_toggle_and_wait()
+    {
         let (_root, app, id, _) = trial_fixture().await;
         let analysis = app
             .cached_analysis(&id)
@@ -437,7 +531,11 @@ mod tests {
         let snapshot = app.project_snapshot(&id).await.unwrap();
         assert!(!snapshot.has_preview_translated);
         assert!(!snapshot.auto_install_after_adapt);
-        assert!(app.set_auto_install_after_adaptation(&id, true).await.is_err());
+        assert!(
+            app.set_auto_install_after_adaptation(&id, true)
+                .await
+                .is_err()
+        );
 
         // Translating selected preview text enables arming and toggling.
         let run = app
@@ -455,11 +553,33 @@ mod tests {
         assert!(snapshot.has_preview_translated);
         assert!(!snapshot.auto_install_after_adapt);
 
-        assert!(app.set_auto_install_after_adaptation(&id, true).await.unwrap());
-        assert!(app.project_snapshot(&id).await.unwrap().auto_install_after_adapt);
-        assert!(!app.set_auto_install_after_adaptation(&id, false).await.unwrap());
-        assert!(!app.project_snapshot(&id).await.unwrap().auto_install_after_adapt);
-        assert!(app.set_auto_install_after_adaptation(&id, true).await.unwrap());
+        assert!(
+            app.set_auto_install_after_adaptation(&id, true)
+                .await
+                .unwrap()
+        );
+        assert!(
+            app.project_snapshot(&id)
+                .await
+                .unwrap()
+                .auto_install_after_adapt
+        );
+        assert!(
+            !app.set_auto_install_after_adaptation(&id, false)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !app.project_snapshot(&id)
+                .await
+                .unwrap()
+                .auto_install_after_adapt
+        );
+        assert!(
+            app.set_auto_install_after_adaptation(&id, true)
+                .await
+                .unwrap()
+        );
 
         let plan = app.take_auto_install_plan(&id).await.unwrap();
         assert_eq!(
@@ -664,45 +784,49 @@ impl Drop for Permit {
 impl Application {
     pub async fn translation_providers(&self, id: &str) -> Result<Vec<OpenAiProvider>, CoreError> {
         let project = self.store.get(id).await?;
-        let settings = self.settings().await?;
-        let configured = settings
-            .api_configuration
-            .project_translation_chain(&project.settings);
-        if configured.is_empty() {
-            return Err(CoreError::InvalidData("请先配置翻译 API 链。".into()));
-        }
-        let mut providers = Vec::new();
-        for id in configured {
-            let profile = settings
-                .api_configuration
-                .profiles
-                .iter()
-                .find(|profile| profile.id == id)
-                .ok_or_else(|| {
-                    CoreError::InvalidData("所选翻译 API 配置不存在，请重新选择。".into())
-                })?;
-            let provider = OpenAiProvider::new(ProviderSettings {
-                endpoint: profile.endpoint.clone(),
-                api_key: self.decrypt_key(profile).await?,
-                model: profile.model.clone(),
-                protocol: if profile.protocol == PROTOCOL_RESPONSES {
-                    ApiProtocol::Responses
-                } else {
-                    ApiProtocol::ChatCompletions
-                },
-                translation_format: if profile.translation_format == FORMAT_PLAIN_TEXT {
-                    TranslationFormat::PlainText
-                } else {
-                    TranslationFormat::JsonBatch
-                },
-                analysis_reasoning_effort: profile.analysis_reasoning_effort.clone(),
-                max_concurrency: Some(profile.concurrency_limit()?),
-            })
-            .map_err(|error| CoreError::InvalidData(error.to_string()))?
-            .with_display_name(profile.name.clone());
-            providers.push(provider);
-        }
+        let (providers, _) = self
+            .load_translation_providers(id, &project.settings)
+            .await?;
         Ok(providers)
+    }
+
+    async fn load_translation_providers(
+        &self,
+        id: &str,
+        project_settings: &Value,
+    ) -> Result<(Vec<OpenAiProvider>, usize), CoreError> {
+        let settings = self.settings().await?;
+        let (configured, primary_count) = settings
+            .api_configuration
+            .project_translation_profiles(project_settings);
+        if configured.is_empty() {
+            return Err(CoreError::InvalidData("请先选择可用的翻译 API。".into()));
+        }
+        let mut providers = Vec::with_capacity(configured.len());
+        let mut active_primaries = 0;
+        let mut unavailable = Vec::new();
+        for (index, profile) in configured.into_iter().enumerate() {
+            match self
+                .decrypt_key(profile)
+                .await
+                .and_then(|key| profile.translation_provider(key))
+            {
+                Ok(provider) => {
+                    providers.push(provider);
+                    active_primaries += usize::from(index < primary_count);
+                }
+                Err(error) => {
+                    unavailable.push(format!("翻译 API「{}」不可用：{error}", profile.name))
+                }
+            }
+        }
+        if providers.is_empty() {
+            return Err(CoreError::InvalidData(unavailable.join("\n")));
+        }
+        for message in unavailable {
+            self.log_task_message(id, &message).await;
+        }
+        Ok((providers, active_primaries.max(1)))
     }
 
     async fn translation_permit(
@@ -757,19 +881,22 @@ impl Application {
                 .unwrap_or(TranslationOptions::DEFAULT_BATCH_SIZE as u64)
                 as usize;
         }
-        let providers = self.translation_providers(id).await?;
+        let (providers, primary_count) = self
+            .load_translation_providers(id, &project.settings)
+            .await?;
+        options.primary_provider_count = primary_count;
         let policy = crate::workbench::validated_policy(&project.settings)?;
         let directory = self.store.directory(id)?;
         self.report_translation_progress(
             id,
             operation,
             &format!(
-                "文本翻译 API 链：{}",
-                providers
-                    .iter()
-                    .map(|provider| format!("{}（{}）", provider.display_name(), provider.model()))
-                    .collect::<Vec<_>>()
-                    .join(" → ")
+                "文本翻译 API：{}",
+                format_translation_groups(&providers, primary_count, |provider| format!(
+                    "{}（{}）",
+                    provider.display_name(),
+                    provider.model()
+                ))
             ),
             None,
         )
@@ -947,12 +1074,7 @@ impl Application {
                 )
                 .await;
                 let built = self
-                    .generate_patch_in_task(
-                        id,
-                        options.unit_ids.as_deref(),
-                        false,
-                        &cancellation,
-                    )
+                    .generate_patch_in_task(id, options.unit_ids.as_deref(), false, &cancellation)
                     .await?;
                 patch = Some(built.clone());
                 if options.install_patch_after {
@@ -1154,19 +1276,34 @@ impl Application {
                 .unwrap_or_else(|| "配置不可用".into())
         };
         let analysis = analysis.map(label).unwrap_or_else(|| "未选择".into());
-        let chain = configuration.project_translation_chain(&project.settings);
-        let translation = if chain.is_empty() {
-            "未选择".into()
-        } else {
-            chain
-                .iter()
-                .map(|id| label(id))
-                .collect::<Vec<_>>()
-                .join(" → ")
-        };
+        let (ids, primary_count) = configuration.project_translation_groups(&project.settings);
+        let translation = format_translation_groups(&ids, primary_count, |id| label(id));
         Ok(format!(
-            "分析 API：{analysis}\n用途：智能识别、适配和总结\n翻译 API 链：{translation}\n用途：文本翻译、重译和候选译文"
+            "分析 API：{analysis}\n用途：智能识别、适配和总结\n翻译 API：{translation}\n用途：文本翻译、重译和候选译文"
         ))
+    }
+}
+
+fn format_translation_groups<T>(
+    profiles: &[T],
+    primary_count: usize,
+    label: impl Fn(&T) -> String,
+) -> String {
+    match profiles {
+        [] => "未选择".into(),
+        [one] => label(one),
+        _ => {
+            let (primary, backup) = profiles.split_at(primary_count);
+            let mut text = format!(
+                "主力 {}",
+                primary.iter().map(&label).collect::<Vec<_>>().join(" + ")
+            );
+            if !backup.is_empty() {
+                text.push_str("　备用 ");
+                text.push_str(&backup.iter().map(label).collect::<Vec<_>>().join(" → "));
+            }
+            text
+        }
     }
 }
 

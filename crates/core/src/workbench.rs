@@ -1531,6 +1531,8 @@ mod tests {
                 failed: 0,
                 usage: Default::default(),
                 message: "候选译文已保存".into(),
+                units_per_second: None,
+                provider_states: Vec::new(),
                 updates: BTreeMap::from([("1".into(), "新候选[name]".into())]),
                 failure_updates: BTreeMap::from([("1".into(), None)]),
             },

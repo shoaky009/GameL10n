@@ -159,7 +159,12 @@ export global App {
     out property <length> project-row-height: 62px;
     in-out property <[TextRow]> texts;
     in-out property <[NamedRow]> apis;
-    in-out property <[NamedRow]> chain;
+    in-out property <[NamedRow]> primary-chain;
+    in-out property <[NamedRow]> fallback-chain;
+    in-out property <[NamedRow]> available-translation-apis;
+    in-out property <[string]> available-translation-api-names;
+    in-out property <bool> translation-api-inherited;
+    in-out property <int> primary-concurrency;
     in-out property <[EngineRow]> engines;
     in-out property <[NamedRow]> versions;
     in-out property <[StandardListViewItem]> adapter-items;
@@ -228,6 +233,8 @@ export global App {
     in-out property <bool> auto-install-after-adapt;
     in-out property <string> preview-translation-message;
     in-out property <float> preview-translation-progress;
+    in-out property <string> preview-translation-rate;
+    in-out property <string> preview-provider-progress;
     in-out property <TokenDisplay> preview-translation-usage;
     out property <bool> can-start-translation: !preview-translation-running && (!busy || ((task-operation == "adapt" || task-operation == "recognize") && (translation-preview || preview-translation-resumable)));
     out property <bool> can-auto-install-after-adapt: recognition-running && (has-preview-translated || preview-translation-running || auto-install-after-adapt);
@@ -237,6 +244,8 @@ export global App {
     in-out property <string> counts;
     in-out property <string> task-message;
     in-out property <string> task-operation;
+    in-out property <string> task-rate;
+    in-out property <string> task-provider-progress;
     in-out property <TokenDisplay> task-usage;
     in-out property <string> task-api-summary;
     out property <string> task-api: task-api-for(task-operation, task-api-summary);

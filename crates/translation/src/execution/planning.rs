@@ -6,19 +6,18 @@ pub(super) fn select_units<'units, 'options>(
     policy: &TranslationPolicy,
     options: &'options TranslationOptions,
 ) -> Result<Selection<'units, 'options>, ExecutionError> {
-    if providers.is_empty()
+    if !(1..=providers.len()).contains(&options.primary_provider_count)
         || !(1..=TranslationOptions::MAX_BATCH_SIZE).contains(&options.batch_size)
         || policy.target_language.trim().is_empty()
     {
         return Err(ExecutionError::Invalid(format!(
-            "请配置翻译 API 链、目标语言和每批文本数（1–{}）。",
+            "请配置主力翻译 API、目标语言和每批文本数（1–{}）。",
             TranslationOptions::MAX_BATCH_SIZE
         )));
     }
     if options.candidate_only && options.retranslation_id.is_some()
         || options.retranslation_id.as_deref().is_some_and(|id| {
-            id.len() != RETRANSLATION_ID_HEX_LEN
-                || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            id.len() != RETRANSLATION_ID_HEX_LEN || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
         })
         || options.retranslation_id.is_some() && options.unit_ids.is_none()
     {
@@ -63,6 +62,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         let policy = self.policy;
         // Recover every matching paid response before choosing a new batch size or scope.
         let mut recovered_receipts = Vec::new();
+        let mut unresolved_receipts = Vec::new();
         for (receipt_key, receipt) in &self.journal.pending {
             if receipt.request.candidate_only != options.candidate_only
                 || receipt.request.retranslation_id != options.retranslation_id
@@ -106,6 +106,11 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                 )
                 .await?;
             state = committed;
+            let successful: HashSet<_> = recovery_units
+                .iter()
+                .filter(|unit| updates.contains_key(&unit.id))
+                .map(|unit| memory_key(unit, policy))
+                .collect();
             for (id, text) in updates {
                 if selected.is_none_or(|ids| ids.contains(id.as_str())) {
                     self.completed.insert(&id, &text)?;
@@ -121,9 +126,26 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                 .iter()
                 .all(|unit| compatible.contains(&unit.memory_key))
             {
-                recovered_receipts.push(receipt_key.clone());
+                if receipt.prior_outcome_unknown
+                    && !receipt
+                        .request
+                        .units
+                        .iter()
+                        .all(|unit| successful.contains(&unit.memory_key))
+                {
+                    let mut unresolved = receipt.clone();
+                    unresolved
+                        .request
+                        .units
+                        .retain(|unit| !successful.contains(&unit.memory_key));
+                    unresolved.response = None;
+                    unresolved_receipts.push((receipt_key.clone(), unresolved));
+                } else {
+                    recovered_receipts.push(receipt_key.clone());
+                }
             }
         }
+        self.journal.pending.extend(unresolved_receipts);
         for key in recovered_receipts {
             self.journal.pending.remove(&key);
             if self
@@ -229,7 +251,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             .pending
             .values()
             .filter(|receipt| {
-                receipt.response.is_none()
+                (receipt.response.is_none() || receipt.prior_outcome_unknown)
                     && receipt.request.candidate_only == options.candidate_only
                     && receipt.request.retranslation_id == options.retranslation_id
             })

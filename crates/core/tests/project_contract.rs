@@ -18,7 +18,8 @@ async fn indexed_projects_remain_usable_without_their_metadata() {
         let settings = json!({
             "analysisProfileId": "analysis",
             "translationProfileId": "legacy",
-            "translationProfileIds": ["translation"]
+            "translationProfileIds": ["translation", "second", "backup"],
+            "translationPrimaryProfileCount": 2
         });
         app.save_project_settings(&project.id, settings.clone())
             .await
