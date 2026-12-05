@@ -791,6 +791,7 @@ mod tests {
                 source_text: "こんにちは".into(),
                 context: String::new(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
             TranslationUnit {
                 id: "u2".into(),
@@ -801,6 +802,7 @@ mod tests {
                 source_text: "さようなら".into(),
                 context: String::new(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
         ];
         write_json(
@@ -808,6 +810,7 @@ mod tests {
             &crate::StoredAnalysis {
                 schema_version: 1,
                 coverage_pending: false,
+                fixed_output_encoding: None,
                 format: "test".into(),
                 source_directory: game.clone(),
                 resource_files: vec!["script.txt".into()],

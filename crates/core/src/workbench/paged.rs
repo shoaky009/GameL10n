@@ -136,7 +136,12 @@ impl Session {
     ) {
         let base = Status::effective(state);
         let old = self.overlay.remove(&i).map_or(base, |e| e.status);
-        state.read_edits(edits, unit, &self.policy.target_language);
+        state.read_edits(
+            edits,
+            unit,
+            &self.policy.target_language,
+            self.pages.fixed_output_encoding,
+        );
         let status = Status::effective(state);
         if state.edit.is_some() || state.previous_edit.is_some() || state.candidate.is_some() {
             self.overlay.insert(
@@ -247,8 +252,14 @@ impl Session {
         let i = self.selected(id)?;
         let (unit, mut state) = self.raw(i)?;
         if self.overlay.contains_key(&i) {
-            self.edits
-                .read(|e| state.read_edits(e, &unit, &self.policy.target_language))?;
+            self.edits.read(|e| {
+                state.read_edits(
+                    e,
+                    &unit,
+                    &self.policy.target_language,
+                    self.pages.fixed_output_encoding,
+                )
+            })?;
         }
         Ok(state.row(&unit))
     }
@@ -318,7 +329,11 @@ impl Session {
         let mut rows = Vec::new();
         let mut loaded = None;
         let mut detail = Vec::new();
-        for rank in offset..offset.saturating_add(limit.clamp(1, MAX_PAGE_SIZE)).min(total) {
+        for rank in offset
+            ..offset
+                .saturating_add(limit.clamp(1, MAX_PAGE_SIZE))
+                .min(total)
+        {
             let i = self.ordinal(rank);
             if loaded != Some(i / SIZE) {
                 detail = self.pages.rows(i / SIZE)?;
@@ -326,8 +341,14 @@ impl Session {
             }
             let (unit, state) = &mut detail[i % SIZE];
             if self.overlay.contains_key(&i) {
-                self.edits
-                    .read(|e| state.read_edits(e, unit, &self.policy.target_language))?;
+                self.edits.read(|e| {
+                    state.read_edits(
+                        e,
+                        unit,
+                        &self.policy.target_language,
+                        self.pages.fixed_output_encoding,
+                    )
+                })?;
             }
             rows.push(state.row(unit));
         }
@@ -462,8 +483,13 @@ impl Application {
                     let Some(session) = slot.as_mut() else {
                         return Ok(None);
                     };
-                    session.sync_edits(false)?;
-                    read(session).map(Some)
+                    let result = (|| {
+                        session.pages.open_data()?;
+                        session.sync_edits(false)?;
+                        read(session).map(Some)
+                    })();
+                    session.pages.close_data();
+                    result
                 })();
                 if !repair && matches!(result, Err(CoreError::DamagedWorkbench(_))) {
                     *slot = None;
@@ -496,7 +522,12 @@ impl Application {
                 rows.push((i, unit.clone(), state.clone()));
             }
             let store = Arc::clone(&s.edits);
-            let count = edit.commit(&store, &s.policy.target_language, &rows)?;
+            let count = edit.commit(
+                &store,
+                &s.policy.target_language,
+                s.pages.fixed_output_encoding,
+                &rows,
+            )?;
             store.read(|saved| {
                 for (i, unit, mut state) in rows {
                     s.apply_edit(i, &unit, &mut state, saved);
@@ -572,7 +603,10 @@ impl Application {
         })
         .await
     }
-    pub(crate) async fn disk_summary(&self, id: &str) -> Result<Option<WorkbenchSummary>, CoreError> {
+    pub(crate) async fn disk_summary(
+        &self,
+        id: &str,
+    ) -> Result<Option<WorkbenchSummary>, CoreError> {
         self.paged(id, Arc::new(self.lock_project(id).await?), |s| {
             Ok(s.summary.clone())
         })

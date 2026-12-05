@@ -12,13 +12,14 @@ use std::{
 use gamel10n_translation::{
     files::{hash_file, read_json},
     storage::SHA256_HEX_LEN,
+    text::FixedOutputEncoding,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
     EngineError,
-    protocol::PROTOCOL_VERSION,
+    protocol::{PROTOCOL_VERSION, ProbeResult},
     vntextpatch::{BUILTIN_FORMATS, FORMATS},
 };
 
@@ -76,6 +77,54 @@ impl AdapterHandle {
             Self::BuiltinKirikiriSmil => BUILTIN_KIRIKIRI_SMIL_ID,
         }
     }
+
+    /// Returns a fixed text encoding constraint for the selected adapter and resource probe.
+    pub fn fixed_output_encoding(
+        &self,
+        probe: Option<&ProbeResult>,
+    ) -> Result<Option<FixedOutputEncoding>, EngineError> {
+        match self {
+            Self::Native { format } => Ok(BUILTIN_FORMATS
+                .iter()
+                .find(|candidate| candidate.key.eq_ignore_ascii_case(format))
+                .and_then(|candidate| candidate.fixed_output_encoding())),
+            Self::Python {
+                id,
+                version,
+                package_directory,
+                ..
+            } => {
+                let manifest = package_directory
+                    .as_deref()
+                    .filter(|directory| directory.join(PACKAGE_MANIFEST_FILE).is_file())
+                    .map(PackageManifest::load_runtime)
+                    .transpose()?
+                    .map(|(manifest, _)| manifest);
+                if manifest
+                    .as_ref()
+                    .is_some_and(|manifest| manifest.manifest_version != PYTHON_MANIFEST_VERSION)
+                {
+                    return Ok(None);
+                }
+                let (id, version) = manifest
+                    .as_ref()
+                    .map_or((id.as_str(), version.as_str()), |manifest| {
+                        (manifest.id.as_str(), manifest.version.as_str())
+                    });
+                if let Some(probe) =
+                    probe.filter(|probe| probe.adapter_id == id && probe.adapter_version == version)
+                    && let Some(encoding) = probe.fixed_output_encoding()?
+                {
+                    return Ok(Some(encoding));
+                }
+                if let Some(manifest) = manifest {
+                    return manifest.fixed_output_encoding();
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -111,6 +160,14 @@ impl PackageManifest {
     pub fn load(directory: &Path) -> Result<Self, EngineError> {
         read_json(&directory.join(PACKAGE_MANIFEST_FILE))
             .map_err(|error| EngineError::Protocol(error.to_string()))
+    }
+
+    pub fn fixed_output_encoding(&self) -> Result<Option<FixedOutputEncoding>, EngineError> {
+        self.metadata
+            .get(crate::protocol::FIXED_OUTPUT_ENCODING_HINT)
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|error| EngineError::Protocol(format!("fixedOutputEncoding 无效：{error}")))
     }
 
     /// Resolves an explicitly verified Python replacement without changing a project's source identity.
@@ -185,6 +242,7 @@ impl PackageManifest {
                 self.id, self.version
             )));
         }
+        self.fixed_output_encoding()?;
         if self.package_files.is_empty() || !self.package_files.contains_key(ADAPTER_ENTRY_PATH) {
             return Err(EngineError::Protocol(format!(
                 "Python 发布包缺少完整文件哈希或 {ADAPTER_ENTRY_PATH}。"
@@ -965,6 +1023,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_fixed_output_encoding_covers_existing_projects_without_probe_hints() {
+        let adapter = AdapterHandle::Native {
+            format: "Kaguya".into(),
+        };
+        assert_eq!(
+            adapter.fixed_output_encoding(None).unwrap(),
+            Some(FixedOutputEncoding::Cp932)
+        );
+        for format in ["KirikiriKs", "Qlie", "Mware", "CatSystem", "SilkysMap"] {
+            let adapter = AdapterHandle::Native {
+                format: format.into(),
+            };
+            assert_eq!(
+                adapter.fixed_output_encoding(None).unwrap(),
+                None,
+                "{format}"
+            );
+        }
+    }
+
+    #[test]
+    fn dynamic_fixed_output_encoding_uses_current_probe_or_explicit_package_declaration() {
+        let root = tempfile::tempdir().unwrap();
+        let adapter = AdapterHandle::Python {
+            entry: root.path().join(ADAPTER_ENTRY_PATH),
+            package_directory: Some(root.path().into()),
+            id: "engine.fixture".into(),
+            version: "2".into(),
+        };
+        let mut probe: ProbeResult = serde_json::from_value(serde_json::json!({
+            "engineId": "fixture", "adapterId": "engine.fixture", "adapterVersion": "1",
+            "description": "fixture", "requiredFiles": ["text.dat"],
+            "buildHints": {"fixedOutputEncoding": "cp932"}
+        }))
+        .unwrap();
+        assert_eq!(adapter.fixed_output_encoding(Some(&probe)).unwrap(), None);
+        probe.adapter_version = "2".into();
+        assert_eq!(
+            adapter.fixed_output_encoding(Some(&probe)).unwrap(),
+            Some(FixedOutputEncoding::Cp932)
+        );
+        let manifest = serde_json::json!({"id": "engine.fixture", "version": "2", "manifestVersion": 4, "fixedOutputEncoding": "cp932"});
+        fs::write(
+            root.path().join(PACKAGE_MANIFEST_FILE),
+            manifest.to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            adapter.fixed_output_encoding(None).unwrap(),
+            Some(FixedOutputEncoding::Cp932)
+        );
+    }
+
+    #[test]
     fn documentation_names_match_exact_basenames_and_document_extensions() {
         for stem in [
             "README",
@@ -1105,7 +1217,7 @@ mod tests {
         let legacy_path = legacy.join("package.json");
         write_json(
             &legacy_path,
-            &json!({"id":"engine.example","version":"legacy","manifestVersion":3}),
+            &json!({"id":"engine.example","version":"legacy","manifestVersion":3,"fixedOutputEncoding":"cp932"}),
         )
         .expect("fixture");
         let source_hash = hash_file(&legacy_path).expect("hash");
@@ -1131,6 +1243,30 @@ mod tests {
         assert_eq!(runtime, python);
         assert_eq!(manifest.version, "python");
         assert!(manifest.handle(&runtime).is_ok());
+        let old_handle = AdapterHandle::Python {
+            entry: legacy.join(ADAPTER_ENTRY_PATH),
+            package_directory: Some(legacy.clone()),
+            id: "engine.example".into(),
+            version: "legacy".into(),
+        };
+        let old_probe: ProbeResult = serde_json::from_value(json!({
+            "engineId":"example", "adapterId":"engine.example", "adapterVersion":"legacy",
+            "description":"example", "requiredFiles":["text.dat"],
+            "buildHints": {"fixedOutputEncoding":"cp932"}
+        }))
+        .unwrap();
+        assert_eq!(
+            old_handle.fixed_output_encoding(Some(&old_probe)).unwrap(),
+            None
+        );
+        assert_eq!(
+            manifest
+                .handle(&runtime)
+                .unwrap()
+                .fixed_output_encoding(Some(&old_probe))
+                .unwrap(),
+            None
+        );
         assert_eq!(hash_file(&legacy_path).expect("hash"), source_hash);
         fs::write(python.join("src/adapter.py"), "changed").expect("tamper");
         assert!(manifest.handle(&runtime).is_err());

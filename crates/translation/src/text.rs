@@ -2,6 +2,7 @@
 
 use crate::{TranslationUnit, ValidationIssue};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::LazyLock,
@@ -10,7 +11,95 @@ use std::{
 pub(crate) const DOUBLE_BRACKET_OPEN: &str = "[[";
 pub(crate) const DOUBLE_BRACKET_CLOSE: &str = "]]";
 pub const ISSUE_PLACEHOLDER_MISMATCH: &str = "placeholder-mismatch";
+pub const ISSUE_UNENCODABLE_TRANSLATION: &str = "unencodable-translation";
 const HEAVENLY_STEMS: [char; 10] = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'];
+
+/// The character repertoire of a script writer with a fixed output encoding.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FixedOutputEncoding {
+    Cp932,
+}
+
+impl FixedOutputEncoding {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cp932 => "CP932",
+        }
+    }
+
+    fn can_encode_character(self, character: char) -> bool {
+        // Each bit represents one BMP codepoint, least significant bit first.
+        // The set contains the CP932 characters whose encoding round-trips exactly.
+        // This excludes the six extra aliases accepted by Python's cp932 encoder
+        // and matches the 9,402 characters accepted by .NET's strict CP932 encoder.
+        // Regenerate with scripts/generate-cp932-repertoire.py.
+        const CP932: &[u8; 8192] = include_bytes!("../resources/cp932-roundtrip.bin");
+        match self {
+            Self::Cp932 => {
+                let codepoint = character as usize;
+                codepoint <= 0xFFFF && CP932[codepoint / 8] & (1 << (codepoint % 8)) != 0
+            }
+        }
+    }
+
+    pub fn can_encode(self, text: &str) -> bool {
+        text.chars()
+            .all(|character| self.can_encode_character(character))
+    }
+
+    /// Returns true only for languages with a representative incompatible sample.
+    pub fn incompatible_with_language(self, language: &str) -> bool {
+        let language = language.trim().to_ascii_lowercase().replace('_', "-");
+        let chinese = matches!(language.as_str(),
+            "中文" | "简体中文" | "繁体中文" | "簡體中文" | "繁體中文"
+            | "中文（简体）" | "中文（繁体）" | "中文(简体)" | "中文(繁体)"
+            | "中文（簡體）" | "中文（繁體）" | "中文(簡體)" | "中文(繁體)"
+            | "汉语" | "漢語" | "chinese" | "simplified chinese" | "traditional chinese"
+            | "chinese (simplified)" | "chinese (traditional)" | "zh" | "zh-cn" | "zh-sg"
+            | "zh-tw" | "zh-hk" | "zh-mo" | "zh-hans" | "zh-hant"
+        ) || language.starts_with("zh-hans-") || language.starts_with("zh-hant-");
+        chinese && !self.can_encode("这是一个中文翻译。這是一個中文譯文。")
+    }
+
+    pub fn validate(self, unit: &TranslationUnit, translated: &str) -> Option<ValidationIssue> {
+        const MAX_EXAMPLES: usize = 8;
+        let mut unsupported = Vec::new();
+        for character in translated
+            .chars()
+            .filter(|&character| !self.can_encode_character(character))
+        {
+            if !unsupported.contains(&character) {
+                unsupported.push(character);
+                if unsupported.len() > MAX_EXAMPLES {
+                    break;
+                }
+            }
+        }
+        if unsupported.is_empty() {
+            return None;
+        }
+        let suffix = if unsupported.len() > MAX_EXAMPLES {
+            "等"
+        } else {
+            ""
+        };
+        let samples = unsupported
+            .into_iter()
+            .take(MAX_EXAMPLES)
+            .map(|character| format!("“{character}”（U+{:04X}）", character as u32))
+            .collect::<Vec<_>>()
+            .join("、");
+        Some(ValidationIssue {
+            code: ISSUE_UNENCODABLE_TRANSLATION.into(),
+            message: format!(
+                "译文含有 {} 无法编码的字符：{samples}{suffix}。请使用智能适配配置目标语言支持。",
+                self.label()
+            ),
+            unit_id: Some(unit.id.clone()),
+        })
+    }
+}
 
 static MARKERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\((?:\*|#?[+-]?xx?\d+(?:%?x\d+)?%?)\)|\{[^{}\r\n]+\}|</?[A-Za-z][A-Za-z0-9_-]*(?:[^<>"'\r\n]|"[^"\r\n]*"|'[^'\r\n]*')*>|%%|%(?:\d+\$)?[-+0 #]*\d*(?:\.\d+)?[sdifuxX]|\\[nrt]"#).expect("constant marker regex")
@@ -345,6 +434,7 @@ mod tests {
             speaker: None,
             kind: "dialogue".into(),
             protected_tokens: None,
+            shared_text_group: None,
         }
     }
     #[test]
@@ -356,6 +446,31 @@ mod tests {
         let text = protected.restore(&protected.text.replace("Hi", "你好").replace("also", "也"));
         assert!(validate(&source, &text).is_empty());
         assert!(!validate(&source, &text.replace("[name]", "")).is_empty());
+    }
+    #[test]
+    fn cp932_repertoire_matches_strict_encoding() {
+        let encoding = FixedOutputEncoding::Cp932;
+        assert!(encoding.can_encode("日本語・中文・英語 123"));
+        for character in [
+            '这', '你', '们', '😀', '\u{00a2}', '\u{00a3}', '\u{00ac}', '\u{2016}', '\u{2212}',
+            '\u{301c}',
+        ] {
+            assert!(!encoding.can_encode(&character.to_string()), "{character}");
+        }
+        assert!(encoding.can_encode("￠￡￢∥－～"));
+        assert_eq!(serde_json::to_string(&encoding).unwrap(), "\"cp932\"");
+    }
+    #[test]
+    fn fixed_encoding_issue_identifies_distinct_unsupported_characters() {
+        let encoding = FixedOutputEncoding::Cp932;
+        let source = unit("日本語");
+        assert!(encoding.validate(&source, "中文").is_none());
+        let issue = encoding.validate(&source, "这是这你").unwrap();
+        assert_eq!(issue.code, ISSUE_UNENCODABLE_TRANSLATION);
+        assert_eq!(issue.unit_id.as_deref(), Some("id"));
+        assert_eq!(issue.message.matches("“这”").count(), 1);
+        assert!(issue.message.contains("“你”"));
+        assert!(issue.message.contains("U+8FD9"));
     }
     #[test]
     fn verification_text_preserves_wrappers_tags_and_short_names() {

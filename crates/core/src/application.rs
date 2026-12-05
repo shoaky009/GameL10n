@@ -13,8 +13,9 @@ use gamel10n_engines::{
     vntextpatch::VnTextPatch,
 };
 use gamel10n_translation::{
-    TranslationUnit,
+    SharedTextGroups, TranslationUnit,
     files::{hash_file, hash_text, read_json, write_json, write_json_compact},
+    text::FixedOutputEncoding,
     validate_units,
 };
 use serde::{Deserialize, Serialize};
@@ -107,6 +108,34 @@ pub struct StoredAnalysis {
     pub adapter: Option<gamel10n_engines::AdapterHandle>,
     #[serde(default)]
     pub probe: Option<gamel10n_engines::protocol::ProbeResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_output_encoding: Option<FixedOutputEncoding>,
+}
+
+impl StoredAnalysis {
+    fn refresh_fixed_output_encoding(&mut self) -> Result<(), gamel10n_engines::EngineError> {
+        let encoding = match &self.adapter {
+            Some(adapter) => adapter.fixed_output_encoding(self.probe.as_ref())?,
+            None => gamel10n_engines::AdapterHandle::Native {
+                format: self.format.clone(),
+            }
+            .fixed_output_encoding(self.probe.as_ref())?,
+        };
+        self.fixed_output_encoding = encoding;
+        Ok(())
+    }
+
+    pub(crate) fn output_encoding_warning(&self, target_language: &str) -> Option<String> {
+        let encoding = self.fixed_output_encoding?;
+        if encoding.incompatible_with_language(target_language) {
+            Some(format!(
+                "当前适配器仅能回填 {} 可表示的字符，无法完整支持目标语言（{target_language}）。建议先使用智能适配配置编码和字体支持，再进行全量翻译。",
+                encoding.label()
+            ))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -139,6 +168,8 @@ pub(crate) fn load_analysis(
             ));
         }
         validate_units(&native.extraction.units)?;
+        // The saved extraction remains browsable if its runtime package is unavailable.
+        let _ = native.refresh_fixed_output_encoding();
         if let Some(gamel10n_engines::AdapterHandle::Native { format }) = &native.adapter {
             let excluded = gamel10n_engines::vntextpatch::incompatible_resources_with(
                 format,
@@ -212,6 +243,7 @@ impl CachedAnalysis {
                     + unit.context.len()
                     + unit.kind.len()
                     + unit.speaker.as_ref().map_or(0, String::len)
+                    + unit.shared_text_group.as_ref().map_or(0, String::len)
                     + unit
                         .protected_tokens
                         .as_ref()
@@ -1280,6 +1312,7 @@ impl Application {
         let stored = StoredAnalysis {
             schema_version: ANALYSIS_SCHEMA_REFERENCE,
             coverage_pending: false,
+            fixed_output_encoding: None,
             format: format.into(),
             source_directory: project.game_directory.clone(),
             resource_files: files,
@@ -1317,7 +1350,7 @@ impl Application {
     async fn build_inner(
         &self,
         id: &str,
-        translations: BTreeMap<String, String>,
+        mut translations: BTreeMap<String, String>,
         cancellation: &CancellationToken,
     ) -> Result<PathBuf, CoreError> {
         let cached = self
@@ -1325,6 +1358,8 @@ impl Application {
             .await?
             .ok_or_else(|| CoreError::InvalidData("请先提取脚本文本。".into()))?;
         let analysis = cached.native()?;
+        SharedTextGroups::new(&analysis.extraction.units)?
+            .expand_translations(&mut translations)?;
         let project = self.store.get(id).await?;
         let root = self.store.directory(id)?;
         let baseline = Arc::clone(&cached);
@@ -1376,11 +1411,19 @@ impl Application {
     pub(crate) async fn commit_analysis(
         &self,
         id: &str,
-        stored: StoredAnalysis,
+        mut stored: StoredAnalysis,
     ) -> Result<(), CoreError> {
         let count = stored.extraction.units.len();
         let _project = self.lock_project(id).await?;
         let mut project = self.store.get(id).await?;
+        stored.refresh_fixed_output_encoding()?;
+        let encoding_warning =
+            stored.output_encoding_warning(&crate::workbench::policy(&project.settings).target_language);
+        if let Some(warning) = &encoding_warning
+            && !stored.extraction.warnings.contains(warning)
+        {
+            stored.extraction.warnings.push(warning.clone());
+        }
         let probe = stored.probe.as_ref();
         project.extra.remove("materialsCleanup");
         project.extra.insert(
@@ -1395,6 +1438,7 @@ impl Application {
                 "engineId": probe.map(|p| p.engine_id.as_str()).unwrap_or(&stored.format),
                 "completedAt": chrono::Utc::now().to_rfc3339(),
                 "warnings": stored.extraction.warnings,
+                "fixedOutputEncoding": stored.fixed_output_encoding,
                 "coveragePending": stored.coverage_pending,
                 "sourceMode": if stored.schema_version == ANALYSIS_SCHEMA_REFERENCE { "reference" } else { "snapshot" },
             }),
@@ -1427,6 +1471,9 @@ impl Application {
         self.workbenches.lock().await.remove(id);
         self.invalidate_paged_workbench(id);
         self.store.save(&project).await?;
+        if let Some(warning) = encoding_warning {
+            self.log_task_message(id, &warning).await;
+        }
         let _ = self.events.send(AppEvent::ProjectsChanged);
         Ok(())
     }

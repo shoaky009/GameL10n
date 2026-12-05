@@ -7,6 +7,8 @@ use std::io;
 /// Files outside this map still resolve in the game directory unless explicitly excluded.
 #[derive(Clone, Debug, Default)]
 pub struct AdaptationInputs {
+    /// Project target language used when checking a declared fixed output encoding.
+    pub target_language: Option<String>,
     /// Language used for optional font coverage advice before translations exist.
     pub font_probe_language: Option<String>,
     pub files: BTreeMap<String, PathBuf>,
@@ -23,6 +25,27 @@ pub struct AdaptationInputs {
 }
 
 impl AdaptationInputs {
+    pub(super) fn fixed_output_encoding_target(
+        &self,
+        adapter: &AdapterHandle,
+        probe: Option<&crate::protocol::ProbeResult>,
+    ) -> Result<Option<&str>, EngineError> {
+        let Some(language) = self.target_language.as_deref() else {
+            return Ok(None);
+        };
+        let Some(encoding) = adapter.fixed_output_encoding(probe)? else {
+            return Ok(None);
+        };
+        if encoding.incompatible_with_language(language) {
+            return Err(EngineError::Rejected(format!(
+                "适配器声明固定输出编码 {}，无法完整表示目标语言 {}。请实现并验证目标语言的脚本编码和运行时支持，保留已有文本身份与 Unicode 译文。",
+                encoding.label(),
+                language
+            )));
+        }
+        Ok(Some(language))
+    }
+
     fn bound_file(&self, relative: &str) -> Option<&PathBuf> {
         self.files.get(relative).or_else(|| {
             self.files

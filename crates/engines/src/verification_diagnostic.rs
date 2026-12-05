@@ -136,6 +136,11 @@ impl VerificationIssue {
             .to_string()
         };
         record("protectedTokens", tokens(expected), tokens(actual));
+        record(
+            "sharedTextGroup",
+            serde_json::json!(expected.shared_text_group).to_string(),
+            serde_json::json!(actual.shared_text_group).to_string(),
+        );
         self
     }
 

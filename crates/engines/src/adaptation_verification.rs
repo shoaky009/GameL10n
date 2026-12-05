@@ -264,6 +264,7 @@ impl FingerprintStats {
 struct DiscoveryInputs {
     evidence: Value,
     probe: ProbeResult,
+    fixed_encoding_target: Option<String>,
     resources: Vec<String>,
     game_launch_files: Vec<String>,
     staged_launch_files: Vec<String>,
@@ -369,6 +370,7 @@ async fn discover_inputs(
         stats.record_probe(&evidence);
         return Ok(DiscoveryInputs {
             evidence,
+            fixed_encoding_target: None,
             probe: probe
                 .ok_or_else(|| EngineError::Rejected("适配器未识别所选完整试验资源。".into()))?,
             resources: files.to_vec(),
@@ -479,6 +481,7 @@ async fn discover_inputs(
     // Probe only sees bounded copies; its actual reads and candidate set cover discovery
     // changes without reading the unrelated bodies of unselected archives.
     Ok(DiscoveryInputs {
+        fixed_encoding_target: None,
         evidence: json!({
             "gameCandidates":game_candidates,"stagedCandidates":staged_candidates,
             "gameComplete":game.complete,"stagedComplete":staged.complete,
@@ -606,6 +609,9 @@ fn fingerprint(
         inputs.serialize_entry("stagedResources", &staged_inputs)?;
         inputs.serialize_entry("approvedResources", &approved)?;
         inputs.serialize_entry("objective", &request.objective)?;
+        if let Some(language) = &discovery.fixed_encoding_target {
+            inputs.serialize_entry("fixedEncodingTarget", language)?;
+        }
         inputs.serialize_entry("baseline", &baseline)?;
         if include_coverage {
             inputs.serialize_entry("coverage", &samples(&coverage))?;
@@ -689,7 +695,7 @@ fn accept(
     verification: VerificationResult,
     request: &AdaptationRequest<'_>,
 ) -> Result<(), EngineError> {
-    let context = verification_context(request, state)?;
+    let context = verification_context(request, state, package["fixedEncodingTarget"].as_str())?;
     state.verified_package = Some(package);
     state.verified_fingerprint = Some(implementation.into());
     state.verification = Some(verification);
@@ -733,7 +739,13 @@ async fn inspect_inputs(
     )
     .await;
     stats.discovery_ms += started.elapsed().as_millis();
-    let discovery = discovery?;
+    let mut discovery = discovery?;
+    if !discovery_only {
+        discovery.fixed_encoding_target = request
+            .inputs
+            .fixed_output_encoding_target(handle, Some(&discovery.probe))?
+            .map(str::to_owned);
+    }
     let started = Instant::now();
     let fingerprint = fingerprint(
         request,
@@ -1665,8 +1677,14 @@ impl AdapterTest<'_, '_> {
             .or_else(|| probe.as_ref().map(|probe| &probe.required_files))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let package_info = json!({"directoryPath":package.path,"id":id,"version":version,"manifest":package.parsed,"manifestSha256":package.manifest_hash,"resourceFiles":selected,"resourceHashes":verification.as_ref().map(|result|&result.resource_hashes)});
+        let mut package_info = json!({"directoryPath":package.path,"id":id,"version":version,"manifest":package.parsed,"manifestSha256":package.manifest_hash,"resourceFiles":selected,"resourceHashes":verification.as_ref().map(|result|&result.resource_hashes)});
         if passed && stage == "finish-ready" {
+            if let Some(language) = request
+                .inputs
+                .fixed_output_encoding_target(&package.handle, probe.as_ref())?
+            {
+                package_info["fixedEncodingTarget"] = json!(language);
+            }
             accept(
                 state,
                 package_info.clone(),
@@ -1905,6 +1923,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fixed_output_encoding_blocks_incompatible_target_even_after_cached_verification() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, mut request, workspace, mut state) = fixture(root.path());
+        if !service.tools.python().is_file() {
+            return;
+        }
+        let adapter = workspace.join("src/adapter.py");
+        let source = fs::read_to_string(&adapter).unwrap().replace(
+            "description='fixture', requiredFiles=",
+            "description='fixture', buildHints={'fixedOutputEncoding':'cp932'}, requiredFiles=",
+        );
+        fs::write(adapter, source).unwrap();
+        let mut args = arguments();
+        args["coverageSamples"] = json!([
+            {"resourcePath":"text.json","locator":"0","sourceText":"原文"}
+        ]);
+        let token = CancellationToken::new();
+        // The test parser writes UTF-8 regardless of its declaration. Its previous complete
+        // acceptance must not override newly known target incompatibility.
+        let accepted = service
+            .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+            .await
+            .unwrap();
+        assert_eq!(accepted["stage"], "finish-ready", "{accepted}");
+        request.inputs.target_language = Some("zh-Hans".into());
+        let error = service
+            .finish_adapter(
+                &request,
+                &workspace,
+                &mut state,
+                &json!({"summary":"Fixture", "smallGameEvidence":"Complete fixture data"}),
+                &token,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("CP932"), "{error}");
+        let rejected = service
+            .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+            .await
+            .unwrap();
+        assert_eq!(rejected["passed"], false, "{rejected}");
+        assert!(rejected["diagnostics"].to_string().contains("CP932"));
+        assert!(state.verified_package.is_none());
+    }
+
+    #[tokio::test]
     async fn coverage_samples_reuse_the_verified_extraction_and_reject_mismatches() {
         let root = tempfile::tempdir().unwrap();
         let (service, request, workspace, mut state) = fixture(root.path());
@@ -1998,6 +2062,7 @@ mod tests {
             speaker: None,
             kind: "dialogue".into(),
             protected_tokens: None,
+            shared_text_group: None,
         }];
         let request = AdaptationRequest {
             baseline_units: &baseline,
@@ -2410,6 +2475,7 @@ mod tests {
                 speaker: None,
                 kind: "dialogue".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             })
             .collect();
         let request = AdaptationRequest {
@@ -2619,6 +2685,7 @@ mod tests {
             json!({"archive.bin":hash_file(&archive).expect("archive hash")}),
         );
         let discovery = DiscoveryInputs {
+            fixed_encoding_target: None,
             evidence: json!({"actualReads":{"ranges":[{"path":"archive.bin","offset":0,"length":65536,"sha256":"header"}]}}),
             probe: serde_json::from_value(json!({
                 "engineId":"fixture","adapterId":"engine.fixture","adapterVersion":"1",
@@ -2770,6 +2837,7 @@ mod tests {
         }))
         .expect("probe");
         let mut discovery = DiscoveryInputs {
+            fixed_encoding_target: None,
             evidence: json!({"gameComplete":false,"gameCandidates":{"text.json":21}}),
             probe,
             resources: vec!["text.json".into()],

@@ -6,7 +6,7 @@ pub(crate) mod font_advice;
 pub(crate) mod glyph_repair;
 mod verification;
 
-pub(crate) const VERIFIER_REVISION: u32 = 26;
+pub(crate) const VERIFIER_REVISION: u32 = 27;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},

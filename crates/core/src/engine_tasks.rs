@@ -40,6 +40,7 @@ use gamel10n_engines::{
     service::GeneratedAdapterReuseFailure,
 };
 use gamel10n_translation::{
+    SharedTextGroups,
     files::{hash_file, hash_text, read_json, write_json, write_json_compact},
     provider::{ApiProtocol, OpenAiProvider, ProviderSettings, TranslationFormat},
     storage::SHA256_HEX_LEN,
@@ -164,13 +165,21 @@ struct ExistingRecognition {
     extracted: Option<usize>,
     inventory: Inventory,
     known_game: bool,
+    encoding_warning: Option<String>,
 }
 
 impl ExistingRecognition {
     fn accepted_extraction(&self) -> Option<usize> {
-        self.extracted
-            .filter(|&count| count > 0 && (self.known_game || count >= SMALL_EXTRACTION_THRESHOLD))
+        self.extracted.filter(|&count| {
+            self.encoding_warning.is_none()
+                && count > 0
+                && (self.known_game || count >= SMALL_EXTRACTION_THRESHOLD)
+        })
     }
+}
+
+fn encoding_repair_instruction(warning: &str, instruction: &str) -> String {
+    format!("已确认回填限制：{warning}\n请复用已验证的解析器和现有文本身份，补齐目标语言的编码与字体支持，并完成译文回填验收。若文字覆盖尚未确认，同时核对主要文本来源。\n\n{instruction}")
 }
 
 fn catalog_adapter(project: &crate::GameProject) -> Option<AdapterVersion> {
@@ -571,7 +580,11 @@ impl Application {
             let project = self.open_project(id).await?;
             let directory = self.project_directory(id)?;
             let (task, _, _) = self.project_task_snapshot(id).await;
+            let retry_encoding_repair = task.as_ref().is_some_and(|task| {
+                task.operation == task_op::ADAPT && task.succeeded != Some(true)
+            }) && self.saved_output_encoding_warning(id).await?.is_some();
             crate::projects::extraction_coverage_pending(&project.extra)
+                || retry_encoding_repair
                 || tokio::task::spawn_blocking(move || {
                     has_unfinished_adaptation(&directory, task.as_ref())
                 })
@@ -633,19 +646,32 @@ impl Application {
                     return Ok(RecognitionResult::Extracted(count));
                 }
                 operation = task_op::ADAPT;
-                self.progress(id, operation, "本地复用未恢复文本，正在续接上次智能适配。")
+                let message = if recovered.encoding_warning.is_some() {
+                    "已恢复原文，发现目标语言编码仍受限制，正在续接智能适配。"
+                } else {
+                    "本地复用未恢复足够的文本，正在续接上次智能适配。"
+                };
+                self.progress(id, operation, message)
                     .await;
             }
             if continuing {
+                let encoding_warning = self.saved_output_encoding_warning(id).await?;
+                let (instruction, objective) = if let Some(warning) = &encoding_warning {
+                    self.progress(id, task_op::ADAPT, &format!("{warning} 正在智能适配，复用已有文本和解析器。"))
+                        .await;
+                    (encoding_repair_instruction(warning, &instruction), AdaptationObjective::Repair)
+                } else {
+                    (instruction, self.recognition_objective(id).await?)
+                };
                 let result = self.run_adaptation(
                     id,
                     instruction,
                     AdaptationStart {
                         glyph_feedback: FontGlyphFeedback::default(),
                         repair_issue: None,
-                        objective: self.recognition_objective(id).await?,
+                        objective,
                         inventory: None,
-                        require_model_analysis: false,
+                        require_model_analysis: encoding_warning.is_some(),
                         resume_session: false,
                         resume_patch: None,
                     },
@@ -683,7 +709,12 @@ impl Application {
                 return Ok(RecognitionResult::Extracted(count));
             }
             operation = task_op::ADAPT;
-            let (message, instruction, objective) = if let Some(count) = recognized.extracted {
+            let (message, instruction, objective) = if let Some(warning) = &recognized.encoding_warning {
+                let count = recognized.extracted.unwrap_or_default();
+                let message = format!("已提取 {count} 条文本。{warning} 正在转入智能适配。");
+                let instruction = encoding_repair_instruction(warning, &instruction);
+                (message, instruction, AdaptationObjective::Repair)
+            } else if let Some(count) = recognized.extracted {
                 let message = format!("常规适配仅提取 {count} 条文本，已保留结果；正在智能检查文字覆盖，确认是否遗漏主要脚本。");
                 let instruction = format!("常规适配仅提取 {count} 条文本（少于 {SMALL_EXTRACTION_THRESHOLD} 条），尚不能确认文字覆盖。请核对已匹配解析器、提取来源和实际游戏资源；不要把说明文件、辅助文本或少量可解析文本误认为主要脚本已提取完成。数量只是检查线索；若确为小体量游戏，可根据资源证据确认，无需凑足文本数量。已有结果可用 inspect_existing_text 查看。\n\n{instruction}");
                 (message, instruction, AdaptationObjective::ExpandCoverage)
@@ -764,6 +795,14 @@ impl Application {
         )
         .await?;
         result
+    }
+
+    async fn saved_output_encoding_warning(&self, id: &str) -> Result<Option<String>, CoreError> {
+        let project = self.store.get(id).await?;
+        let language = crate::workbench::policy(&project.settings).target_language;
+        Ok(self.cached_analysis(id).await?.as_ref().and_then(|analysis| {
+            analysis.native().ok()?.output_encoding_warning(&language)
+        }))
     }
 
     async fn recognize_existing(
@@ -1032,6 +1071,11 @@ impl Application {
                     extracted,
                     inventory,
                     known_game,
+                    encoding_warning: if extracted.is_some() {
+                        self.saved_output_encoding_warning(id).await?
+                    } else {
+                        None
+                    },
                 });
             }
         }
@@ -1224,6 +1268,10 @@ impl Application {
         let count = extraction.units.len();
         let coverage_pending =
             coverage == ExtractionCoverage::CheckIfSmall && count < SMALL_EXTRACTION_THRESHOLD;
+        let fixed_output_encoding = adapter.fixed_output_encoding(Some(&probe))?;
+        let incompatible_encoding = fixed_output_encoding.is_some_and(|encoding| {
+            encoding.incompatible_with_language(&crate::workbench::policy(&project.settings).target_language)
+        });
         let stored = StoredAnalysis {
             schema_version: if legacy_source.is_some() {
                 ANALYSIS_SCHEMA_SNAPSHOT
@@ -1231,6 +1279,7 @@ impl Application {
                 ANALYSIS_SCHEMA_REFERENCE
             },
             coverage_pending,
+            fixed_output_encoding,
             format: adapter.id().into(),
             source_directory: legacy_source.unwrap_or_else(|| project.game_directory.clone()),
             resource_files: files,
@@ -1248,6 +1297,7 @@ impl Application {
             ..
         } = &adapter
             && !coverage_pending
+            && !incompatible_encoding
             && !matches!(registration, PackageRegistration::ProjectOnly)
         {
             let catalog = EngineCatalog::open(self.data_directory())?;
@@ -1304,6 +1354,9 @@ impl Application {
 
     /// Keep the last explicit goal when continuing; new projects start with regular recognition.
     pub async fn recognition_objective(&self, id: &str) -> Result<AdaptationObjective, CoreError> {
+        if self.saved_output_encoding_warning(id).await?.is_some() {
+            return Ok(AdaptationObjective::Repair);
+        }
         let project = self.store.get(id).await?;
         Ok(
             saved_adaptation_objective(&project, &self.project_directory(id)?)?
@@ -1757,10 +1810,11 @@ impl Application {
             .map(|candidate| candidate.directory)
             .collect();
         let references = catalog.adaptation_reference_directories()?;
+        let target_language = crate::workbench::policy(&project.settings).target_language;
         if objective == AdaptationObjective::Develop {
-            inputs.font_probe_language =
-                Some(crate::workbench::policy(&project.settings).target_language);
+            inputs.font_probe_language = Some(target_language.clone());
         }
+        inputs.target_language = Some(target_language);
         let request = AdaptationRequest {
             game_id: id.into(),
             game_directory: project.game_directory.clone(),
@@ -2172,20 +2226,24 @@ impl Application {
             .cached_analysis(id)
             .await?
             .ok_or_else(|| CoreError::InvalidData("请先提取游戏文本。".into()))?;
+        let units = &analysis.extraction().units;
+        let shared_groups = SharedTextGroups::new(units)?;
+        let mut shared_unit_ids = shared_groups.expand_translations(&mut translations)?;
         let (adapter, source_input, files, hashes, probe) =
             self.build_source(id, &analysis, cancellation).await?;
         let source = source_input.directory();
-        let units = &analysis.extraction().units;
         let service = self.engine_service()?;
         let copies = service
             .patch_translation_copies(&adapter, source, &files, units, &translations, cancellation)
             .await?;
         let copy_count = copies.len();
-        let copied_unit_ids: Vec<String> = copies.keys().cloned().collect();
+        let mut copied_unit_ids: Vec<String> = copies.keys().cloned().collect();
         if copy_count > 0 {
             self.check_patch_copies(id, &copies).await?;
             translations.extend(copies);
+            shared_unit_ids.extend(shared_groups.expand_translations(&mut translations)?);
         }
+        copied_unit_ids.extend(shared_unit_ids.iter().cloned());
         let translations = Arc::new(translations);
         let adapter_version = match &adapter {
             AdapterHandle::Python { id, version, .. } => Some(AdapterVersion {
@@ -2212,6 +2270,9 @@ impl Application {
             });
             if copy_count != 0 {
                 inputs["additionalTextCopies"] = json!(copy_count);
+            }
+            if !shared_unit_ids.is_empty() {
+                inputs["sharedTextAliases"] = json!(shared_unit_ids);
             }
             if let Some(language) = &target_language {
                 inputs["targetLanguage"] = json!(language);
@@ -2290,6 +2351,12 @@ impl Application {
         if copy_count > 0 {
             built.warnings.push(format!(
                 "已将译文同步到其他卷中内容完全相同的脚本，共 {copy_count} 个额外文本位置。"
+            ));
+        }
+        if !shared_unit_ids.is_empty() {
+            built.warnings.push(format!(
+                "已将译文同步到引用同一物理文本字段的 {} 个额外位置。",
+                shared_unit_ids.len()
             ));
         }
         let validation = if built.files.is_empty() {
@@ -3256,6 +3323,7 @@ mod tests {
         StoredAnalysis {
             schema_version: 1,
             coverage_pending: false,
+            fixed_output_encoding: None,
             format: "fixture".into(),
             source_directory: source,
             resource_files: vec!["data.bin".into()],
@@ -3678,6 +3746,7 @@ mod tests {
             StoredAnalysis {
                 schema_version: 1,
                 coverage_pending: false,
+                fixed_output_encoding: None,
                 format: adapter.id().into(),
                 source_directory: source.clone(),
                 resource_files: probe.required_files.clone(),
@@ -3782,6 +3851,82 @@ mod tests {
             assert!(patch.warnings.iter().any(|warning| warning == language));
         }
         assert_ne!(patches[0], patches[1]);
+    }
+
+    #[tokio::test]
+    async fn patches_expand_shared_text_fields_and_reject_conflicting_selections() {
+        let tools = crate::ToolPaths::development();
+        if !tools.python().is_file() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir(&game).unwrap();
+        let lines = vec!["original"; SMALL_EXTRACTION_THRESHOLD];
+        let original = serde_json::to_vec(&lines).unwrap();
+        fs::write(game.join("text.json"), &original).unwrap();
+        let app = Application::open(root.path().join("data"), &tools)
+            .await
+            .unwrap();
+        let project = app.add_project(&game).await.unwrap();
+        let script = include_str!("../../engines/tests/fixtures/json_adapter.py")
+            .replace(
+                "sourceText=value,context='stable',kind='dialogue')",
+                "sourceText=value,context='stable',kind='dialogue',sharedTextGroup='message:1' if i<2 else None)",
+            )
+            .replace(
+                "    changed = [",
+                "    assert translations.get('0') == translations.get('1')\n    changed = [",
+            );
+        register_json_adapter(&app, "fixture", &script);
+        assert!(matches!(
+            app.recognize(&project.id).await.unwrap(),
+            RecognitionResult::Extracted(SMALL_EXTRACTION_THRESHOLD)
+        ));
+        app.save_translation_edit(&project.id, "0", "甲".into(), true)
+            .await
+            .unwrap();
+        app.save_translation_edit(&project.id, "1", "乙".into(), true)
+            .await
+            .unwrap();
+        let trial = app
+            .generate_patch(&project.id, Some(vec!["0".into()]), false)
+            .await
+            .unwrap();
+        let patch = app.latest_patch(&project.id).await.unwrap().unwrap();
+        assert_eq!(patch.translated_units, 2);
+        assert!(patch.is_trial);
+        assert_eq!(patch.extra["copiedUnitIds"], json!(["1"]));
+        let texts = Application::read_patch_text_map(&trial, false).unwrap().unwrap();
+        assert_eq!(texts["0"], "甲");
+        assert_eq!(texts["1"], "甲");
+        let patched: Vec<String> =
+            read_json(&trial.join(PAYLOAD_DIRECTORY).join("text.json")).unwrap();
+        assert_eq!(&patched[..2], ["甲", "甲"]);
+        assert_eq!(
+            app.workbench_row(&project.id, "1").await.unwrap().text.as_deref(),
+            Some("乙")
+        );
+        let error = app.generate_patch(&project.id, None, false).await.unwrap_err();
+        assert!(matches!(
+            error,
+            CoreError::Text(gamel10n_translation::TextError::ConflictingSharedText(_))
+        ));
+        assert!(error.to_string().contains("text.json"));
+        assert_eq!(
+            app.latest_patch(&project.id).await.unwrap().unwrap().patch_directory,
+            trial
+        );
+        assert_eq!(fs::read(game.join("text.json")).unwrap(), original);
+        app.save_translation_edit(&project.id, "1", "甲".into(), true)
+            .await
+            .unwrap();
+        let full = app.generate_patch(&project.id, None, false).await.unwrap();
+        assert_ne!(trial, full);
+        let patch = app.latest_patch(&project.id).await.unwrap().unwrap();
+        assert!(!patch.is_trial);
+        assert_eq!(patch.translated_units, 2);
+        assert!(!patch.extra.contains_key("copiedUnitIds"));
     }
 
     #[tokio::test]
@@ -4751,6 +4896,139 @@ mod tests {
             crate::catalog::project_adapter(&app.open_project(&id).await.unwrap()),
             Some(selected)
         );
+    }
+
+    #[tokio::test]
+    async fn regular_recognition_routes_incompatible_output_encoding_to_smart_repair() {
+        let tools = crate::ToolPaths::development();
+        if !tools.python().is_file() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir(&game).unwrap();
+        let original = serde_json::to_vec(&vec!["line"; SMALL_EXTRACTION_THRESHOLD]).unwrap();
+        fs::write(game.join("text.json"), &original).unwrap();
+        let app = Application::open(root.path().join("data"), &tools)
+            .await
+            .unwrap();
+        app.save_execution_isolation(false).await.unwrap();
+        let project = app.add_project(&game).await.unwrap();
+        let script = include_str!("../../engines/tests/fixtures/json_adapter.py")
+            .replace(
+                "requiredFiles=['text.json'], warnings=[]",
+                "requiredFiles=['text.json'], warnings=[], buildHints={'fixedOutputEncoding':'cp932'}",
+            )
+            .replace(
+                "r = json.load(sys.stdin)",
+                "r = json.load(sys.stdin)\nwith Path(__file__).with_name('calls.log').open('a', encoding='utf8') as log:\n    log.write(r['operation'] + '\\n')",
+            );
+        let package = register_json_adapter(&app, "fixture", &script);
+
+        let error = app.recognize(&project.id).await.unwrap_err();
+        assert!(error.to_string().contains("API"), "{error}");
+        assert_eq!(
+            app.task_state(&project.id).await.unwrap().operation,
+            task_op::ADAPT
+        );
+        let directory = app.project_directory(&project.id).unwrap();
+        let extraction = directory.join(NATIVE_EXTRACTION_FILE);
+        assert!(extraction.is_file(), "{}", app.log_tail(&project.id).await.unwrap());
+        let stored: StoredAnalysis = read_json(&extraction).unwrap();
+        assert_eq!(stored.extraction.units.len(), SMALL_EXTRACTION_THRESHOLD);
+        assert!(!stored.coverage_pending);
+        assert_eq!(
+            stored.fixed_output_encoding,
+            Some(gamel10n_translation::text::FixedOutputEncoding::Cp932)
+        );
+        assert_eq!(
+            app.recognition_objective(&project.id).await.unwrap(),
+            AdaptationObjective::Repair
+        );
+        assert_eq!(stored.extraction.units[0].id, "0");
+        assert_eq!(stored.extraction.units[0].source_text, "line");
+        let calls = package.join("src/calls.log");
+        let before_retry = fs::read_to_string(&calls).unwrap();
+        app.save_translation_edit(&project.id, "0", "中文".into(), true)
+            .await
+            .unwrap();
+
+        let (endpoint, server) =
+            local_analysis_responses(vec![(401, json!({"error":{"message":"unauthorized"}}))])
+                .await;
+        use_local_analysis(&app, endpoint).await;
+        let result = app.recognize(&project.id).await;
+        let requests = server.await;
+        assert_eq!(requests.len(), 1, "{result:?}");
+        let messages = requests[0]["messages"].to_string();
+        assert!(messages.contains("CP932"));
+        assert!(messages.contains("简体中文"));
+        assert!(matches!(
+            result,
+            Ok(RecognitionResult::Adapted(result)) if result.status == gamel10n_engines::AdaptationStatus::Failed
+        ));
+        assert_eq!(app.task_state(&project.id).await.unwrap().succeeded, Some(false));
+        let session: Value = read_json(&directory.join(ADAPTATION_SESSION_PATH)).unwrap();
+        assert_eq!(session["objective"], "Repair");
+        assert_eq!(fs::read_to_string(&calls).unwrap(), before_retry);
+        let after_retry: StoredAnalysis = read_json(&extraction).unwrap();
+        assert_eq!(after_retry.extraction.units, stored.extraction.units);
+        let row = app.workbench_row(&project.id, "0").await.unwrap();
+        assert_eq!(row.text.as_deref(), Some("中文"));
+        assert!(row.reviewed);
+        assert_eq!(fs::read(game.join("text.json")).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn regular_recognition_accepts_compatible_or_unknown_output_encoding() {
+        let tools = crate::ToolPaths::development();
+        if !tools.python().is_file() {
+            return;
+        }
+        for (fixed_encoding, language) in [(true, "日语"), (false, "简体中文")] {
+            let root = tempfile::tempdir().unwrap();
+            let game = root.path().join("game");
+            fs::create_dir(&game).unwrap();
+            fs::write(
+                game.join("text.json"),
+                serde_json::to_vec(&vec!["line"; SMALL_EXTRACTION_THRESHOLD]).unwrap(),
+            )
+            .unwrap();
+            let app = Application::open(root.path().join("data"), &tools)
+                .await
+                .unwrap();
+            let mut project = app.add_project(&game).await.unwrap();
+            project.settings["targetLanguage"] = json!(language);
+            app.store.save(&project).await.unwrap();
+            let script = include_str!("../../engines/tests/fixtures/json_adapter.py");
+            let script = if fixed_encoding {
+                script.replace(
+                    "requiredFiles=['text.json'], warnings=[]",
+                    "requiredFiles=['text.json'], warnings=[], buildHints={'fixedOutputEncoding':'cp932'}",
+                )
+            } else {
+                script.to_owned()
+            };
+            register_json_adapter(&app, "fixture", &script);
+            let (endpoint, server) =
+                local_analysis_responses(vec![(401, json!({"error":{"message":"unauthorized"}}))])
+                    .await;
+            use_local_analysis(&app, endpoint).await;
+
+            assert!(matches!(
+                app.recognize(&project.id).await.unwrap(),
+                RecognitionResult::Extracted(SMALL_EXTRACTION_THRESHOLD)
+            ));
+            assert!(server.await.is_empty());
+            let state = app.task_state(&project.id).await.unwrap();
+            assert_eq!(state.operation, task_op::RECOGNIZE);
+            assert_eq!(state.succeeded, Some(true));
+            assert!(!app
+                .project_directory(&project.id)
+                .unwrap()
+                .join("adaptation")
+                .exists());
+        }
     }
 
     #[tokio::test]

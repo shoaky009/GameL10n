@@ -481,6 +481,7 @@ mod tests {
                 speaker: Some("アリス".into()),
                 kind: "dialogue".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
             TranslationUnit {
                 id: "u1".into(),
@@ -491,6 +492,7 @@ mod tests {
                 speaker: Some("ボブ".into()),
                 kind: "dialogue".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
             TranslationUnit {
                 id: "u2".into(),
@@ -501,6 +503,7 @@ mod tests {
                 speaker: None,
                 kind: "narration".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
         ];
         write_json(
@@ -510,6 +513,7 @@ mod tests {
             &StoredAnalysis {
                 schema_version: 2,
                 coverage_pending: false,
+                fixed_output_encoding: None,
                 format: "fixture".into(),
                 source_directory: game,
                 resource_files: vec!["ch01.txt".into(), "ch02.txt".into()],
@@ -705,6 +709,7 @@ mod tests {
                     speaker: Some("アリス".into()),
                     kind: "dialogue".into(),
                     protected_tokens: None,
+                    shared_text_group: None,
                 }],
                 warnings: vec![],
             }),

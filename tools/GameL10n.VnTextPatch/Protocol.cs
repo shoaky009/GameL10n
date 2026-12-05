@@ -18,7 +18,8 @@ internal sealed record Probe(string EngineId, string AdapterId, string AdapterVe
     IReadOnlyList<string> RequiredFiles, IReadOnlyList<string> Warnings, string? OriginalExecutable = null);
 internal sealed record Unit(string Id, string ResourcePath, string Locator, string SourceText, string Context,
     string? Speaker = null, string Kind = "dialogue",
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] YurisTextSource? YurisSource = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] YurisTextSource? YurisSource = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SharedTextGroup = null);
 internal sealed record Extraction(IReadOnlyList<Unit> Units, IReadOnlyList<string> Warnings);
 internal sealed record Build(IReadOnlyList<string> Files, IReadOnlyList<string> Warnings, string? LaunchExecutable = null);
 internal sealed record Issue(string Code, string Message, string? UnitId = null);

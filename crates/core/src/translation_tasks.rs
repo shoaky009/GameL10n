@@ -77,6 +77,7 @@ mod tests {
                     speaker: None,
                     kind: "dialogue".into(),
                     protected_tokens: None,
+                    shared_text_group: None,
                 }
             })
             .collect();
@@ -87,6 +88,7 @@ mod tests {
             &crate::StoredAnalysis {
                 schema_version: 2,
                 coverage_pending: false,
+                fixed_output_encoding: None,
                 format: "fixture".into(),
                 source_directory: game.clone(),
                 resource_files: vec!["story.txt".into()],
@@ -804,6 +806,13 @@ impl Application {
                     .await?
                     .ok_or_else(|| CoreError::InvalidData("请先识别并提取游戏文本。".into()))?,
             };
+            if let Some(warning) = analysis
+                .native()
+                .ok()
+                .and_then(|stored| stored.output_encoding_warning(&policy.target_language))
+            {
+                self.log_task_message(id, &warning).await;
+            }
             self.start_translation_metrics(id, operation, mode, &providers)
                 .await;
             let engine = TranslationEngine::new(

@@ -818,18 +818,29 @@ impl EngineService {
                     );
                     diagnostics.extend(discovered.diagnostics);
                     if let Some(adapter) = discovered.adapter {
-                        let mut completed = result(
-                            &mut state,
-                            AdaptationStatus::Reused,
-                            "已找到可用适配器，可以选择文本试译。",
-                            diagnostics,
-                        );
-                        completed.adapter = Some(adapter);
-                        save_session(&path, &mut state).await?;
-                        trace_run(
-                            json!({"operation":"run-end","status":completed.status,"usage":state.usage,"totalTurns":state.total_turns}),
-                        )?;
-                        return Ok(completed);
+                        let target = request
+                            .inputs
+                            .fixed_output_encoding_target(&adapter, discovered.probe.as_ref());
+                        match target {
+                            Ok(_) => {
+                                let mut completed = result(
+                                    &mut state,
+                                    AdaptationStatus::Reused,
+                                    "已找到可用适配器，可以选择文本试译。",
+                                    diagnostics,
+                                );
+                                completed.adapter = Some(adapter);
+                                save_session(&path, &mut state).await?;
+                                trace_run(
+                                    json!({"operation":"run-end","status":completed.status,"usage":state.usage,"totalTurns":state.total_turns}),
+                                )?;
+                                return Ok(completed);
+                            }
+                            Err(error) => {
+                                Self::report(progress, "检查内置编码", error.to_string());
+                                diagnostics.push(error.to_string());
+                            }
+                        }
                     }
                 }
                 Err(EngineError::Cancelled) => {
@@ -2352,7 +2363,16 @@ impl EngineService {
             .extra
             .get("rustVerifiedContextFingerprint")
             .and_then(Value::as_str)
-            != Some(verification_context(request, state)?.as_str())
+            != Some(
+                verification_context(
+                    request,
+                    state,
+                    package["fixedEncodingTarget"]
+                        .as_str()
+                        .and(request.inputs.target_language.as_deref()),
+                )?
+                .as_str(),
+            )
         {
             return Err(EngineError::Rejected(
                 "验收版本、适配目标或已有文本基线发生变化，请重新完整验收。".into(),
@@ -2446,6 +2466,9 @@ impl EngineService {
             .ok_or_else(|| {
                 EngineError::Rejected("适配器不再识别制作输入，请重新完整验收。".into())
             })?;
+        request
+            .inputs
+            .fixed_output_encoding_target(&handle, Some(&probe))?;
         let paths = |files: &[String]| {
             files
                 .iter()
@@ -3068,12 +3091,16 @@ fn workspace_fingerprint(workspace: &Path, state: &Session) -> Result<String, En
 fn verification_context(
     request: &AdaptationRequest<'_>,
     state: &Session,
+    fixed_encoding_target: Option<&str>,
 ) -> Result<String, EngineError> {
     let mut hash = Sha256::new();
     let mut serializer = serde_json::Serializer::new(&mut hash);
     let mut context = serializer.serialize_map(None)?;
     context.serialize_entry("verifierRevision", &verification::VERIFIER_REVISION)?;
     context.serialize_entry("objective", &request.objective)?;
+    if let Some(language) = fixed_encoding_target {
+        context.serialize_entry("fixedEncodingTarget", language)?;
+    }
     context.serialize_entry("baseline", request.baseline_units)?;
     if let Some(check) = state.extra.get("dialogueFontRepair") {
         context.serialize_entry("dialogueFontRepair", check)?;
@@ -5571,6 +5598,7 @@ else:
                 speaker: None,
                 kind: "dialogue".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
             TranslationUnit {
                 id: "outside".into(),
@@ -5581,6 +5609,7 @@ else:
                 speaker: None,
                 kind: "dialogue".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
         ];
         let request = AdaptationRequest {
@@ -5848,6 +5877,7 @@ else:
             speaker: None,
             kind: "dialogue".into(),
             protected_tokens: None,
+            shared_text_group: None,
         }];
         let changed_request = AdaptationRequest {
             baseline_units: &changed_baseline,

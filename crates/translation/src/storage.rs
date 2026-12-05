@@ -538,6 +538,7 @@ mod tests {
             speaker: None,
             kind: "dialogue".into(),
             protected_tokens: None,
+            shared_text_group: None,
         }
     }
     #[test]

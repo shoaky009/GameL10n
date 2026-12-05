@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using VNTextPatch.Shared;
+using VNTextPatch.Shared.Scripts;
 using VNTextPatch.Shared.Scripts.Yuris;
 
 namespace GameL10n.VnTextPatch;
@@ -124,7 +125,8 @@ public static class Worker
                 if (!IsText(format, value)) continue;
                 units.Add(new Unit(UnitId(format, script, i), script, $"string:{i}", value.Text,
                     $"{format.Key} · {script}", Kind: value.Type == ScriptStringType.CharacterName ? "name" : "dialogue",
-                    YurisSource: loaded.YurisSources?[i]));
+                    YurisSource: loaded.YurisSources?[i],
+                    SharedTextGroup: loaded.SharedNameGroups?[i] is { } group ? $"name:{group}" : null));
             }
         }
         return units;
@@ -157,6 +159,7 @@ public static class Worker
         {
             var loaded = Load(format, source, script, codecs: codecs);
             var expected = loaded.Strings.ToArray();
+            var sharedTranslations = new Dictionary<int, (string Text, int Index)>();
             bool changed = false;
             for (int i = 0; i < expected.Length; i++)
             {
@@ -165,8 +168,23 @@ public static class Worker
                 if (!translations.TryGetValue(id, out string? text)) continue;
                 unseen.Remove(id);
                 if (text is null || text.Contains('\0')) throw new InvalidDataException($"译文包含无效内容：{script}，第 {i + 1} 项。");
+                if (loaded.SharedNameGroups?[i] is { } group)
+                {
+                    if (sharedTranslations.TryGetValue(group, out var previous) && previous.Text != text)
+                        throw new ScriptException($"脚本 {script} 的共享姓名译文不一致：第 {previous.Index + 1} 项和第 {i + 1} 项。", resourcePath: script);
+                    sharedTranslations[group] = (text, i);
+                }
                 changed |= text != expected[i].Text;
                 expected[i] = new ScriptString(text, expected[i].Type);
+            }
+            if (loaded.SharedNameGroups is { } groups && sharedTranslations.Count > 0)
+            {
+                for (int i = 0; i < expected.Length; i++)
+                {
+                    if (groups[i] is not { } group || !sharedTranslations.TryGetValue(group, out var translation)) continue;
+                    changed |= translation.Text != expected[i].Text;
+                    expected[i] = new ScriptString(translation.Text, expected[i].Type);
+                }
             }
             expectedByFile.Add(script, expected);
             if (!changed) continue;
@@ -222,7 +240,7 @@ public static class Worker
         return new Response(Validation: new Validation(issues.Count == 0, issues));
     }
 
-    private static (IScript Parser, ScriptString[] Strings, YurisTextSource[]? YurisSources) Load(
+    private static (IScript Parser, ScriptString[] Strings, YurisTextSource[]? YurisSources, int?[]? SharedNameGroups) Load(
         Format format, string root, string script, bool includeYurisSources = false, ScriptTextCodecs? codecs = null, bool output = false)
     {
         try
@@ -234,9 +252,14 @@ public static class Worker
             if (includeYurisSources && parser is YurisScript yuris)
             {
                 YurisString[] strings = yuris.GetStringsWithSources().ToArray();
-                return (parser, strings.Select(str => str.String).ToArray(), strings.Select(str => str.Source).ToArray());
+                return (parser, strings.Select(str => str.String).ToArray(), strings.Select(str => str.Source).ToArray(), null);
             }
-            return (parser, parser.GetStrings().ToArray(), null);
+            if (parser is KaguyaScript kaguya)
+            {
+                var strings = kaguya.GetStringsWithGroups().ToArray();
+                return (parser, strings.Select(item => item.String).ToArray(), null, strings.Select(item => item.SharedNameGroup).ToArray());
+            }
+            return (parser, parser.GetStrings().ToArray(), null, null);
         }
         catch (Exception error)
         {

@@ -1727,6 +1727,7 @@ impl OpenAiProvider {
                 speaker: None,
                 kind: DEFAULT_UNIT_KIND.into(),
                 protected_tokens: None,
+                shared_text_group: None,
             };
             let response = self
                 .translate_with_limit(
@@ -3641,6 +3642,7 @@ mod tests {
             speaker: Some("Alice".into()),
             kind: "dialogue".into(),
             protected_tokens: None,
+            shared_text_group: None,
         }];
         let filtered = filter_batch_terminology(&terminology, &units);
         assert_eq!(filtered.len(), 3);
@@ -3890,6 +3892,7 @@ mod tests {
                 speaker: None,
                 kind: "dialogue".into(),
                 protected_tokens: Some(vec!["{name}".into()]),
+                shared_text_group: None,
             },
             TranslationUnit {
                 id: "u1".into(),
@@ -3900,6 +3903,7 @@ mod tests {
                 speaker: Some("Alice".into()),
                 kind: "choice".into(),
                 protected_tokens: Some(vec!["{tag}".into()]),
+                shared_text_group: None,
             },
         ];
         let protected: Vec<_> = units
@@ -3951,6 +3955,7 @@ mod tests {
                 speaker: None,
                 kind: "dialogue".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             })
             .collect();
         let plain_protected: Vec<_> = plain_units
@@ -4058,6 +4063,7 @@ mod tests {
             speaker: None,
             kind: "dialogue".into(),
             protected_tokens: None,
+            shared_text_group: None,
         };
         let policy = TranslationPolicy::default();
         let feedback = BTreeMap::new();

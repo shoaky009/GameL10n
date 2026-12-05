@@ -2,7 +2,16 @@
 
 适用脚本头：[SCR-MESSAGE]ver4.0。现有 KaguyaScript 已实现消息、名称、选择项的读写；先复用内置 parser，不重复开发。
 包装层须保留原 UnitId/id、ResourcePath、Locator、Context、Speaker、Kind，以继续使用已有翻译记忆。
+同一 MessageGroup 的多条消息共享一个姓名字段，提取仍保留各条姓名的 ID，并通过 sharedTextGroup 标识关联。包装层须保留该字段。同组姓名采用一致译文，部分回填时共享字段使用已提供的译文。其他消息组即使原文姓名相同，也可以各自修改。
 解析和 CP932 原字节往返通过，只证明资源处理；没有证明中文在游戏中可遍历、布局和绘制。
+
+## 公开工具及研究
+
+- Kaguya_Tool 支持配套的 GBK 回填工具，README 记录了同厂游戏的测试。MsgFile.cs 包含 SCR-MESSAGE 4.x 和可配置的读写编码，可用于调查编码方案的适用条件。参见 [Kaguya_Tool](https://github.com/crskycode/Kaguya_Tool)、[MsgFile.cs](https://github.com/crskycode/Kaguya_Tool/blob/main/MsgTool/MsgFile.cs)。
+- GalTransl 的引擎研究记录了 MESSAGE v4 的资源结构、多消息共享姓名、F040/F041 控制字符和公共 JIS 映射方案。参见 [KaGuYa 研究](https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/blob/main/engines/kaguya.md)。
+- 本仓库的 KaGuYa 解析器来自 VNTranslationTools，上游还提供通用 SJIS tunnel 运行支持。参见 [VNTranslationTools](https://github.com/arcusmaximus/VNTranslationTools)。
+
+上述资料用于确定候选方案。采用候选编码或映射前须结合实际游戏版本验证脚本读取、文字绘制、控制码及字体支持。引用 Kaguya_Tool 和 GalTransl 时遵守各自的源码许可边界。
 
 ## 已调查原始运行库
 

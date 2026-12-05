@@ -752,6 +752,7 @@ mod tests {
         let stored = crate::StoredAnalysis {
             schema_version: 2,
             coverage_pending: false,
+            fixed_output_encoding: None,
             format: "fixture".into(),
             source_directory: game,
             resource_files: vec![],

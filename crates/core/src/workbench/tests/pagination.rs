@@ -171,6 +171,7 @@ async fn browsing_retains_only_the_current_project_pages() {
                 },
                 adapter: None,
                 probe: None,
+                fixed_output_encoding: None,
             },
         )
         .unwrap();
@@ -183,6 +184,66 @@ async fn browsing_retains_only_the_current_project_pages() {
     }
     assert!(app.workbenches.lock().await.is_empty());
     assert_eq!(app.paged_workbench.lock().unwrap().as_ref().unwrap().id, id);
+}
+
+#[tokio::test]
+async fn fixed_encoding_flags_saved_translations_and_edits_in_paged_workbench() {
+    use gamel10n_translation::files::{read_json, write_json};
+
+    let (_root, app, id, _) = fixture().await;
+    let invalid = WorkbenchFilter {
+        status: "invalid".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        app.workbench_page(&id, &invalid, 0, 100)
+            .await
+            .unwrap()
+            .total,
+        0
+    );
+    let path = app
+        .project_directory(&id)
+        .unwrap()
+        .join("extraction/native.json");
+    let mut analysis: crate::StoredAnalysis = read_json(&path).unwrap();
+    // Legacy native extraction records predate explicit encoding metadata.
+    analysis.format = "Kaguya".into();
+    write_json(&path, &analysis).unwrap();
+    let page = app.workbench_page(&id, &invalid, 0, 100).await.unwrap();
+    assert_eq!(page.total, 2);
+    assert_eq!(page.summary.translated, 2);
+    assert_eq!(page.summary.failed, 0);
+    assert_eq!(page.rows[0].text.as_deref(), Some("你好[name]"));
+    assert_eq!(page.rows[1].text.as_deref(), Some("再见"));
+    assert!(page.rows.iter().all(|row| {
+        row.issues
+            .iter()
+            .any(|issue| issue.code == ISSUE_UNENCODABLE_TRANSLATION)
+    }));
+    let failure = app
+        .saved_translations(&id, None, false)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(failure.contains("2 条无法用适配器的输出编码表示"));
+    assert!(failure.contains("story · 1"));
+
+    app.save_translation_edit(&id, "1", "你好[name]".into(), true)
+        .await
+        .unwrap_err();
+    app.save_translation_edit(&id, "1", "Hello [name]".into(), true)
+        .await
+        .unwrap();
+    assert_eq!(app.matching_text_ids(&id, &invalid).await.unwrap(), ["2"]);
+    let row = app.workbench_row(&id, "1").await.unwrap();
+    assert_eq!(row.model_text.as_deref(), Some("你好[name]"));
+    assert!(row.reviewed);
+    let selected = app
+        .saved_translations(&id, Some(&["1".into()]), false)
+        .await
+        .unwrap();
+    assert_eq!(selected["1"], "Hello [name]");
 }
 
 #[tokio::test]
@@ -234,11 +295,11 @@ async fn concurrent_readers_migrate_once_and_refresh_after_new_translations() {
 
     // Older clients must preserve a later format, including when its index needs repair.
     let bytes = std::fs::read(&data).unwrap();
-    std::fs::write(&record, br#"{"version": 2}"#).unwrap();
+    std::fs::write(&record, br#"{"version": 3}"#).unwrap();
     std::fs::remove_file(directory.join("workbench-v1/pages.idx")).unwrap();
     assert!(app.workbench_row(&id, "2").await.is_err());
     assert_eq!(std::fs::read(&data).unwrap(), bytes);
-    assert_eq!(std::fs::read(&record).unwrap(), br#"{"version": 2}"#);
+    assert_eq!(std::fs::read(&record).unwrap(), br#"{"version": 3}"#);
 }
 
 #[tokio::test]

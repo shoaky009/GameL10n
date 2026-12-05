@@ -15,16 +15,17 @@ impl Edit {
         &self,
         store: &EditStore,
         language: &str,
+        encoding: Option<FixedOutputEncoding>,
         rows: &[EditableRow],
     ) -> Result<usize, CoreError> {
         store.update(|saved| {
             let mut changes = EditChanges::default();
             for (_, unit, base) in rows {
                 let mut row = base.clone();
-                row.read_edits(saved, unit, language);
+                row.read_edits(saved, unit, language, encoding);
                 match self {
                     Self::Save(text, reviewed) => {
-                        if *reviewed && !text::validate(unit, text).is_empty() {
+                        if *reviewed && !validate_text(unit, text, encoding).is_empty() {
                             return Err(CoreError::InvalidData(
                                 "译文存在格式问题，修正后才能标记为已校对。".into(),
                             ));
@@ -105,7 +106,9 @@ impl Application {
         {
             self.workbenches.lock().await.remove(id);
             drop(guard);
-            let _ = self.sync_project_library_state(id, Some(&summary), None).await;
+            let _ = self
+                .sync_project_library_state(id, Some(&summary), None)
+                .await;
             return Ok(count);
         }
         let (analysis, workbench) = self.workbench(id).await?;
@@ -117,7 +120,12 @@ impl Application {
                 let i = wb.selected_index(units, &id)?;
                 rows.push((i, units[i].clone(), wb.state(i).clone()));
             }
-            let count = operation.commit(&wb.edits, &wb.policy.target_language, &rows)?;
+            let count = operation.commit(
+                &wb.edits,
+                &wb.policy.target_language,
+                wb.fixed_output_encoding,
+                &rows,
+            )?;
             for (i, unit, _) in rows {
                 wb.refresh_row(i, &unit)?;
             }
@@ -125,7 +133,9 @@ impl Application {
         })
         .await??;
         drop(guard);
-        let _ = self.sync_project_library_state(id, Some(&summary), None).await;
+        let _ = self
+            .sync_project_library_state(id, Some(&summary), None)
+            .await;
         Ok(count)
     }
 }

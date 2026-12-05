@@ -1103,7 +1103,8 @@ fn kirikiri_guidance() -> Value {
 
 fn kaguya_guidance(inspection: Value) -> Value {
     json!({"scriptFormat":"[SCR-MESSAGE]ver4.0","parserReuse":"优先复用现有 KaguyaScript / BuiltinScriptParser 的提取、回填和复提校验，不重写 MESSAGE 解析器。仅确认版本或结构不兼容时才编辑源码。",
-        "translationMemory":"沿用原提取结果的 UnitId（协议 id）、ResourcePath、Locator、Context、Speaker 和 Kind；包装适配器不得重新编号或按显示类型重新分类，以免已有翻译记忆失效。","runtimeSupport":KAGUYA_WARNING,
+        "translationMemory":"沿用原提取结果的 UnitId（协议 id）、ResourcePath、Locator、Context、Speaker 和 Kind；包装适配器不得重新编号或按显示类型重新分类，以免已有翻译记忆失效。保留 sharedTextGroup，同一消息组重复出现的姓名采用一致译文。","runtimeSupport":KAGUYA_WARNING,
+        "publicReferences":"参考文档收录 Kaguya_Tool 的 GBK 回填和 MESSAGE 4.x 读写、GalTransl 的资源结构和 JIS 映射研究，以及 VNTranslationTools 的通用 SJIS tunnel 运行方案。结合当前运行库验证各方案适用性。",
         "nextSteps":["在补丁生成时对实际输出的 Unicode 文本统计 CP932 不可编码字符和可用码位；没有译文时先用少量代表中文验证方案，不要求用户先全量翻译。数量随译文变化，不能固化样本缺字数，也不能把映射后的占位字符存回翻译记忆。","F040/F041 在已调查运行库中是玩家姓名控制码；不要分配给中文字形。其他 PUA 码位仍须验证字节遍历、控制码冲突和绘制路径。","先确认实际运行库和 GDI 导入，再协调编码、TextOutA 字节解释与字体方案；仅换字体或把 CP932 改成 CP936 不能证明游戏已支持中文。","未知运行库须沿导入和 TextInitialize/绘制调用链重新定位；静态线索和独立 GDI 字宽测量都不等于游戏内验收。"],
         "runtimeInspection":inspection,"referenceSource":"reference/Kaguya_MESSAGE_v4_0_runtime.md"})
 }

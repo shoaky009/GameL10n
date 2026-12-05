@@ -57,7 +57,8 @@ resource or launch-configuration evidence. Paths are relative to the game root w
 do not choose the first/largest EXE or research extra facts solely to fill this field. This does not add the EXE to requiredFiles.
 Optional buildHints stores small per-game build choices derived from candidate names, e.g. an unused overlay volume path.
 Set buildHints.usesTargetLanguage=true for locale-sensitive output. Build and validate then receive targetLanguage from the selected translations, or zh-Hans for synthetic Chinese verification.
-The host persists and forwards it to extract/build/validate, including verification. Compute it in bounded probe from the candidate
+Set buildHints.fixedOutputEncoding="cp932" only when every translated field of the selected game is written using strict CP932 and requires the incoming Unicode text to be directly representable by that codec. The host can then identify unsupported characters before build. Omit the hint for Unicode, tunnel mappings, character escapes, or per-resource codecs. Preserve Unicode translations and implement the runtime and resource encoding needed for the target language.
+The host persists and forwards buildHints to extract/build/validate, including verification. Compute the hints in bounded probe from the candidate
 filenames; do not stage/hash unrelated media to choose an output name. Real-game hints take precedence over the staged subset's hints.
 Reuse the saved name on subsequent builds, even after that patch is installed; do not hardcode game names or increment on every build.
 requiredFiles must be a nonempty subset of candidates and include every file needed by full operations. If EXE changes
@@ -67,6 +68,7 @@ Extraction: {units:[{id,resourcePath,locator,sourceText,context,speaker:null,kin
 Optional unit.protectedTokens:[string] declares exact engine-specific substitution tokens present in sourceText
 (at most 64 nonempty tokens, each <=256 characters). The host masks all occurrences for translation and checks their counts.
 Only declare runtime syntax; visible prose must remain translatable. Preserve declarations during build/re-extraction.
+Optional unit.sharedTextGroup is a stable, resource-local string identifying multiple extraction units that refer to one physical text field. Declare it only when the storage semantics establish a shared field, such as a repeated reference to the same group name; identical original strings alone are insufficient. All members must have identical sourceText and protectedTokens. Preserve every member's existing id and sharedTextGroup through extraction and readback. The host supplies the same synthetic translation to these members and expands partial translation selections to the complete group. Reject conflicting explicit translations for one group; do not silently choose a value.
 IDs must be unique and stable across changed text lengths; retain resourcePath, locator, kind and speaker.
 Empty or whitespace-only display slots and spacing literals stay unchanged in the script; omit them from translation units.
 Keep position-based IDs stable when omitting them. The host also excludes returned whitespace-only units after validating

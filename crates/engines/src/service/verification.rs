@@ -1,6 +1,7 @@
 //! Extraction compatibility and resource roundtrip verification.
 use super::*;
 use crate::protocol::{BuildResult, OP_BUILD, VALIDATION_CONTEXT_VERSION};
+use gamel10n_translation::SharedTextGroups;
 use std::borrow::Cow;
 
 const PHASE_ORIGINAL_RESOURCE_CHECK: &str = "original-resource-check";
@@ -467,11 +468,19 @@ impl Verification<'_> {
         let extracted = Arc::new(extracted);
         let units = extracted.units.as_slice();
         self.check_extraction(units, coverage, baseline)?;
+        let groups = SharedTextGroups::new(units)
+            .map_err(|error| EngineError::Rejected(error.to_string()))?;
         if full_build_only {
             let stage = RoundtripStage::Full;
             self.enter(stage.build_phase());
-            let mut translations = full_roundtrip_translations(units)?;
-            include_glyph_translations(&mut translations, self.glyph_repair, stage, units.len());
+            let mut translations = full_roundtrip_translations(units, &groups)?;
+            include_glyph_translations(
+                &mut translations,
+                self.glyph_repair,
+                stage,
+                units,
+                &groups,
+            )?;
             EngineService::report(self.progress, "复测全量构建", "正在生成全量测试译文补丁。");
             let (_, _, output) = self
                 .build_roundtrip(stage, units, Arc::new(translations))
@@ -492,9 +501,15 @@ impl Verification<'_> {
             {
                 BTreeMap::new()
             } else {
-                roundtrip_translations(stage, units, &mut changed)?
+                roundtrip_translations(stage, units, &groups, &mut changed)?
             };
-            include_glyph_translations(&mut translations, self.glyph_repair, stage, units.len());
+            include_glyph_translations(
+                &mut translations,
+                self.glyph_repair,
+                stage,
+                units,
+                &groups,
+            )?;
             self.roundtrip(stage, units, Arc::new(translations)).await?;
         }
         Ok(extracted)
@@ -527,6 +542,8 @@ impl Verification<'_> {
                     || unit.context != previous.context
                     || unit.speaker != previous.speaker
                     || unit.kind != previous.kind
+                    || (previous.shared_text_group.is_some()
+                        && unit.shared_text_group != previous.shared_text_group)
                     || token_set(unit) != token_set(previous)
             }) {
                 let mismatch = crate::VerificationIssue::new(
@@ -593,6 +610,7 @@ impl Verification<'_> {
                     || again.locator != unit.locator
                     || again.kind != unit.kind
                     || again.speaker != unit.speaker
+                    || again.shared_text_group != unit.shared_text_group
                     || token_set(again) != token_set(unit)
             })
         }) {
@@ -882,6 +900,7 @@ impl Verification<'_> {
                 || (overlay && actual.context != unit.context)
                 || (!builtin_sfa && actual.speaker != unit.speaker)
                 || actual.kind != unit.kind
+                || actual.shared_text_group != unit.shared_text_group
                 || token_set(actual) != token_set(unit)
             {
                 let code = if actual.source_text != expected {
@@ -926,31 +945,46 @@ fn include_glyph_translations(
     translations: &mut BTreeMap<String, String>,
     glyph_repair: Option<&glyph_repair::GlyphRepair>,
     stage: RoundtripStage,
-    unit_count: usize,
-) {
-    if let Some(check) = glyph_repair.filter(|check| stage == glyph_repair_stage(check, unit_count))
+    units: &[TranslationUnit],
+    groups: &SharedTextGroups<'_>,
+) -> Result<(), EngineError> {
+    if let Some(check) =
+        glyph_repair.filter(|check| stage == glyph_repair_stage(check, units.len()))
     {
-        translations.extend(check.translations.clone());
+        let mut overrides = check.translations.clone();
+        groups
+            .expand_translations(&mut overrides)
+            .map_err(|error| EngineError::Rejected(error.to_string()))?;
+        translations.extend(
+            overrides
+                .iter()
+                .map(|(id, text)| (id.clone(), text.clone())),
+        );
         // Keep an untouched control in the partial roundtrip whenever possible.
-        if translations.len() == unit_count
-            && unit_count > 1
-            && let Some(id) = translations
-                .keys()
-                .find(|id| !check.translations.contains_key(*id))
-                .cloned()
+        if stage == RoundtripStage::Partial
+            && translations.len() == units.len()
+            && units.len() > 1
+            && let Some(index) = units
+                .iter()
+                .position(|unit| !overrides.contains_key(&unit.id))
         {
-            translations.remove(&id);
+            for &member in groups.members(index) {
+                translations.remove(&units[member].id);
+            }
         }
     }
+    Ok(())
 }
 
 fn full_roundtrip_translations(
     units: &[TranslationUnit],
+    groups: &SharedTextGroups<'_>,
 ) -> Result<BTreeMap<String, String>, EngineError> {
     let mut has_edit = false;
-    let translations = units
+    let mut translations = units
         .iter()
         .enumerate()
+        .filter(|(index, _)| groups.canonical_index(*index) == *index)
         .map(|(index, unit)| {
             let translation = gamel10n_translation::text::verification_text(unit, index, false);
             has_edit |= translation != unit.source_text;
@@ -962,12 +996,16 @@ fn full_roundtrip_translations(
             "所有提取文本均为保护标记或空白，无法生成有效测试译文；请提取可见文字。".into(),
         ));
     }
+    groups
+        .expand_translations(&mut translations)
+        .map_err(|error| EngineError::Rejected(error.to_string()))?;
     Ok(translations)
 }
 
 fn roundtrip_translations(
     stage: RoundtripStage,
     units: &[TranslationUnit],
+    groups: &SharedTextGroups<'_>,
     changed: &mut BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>, EngineError> {
     Ok(match stage {
@@ -976,11 +1014,14 @@ fn roundtrip_translations(
             .map(|unit| (unit.id.clone(), unit.source_text.clone()))
             .collect(),
         RoundtripStage::Partial => {
-            *changed = full_roundtrip_translations(units)?;
+            *changed = full_roundtrip_translations(units, groups)?;
             let mutable: Vec<_> = units
                 .iter()
                 .enumerate()
-                .filter(|(_, unit)| changed[&unit.id] != unit.source_text)
+                .filter(|(index, unit)| {
+                    groups.canonical_index(*index) == *index
+                        && changed[&unit.id] != unit.source_text
+                })
                 .collect();
             let mut partial = BTreeMap::new();
             if let Some(&(index, unit)) = mutable.first() {
@@ -996,6 +1037,9 @@ fn roundtrip_translations(
                     gamel10n_translation::text::verification_text(unit, index, true),
                 );
             }
+            groups
+                .expand_translations(&mut partial)
+                .map_err(|error| EngineError::Rejected(error.to_string()))?;
             partial
         }
         RoundtripStage::Full => std::mem::take(changed),

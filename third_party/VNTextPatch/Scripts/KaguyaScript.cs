@@ -23,22 +23,26 @@ namespace VNTextPatch.Shared.Scripts
             Read(data);
         }
 
-        public IEnumerable<ScriptString> GetStrings()
+        public IEnumerable<ScriptString> GetStrings() => GetStringsWithGroups().Select(item => item.String);
+
+        public IEnumerable<(ScriptString String, int? SharedNameGroup)> GetStringsWithGroups()
         {
-            foreach (MessageGroup group in _messageGroups)
+            for (int i = 0; i < _messageGroups.Count; i++)
             {
+                MessageGroup group = _messageGroups[i];
+                int? sharedNameGroup = group.Messages.Count > 1 ? i : null;
                 foreach (Message message in group.Messages)
                 {
                     if (group.Name != null)
-                        yield return new ScriptString(group.Name, ScriptStringType.CharacterName);
+                        yield return (new ScriptString(group.Name, ScriptStringType.CharacterName), sharedNameGroup);
 
-                    yield return new ScriptString(message.Text, ScriptStringType.Message);
+                    yield return (new ScriptString(message.Text, ScriptStringType.Message), null);
                 }
             }
 
             foreach (string choice in _choices)
             {
-                yield return new ScriptString(choice, ScriptStringType.Message);
+                yield return (new ScriptString(choice, ScriptStringType.Message), null);
             }
         }
 

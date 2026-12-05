@@ -30,6 +30,121 @@ fn service(shared: PathBuf) -> EngineService {
 }
 
 #[tokio::test]
+async fn roundtrip_verification_respects_shared_text_fields() {
+    let fixture = tempfile::tempdir().unwrap();
+    let service = service(fixture.path().join("shared"));
+    assert!(
+        service.tools.python().is_file(),
+        "portable Python is required"
+    );
+    let adapter_source = r#"import json,sys
+from pathlib import Path
+r=json.load(sys.stdin);root=Path(r['sourceDirectory']);op=r['operation']
+data=json.loads((root/'text.json').read_text(encoding='utf8'))
+fields=[0,0,1,1,2,3]
+out=dict(protocolVersion=1,success=True)
+if op=='probe':
+    out['probe']=dict(engineId='fixture',adapterId='engine.fixture',adapterVersion='1',description='fixture',requiredFiles=['text.json'])
+elif op=='extract':
+    units=[]
+    for i,field in enumerate(fields):
+        unit=dict(id=str(i),resourcePath='text.json',locator=str(i),sourceText=data[field],context='stable',kind='name' if field<2 else 'dialogue')
+        if field<2:
+            unit['sharedTextGroup']=str(field)
+        units.append(unit)
+    out['extraction']=dict(units=units)
+elif op=='build':
+    translations=json.loads(Path(r['translationsFile']).read_text(encoding='utf8')) if r.get('translationsFile') else r.get('translations',{})
+    changed=[]
+    for field,text in enumerate(data):
+        expected={translations.get(str(i),text) for i,value in enumerate(fields) if value==field}
+        assert len(expected)==1, 'conflicting physical-field translations'
+        changed.append(expected.pop())
+    target=Path(r['outputDirectory'])/'text.json'
+    target.write_bytes((root/'text.json').read_bytes() if changed==data else json.dumps(changed,ensure_ascii=False).encode('utf8'))
+    out['build']=dict(files=['text.json'])
+elif op=='validate':
+    out['validation']=dict(passed=True,issues=[],runtimeStatus='not-tested')
+print(json.dumps(out,ensure_ascii=False))
+"#;
+    for (case, script, should_pass) in [
+        ("valid", adapter_source.to_owned(), true),
+        (
+            "changed-group",
+            adapter_source.replace(
+                "unit['sharedTextGroup']=str(field)",
+                "unit['sharedTextGroup']=str(field) if root.name=='source' else 'changed-'+str(field)",
+            ),
+            false,
+        ),
+        (
+            "different-source",
+            adapter_source.replace(
+                "sourceText=data[field]",
+                "sourceText='different' if i==1 else data[field]",
+            ),
+            false,
+        ),
+    ] {
+        let directory = fixture.path().join(case);
+        let source = directory.join("source");
+        fs::create_dir_all(&source).unwrap();
+        let original = r#"["name","name","dialogue","dialogue"]"#;
+        fs::write(source.join("text.json"), original).unwrap();
+        let entry = directory.join("adapter.py");
+        fs::write(&entry, script).unwrap();
+        let adapter = AdapterHandle::Python {
+            entry,
+            package_directory: None,
+            id: "engine.fixture".into(),
+            version: "1".into(),
+        };
+        let token = CancellationToken::new();
+        let mut request = AdapterRequest::new("probe", &source);
+        request.resource_files = Some(vec!["text.json".into()]);
+        let probe = service
+            .execute(&adapter, &request, &token)
+            .await
+            .unwrap()
+            .probe
+            .unwrap();
+        let verification = directory.join("verification");
+        let result = service
+            .verify_probed(
+                &adapter,
+                &source,
+                &probe,
+                &verification,
+                &[],
+                &token,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.passed, should_pass, "{case}: {result:?}");
+        if should_pass {
+            let values = |stage: &str| {
+                serde_json::from_slice::<Vec<String>>(
+                    &fs::read(verification.join(stage).join("text.json")).unwrap(),
+                )
+                .unwrap()
+            };
+            let partial = values("partial");
+            assert_ne!(partial[0], "name");
+            assert_eq!(partial[1], "name");
+            let full = values("changed");
+            assert_ne!(full[0], full[1]);
+            assert_ne!(full[2], full[3]);
+        } else if case == "changed-group" {
+            assert!(result.issues.iter().any(|issue| {
+                issue.field_differences.iter().any(|field| field.field == "sharedTextGroup")
+            }), "{result:?}");
+        }
+        assert_eq!(fs::read(source.join("text.json")).unwrap(), original.as_bytes());
+    }
+}
+
+#[tokio::test]
 async fn unchanged_build_opt_in_preserves_translation_checks_and_original_bytes() {
     let fixture = tempfile::tempdir().expect("fixture");
     let service = service(fixture.path().join("shared"));

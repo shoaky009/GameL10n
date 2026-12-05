@@ -287,6 +287,7 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
             speaker: None,
             kind: "dialogue".into(),
             protected_tokens: None,
+            shared_text_group: None,
         })
         .collect();
     write_json(

@@ -20,7 +20,7 @@ struct Versions {
 
 pub(crate) use workbench_v1::Stamp;
 use workbench_v1::stamp;
-const CURRENT_VERSION: u32 = 1;
+const CURRENT_VERSION: u32 = 2;
 const RECORD: &str = "project-migrations.json";
 pub(crate) const FOLDER: &str = "workbench-v1";
 const LOCK_FILE: &str = "migration.lock";

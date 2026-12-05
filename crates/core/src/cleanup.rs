@@ -518,6 +518,7 @@ mod tests {
             StoredAnalysis {
                 schema_version: 1,
                 coverage_pending: false,
+                fixed_output_encoding: None,
                 format: "fixture".into(),
                 source_directory: root.join("sources/original"),
                 resource_files: vec!["script.dat".into()],
@@ -532,6 +533,7 @@ mod tests {
                         speaker: None,
                         kind: "dialogue".into(),
                         protected_tokens: None,
+                        shared_text_group: None,
                     }],
                     warnings: vec![],
                 },

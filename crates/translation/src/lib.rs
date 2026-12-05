@@ -9,7 +9,7 @@ pub mod provider;
 pub mod storage;
 pub mod text;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -31,6 +31,9 @@ pub struct TranslationUnit {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protected_tokens: Option<Vec<String>>,
+    /// Stable resource-local identity of a physical text field referenced by multiple units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_text_group: Option<String>,
 }
 
 fn dialogue() -> String {
@@ -97,10 +100,7 @@ impl ValidationResult {
         } else {
             String::new()
         };
-        format!(
-            "共 {} 项问题{truncated}：{samples}",
-            self.issues.len(),
-        )
+        format!("共 {} 项问题{truncated}：{samples}", self.issues.len(),)
     }
 }
 
@@ -112,6 +112,117 @@ pub enum TextError {
     EmptyUnit(String),
     #[error("提取结果包含重复的文本 ID：{0}")]
     DuplicateId(String),
+    #[error("共享文本字段声明无效：{0}")]
+    InvalidSharedText(String),
+    #[error("共享文本字段的译文不一致：{0}")]
+    ConflictingSharedText(String),
+}
+
+/// Groups only explicit aliases of the same stored text field, scoped to each resource.
+pub struct SharedTextGroups<'a> {
+    units: &'a [TranslationUnit],
+    canonical: Vec<usize>,
+    groups: BTreeMap<usize, Vec<usize>>,
+}
+
+impl<'a> SharedTextGroups<'a> {
+    pub fn new(units: &'a [TranslationUnit]) -> Result<Self, TextError> {
+        let mut canonical = (0..units.len()).collect::<Vec<_>>();
+        let mut first = HashMap::new();
+        let mut groups = BTreeMap::<usize, Vec<usize>>::new();
+        for (index, unit) in units.iter().enumerate() {
+            let Some(group) = unit.shared_text_group.as_deref() else {
+                continue;
+            };
+            if group.trim().is_empty() {
+                return Err(TextError::InvalidSharedText(unit.id.clone()));
+            }
+            let representative = *first
+                .entry((unit.resource_path.as_str(), group))
+                .or_insert(index);
+            canonical[index] = representative;
+            if index != representative {
+                let original = &units[representative];
+                if unit.source_text != original.source_text
+                    || unit.protected_tokens.as_deref().unwrap_or_default()
+                        != original.protected_tokens.as_deref().unwrap_or_default()
+                {
+                    return Err(TextError::InvalidSharedText(format!(
+                        "{} · {}（{} / {}）原文或保护标记不一致",
+                        unit.resource_path, group, original.id, unit.id
+                    )));
+                }
+                groups
+                    .entry(representative)
+                    .or_insert_with(|| vec![representative])
+                    .push(index);
+            }
+        }
+        Ok(Self {
+            units,
+            canonical,
+            groups,
+        })
+    }
+
+    pub fn canonical_index(&self, index: usize) -> usize {
+        self.canonical[index]
+    }
+
+    pub fn members(&self, index: usize) -> &[usize] {
+        let representative = self.canonical_index(index);
+        self.groups.get(&representative).map_or_else(
+            || std::slice::from_ref(&self.canonical[index]),
+            Vec::as_slice,
+        )
+    }
+
+    /// Applies an explicit translation to every alias, preserving existing values on conflict.
+    pub fn expand_translations(
+        &self,
+        translations: &mut BTreeMap<String, String>,
+    ) -> Result<Vec<String>, TextError> {
+        let mut additions = Vec::new();
+        for members in self.groups.values() {
+            let mut chosen: Option<(usize, &String)> = None;
+            for &index in members {
+                let unit = &self.units[index];
+                if let Some(text) = translations.get(&unit.id) {
+                    if let Some((other, value)) = chosen {
+                        if value != text {
+                            let original = &self.units[other];
+                            return Err(TextError::ConflictingSharedText(format!(
+                                "{} · {}（{}）与 {}（{}）",
+                                unit.resource_path,
+                                original.locator,
+                                original.id,
+                                unit.locator,
+                                unit.id
+                            )));
+                        }
+                    } else {
+                        chosen = Some((index, text));
+                    }
+                }
+            }
+            if let Some((_, text)) = chosen {
+                additions.extend(
+                    members
+                        .iter()
+                        .filter(|&&index| !translations.contains_key(&self.units[index].id))
+                        .map(|&index| (index, text.clone())),
+                );
+            }
+        }
+        additions.sort_unstable_by_key(|(index, _)| *index);
+        let mut inserted = Vec::with_capacity(additions.len());
+        for (index, text) in additions {
+            let id = &self.units[index].id;
+            translations.insert(id.clone(), text);
+            inserted.push(id.clone());
+        }
+        Ok(inserted)
+    }
 }
 
 /// Rejects ambiguous identities before any translation or result is committed.
@@ -127,6 +238,9 @@ pub fn validate_units(units: &[TranslationUnit]) -> Result<(), TextError> {
         if !ids.insert(unit.id.as_str()) {
             return Err(TextError::DuplicateId(unit.id.clone()));
         }
+    }
+    if units.iter().any(|unit| unit.shared_text_group.is_some()) {
+        SharedTextGroups::new(units)?;
     }
     Ok(())
 }

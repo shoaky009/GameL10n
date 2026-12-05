@@ -1,5 +1,5 @@
 //! Framed workbench pages. Each section carries its own checksum so random reads need only verify one page.
-use super::{RowState, WorkbenchSummary};
+use super::{FixedOutputEncoding, RowState, WorkbenchSummary, validate_text};
 use crate::CoreError;
 use gamel10n_translation::{TranslationUnit, ValidationIssue};
 use serde::{Deserialize, Serialize};
@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 
@@ -15,7 +15,7 @@ pub(super) const SIZE: usize = 100;
 pub(crate) const DATA: &str = "pages.bin";
 pub(crate) const INDEX: &str = "pages.idx";
 pub(crate) const TEMP_PREFIX: &str = ".workbench-build-";
-const MAGIC: &[u8; 8] = b"GL10nP01";
+const MAGIC: &[u8; 8] = b"GL10nP02";
 const HEADER_LEN: usize = MAGIC.len() + gamel10n_translation::storage::SHA256_HEX_LEN;
 const SECTION_HEADER_LEN: u64 = 12;
 const INDEX_ENTRY_LEN: usize = 12;
@@ -148,6 +148,7 @@ impl<'a> Record<'a> {
                 speaker: self.has_speaker.then(|| self.speaker.raw.into()),
                 context: extra.context,
                 protected_tokens: extra.tokens,
+                shared_text_group: extra.shared_text_group,
             },
             RowState {
                 model: self.has_model.then(|| self.model.raw.into()),
@@ -163,6 +164,8 @@ impl<'a> Record<'a> {
 struct Detail {
     context: String,
     tokens: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared_text_group: Option<String>,
     issues: Vec<ValidationIssue>,
     failure: Option<String>,
 }
@@ -180,8 +183,11 @@ pub(super) struct Directory {
     pub blocks: Vec<Block>,
 }
 pub(crate) struct Pages {
-    file: File,
+    file: Option<File>,
+    path: PathBuf,
+    key: String,
     pub(super) directory: Directory,
+    pub(super) fixed_output_encoding: Option<FixedOutputEncoding>,
     ids: Vec<(u64, u32)>,
 }
 
@@ -233,18 +239,24 @@ fn header(file: &mut File, key: &str) -> Result<(), CoreError> {
     }
     Ok(())
 }
-fn read_markers(file: &mut File, game: &Path) -> Result<(), CoreError> {
+#[derive(Serialize, Deserialize)]
+struct PageContext {
+    markers: BTreeMap<String, bool>,
+    fixed_output_encoding: Option<FixedOutputEncoding>,
+}
+
+fn read_context(file: &mut File, game: &Path) -> Result<PageContext, CoreError> {
     let end = file.metadata()?.len();
     let offset = file.stream_position()?;
-    let markers: BTreeMap<String, bool> =
+    let context: PageContext =
         serde_json::from_slice(&read_section(file, offset, end)?).map_err(json_error)?;
-    if markers.iter().any(|(name, expected)| {
+    if context.markers.iter().any(|(name, expected)| {
         gamel10n_engines::discovery::resolve_relative(game, name).is_ok_and(|p| p.is_file())
             != *expected
     }) {
         return Err(invalid());
     }
-    Ok(())
+    Ok(context)
 }
 fn publish(temp: NamedTempFile, path: &Path) -> Result<(), CoreError> {
     temp.as_file().sync_all()?;
@@ -267,7 +279,13 @@ impl Pages {
         file.write_all(MAGIC)?;
         file.write_all(key.as_bytes())?;
         file.write_all(&(units.len() as u64).to_le_bytes())?;
-        write_section(file, &encode(markers)?)?;
+        write_section(
+            file,
+            &encode(&PageContext {
+                markers: markers.clone(),
+                fixed_output_encoding: workbench.fixed_output_encoding,
+            })?,
+        )?;
         for (page, chunk) in units.chunks(SIZE).enumerate() {
             let mut search = Vec::new();
             let mut details = Vec::with_capacity(chunk.len());
@@ -281,7 +299,7 @@ impl Pages {
                         state
                             .model
                             .as_ref()
-                            .map(|s| gamel10n_translation::text::validate(unit, s))
+                            .map(|s| validate_text(unit, s, workbench.fixed_output_encoding))
                             .unwrap_or_default()
                     } else {
                         state.issues.clone()
@@ -292,6 +310,7 @@ impl Pages {
                 details.push(Detail {
                     context: unit.context.clone(),
                     tokens: unit.protected_tokens.clone(),
+                    shared_text_group: unit.shared_text_group.clone(),
                     issues: base.issues,
                     failure: base.failure,
                 });
@@ -307,7 +326,7 @@ impl Pages {
         header(&mut file, key)?;
         let mut expected = [0; 8];
         read_exact(&mut file, &mut expected)?;
-        read_markers(&mut file, game)?;
+        let context = read_context(&mut file, game)?;
         let len = file.metadata()?.len();
         let mut directory = Directory::default();
         let mut ids = Vec::new();
@@ -372,14 +391,21 @@ impl Pages {
         write_section(temp.as_file_mut(), &index)?;
         publish(temp, &root.join(INDEX))?;
         Ok(Self {
-            file,
+            file: Some(file),
+            path: root.join(DATA),
+            key: key.into(),
             directory,
+            fixed_output_encoding: context.fixed_output_encoding,
             ids,
         })
     }
     pub(crate) fn read_cached_summary(project_dir: &Path) -> Option<WorkbenchSummary> {
-        let mut idx = File::open(project_dir.join(crate::project_migrations::FOLDER).join(INDEX))
-            .ok()?;
+        let mut idx = File::open(
+            project_dir
+                .join(crate::project_migrations::FOLDER)
+                .join(INDEX),
+        )
+        .ok()?;
         let mut magic = [0u8; 8];
         read_exact(&mut idx, &mut magic).ok()?;
         if &magic != MAGIC {
@@ -401,7 +427,7 @@ impl Pages {
         header(&mut file, key)?;
         let mut expected = [0; 8];
         read_exact(&mut file, &mut expected)?;
-        read_markers(&mut file, game)?;
+        let context = read_context(&mut file, game)?;
         let mut idx = File::open(root.join(INDEX))?;
         header(&mut idx, key)?;
         let len = idx.metadata()?.len();
@@ -431,21 +457,39 @@ impl Pages {
             ids.push((hash, number(&mut bytes)?));
         }
         Ok(Self {
-            file,
+            file: Some(file),
+            path: root.join(DATA),
+            key: key.into(),
             directory,
+            fixed_output_encoding: context.fixed_output_encoding,
             ids,
         })
     }
+    pub(super) fn open_data(&mut self) -> Result<(), CoreError> {
+        if self.file.is_none() {
+            let mut file = File::open(&self.path)?;
+            header(&mut file, &self.key)?;
+            self.file = Some(file);
+        }
+        Ok(())
+    }
+    pub(super) fn close_data(&mut self) {
+        // Idle sessions must not keep another process from replacing the pages on Windows.
+        self.file = None;
+    }
     pub(super) fn search_block(&mut self, p: usize) -> Result<Vec<u8>, CoreError> {
         let b = self.directory.blocks.get(p).ok_or_else(invalid)?;
-        read_section(&mut self.file, b.search, b.detail)
+        read_section(self.file.as_mut().ok_or_else(invalid)?, b.search, b.detail)
     }
     pub(super) fn rows(&mut self, p: usize) -> Result<Vec<(TranslationUnit, RowState)>, CoreError> {
         let search = self.search_block(p)?;
         let b = &self.directory.blocks[p];
-        let details: Vec<Detail> =
-            serde_json::from_slice(&read_section(&mut self.file, b.detail, b.end)?)
-                .map_err(json_error)?;
+        let details: Vec<Detail> = serde_json::from_slice(&read_section(
+            self.file.as_mut().ok_or_else(invalid)?,
+            b.detail,
+            b.end,
+        )?)
+        .map_err(json_error)?;
         let mut bytes = search.as_slice();
         details
             .into_iter()

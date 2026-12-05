@@ -1207,6 +1207,7 @@ mod tests {
                 speaker: Some("Hero".into()),
                 kind: "dialogue".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
             crate::TranslationUnit {
                 id: "line-2".into(),
@@ -1217,6 +1218,7 @@ mod tests {
                 speaker: None,
                 kind: "dialogue".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
         ];
         gamel10n_translation::files::write_json(
@@ -1226,6 +1228,7 @@ mod tests {
             &crate::StoredAnalysis {
                 schema_version: 2,
                 coverage_pending: false,
+                fixed_output_encoding: None,
                 format: "fixture".into(),
                 source_directory: game.clone(),
                 resource_files: vec!["story.txt".into()],

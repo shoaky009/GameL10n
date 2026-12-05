@@ -1131,6 +1131,7 @@ mod tests {
             locator: id.into(),
             speaker: None,
             protected_tokens: None,
+            shared_text_group: None,
         };
         let baseline = [
             unit("d", "dialogue", "game/scripts", "未"),
@@ -1308,6 +1309,7 @@ mod tests {
             speaker: None,
             kind: "dialogue".into(),
             protected_tokens: None,
+            shared_text_group: None,
         }];
         for legacy in [false, true] {
             let data = if legacy {

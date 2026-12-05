@@ -693,6 +693,7 @@ mod tests {
                 speaker: Some("主人公".into()),
                 kind: "dialogue".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
             TranslationUnit {
                 id: "a-second".into(),
@@ -703,6 +704,7 @@ mod tests {
                 speaker: None,
                 kind: "dialogue".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
             TranslationUnit {
                 id: "m-untranslated".into(),
@@ -713,6 +715,7 @@ mod tests {
                 speaker: None,
                 kind: "ui".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
         ];
         write_json(
@@ -720,6 +723,7 @@ mod tests {
             &crate::StoredAnalysis {
                 schema_version: 1,
                 coverage_pending: false,
+                fixed_output_encoding: None,
                 format: "test".into(),
                 source_directory: game,
                 resource_files: vec!["scn/001.ks".into(), "scn/002.ks".into()],

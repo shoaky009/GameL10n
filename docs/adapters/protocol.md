@@ -19,6 +19,8 @@ Python 适配器入口为 `src/adapter.py`。从标准输入读取一份 UTF-8 J
 
 构建结果依赖目标语言的适配器可在探测结果中声明 `buildHints.usesTargetLanguage: true`。生成补丁及校验时的 `targetLanguage` 与所选译文使用同一项目语言设置，按语言区分补丁缓存。内置中文回填验收使用 `zh-Hans`。
 
+如果当前游戏的所有译文都必须能直接由严格 CP932 编码，可以在探测结果中声明 `buildHints.fixedOutputEncoding: "cp932"`。固定适用于整份适配器发布包时，也可在 `package.json` 中声明同名字段。宿主据此提前定位不兼容译文。采用 Unicode、隧道映射、字符转义或因资源而异的编码时，省略此声明。运行时编码与字体仍需通过试译验证。
+
 重复解析开销明显时，适配器可在探测结果中声明 `buildHints.patchLocationsVersion: 1`。部分翻译的构建与校验可收到 `patchLocationsFile`，内容为本次所有译文 ID 对应的原始提取条目，包括关联副本。宿主核对原始资源和适配器版本，位置的含义由适配器解释。`patch-locations` 组件按资源分组。缺少完整位置时使用原有构建与校验。使用位置时需核对原文和身份，回读受影响的字段与共享引用，并按格式验证其余数据的完整性。发布验收仍对最终产物做完整复提。
 
 智能适配会复用完整验收已有的阶段计时。当原文提取和局部试译构建都明显耗时，且适配器已打包具有局部回填能力的已登记组件，却尚未声明位置能力时，本次会话的验收结果会给出一次对应的接入方法。
@@ -34,6 +36,8 @@ Python 适配器入口为 `src/adapter.py`。从标准输入读取一份 UTF-8 J
 `probeFiles` 提供候选路径、文件长度和可用头部字节数。读取头部以外的内容时，可先在响应中提交 `probeReads: [{path, offset, length}]`，随后从 `probeRanges[].dataPath` 的起点读取相应片段。根据请求中的 `probeReadLimits` 选择范围，完成后返回最终的 `probe`。[识别规则](recognition.md) · [完整字段](../../crates/engines/prompts/adapter-protocol.md)
 
 每条文本有稳定且唯一的 `id`、`resourcePath`、`locator`、`sourceText`、`context`、`kind`，以及可选的 `speaker`。修复或扩展后保留已有文本身份和匹配字段。只提取有显示证据的玩家文字，空白显示槽在资源中原样保留。
+
+当多条提取记录共同引用一个实际存储字段时，可使用资源内稳定的 `sharedTextGroup` 声明关联。组内原文及保护标记必须一致，各条文本仍保留独立 ID 和定位。宿主为每组生成一致的验收译文，并在部分构建中回填组内全部成员。显式译文冲突会报告文本位置。相同的原文内容本身不足以证明共享字段。
 
 需要保留的运行时替换标记可在本条文本的 `protectedTokens` 中声明。标记须在原文中出现，翻译时会恢复并核对。[文本类型](../../crates/translation/src/lib.rs)
 

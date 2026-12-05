@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, path::Path};
 
+use gamel10n_translation::text::FixedOutputEncoding;
 use serde_json::Value;
 
 use crate::{
@@ -197,6 +198,33 @@ pub(crate) const BUILTIN_FORMATS: &[BuiltinFormat] = &[
 ];
 
 impl BuiltinFormat {
+    pub(crate) fn fixed_output_encoding(&self) -> Option<FixedOutputEncoding> {
+        // These native parsers write translated text directly through strict CP932.
+        // Formats with resource-dependent codecs or alternate character encodings
+        // (including CatSystem's numeric escapes) need their own capability evidence.
+        match self.key {
+            "AdvHd"
+            | "Age"
+            | "ArtemisTxt"
+            | "CSystem"
+            | "Ethornell"
+            | "Kaguya"
+            | "Majiro"
+            | "Musica"
+            | "Propeller"
+            | "RealLive"
+            | "SilkysMes"
+            | "Softpal"
+            | "SystemNnnDev"
+            | "SystemNnnRelease"
+            | "TmrHiroAdvSystemCode"
+            | "TmrHiroAdvSystemText"
+            | "Whale"
+            | "Yuris" => Some(FixedOutputEncoding::Cp932),
+            _ => None,
+        }
+    }
+
     pub(crate) fn companions(&self) -> &'static [&'static str] {
         match self.key {
             "Age" => &["CHINIT.BIN"],

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-use gamel10n_translation::{TranslationUnit, ValidationResult};
+use gamel10n_translation::{TranslationUnit, ValidationResult, text::FixedOutputEncoding};
 use serde::{Deserialize, Serialize};
 
 use crate::EngineError;
@@ -13,6 +13,7 @@ pub const ADAPTER_PROTOCOL: &str = include_str!("../prompts/adapter-protocol.md"
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const VALIDATION_CONTEXT_VERSION: u32 = 1;
 pub const PATCH_LOCATIONS_VERSION_HINT: &str = "patchLocationsVersion";
+pub const FIXED_OUTPUT_ENCODING_HINT: &str = "fixedOutputEncoding";
 pub const MAX_LAUNCH_ARGUMENTS_BYTES: usize = 30_000;
 pub const GAME_ROOT_DIR: &str = ".";
 pub const EXE_EXTENSION: &str = ".exe";
@@ -115,6 +116,17 @@ pub struct ProbeResult {
 }
 
 impl ProbeResult {
+    /// The input translations must be representable in this encoding before patch generation.
+    pub fn fixed_output_encoding(&self) -> Result<Option<FixedOutputEncoding>, EngineError> {
+        self.build_hints
+            .get(FIXED_OUTPUT_ENCODING_HINT)
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|error| {
+                EngineError::Protocol(format!("{FIXED_OUTPUT_ENCODING_HINT} 无效：{error}"))
+            })
+    }
+
     /// An empty translation map produces the same build as supplying every original string.
     pub(crate) fn accepts_unchanged_build(&self) -> bool {
         self.build_hints
@@ -385,6 +397,9 @@ impl AdapterResponse {
                 self.error
                     .unwrap_or_else(|| "适配器未报告错误原因。".into()),
             ));
+        }
+        if let Some(probe) = &self.probe {
+            probe.fixed_output_encoding()?;
         }
         Ok(self)
     }

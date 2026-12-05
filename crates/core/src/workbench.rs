@@ -19,7 +19,7 @@ use gamel10n_translation::{
         DEFAULT_TARGET_LANGUAGE, TranslationEdit, TranslationEdits, TranslationMemory,
         TranslationOrigin, TranslationPolicy, memory_key,
     },
-    text,
+    text::{self, FixedOutputEncoding, ISSUE_UNENCODABLE_TRANSLATION},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -99,6 +99,18 @@ struct RowEdit {
     origin: TranslationOrigin,
 }
 
+fn validate_text(
+    unit: &TranslationUnit,
+    translated: &str,
+    encoding: Option<FixedOutputEncoding>,
+) -> Vec<ValidationIssue> {
+    let mut issues = text::validate(unit, translated);
+    if let Some(issue) = encoding.and_then(|encoding| encoding.validate(unit, translated)) {
+        issues.push(issue);
+    }
+    issues
+}
+
 impl RowState {
     fn is_empty(&self) -> bool {
         self.text().is_none()
@@ -107,7 +119,13 @@ impl RowState {
             && self.previous_edit.is_none()
     }
 
-    fn read_edits(&mut self, edits: &TranslationEdits, unit: &TranslationUnit, language: &str) {
+    fn read_edits(
+        &mut self,
+        edits: &TranslationEdits,
+        unit: &TranslationUnit,
+        language: &str,
+        encoding: Option<FixedOutputEncoding>,
+    ) {
         self.edit = edits.find(unit, language).map(|edit| RowEdit {
             text: edit.text.clone(),
             reviewed: edit.reviewed,
@@ -122,13 +140,13 @@ impl RowState {
         self.candidate = edits
             .candidate(unit, language)
             .map(|edit| edit.text.clone());
-        self.validate(unit);
+        self.validate(unit, encoding);
     }
 
-    fn validate(&mut self, unit: &TranslationUnit) {
+    fn validate(&mut self, unit: &TranslationUnit, encoding: Option<FixedOutputEncoding>) {
         self.issues = self
             .text()
-            .map(|text| text::validate(unit, text))
+            .map(|text| validate_text(unit, text, encoding))
             .unwrap_or_default();
     }
     fn text(&self) -> Option<&str> {
@@ -182,6 +200,7 @@ impl RowState {
 pub struct Workbench {
     analysis: Weak<CachedAnalysis>,
     policy: TranslationPolicy,
+    fixed_output_encoding: Option<FixedOutputEncoding>,
     // Ordinals belong to this extraction only. Rows with no translation or review state share an empty view.
     by_id: Vec<usize>,
     rows: HashMap<usize, RowState>,
@@ -248,6 +267,10 @@ impl Workbench {
         policy: TranslationPolicy,
     ) -> Result<Self, CoreError> {
         let units = &analysis.extraction().units;
+        let fixed_output_encoding = analysis
+            .native()
+            .ok()
+            .and_then(|native| native.fixed_output_encoding);
         let mut memory = TranslationMemory::load(directory.join(MEMORY_DIR), Some(&legacy_memory))
             .map_err(storage_error)?;
         let edits =
@@ -287,7 +310,7 @@ impl Workbench {
                         failure,
                         ..Default::default()
                     };
-                    row.read_edits(edits, unit, &policy.target_language);
+                    row.read_edits(edits, unit, &policy.target_language, fixed_output_encoding);
                     if !row.is_empty() {
                         rows.insert(index, row);
                     }
@@ -301,6 +324,7 @@ impl Workbench {
         by_id.sort_unstable_by(|&a, &b| units[a].id.cmp(&units[b].id));
         Ok(Self {
             policy,
+            fixed_output_encoding,
             analysis: Arc::downgrade(analysis),
             by_id,
             rows,
@@ -453,7 +477,12 @@ impl Workbench {
         self.edits
             .read(|edits| {
                 let row = self.rows.entry(index).or_default();
-                row.read_edits(edits, unit, &self.policy.target_language);
+                row.read_edits(
+                    edits,
+                    unit,
+                    &self.policy.target_language,
+                    self.fixed_output_encoding,
+                );
                 if row.is_empty() {
                     self.rows.remove(&index);
                 }
@@ -488,7 +517,7 @@ impl Workbench {
             } else {
                 row.model = Some(text.clone());
             }
-            row.validate(&units[index]);
+            row.validate(&units[index], self.fixed_output_encoding);
         }
         for (id, failure) in &progress.failure_updates {
             let Some(index) = self.index(units, id) else {
@@ -877,11 +906,10 @@ impl Application {
     }
     pub async fn load_text_selection(&self, id: &str) -> Result<Vec<String>, CoreError> {
         let directory = self.store.directory(id)?;
-        let selection: Vec<String> = gamel10n_translation::storage::read_recoverable(
-            &directory.join(TRIAL_SELECTION_FILE),
-        )
-        .map_err(storage_error)?
-        .unwrap_or_default();
+        let selection: Vec<String> =
+            gamel10n_translation::storage::read_recoverable(&directory.join(TRIAL_SELECTION_FILE))
+                .map_err(storage_error)?
+                .unwrap_or_default();
         if selection.is_empty() {
             return Ok(selection);
         }
@@ -1097,6 +1125,10 @@ impl Application {
             unit_ids.map(|ids| ids.iter().map(String::as_str).collect());
         let mut result = BTreeMap::new();
         let mut selected_count = 0;
+        let mut invalid_count = 0;
+        let mut unencodable_count = 0;
+        let mut sample = None;
+        let mut encoding_sample = None;
         for (index, unit) in analysis.extraction().units.iter().enumerate() {
             if selected
                 .as_ref()
@@ -1113,10 +1145,23 @@ impl Application {
             }
             if let Some(text) = row.text() {
                 if !row.issues.is_empty() {
-                    return Err(CoreError::InvalidData(format!(
-                        "{} · {}：{}",
-                        unit.resource_path, unit.locator, row.issues[0].message
-                    )));
+                    invalid_count += 1;
+                    let describe = |issue: &ValidationIssue| {
+                        format!(
+                            "{} · {}：{}",
+                            unit.resource_path, unit.locator, issue.message
+                        )
+                    };
+                    sample.get_or_insert_with(|| describe(&row.issues[0]));
+                    if let Some(issue) = row
+                        .issues
+                        .iter()
+                        .find(|issue| issue.code == ISSUE_UNENCODABLE_TRANSLATION)
+                    {
+                        unencodable_count += 1;
+                        encoding_sample.get_or_insert_with(|| describe(issue));
+                    }
+                    continue;
                 }
                 result.insert(unit.id.clone(), text.into());
             }
@@ -1126,6 +1171,16 @@ impl Application {
             .is_some_and(|ids| ids.is_empty() || ids.len() != selected_count)
         {
             return Err(CoreError::InvalidData("文本选区为空或已失效。".into()));
+        }
+        if let Some(sample) = encoding_sample.or(sample) {
+            let details = if unencodable_count == 0 {
+                String::new()
+            } else {
+                format!("，其中 {unencodable_count} 条无法用适配器的输出编码表示")
+            };
+            return Err(CoreError::InvalidData(format!(
+                "所选译文中有 {invalid_count} 条存在格式问题{details}。请在翻译与校对中筛选“格式问题”。示例：{sample}"
+            )));
         }
         if result.is_empty() {
             return Err(CoreError::InvalidData(
@@ -1196,6 +1251,7 @@ mod tests {
                 speaker: None,
                 kind: "dialogue".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
             TranslationUnit {
                 id: "2".into(),
@@ -1206,6 +1262,7 @@ mod tests {
                 speaker: None,
                 kind: "dialogue".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
             TranslationUnit {
                 id: "3".into(),
@@ -1216,6 +1273,7 @@ mod tests {
                 speaker: None,
                 kind: "choice".into(),
                 protected_tokens: None,
+                shared_text_group: None,
             },
         ];
         let directory = app.project_directory(&project.id).unwrap();
@@ -1230,6 +1288,7 @@ mod tests {
                 source_hashes: BTreeMap::new(),
                 adapter: None,
                 probe: None,
+                fixed_output_encoding: None,
                 extraction: gamel10n_engines::protocol::ExtractionResult {
                     units: units.clone(),
                     warnings: Vec::new(),
