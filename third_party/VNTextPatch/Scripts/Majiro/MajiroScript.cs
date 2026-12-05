@@ -160,7 +160,15 @@ namespace VNTextPatch.Shared.Scripts.Majiro
             void FinishText()
             {
                 if (!string.IsNullOrWhiteSpace(currentText))
-                    _textCodeRanges.Add(new MajiroTextCodeRange(textStart, textEnd - textStart, currentText.Trim(), MajiroTextCodeType.Text));
+                {
+                    // Keep the established extracted text identity while retaining
+                    // surrounding layout when this range is rewritten.
+                    int start = currentText.Length - currentText.AsSpan().TrimStart().Length;
+                    int end = currentText.AsSpan().TrimEnd().Length;
+                    _textCodeRanges.Add(new MajiroTextCodeRange(textStart, textEnd - textStart,
+                        currentText[start..end], MajiroTextCodeType.Text,
+                        currentText[..start], currentText[end..]));
+                }
                 currentText = null;
             }
 
@@ -323,7 +331,7 @@ namespace VNTextPatch.Shared.Scripts.Majiro
                 byte[] newCode = range.Type switch
                                  {
                                      MajiroTextCodeType.Ldstr => AssembleLdstr(newText!),
-                                     MajiroTextCodeType.Text => AssembleText(newText!),
+                                     MajiroTextCodeType.Text => AssembleText(range.LeadingWhitespace + newText! + range.TrailingWhitespace),
                                      _ => throw new InvalidOperationException(
                                         $"Unsupported TextReference type: {range.Type}")
                                  };
@@ -445,18 +453,23 @@ namespace VNTextPatch.Shared.Scripts.Majiro
 
         private readonly struct MajiroTextCodeRange
         {
-            public MajiroTextCodeRange(int offset, int length, string text, MajiroTextCodeType type)
+            public MajiroTextCodeRange(int offset, int length, string text, MajiroTextCodeType type,
+                                      string leadingWhitespace = "", string trailingWhitespace = "")
             {
                 Offset = offset;
                 Length = length;
                 Text = text;
                 Type = type;
+                LeadingWhitespace = leadingWhitespace;
+                TrailingWhitespace = trailingWhitespace;
             }
 
             public readonly int Offset;
             public readonly int Length;
             public readonly string Text;
             public readonly MajiroTextCodeType Type;
+            public readonly string LeadingWhitespace;
+            public readonly string TrailingWhitespace;
         }
 
         private enum MajiroTextCodeType

@@ -95,6 +95,15 @@ class MajiroTests(unittest.TestCase):
                                 {'前[漢字/かんじ]': '冒頭[漢字/かんじ]', 'よみ': 'よみがな', '後ろ': '後ろ'})
         self.assertEqual(result, script('冒頭', 'よみがな', '後ろ'))
 
+    def test_translated_message_preserves_surrounding_layout_and_internal_newline(self):
+        def script(first, second):
+            return mjo(string_op(0x842, 'n') + text('　' + first) +
+                       string_op(0x842, 'n') + text(second + '  ') +
+                       string_op(0x842, 'n') + op(0x82B))
+
+        result = self.translate(script('前', '後'), {'前\r\n後': '冒頭\r\n結末'})
+        self.assertEqual(result, script('冒頭', '結末'))
+
     def test_x1_partial_translation_preserves_unedited_line_markers(self):
         references = ROOT / 'third_party' / 'engine-tools'
         revision = json.loads((references / 'current.json').read_bytes())['revision']

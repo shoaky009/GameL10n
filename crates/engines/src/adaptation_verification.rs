@@ -218,6 +218,32 @@ fn evidence<'a>(
     (coverage, baseline)
 }
 
+fn failed_build_translations<'a>(
+    request: &'a AdaptationRequest<'_>,
+    trial: Option<&[String]>,
+) -> Option<Cow<'a, BTreeMap<String, String>>> {
+    let translations = request.inputs.failed_build_translations.as_deref()?;
+    if !request.objective.eq_ignore_ascii_case("repair") || translations.is_empty() {
+        return None;
+    }
+    let Some(trial) = trial else {
+        return Some(Cow::Borrowed(translations));
+    };
+    let selected = request
+        .baseline_units
+        .iter()
+        .filter(|unit| {
+            trial.iter().any(|file| {
+                file.eq_ignore_ascii_case(&unit.resource_path.replace('\\', "/"))
+            })
+        })
+        .filter_map(|unit| {
+            Some((unit.id.clone(), translations.get(&unit.id)?.clone()))
+        })
+        .collect::<BTreeMap<_, _>>();
+    (!selected.is_empty()).then_some(Cow::Owned(selected))
+}
+
 #[derive(Default)]
 pub(super) struct FingerprintStats {
     fingerprint_ms: u128,
@@ -587,6 +613,7 @@ fn fingerprint(
         (json!(game_hashes), json!(staged_hashes), staged_hashes)
     };
     let (coverage, baseline) = evidence(request, state, trial);
+    let failed_build_translations = failed_build_translations(request, trial);
     let implementation = workspace_fingerprint(workspace, state)?;
     let approved = approved
         .iter()
@@ -613,6 +640,10 @@ fn fingerprint(
             inputs.serialize_entry("fixedEncodingTarget", language)?;
         }
         inputs.serialize_entry("baseline", &baseline)?;
+        if let Some(translations) = &failed_build_translations {
+            inputs.serialize_entry("failedBuildTranslations", translations.as_ref())?;
+            inputs.serialize_entry("failedBuildTargetLanguage", &request.inputs.target_language)?;
+        }
         if include_coverage {
             inputs.serialize_entry("coverage", &samples(&coverage))?;
         }
@@ -1487,6 +1518,8 @@ impl AdapterTest<'_, '_> {
         complete: bool,
     ) -> Result<bool, EngineError> {
         let (coverage, baseline) = evidence(self.request, state, self.scope.trial.as_deref());
+        let failed_build_translations =
+            failed_build_translations(self.request, self.scope.trial.as_deref());
         let output = tempfile::Builder::new()
             .prefix("verification-")
             .tempdir_in(&self.package.directory)?;
@@ -1538,6 +1571,8 @@ impl AdapterTest<'_, '_> {
                     Some(staged_hashes),
                     self.probe.as_ref(),
                     glyph_repair,
+                    failed_build_translations.as_deref(),
+                    self.request.inputs.target_language.as_deref(),
                     self.cancellation,
                     Some(&forward),
                 )
@@ -1554,6 +1589,8 @@ impl AdapterTest<'_, '_> {
                     Some(staged_hashes),
                     self.probe.as_ref(),
                     glyph_repair,
+                    failed_build_translations.as_deref(),
+                    self.request.inputs.target_language.as_deref(),
                     (self.scope.trial.is_none() && complete && self.callback.is_some())
                         .then_some(&publish_preview),
                     self.cancellation,
@@ -1966,6 +2003,58 @@ mod tests {
         assert_eq!(rejected["passed"], false, "{rejected}");
         assert!(rejected["diagnostics"].to_string().contains("CP932"));
         assert!(state.verified_package.is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_patch_translations_are_replayed_in_the_matching_roundtrip_scope() {
+        for full in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (service, mut request, workspace, mut state) = fixture(root.path());
+            if !service.tools.python().is_file() {
+                return;
+            }
+            request.objective = "Repair".into();
+            let token = CancellationToken::new();
+            let path = workspace.join("src/adapter.py");
+            let mut actual = BTreeMap::from([("1".into(), "真实译文\r\n".into())]);
+            if full {
+                actual.insert("0".into(), "第一句".into());
+            }
+            let exact_map = serde_json::to_string(&actual).unwrap();
+            let code = fs::read_to_string(&path).unwrap().replace(
+                "    changed = ",
+                &format!("    if translations == {exact_map}:\n        raise ValueError('previous actual patch failed')\n    changed = "),
+            );
+            fs::write(&path, code).unwrap();
+            let args = arguments();
+            let synthetic = service
+                .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+                .await
+                .unwrap();
+            assert_eq!(synthetic["passed"], true, "{synthetic}");
+            request.inputs.failed_build_translations = Some(Arc::new(actual));
+            let replay = service
+                .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+                .await
+                .unwrap();
+            assert_eq!(replay["passed"], false, "{replay}");
+            assert_eq!(replay["reused"], false);
+            assert_eq!(
+                replay["issues"][0]["stage"],
+                if full { "full-translation-build" } else { "partial-translation-build" }
+            );
+            assert!(state.verified_package.is_none());
+            assert!(replay["diagnostics"].to_string().contains("previous actual patch failed"));
+            let changed = Arc::make_mut(request.inputs.failed_build_translations.as_mut().unwrap());
+            changed.insert("1".into(), "真实译文".into());
+            let corrected = service
+                .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+                .await
+                .unwrap();
+            assert_eq!(corrected["passed"], true, "{corrected}");
+            assert_eq!(corrected["reused"], false);
+            assert!(corrected["diagnostics"].to_string().contains("真实译文回填与回读验收"));
+        }
     }
 
     #[tokio::test]

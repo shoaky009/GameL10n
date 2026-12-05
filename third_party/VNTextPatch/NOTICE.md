@@ -24,6 +24,8 @@ reports command/attribute origins without changing default text identities.
 Named-message edits retain the original grouping, including parenthesized thoughts.
 Majiro tracks literal arguments in menu and ruby calls. Partial edits preserve
 runtime expressions, untouched instruction ranges and the original V1/X1 format.
+Rewritten message ranges retain original surrounding whitespace while keeping
+the established extracted text identity.
 C,system uses managed fullwidth conversion for CP932 text on Unix hosts.
 AdvHD preserves the bytes of untouched WS2 text fields and writes translated
 line breaks without inserting spaces.

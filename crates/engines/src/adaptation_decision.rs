@@ -575,6 +575,7 @@ fn snapshot(
     let mut result = json!({
         "objective":state.objective,"userInstruction":instruction,"userInstructionReadback":readback,
         "repairPatch":state.extra.get("repairPatch"),
+        "failedBuildReplay":state.extra.get("failedBuildReplay"),
         "repairReplies":state.extra.get("repairReplies").map(|replies| json!({
             "exchanges":replies,
             "use":"这些是同一补丁同一问题的实机请求和用户随后给出的原话。按已有答复继续排查。需要更多细节时只问仍缺的观察；再次要求用户做同一操作时，说明本次改变了哪个测试条件。"

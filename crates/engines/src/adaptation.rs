@@ -699,6 +699,17 @@ impl EngineService {
             .extra
             .insert("modelPreparationComplete".into(), json!(false));
         state.extra.remove("repairPatch");
+        state.extra.remove("failedBuildReplay");
+        if request.objective.eq_ignore_ascii_case("repair")
+            && let Some(translations) = &request.inputs.failed_build_translations
+            && !translations.is_empty()
+        {
+            state.extra.insert("failedBuildReplay".into(), json!({
+                "translationCount":translations.len(),
+                "diagnostic":request.inputs.failed_build_diagnostic.as_ref().map(|diagnostic| diagnostic.chars().take(1400).collect::<String>()),
+                "verification":"完整 test_adapter 会复测实际失败的构建译文，并核对回读结果。"
+            }));
+        }
         let prior_glyphs = state.extra.remove("dialogueFontRepair");
         if let Some(patch) = &request.inputs.repair_patch {
             state.extra.insert("repairPatch".into(), patch.clone());
@@ -3102,6 +3113,10 @@ fn verification_context(
         context.serialize_entry("fixedEncodingTarget", language)?;
     }
     context.serialize_entry("baseline", request.baseline_units)?;
+    if let Some(translations) = &request.inputs.failed_build_translations {
+        context.serialize_entry("failedBuildTranslations", translations.as_ref())?;
+        context.serialize_entry("failedBuildTargetLanguage", &request.inputs.target_language)?;
+    }
     if let Some(check) = state.extra.get("dialogueFontRepair") {
         context.serialize_entry("dialogueFontRepair", check)?;
     }

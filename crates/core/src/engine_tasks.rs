@@ -58,6 +58,7 @@ use std::{
 pub const ADAPTATION_RESULT_FILE: &str = "adaptation-result.json";
 pub const ADAPTATION_PROGRESS_FILE: &str = "adaptation-progress.json";
 pub const LATEST_PATCH_RESULT_FILE: &str = "latest-result.json";
+const FAILED_BUILD_FILE: &str = "failed-build.json";
 pub(crate) const PATCH_RESULT_SUFFIX: &str = ".result.json";
 pub(crate) const PATCH_TEXTS_SUFFIX: &str = ".texts.json";
 pub(crate) const SOURCES_DIR: &str = "sources";
@@ -94,6 +95,27 @@ pub struct PatchResult {
     pub source_fingerprint: String,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FailedPatchBuild {
+    source_hashes: BTreeMap<String, String>,
+    target_language: String,
+    translations: Arc<BTreeMap<String, String>>,
+    stage: String,
+    diagnostic: String,
+}
+
+fn records_failed_build(error: &gamel10n_engines::EngineError) -> bool {
+    matches!(
+        error,
+        gamel10n_engines::EngineError::Incompatible { .. }
+            | gamel10n_engines::EngineError::Rejected(_)
+            | gamel10n_engines::EngineError::Protocol(_)
+            | gamel10n_engines::EngineError::Json(_)
+            | gamel10n_engines::EngineError::Timeout
+    )
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -159,6 +181,7 @@ struct AdaptationStart {
     inventory: Option<Inventory>,
     require_model_analysis: bool,
     resume_session: bool,
+    previous_build_failure: Option<String>,
 }
 
 struct ExistingRecognition {
@@ -674,6 +697,7 @@ impl Application {
                         require_model_analysis: encoding_warning.is_some(),
                         resume_session: false,
                         resume_patch: None,
+                        previous_build_failure: cancellation.previous_build_failure.clone(),
                     },
                     &cancellation,
                 ).await?;
@@ -692,6 +716,7 @@ impl Application {
                         require_model_analysis: true,
                         resume_session: false,
                         resume_patch: None,
+                        previous_build_failure: None,
                     },
                     &cancellation,
                 ).await?;
@@ -739,6 +764,7 @@ impl Application {
                         require_model_analysis: recognized.extracted.is_some(),
                         resume_session: false,
                         resume_patch: None,
+                        previous_build_failure: cancellation.previous_build_failure.clone(),
                     },
                     &cancellation,
                 )
@@ -1408,6 +1434,7 @@ impl Application {
                 resume_session: false,
                 resume_patch: None,
                 repair_issue,
+                previous_build_failure: None,
             },
         )
         .await
@@ -1437,6 +1464,7 @@ impl Application {
                 resume_session: true,
                 resume_patch: saved.repair_patch,
                 repair_issue: saved.repair_issue,
+                previous_build_failure: None,
             },
         )
         .await
@@ -1546,14 +1574,17 @@ impl Application {
         &self,
         id: &str,
         instruction: String,
-        start: AdaptationStart,
+        mut start: AdaptationStart,
     ) -> Result<AdaptationResult, CoreError> {
         let message = if start.resume_session {
             "正在恢复智能识别会话。"
         } else {
             "正在智能适配：准备分析环境和已有进度。"
         };
-        let cancellation = self.begin(id, task_op::ADAPT, message).await?;
+        let mut cancellation = self.begin(id, task_op::ADAPT, message).await?;
+        if start.objective == AdaptationObjective::Repair {
+            start.previous_build_failure = cancellation.previous_build_failure.take();
+        }
         let result = self
             .run_adaptation(id, instruction, start, &cancellation)
             .await;
@@ -1813,6 +1844,32 @@ impl Application {
         let target_language = crate::workbench::policy(&project.settings).target_language;
         if objective == AdaptationObjective::Develop {
             inputs.font_probe_language = Some(target_language.clone());
+        }
+        if objective == AdaptationObjective::Repair
+            && let Some(baseline) = baseline.as_deref()
+        {
+            if let Some(failed) = self
+                .failed_patch_translations(
+                    id,
+                    &directory,
+                    baseline,
+                    &target_language,
+                    start.previous_build_failure.as_deref(),
+                )
+                .await?
+            {
+                self.log_task_message(
+                    id,
+                    &format!("本次智能修复将复测上次构建失败时的 {} 条译文。", failed.translations.len()),
+                )
+                .await;
+                inputs.failed_build_diagnostic = Some(format!(
+                    "{}: {}",
+                    failed.stage,
+                    failed.diagnostic.chars().take(MAX_DIAGNOSTIC_CHARS).collect::<String>()
+                ));
+                inputs.failed_build_translations = Some(failed.translations);
+            }
         }
         inputs.target_language = Some(target_language);
         let request = AdaptationRequest {
@@ -2143,6 +2200,95 @@ impl Application {
         ))
     }
 
+    async fn failed_patch_translations(
+        &self,
+        id: &str,
+        directory: &Path,
+        baseline: &CachedAnalysis,
+        target_language: &str,
+        previous_failure: Option<&str>,
+    ) -> Result<Option<FailedPatchBuild>, CoreError> {
+        let stored = baseline.native()?;
+        let path = directory.join(FAILED_BUILD_FILE);
+        if path.try_exists()? {
+            match read_json::<FailedPatchBuild>(&path) {
+                Ok(failed) if failed.source_hashes == stored.source_hashes
+                    && failed.target_language == target_language => {
+                    return Ok(Some(failed));
+                }
+                Ok(_) => return Ok(None),
+                Err(error) => {
+                    self.log_task_message(id, &format!("无法读取上次失败构建的复测译文：{error}")).await;
+                }
+            }
+        }
+        let Some(diagnostic) = previous_failure else {
+            return Ok(None);
+        };
+        let (language, mut translations) = match self.saved_translations_with_language(id, None, false).await {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.log_task_message(id, &format!("未能从旧版构建记录恢复可复测译文：{error}")).await;
+                return Ok(None);
+            }
+        };
+        if language != target_language || translations.is_empty() {
+            return Ok(None);
+        }
+        let units = &baseline.extraction().units;
+        SharedTextGroups::new(units)?.expand_translations(&mut translations)?;
+        let adapter = stored.adapter.clone().unwrap_or_else(|| AdapterHandle::Native {
+            format: stored.format.clone(),
+        });
+        gamel10n_engines::vntextpatch::normalize_patch_translations(
+            &adapter,
+            stored.probe.as_ref(),
+            units,
+            &mut translations,
+        );
+        let failed = FailedPatchBuild {
+            source_hashes: stored.source_hashes.clone(),
+            target_language: language,
+            translations: Arc::new(translations),
+            stage: OP_BUILD.into(),
+            diagnostic: diagnostic.into(),
+        };
+        self.record_failed_patch(id, &path, &failed).await;
+        Ok(Some(failed))
+    }
+
+    async fn record_failed_patch(&self, id: &str, path: &Path, failed: &FailedPatchBuild) {
+        if let Err(error) = write_json_compact(path, failed) {
+            self.log_task_message(id, &format!("无法保存本次失败构建的复测译文：{error}")).await;
+        }
+    }
+
+    async fn clear_failed_patch_if_covered(
+        &self,
+        id: &str,
+        path: &Path,
+        source_hashes: &BTreeMap<String, String>,
+        target_language: &str,
+        translations: &BTreeMap<String, String>,
+    ) {
+        if !path.is_file() {
+            return;
+        }
+        let result = (|| -> Result<(), CoreError> {
+            let failed: FailedPatchBuild = read_json(path)?;
+            if failed.source_hashes != *source_hashes
+                || failed.target_language != target_language
+                || failed.translations.keys().all(|key| translations.contains_key(key))
+            {
+                fs::remove_file(path)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.log_task_message(id, &format!("无法清理已失效的构建失败记录：{error}")).await;
+        }
+    }
+
     pub async fn generate_patch(
         &self,
         id: &str,
@@ -2244,6 +2390,12 @@ impl Application {
             shared_unit_ids.extend(shared_groups.expand_translations(&mut translations)?);
         }
         copied_unit_ids.extend(shared_unit_ids.iter().cloned());
+        let normalized_count = gamel10n_engines::vntextpatch::normalize_patch_translations(
+            &adapter,
+            probe.as_ref(),
+            units,
+            &mut translations,
+        );
         let translations = Arc::new(translations);
         let adapter_version = match &adapter {
             AdapterHandle::Python { id, version, .. } => Some(AdapterVersion {
@@ -2257,10 +2409,18 @@ impl Application {
         };
         let root = self.project_directory(id)?;
         fs::create_dir_all(root.join(PATCHES_DIR))?;
+        let failed_build_path = root.join(FAILED_BUILD_FILE);
+        let failed_build = |stage: &str, diagnostic: String| FailedPatchBuild {
+            source_hashes: hashes.clone(),
+            target_language: language.clone(),
+            translations: Arc::clone(&translations),
+            stage: stage.into(),
+            diagnostic,
+        };
         let target_language = probe
             .as_ref()
             .filter(|p| p.uses_target_language())
-            .map(|_| language);
+            .map(|_| language.clone());
         let fingerprint = {
             let mut inputs = json!({
                 "adapter": adapter,
@@ -2314,6 +2474,9 @@ impl Application {
                 .insert("adapterVersionRef".into(), json!(adapter_version));
             write_json(&result_record, &previous)?;
             write_json(&root.join(LATEST_PATCH_RESULT_FILE), &previous)?;
+            self.clear_failed_patch_if_covered(
+                id, &failed_build_path, &hashes, &language, &translations,
+            ).await;
             return Ok(destination);
         }
         let patch = tempfile::Builder::new()
@@ -2343,14 +2506,29 @@ impl Application {
         }
         self.progress(id, task_op::BUILD, "正在回填译文并验证补丁结构。")
             .await;
-        let mut built = service
+        let build_result = service
             .execute_with_hashes(&adapter, &request, Some(&hashes), None, cancellation)
-            .await?
-            .build
-            .ok_or_else(|| CoreError::InvalidData("适配器未返回补丁文件清单。".into()))?;
+            .await
+            .and_then(|response| response.build.ok_or_else(|| {
+                gamel10n_engines::EngineError::Protocol("适配器未返回补丁文件清单。".into())
+            }));
+        let mut built = match build_result {
+            Ok(built) => built,
+            Err(error) => {
+                if records_failed_build(&error) && !cancellation.is_cancelled() {
+                    self.record_failed_patch(id, &failed_build_path, &failed_build(OP_BUILD, error.to_string())).await;
+                }
+                return Err(error.into());
+            }
+        };
         if copy_count > 0 {
             built.warnings.push(format!(
                 "已将译文同步到其他卷中内容完全相同的脚本，共 {copy_count} 个额外文本位置。"
+            ));
+        }
+        if normalized_count > 0 {
+            built.warnings.push(format!(
+                "已按脚本文本范围规则处理 {normalized_count} 条译文额外的首尾空白。"
             ));
         }
         if !shared_unit_ids.is_empty() {
@@ -2369,13 +2547,30 @@ impl Application {
         } else {
             request.operation = OP_VALIDATE.into();
             built.set_output_context(&mut request);
-            service
+            let result = service
                 .execute_with_hashes(&adapter, &request, Some(&hashes), None, cancellation)
-                .await?
-                .validation
-                .ok_or_else(|| CoreError::InvalidData("适配器未返回结构验证结果。".into()))?
+                .await
+                .and_then(|response| response.validation.ok_or_else(|| {
+                    gamel10n_engines::EngineError::Protocol("适配器未返回结构验证结果。".into())
+                }));
+            match result {
+                Ok(validation) => validation,
+                Err(error) => {
+                    if records_failed_build(&error) && !cancellation.is_cancelled() {
+                        self.record_failed_patch(id, &failed_build_path, &failed_build(OP_VALIDATE, error.to_string())).await;
+                    }
+                    return Err(error.into());
+                }
+            }
         };
         if !validation.passed || !validation.issues.is_empty() {
+            if !cancellation.is_cancelled() {
+                self.record_failed_patch(
+                    id,
+                    &failed_build_path,
+                    &failed_build(OP_VALIDATE, validation.issue_summary()),
+                ).await;
+            }
             let report =
                 PathBuf::from(PATCHES_DIR).join(format!("{fingerprint}{PATCH_VALIDATION_SUFFIX}"));
             write_json(&root.join(&report), &validation)?;
@@ -2506,6 +2701,9 @@ impl Application {
         write_json(&result_record, &result)?;
         fs::rename(patch.path(), &path)?;
         write_json(&root.join(LATEST_PATCH_RESULT_FILE), &result)?;
+        self.clear_failed_patch_if_covered(
+            id, &failed_build_path, &hashes, &language, &translations,
+        ).await;
         Ok::<_, CoreError>(path)
     }
 
@@ -4136,6 +4334,15 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string();
+            let failed: FailedPatchBuild = read_json(
+                &app.project_directory(&project.id).unwrap().join(FAILED_BUILD_FILE),
+            )
+            .unwrap();
+            assert_eq!(failed.stage, OP_VALIDATE);
+            assert_eq!(
+                failed.translations.as_ref(),
+                &BTreeMap::from([("0".into(), "译文".into())])
+            );
             let files = fs::read_dir(app.project_directory(&project.id).unwrap().join("patches"))
                 .unwrap()
                 .map(|entry| entry.unwrap().path())
@@ -4157,6 +4364,97 @@ mod tests {
             assert!(app.latest_patch(&project.id).await.unwrap().is_none());
             assert_eq!(fs::read(game.join("text.json")).unwrap(), original);
         }
+    }
+
+    #[tokio::test]
+    async fn failed_patch_build_keeps_retry_texts_until_a_covering_build_succeeds() {
+        let tools = crate::ToolPaths::development();
+        if !tools.python().is_file() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir(&game).unwrap();
+        fs::write(game.join("text.json"), br#"["one","two"]"#).unwrap();
+        let app = Application::open(root.path().join("data"), &tools)
+            .await
+            .unwrap();
+        let project = app.add_project(&game).await.unwrap();
+        let script = include_str!("../../engines/tests/fixtures/json_adapter.py").replace(
+            "    changed = [translations.get",
+            "    if translations.get('0') == 'bad translation':\n        out.update(success=False, error='resource writer failed')\n    changed = [translations.get",
+        );
+        let package = register_json_adapter(&app, "fixture", &script);
+        let adapter = PackageManifest::load(&package).unwrap().handle(&package).unwrap();
+        let token = CancellationToken::new();
+        let probe = app
+            .engine_service()
+            .unwrap()
+            .execute(&adapter, &AdapterRequest::new("probe", &game), &token)
+            .await
+            .unwrap()
+            .probe
+            .unwrap();
+        app.extract_adapter(
+            &project.id,
+            adapter,
+            probe,
+            &token,
+            ExtractionCoverage::Confirmed,
+            PackageRegistration::Existing,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        app.save_translation_edit(&project.id, "0", "bad translation".into(), true)
+            .await
+            .unwrap();
+        app.save_translation_edit(&project.id, "1", "第二条译文".into(), true)
+            .await
+            .unwrap();
+        let saved = app.saved_translations_with_language(&project.id, None, false).await.unwrap();
+        let directory = app.project_directory(&project.id).unwrap();
+        let path = directory.join(FAILED_BUILD_FILE);
+        let failure = app.generate_patch(&project.id, None, false).await.unwrap_err();
+        assert!(failure.to_string().contains("resource writer failed"));
+        let baseline = app.cached_analysis(&project.id).await.unwrap().unwrap();
+        let captured = app
+            .failed_patch_translations(&project.id, &directory, &baseline, &saved.0, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(captured.stage, OP_BUILD);
+        assert_eq!(captured.translations.as_ref(), &saved.1);
+        assert!(app
+            .failed_patch_translations(&project.id, &directory, &baseline, "unrelated-language", None)
+            .await
+            .unwrap()
+            .is_none());
+        fs::remove_file(&path).unwrap();
+        let adaptation = app.begin(&project.id, task_op::ADAPT, "复测失败构建").await.unwrap();
+        let recovered = app
+            .failed_patch_translations(
+                &project.id,
+                &directory,
+                &baseline,
+                &saved.0,
+                adaptation.previous_build_failure.as_deref(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.translations.as_ref(), &saved.1);
+        assert!(path.is_file());
+        app.finish(&project.id, task_op::ADAPT, Ok("复测记录已恢复".into())).await.unwrap();
+        drop(adaptation);
+        app.generate_patch(&project.id, Some(vec!["1".into()]), false).await.unwrap();
+        assert!(path.is_file());
+        app.save_translation_edit(&project.id, "0", "第一条译文".into(), true)
+            .await
+            .unwrap();
+        app.generate_patch(&project.id, None, false).await.unwrap();
+        assert!(!path.exists());
     }
 
     #[tokio::test]
@@ -5348,6 +5646,7 @@ mod tests {
                     require_model_analysis: false,
                     resume_session: false,
                     resume_patch: None,
+                    previous_build_failure: None,
                 },
                 &token,
             )

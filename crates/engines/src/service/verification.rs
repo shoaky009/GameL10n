@@ -100,6 +100,10 @@ struct Verification<'a> {
     progress: ProgressCallback<'a>,
     display_check: Option<&'a display::QlieDisplay>,
     glyph_repair: Option<&'a glyph_repair::GlyphRepair>,
+    failed_build_translations: Option<&'a BTreeMap<String, String>>,
+    target_language: Option<&'a str>,
+    replay_stage: Option<RoundtripStage>,
+    glyph_stage: Option<RoundtripStage>,
     result: VerificationResult,
     phase: &'static str,
     phase_started: Instant,
@@ -137,6 +141,8 @@ impl EngineService {
             probe,
             preview,
             None,
+            None,
+            None,
             VerificationMode::Complete,
             cancellation,
             progress,
@@ -159,6 +165,8 @@ impl EngineService {
         expected_source_hashes: Option<&BTreeMap<String, String>>,
         probe: Option<&ProbeResult>,
         glyph_repair: Option<&glyph_repair::GlyphRepair>,
+        failed_build_translations: Option<&BTreeMap<String, String>>,
+        target_language: Option<&str>,
         preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
         cancellation: &CancellationToken,
         progress: ProgressCallback<'_>,
@@ -174,6 +182,8 @@ impl EngineService {
             probe,
             preview,
             glyph_repair,
+            failed_build_translations,
+            target_language,
             VerificationMode::CompleteWithCleanup,
             cancellation,
             progress,
@@ -196,6 +206,8 @@ impl EngineService {
         expected_source_hashes: Option<&BTreeMap<String, String>>,
         probe: Option<&ProbeResult>,
         glyph_repair: Option<&glyph_repair::GlyphRepair>,
+        failed_build_translations: Option<&BTreeMap<String, String>>,
+        target_language: Option<&str>,
         cancellation: &CancellationToken,
         progress: ProgressCallback<'_>,
     ) -> Result<VerificationResult, EngineError> {
@@ -210,6 +222,8 @@ impl EngineService {
             probe,
             None,
             glyph_repair,
+            failed_build_translations,
+            target_language,
             VerificationMode::FullBuildOnly,
             cancellation,
             progress,
@@ -233,6 +247,8 @@ impl EngineService {
         probe: Option<&ProbeResult>,
         preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
         glyph_repair: Option<&glyph_repair::GlyphRepair>,
+        failed_build_translations: Option<&BTreeMap<String, String>>,
+        target_language: Option<&str>,
         mode: VerificationMode,
         cancellation: &CancellationToken,
         progress: ProgressCallback<'_>,
@@ -309,6 +325,10 @@ impl EngineService {
             progress,
             display_check: display_check.as_ref(),
             glyph_repair,
+            failed_build_translations,
+            target_language,
+            replay_stage: None,
+            glyph_stage: None,
             result,
             phase: PHASE_INITIAL_EXTRACTION,
             phase_started,
@@ -470,17 +490,38 @@ impl Verification<'_> {
         self.check_extraction(units, coverage, baseline)?;
         let groups = SharedTextGroups::new(units)
             .map_err(|error| EngineError::Rejected(error.to_string()))?;
+        let replay = self
+            .failed_build_translations
+            .filter(|translations| !translations.is_empty())
+            .map(|translations| prepare_replay(translations, units, &groups))
+            .transpose()?;
+        self.replay_stage = replay.as_ref().map(|(stage, _)| *stage);
+        self.glyph_stage = self.glyph_repair.map(|check| {
+            let stage = glyph_repair_stage(check, units.len());
+            if self.replay_stage == Some(stage) {
+                if stage == RoundtripStage::Full {
+                    RoundtripStage::Partial
+                } else {
+                    RoundtripStage::Full
+                }
+            } else {
+                stage
+            }
+        });
         if full_build_only {
             let stage = RoundtripStage::Full;
             self.enter(stage.build_phase());
             let mut translations = full_roundtrip_translations(units, &groups)?;
             include_glyph_translations(
                 &mut translations,
-                self.glyph_repair,
+                self.glyph_repair.filter(|_| self.glyph_stage == Some(stage)),
                 stage,
                 units,
                 &groups,
             )?;
+            if let Some((RoundtripStage::Full, translations_to_replay)) = replay {
+                translations = translations_to_replay;
+            }
             EngineService::report(self.progress, "复测全量构建", "正在生成全量测试译文补丁。");
             let (_, _, output) = self
                 .build_roundtrip(stage, units, Arc::new(translations))
@@ -505,12 +546,28 @@ impl Verification<'_> {
             };
             include_glyph_translations(
                 &mut translations,
-                self.glyph_repair,
+                self.glyph_repair.filter(|_| self.glyph_stage == Some(stage)),
                 stage,
                 units,
                 &groups,
             )?;
+            if let Some((replay_stage, actual)) = &replay
+                && *replay_stage == stage
+            {
+                translations.clone_from(actual);
+                EngineService::report(
+                    self.progress,
+                    "复测失败补丁",
+                    format!("正在复测失败补丁中的 {} 条真实译文。", translations.len()),
+                );
+            }
             self.roundtrip(stage, units, Arc::new(translations)).await?;
+            if self.replay_stage == Some(stage) {
+                self.result.diagnostics.push(format!(
+                    "已通过失败补丁的 {} 条真实译文回填与回读验收。",
+                    replay.as_ref().map_or(0, |(_, translations)| translations.len())
+                ));
+            }
         }
         Ok(extracted)
     }
@@ -659,9 +716,14 @@ impl Verification<'_> {
                 build.set_patch_locations(units);
             }
             if probe.uses_target_language() {
+                let target_language = if self.replay_stage == Some(stage) {
+                    self.target_language.unwrap_or("zh-Hans")
+                } else {
+                    "zh-Hans"
+                };
                 build
                     .extra
-                    .insert("targetLanguage".into(), json!("zh-Hans"));
+                    .insert("targetLanguage".into(), json!(target_language));
             }
         }
         let built = self
@@ -696,7 +758,7 @@ impl Verification<'_> {
             .await?;
         let overlay = built.mode == BuildMode::Overlay;
         if let Some(check) = self.glyph_repair
-            && stage == glyph_repair_stage(check, units.len())
+            && self.glyph_stage == Some(stage)
         {
             self.enter(stage.display_phase());
             if let Some(warning) = check
@@ -948,9 +1010,7 @@ fn include_glyph_translations(
     units: &[TranslationUnit],
     groups: &SharedTextGroups<'_>,
 ) -> Result<(), EngineError> {
-    if let Some(check) =
-        glyph_repair.filter(|check| stage == glyph_repair_stage(check, units.len()))
-    {
+    if let Some(check) = glyph_repair {
         let mut overrides = check.translations.clone();
         groups
             .expand_translations(&mut overrides)
@@ -974,6 +1034,29 @@ fn include_glyph_translations(
         }
     }
     Ok(())
+}
+
+fn prepare_replay(
+    translations: &BTreeMap<String, String>,
+    units: &[TranslationUnit],
+    groups: &SharedTextGroups<'_>,
+) -> Result<(RoundtripStage, BTreeMap<String, String>), EngineError> {
+    let ids: BTreeSet<_> = units.iter().map(|unit| unit.id.as_str()).collect();
+    if let Some(id) = translations.keys().find(|id| !ids.contains(id.as_str())) {
+        return Err(EngineError::Rejected(format!(
+            "失败补丁译文无法对应当前文本 ID：{id}"
+        )));
+    }
+    let mut actual = translations.clone();
+    groups
+        .expand_translations(&mut actual)
+        .map_err(|error| EngineError::Rejected(error.to_string()))?;
+    let stage = if actual.len() == units.len() {
+        RoundtripStage::Full
+    } else {
+        RoundtripStage::Partial
+    };
+    Ok((stage, actual))
 }
 
 fn full_roundtrip_translations(

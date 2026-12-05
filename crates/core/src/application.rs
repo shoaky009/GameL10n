@@ -320,6 +320,7 @@ pub(crate) struct TaskGuard<'a> {
     active: Weak<()>,
     runtime: tokio::runtime::Handle,
     token: CancellationToken,
+    pub(crate) previous_build_failure: Option<String>,
 }
 
 impl<'a> TaskGuard<'a> {
@@ -337,6 +338,7 @@ impl<'a> TaskGuard<'a> {
             active: Arc::downgrade(active),
             runtime: tokio::runtime::Handle::current(),
             token,
+            previous_build_failure: None,
         }
     }
 }
@@ -1360,6 +1362,12 @@ impl Application {
         let analysis = cached.native()?;
         SharedTextGroups::new(&analysis.extraction.units)?
             .expand_translations(&mut translations)?;
+        gamel10n_engines::vntextpatch::normalize_patch_translations(
+            &gamel10n_engines::AdapterHandle::Native { format: analysis.format.clone() },
+            analysis.probe.as_ref(),
+            &analysis.extraction.units,
+            &mut translations,
+        );
         let project = self.store.get(id).await?;
         let root = self.store.directory(id)?;
         let baseline = Arc::clone(&cached);
@@ -1590,13 +1598,20 @@ impl Application {
                 (None, None, false)
             };
         let active = Arc::new(());
-        let guard = TaskGuard::new(
+        let mut guard = TaskGuard::new(
             self,
             id,
             TaskKind::Project(operation.into()),
             &active,
             cancellation.clone(),
         );
+        if matches!(operation, task_op::ADAPT | task_op::RECOGNIZE) {
+            guard.previous_build_failure = tasks.get(id).and_then(|previous| {
+                let state = &previous.state;
+                (state.operation == task_op::BUILD && !state.running && state.succeeded == Some(false))
+                    .then(|| state.message.clone())
+            });
+        }
         tasks.insert(
             id.into(),
             TaskEntry {

@@ -1,13 +1,56 @@
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, path::Path};
 
+use gamel10n_translation::TranslationUnit;
 use gamel10n_translation::text::FixedOutputEncoding;
 use serde_json::Value;
 
 use crate::{
-    CancellationToken, EngineError, ToolPaths, ToolProcess,
+    AdapterHandle, CancellationToken, EngineError, ToolPaths, ToolProcess,
     discovery::Inventory,
-    protocol::{AdapterRequest, AdapterResponse},
+    protocol::{AdapterRequest, AdapterResponse, ProbeResult},
 };
+
+/// Majiro extracts dialogue ranges without surrounding layout whitespace.
+/// Use the same logical text for patch construction and validation, while
+/// retaining whitespace present in the original editable string.
+pub fn normalize_patch_translations(
+    adapter: &AdapterHandle,
+    probe: Option<&ProbeResult>,
+    units: &[TranslationUnit],
+    translations: &mut BTreeMap<String, String>,
+) -> usize {
+    let uses_majiro = match adapter {
+        AdapterHandle::Native { format } => format.eq_ignore_ascii_case("Majiro"),
+        AdapterHandle::Python { package_directory, .. } => {
+            probe.is_some_and(|probe| probe.engine_id.eq_ignore_ascii_case("Majiro"))
+                && package_directory.as_ref().is_some_and(|directory| {
+                    directory.join(crate::native_tools::PIN_PATH).is_file()
+                })
+        }
+        _ => false,
+    };
+    if !uses_majiro {
+        return 0;
+    }
+    let mut changed = 0;
+    for unit in units {
+        let Some(text) = translations.get_mut(&unit.id) else {
+            continue;
+        };
+        let mut normalized = text.as_str();
+        if !unit.source_text.starts_with(char::is_whitespace) {
+            normalized = normalized.trim_start();
+        }
+        if !unit.source_text.ends_with(char::is_whitespace) {
+            normalized = normalized.trim_end();
+        }
+        if normalized.len() != text.len() {
+            *text = normalized.to_owned();
+            changed += 1;
+        }
+    }
+    changed
+}
 
 /// Keys match the existing native parser catalog; they are not game identities.
 pub const FORMATS: &[&str] = &[
@@ -379,6 +422,57 @@ impl VnTextPatch {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn majiro_patch_normalizes_added_boundary_whitespace_for_native_and_wrapped_parsers() {
+        let root = tempfile::tempdir().unwrap();
+        let pin = root.path().join(crate::native_tools::PIN_PATH);
+        fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        fs::write(pin, "{}").unwrap();
+        let probe = ProbeResult {
+            engine_id: "majiro".into(),
+            adapter_id: "engine.majiro-arc".into(),
+            adapter_version: "1".into(),
+            description: String::new(),
+            required_files: vec![],
+            warnings: vec![],
+            original_executable: None,
+            launch: None,
+            build_hints: BTreeMap::new(),
+        };
+        let unit = |id: &str, source: &str| TranslationUnit {
+            id: id.into(),
+            source_text: source.into(),
+            resource_path: "scene.mjo".into(),
+            locator: id.into(),
+            context: String::new(),
+            speaker: None,
+            kind: "dialogue".into(),
+            protected_tokens: None,
+            shared_text_group: None,
+        };
+        let units = vec![unit("dialogue", "原文\r\n次行"), unit("literal", " 原文 ")];
+        let translations = BTreeMap::from([
+            ("dialogue".into(), " 译文\r\n第二行\r\n".into()),
+            ("literal".into(), " 译文 ".into()),
+        ]);
+        let native = AdapterHandle::Native { format: "Majiro".into() };
+        let wrapped = AdapterHandle::Python {
+            entry: root.path().join("adapter.py"),
+            package_directory: Some(root.path().into()),
+            id: probe.adapter_id.clone(),
+            version: "1".into(),
+        };
+        for adapter in [native, wrapped] {
+            let mut effective = translations.clone();
+            assert_eq!(normalize_patch_translations(&adapter, Some(&probe), &units, &mut effective), 1);
+            assert_eq!(effective["dialogue"], "译文\r\n第二行");
+            assert_eq!(effective["literal"], " 译文 ");
+        }
+        let mut unrelated = translations.clone();
+        assert_eq!(normalize_patch_translations(&AdapterHandle::Native { format: "Yuris".into() }, None, &units, &mut unrelated), 0);
+        assert_eq!(unrelated, translations);
+    }
 
     #[tokio::test]
     async fn implicit_probe_and_extraction_exclude_documents_while_explicit_resources_remain_valid()
