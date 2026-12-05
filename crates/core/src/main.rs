@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::{collections::BTreeMap, path::PathBuf};
 
 use clap::{Parser, Subcommand};
@@ -221,14 +223,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let started = std::time::Instant::now();
                 let result = async {
                     let metadata = app.open_project(&project.id).await?;
-                    let page = app
-                        .text_page(&project.id, "", 0, DEFAULT_PAGE_SIZE)
-                        .await?;
+                    let page = app.text_page(&project.id, "", 0, DEFAULT_PAGE_SIZE).await?;
                     let cold_ms = started.elapsed().as_secs_f64() * 1000.0;
                     let cached = std::time::Instant::now();
-                    let again = app
-                        .text_page(&project.id, "", 0, DEFAULT_PAGE_SIZE)
-                        .await?;
+                    let again = app.text_page(&project.id, "", 0, DEFAULT_PAGE_SIZE).await?;
                     let cached_ms = cached.elapsed().as_secs_f64() * 1000.0;
                     let expected = metadata
                         .extra

@@ -200,3 +200,209 @@ fn stream_metrics_keep_last_attempt_scope_and_aggregate_only_measured_values() {
         }
     }
 }
+
+#[test]
+fn call_id_lookup_honors_committed_history_bytes_and_strips_reasoning_provider_data() {
+    let project = tempfile::tempdir().unwrap();
+    fs::create_dir_all(project.path().join("logs")).unwrap();
+    fs::create_dir_all(project.path().join("adaptation/current")).unwrap();
+    let log_row = json!({
+        "schemaVersion": 2,
+        "runId": "run-1",
+        "at": "2025-01-01T00:00:05Z",
+        "turn": 4,
+        "entry": {
+            "operation": "tool-end",
+            "tool": "test_adapter",
+            "call": {"id": "call_22", "name": "test_adapter", "selectors": {"path": "src/adapter.py"}},
+            "success": false,
+            "elapsedMs": 1200,
+            "error": "validation failed"
+        }
+    });
+    let log_start = json!({
+        "schemaVersion": 2,
+        "runId": "run-1",
+        "at": "2025-01-01T00:00:04Z",
+        "turn": 4,
+        "entry": {"operation": "tool-start", "call": {"id": "call_22", "name": "test_adapter"}}
+    });
+    let differently_cased_start = json!({
+        "schemaVersion": 2,
+        "runId": "run-1",
+        "at": "2025-01-01T00:00:03Z",
+        "turn": 4,
+        "entry": {"operation": "tool-start", "call": {"id": "CALL_22", "name": "wrong_tool"}}
+    });
+    fs::write(
+        project.path().join("logs/adaptation-20250101.jsonl"),
+        format!("{differently_cased_start}\n{log_start}\n{log_row}\n"),
+    )
+    .unwrap();
+
+    let differently_cased_message = json!({
+        "role": "assistant",
+        "toolCalls": [{"id":"CALL_22", "name":"wrong_tool", "arguments":"{}"}]
+    });
+    let differently_cased_result = json!({
+        "role": "tool", "toolCallId": "CALL_22", "content": "wrong result"
+    });
+    let committed_line_1 = json!({
+        "role": "assistant",
+        "providerData": [
+            {"type": "reasoning", "encrypted_content": format!("SECRET_REASONING_BLOB_DO_NOT_DUMP{}", "漢".repeat(22000))},
+            {"type": "function_call", "call_id": "call_22", "name": "test_adapter", "arguments": "{\"resourcePatterns\":[\"漢字.bin\"]}"}
+        ]
+    })
+    .to_string();
+    let committed_line_2 = json!({
+        "role": "tool",
+        "call_id": "call_22",
+        "content": "{\"passed\":false,\"error\":\"unregistered variant blocked 中文\"}"
+    })
+    .to_string();
+    let committed = format!(
+        "{differently_cased_message}\n{differently_cased_result}\n{committed_line_1}\n{committed_line_2}\n"
+    );
+    let committed_bytes = committed.len() as u64;
+    let uncommitted_call = json!({
+        "role":"assistant", "toolCalls":[{"id":"call_tail", "name":"uncommitted_tool", "arguments":"{}"}]
+    });
+    let uncommitted_result = json!({
+        "role":"tool", "toolCallId":"call_tail", "content":"VALID_UNCOMMITTED_TAIL"
+    });
+    fs::write(
+        project
+            .path()
+            .join("adaptation/current/session-history.jsonl"),
+        format!("{committed}{uncommitted_call}\n{uncommitted_result}\n"),
+    )
+    .unwrap();
+    fs::write(
+        project.path().join("adaptation/current/session.json"),
+        json!({
+            "historyStorage": {"bytes": committed_bytes, "count": 4, "base": 0, "offset": 0, "digest": "abc"},
+            "notes": "confirmed script layout",
+            "releaseFiles": [{"path": "src/adapter.py", "role": "source"}],
+            "verificationDiagnostics": [{"code": "variant-blocked"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/analyze-adaptation-log.ps1");
+    let output = Command::new("pwsh")
+        .args(["-NoProfile", "-File"])
+        .arg(&script)
+        .arg("-ProjectDirectory")
+        .arg(project.path())
+        .args(["-CallId", "call_22", "-SessionSummary"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let raw_stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!raw_stdout.contains("SECRET_REASONING_BLOB_DO_NOT_DUMP"));
+    assert!(!raw_stdout.contains("VALID_UNCOMMITTED_TAIL"));
+    let parsed: Value = serde_json::from_str(&raw_stdout).unwrap();
+    assert_eq!(parsed["callId"], "call_22");
+    assert_eq!(parsed["logEvents"].as_array().unwrap().len(), 2);
+    assert_eq!(parsed["logEvents"][0]["tool"], "test_adapter");
+    assert_eq!(parsed["session"]["historySource"], "session-history.jsonl");
+    assert_eq!(parsed["session"]["committedBytes"], committed_bytes);
+    assert_eq!(parsed["session"]["call"]["name"], "test_adapter");
+    assert_eq!(
+        parsed["session"]["call"]["source"],
+        "providerData.function_call"
+    );
+    assert!(
+        parsed["session"]["call"]["argumentsPreview"]
+            .as_str()
+            .unwrap()
+            .contains("漢字.bin")
+    );
+    assert!(
+        parsed["session"]["result"]["contentPreview"]
+            .as_str()
+            .unwrap()
+            .contains("unregistered variant blocked 中文")
+    );
+    assert_eq!(parsed["sessionSummary"]["releaseFileCount"], 1);
+    assert_eq!(
+        parsed["sessionSummary"]["notesPreview"],
+        "confirmed script layout"
+    );
+
+    let tail_lookup = Command::new("pwsh")
+        .args(["-NoProfile", "-File"])
+        .arg(script)
+        .arg("-ProjectDirectory")
+        .arg(project.path())
+        .args(["-CallId", "call_tail"])
+        .output()
+        .unwrap();
+    assert!(
+        tail_lookup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tail_lookup.stderr)
+    );
+    let tail: Value = serde_json::from_slice(&tail_lookup.stdout).unwrap();
+    assert!(tail["session"]["call"].is_null());
+    assert!(tail["session"]["result"].is_null());
+}
+
+#[test]
+fn call_id_lookup_supports_legacy_embedded_messages_and_tool_call_id_variants() {
+    let project = tempfile::tempdir().unwrap();
+    fs::create_dir_all(project.path().join("logs")).unwrap();
+    fs::create_dir_all(project.path().join("adaptation/current")).unwrap();
+    fs::write(
+        project.path().join("logs/adaptation-20250101.jsonl"),
+        format!(
+            "{}\n",
+            json!({
+                "schemaVersion": 2,
+                "runId": "run-legacy",
+                "at": "2025-01-01T00:00:05Z",
+                "turn": 1,
+                "entry": {"operation": "run-start", "softwareVersion": "0.1.0", "buildGitHash": "fixture"}
+            })
+        ),
+    )
+    .unwrap();
+    fs::write(
+        project.path().join("adaptation/current/session.json"),
+        json!({
+            "messages": [
+                {"role": "assistant", "tool_calls": [{"id": "legacy_7", "function": {"name": "run_engine_python", "arguments": "{\"script\":\"work/probe.py\"}"}}]},
+                {"role": "tool", "tool_call_id": "legacy_7", "content": "probe-ok"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/analyze-adaptation-log.ps1");
+    let output = Command::new("pwsh")
+        .args(["-NoProfile", "-File"])
+        .arg(script)
+        .arg("-ProjectDirectory")
+        .arg(project.path())
+        .args(["-CallId", "legacy_7"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(parsed["session"]["historySource"], "legacy-messages");
+    assert_eq!(parsed["session"]["call"]["name"], "run_engine_python");
+    assert_eq!(parsed["session"]["result"]["contentPreview"], "probe-ok");
+}

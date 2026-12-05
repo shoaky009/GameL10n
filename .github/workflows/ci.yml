@@ -91,6 +91,10 @@ jobs:
         env:
           TEST_ARGS: -p gamel10n-core --lib
         run: *cargo_test
+      - name: Test repository invariants
+        env:
+          TEST_ARGS: -p gamel10n-core --test repo_invariants
+        run: *cargo_test
       - name: Test KiriKiri SMIL workflow
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         env:

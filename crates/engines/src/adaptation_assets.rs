@@ -50,7 +50,8 @@ pub(crate) const MAX_ARCHIVE_ENTRIES: u64 = 10_000;
 pub(crate) const MAX_TEMPLATE_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) const MAX_MEMBER_NAMES_BYTES: u64 = 2 << 20;
 const DEFAULT_TEMPLATE_LIMITATIONS: &str = "只连接已声明的脚本与封包组件。RPYC2 保留非文本对象及源码摘要；其他脚本编码沿用解析器。不生成未经当前游戏验证的字体、转区或运行时补丁。";
-const DEFAULT_PREPARED_NEXT_ACTION: &str = "沿用宿主已验收的资源和源码，核对独立文字覆盖、卷加载顺序及游戏显示";
+const DEFAULT_PREPARED_NEXT_ACTION: &str =
+    "沿用宿主已验收的资源和源码，核对独立文字覆盖、卷加载顺序及游戏显示";
 const QLIE_TEMPLATE_SOURCES: &[&str] = &[
     "qlie/qlie_pack_adapter.py",
     "qlie/qlie_archive.py",
@@ -315,7 +316,10 @@ pub(crate) const ARCHIVE_COMPONENT_SPECS: &[ArchiveComponentSpec] = &[
     ArchiveComponentSpec {
         id: ARCHIVE_XP3_COMPONENT,
         max_input_bytes: Some(MAX_XP3_ARCHIVE_BYTES),
-        required_filter: Some(("none", "请先确认 XP3 未使用过滤器，再明确指定 filter=none。")),
+        required_filter: Some((
+            "none",
+            "请先确认 XP3 未使用过滤器，再明确指定 filter=none。",
+        )),
         extra_inputs: &[],
         output_path_fields: &[],
     },
@@ -721,7 +725,9 @@ pub(crate) fn template_composition(id: &str) -> Option<TemplateComposition> {
             limitations: template.limitations,
         });
     }
-    let template = BUNDLED_TEMPLATES.iter().find(|template| template.id == id)?;
+    let template = BUNDLED_TEMPLATES
+        .iter()
+        .find(|template| template.id == id)?;
     Some(TemplateComposition {
         module: template.module,
         pass_template_id_to_main: false,
@@ -1271,14 +1277,22 @@ mod tests {
 
     #[test]
     fn archive_component_specs_match_catalog_and_bound_only_in_memory_archives() {
-        let catalog_ids: BTreeSet<_> = engine_components()
-            .into_iter()
-            .map(|entry| entry["id"].as_str().unwrap().to_owned())
-            .collect();
-        let spec_ids: BTreeSet<_> = ARCHIVE_COMPONENT_SPECS
-            .iter()
-            .map(|spec| spec.id.to_owned())
-            .collect();
+        let mut catalog_ids = BTreeSet::new();
+        for entry in engine_components() {
+            let id = entry["id"].as_str().unwrap();
+            assert!(
+                catalog_ids.insert(id.to_owned()),
+                "duplicate archive component {id}"
+            );
+        }
+        let mut spec_ids = BTreeSet::new();
+        for spec in ARCHIVE_COMPONENT_SPECS {
+            assert!(
+                spec_ids.insert(spec.id.to_owned()),
+                "duplicate archive component spec {}",
+                spec.id
+            );
+        }
         assert_eq!(catalog_ids, spec_ids);
         let rpa = archive_component_spec("archive.rpa3").unwrap();
         assert_eq!(rpa.max_input_bytes, None);
@@ -1296,9 +1310,12 @@ mod tests {
 
     #[test]
     fn template_composition_covers_catalog_and_preserves_entry_contracts() {
+        let mut ids = BTreeSet::new();
         for template in template_catalog() {
             let id = template["id"].as_str().unwrap();
-            let composition = template_composition(id).unwrap_or_else(|| panic!("missing spec for {id}"));
+            assert!(ids.insert(id.to_owned()), "duplicate template {id}");
+            let composition =
+                template_composition(id).unwrap_or_else(|| panic!("missing spec for {id}"));
             assert!(!composition.module.is_empty());
         }
         let check_entry = |id: &str, expected: &str| {
@@ -1369,9 +1386,18 @@ mod tests {
         assert!(archive_member_retry_spec("archive.rpa").is_none());
 
         assert!(archive_sample_spec("CatSystem").scan_sibling_executables);
-        assert_eq!(archive_sample_spec("ArtemisAst").fallback_sample_name, "sample.ast");
-        assert_eq!(archive_sample_spec("eagls-script").sample_component, Some("eagls-script"));
-        assert_eq!(archive_sample_spec("willplus-wsc").sample_component, Some("willplus-wsc"));
+        assert_eq!(
+            archive_sample_spec("ArtemisAst").fallback_sample_name,
+            "sample.ast"
+        );
+        assert_eq!(
+            archive_sample_spec("eagls-script").sample_component,
+            Some("eagls-script")
+        );
+        assert_eq!(
+            archive_sample_spec("willplus-wsc").sample_component,
+            Some("willplus-wsc")
+        );
         for version in [466, 474, 481, 482] {
             assert!(
                 archive_sample_next_action("Yuris", &json!({"version":version}), true)

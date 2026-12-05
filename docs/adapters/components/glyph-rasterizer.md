@@ -29,7 +29,6 @@ JSON
 
 | 操作 | 输入 | 输出 |
 | --- | --- | --- |
-| `face` | 字体文件和可选字体面索引 | `family`、`count`、`bold`、`italic` 描述字体文件中的当前面与集合数量。 |
 | `face` | 字体文件和可选面索引 | 所选面的 `family`、`bold`、`italic` 及集合面数 `count`。 |
 | `coverage` | `text` 字符串 | `missing` 列出没有 Unicode 字形映射的字符，按首次出现顺序去重。空格也按映射检查。 |
 | `rasterize` | `text` 和 `pixelSize`（1–1024，每 em 的像素数） | `glyphs` 按首次出现顺序返回每个字符的 `character`、`width`、`height`、`originX`、`originY`、`advanceX` 和 Base64 编码的 `pixels`。 |
@@ -41,4 +40,4 @@ JSON
 
 单次请求最多 8 MiB。两种渲染操作每批最多 4096 项，输出位图在 Base64 编码前合计最多 16 MiB。较大字库可按批次调用。
 
-Python 位图组件通过 `toolPaths.glyphRasterizer` 调用宿主工具。KiriKiri TFT 的 `FileRenderer` 接受字体文件、字体面索引和 em 像素高度，可批量补齐缺字。System4 FNL 和 QLIE 使用 `toolPaths.glyphFont` 提供的 OFL 字体；参考字槽决定着墨边界。文件中的字形度量可在非 Windows 主机核对，LOGFONT 的实际选面、样式合成及 GDI/GDI+ 运行结果需要 Windows 环境。
+Python 位图组件通过 `toolPaths.glyphRasterizer` 调用宿主工具。KiriKiri TFT 的 `FileRenderer` 接受字体文件、字体面索引和 em 像素高度，可批量补齐缺字。System4 FNL、QLIE 和 Siglus FKDS 使用 `toolPaths.glyphFont` 提供的 OFL 字体；参考字槽决定着墨边界。文件中的字形度量可在非 Windows 主机核对，LOGFONT 的实际选面、样式合成及 GDI/GDI+ 运行结果需要 Windows 环境。

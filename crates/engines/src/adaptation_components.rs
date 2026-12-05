@@ -95,20 +95,30 @@ impl SampleDiscovery {
         let Some(name) = Path::new(file).file_name().and_then(|name| name.to_str()) else {
             return false;
         };
-        self.file_names.iter().any(|known| known.eq_ignore_ascii_case(name))
+        self.file_names
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(name))
             && self.magic_hex.as_ref().is_none_or(|magic| {
                 magic.len() % 2 == 0
                     && header.get(..magic.len() / 2).is_some_and(|prefix| {
-                        prefix.iter().map(|byte| format!("{byte:02x}"))
-                            .collect::<String>().eq_ignore_ascii_case(magic)
+                        prefix
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect::<String>()
+                            .eq_ignore_ascii_case(magic)
                     })
             })
     }
 
     pub(crate) fn is_companion(&self, file: &str) -> bool {
-        Path::new(file).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-            self.companions.values().any(|expected| ext.eq_ignore_ascii_case(expected))
-        })
+        Path::new(file)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                self.companions
+                    .values()
+                    .any(|expected| ext.eq_ignore_ascii_case(expected))
+            })
     }
 
     /// The argument names are defined by the component's sample-check entry point.
@@ -123,14 +133,19 @@ impl SampleDiscovery {
 }
 
 pub(crate) fn sample_discoveries() -> Result<Vec<(String, SampleDiscovery)>, EngineError> {
-    Ok(catalog()?.into_iter().filter_map(|component| {
-        component.sample_check?;
-        Some((component.id, component.sample_discovery?))
-    }).collect())
+    Ok(catalog()?
+        .into_iter()
+        .filter_map(|component| {
+            component.sample_check?;
+            Some((component.id, component.sample_discovery?))
+        })
+        .collect())
 }
 
 pub(super) fn sample_discovery(id: &str) -> Result<Option<SampleDiscovery>, EngineError> {
-    Ok(catalog()?.into_iter().find(|component| component.id == id)
+    Ok(catalog()?
+        .into_iter()
+        .find(|component| component.id == id)
         .and_then(|component| component.sample_discovery))
 }
 
@@ -332,13 +347,10 @@ pub(super) fn offer_performance_components(
             })
             || !components.iter().any(|companion| {
                 component.recommended_with.contains(&companion.id)
-                    && companion
-                        .files
-                        .iter()
-                        .any(|file| {
-                            file.package_path()
-                                .is_some_and(|path| package_files.contains_key(path))
-                        })
+                    && companion.files.iter().any(|file| {
+                        file.package_path()
+                            .is_some_and(|path| package_files.contains_key(path))
+                    })
             })
         {
             continue;
@@ -393,10 +405,17 @@ pub(super) fn matches_shipped_dependency(
     let components = catalog()?;
     if let Some(name) = path.strip_prefix("src/tools/") {
         for component in &components {
-            if component.prepared_assets.get(name).is_some_and(|pin| pin.sha256 == sha256) {
+            if component
+                .prepared_assets
+                .get(name)
+                .is_some_and(|pin| pin.sha256 == sha256)
+            {
                 return Ok(true);
             }
-            if component.source_bundles.values().any(|bundle| bundle.asset == name || bundle.license == name)
+            if component
+                .source_bundles
+                .values()
+                .any(|bundle| bundle.asset == name || bundle.license == name)
                 && let Some(sources) = crate::adapter_assets::sources(&component.id)?
                 && sources.get(name).is_some_and(|pin| pin.sha256 == sha256)
             {
@@ -441,8 +460,11 @@ pub(super) fn list(query: &str) -> Result<Vec<Value>, EngineError> {
             component.engine_families.join(" ")
         )
         .to_lowercase();
-        let exact = searchable.contains(&query) || component.search_aliases.iter()
-            .any(|alias| terms.iter().any(|term| term.eq_ignore_ascii_case(alias)));
+        let exact = searchable.contains(&query)
+            || component
+                .search_aliases
+                .iter()
+                .any(|alias| terms.iter().any(|term| term.eq_ignore_ascii_case(alias)));
         let matched = terms
             .iter()
             .filter(|term| searchable.contains(**term))
@@ -485,8 +507,9 @@ fn recommendations(components: &[Component], ids: &[&str]) -> Vec<Value> {
 pub(super) fn recommend_for_sample(id: &str, result: &mut Value) -> Result<(), EngineError> {
     let catalog = catalog()?;
     let mut recommendations = recommendations(&catalog, &[id]);
-    if let Some(component) = catalog.iter().find(|component|
-        component.id == id && component.sample_discovery.is_some())
+    if let Some(component) = catalog
+        .iter()
+        .find(|component| component.id == id && component.sample_discovery.is_some())
     {
         recommendations.insert(0, component.recommendation());
     }
@@ -597,7 +620,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "unity_serialized_file.py" => {
             Ok(include_bytes!("../../../adapters/unity/serialized_file.py"))
         }
-        "unreal_locres.py" => Ok(include_bytes!("../../../adapters/components/unreal_locres.py")),
+        "unreal_locres.py" => Ok(include_bytes!(
+            "../../../adapters/components/unreal_locres.py"
+        )),
         "windows_font_metrics.py" => Ok(include_bytes!(
             "../../../adapters/components/shared/windows_font_metrics.py"
         )),
@@ -847,7 +872,9 @@ pub(super) async fn copy_selected(
     let bundle_name = text(args, "sourceBundle")?;
     let selections = strings(args, "ids")?;
     let [id] = selections.as_slice() else {
-        return Err(EngineError::Protocol("选择素材包时只需指定其所属组件。".into()));
+        return Err(EngineError::Protocol(
+            "选择素材包时只需指定其所属组件。".into(),
+        ));
     };
     let catalog = catalog()?;
     let component = find(&catalog, id)?;
@@ -867,7 +894,10 @@ pub(super) async fn copy_selected(
             return Err(EngineError::Cancelled);
         }
         let bytes = fs::read(&path)?;
-        if pins.get(&name).is_none_or(|pin| pin.sha256 != hash_bytes(&bytes)) {
+        if pins
+            .get(&name)
+            .is_none_or(|pin| pin.sha256 != hash_bytes(&bytes))
+        {
             return Err(EngineError::Rejected(format!("素材缓存内容已变化：{name}")));
         }
         files.push((format!("src/tools/{name}"), bytes));
@@ -1036,7 +1066,10 @@ fn copy_files(
             .map(|(relative,content)|json!({"path":relative,"reused":reused.contains(relative),"sha256":hash_bytes(content)}))
             .collect::<Vec<_>>()
     });
-    let selected_ids: Vec<_> = selected.iter().map(|component| component.id.as_str()).collect();
+    let selected_ids: Vec<_> = selected
+        .iter()
+        .map(|component| component.id.as_str())
+        .collect();
     let recommendations = recommendations(&components, &selected_ids);
     if !recommendations.is_empty() {
         result["recommendedComponents"] = json!(recommendations);
@@ -1166,7 +1199,10 @@ mod tests {
         assert_eq!(advice["elapsedMs"], SLOW_STAGE_MS);
         assert_eq!(advice["timedOut"], false);
         assert_eq!(advice["inspectCall"]["arguments"]["id"], component_id);
-        assert_eq!(advice["copyCall"]["arguments"]["ids"], json!([component_id]));
+        assert_eq!(
+            advice["copyCall"]["arguments"]["ids"],
+            json!([component_id])
+        );
 
         let mut result = json!({});
         offer_performance_components(&mut state, &companion, &verification, &mut result);
@@ -1363,24 +1399,46 @@ mod tests {
         let service = service(root.path());
         let query = json!({"id":"kirikiri-addfont"});
         for term in ["addFont", "TVPGetPlacedPath"] {
-            assert!(list(term).unwrap().iter().any(|item| item["id"] == query["id"]));
+            assert!(
+                list(term)
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["id"] == query["id"])
+            );
         }
-        let source_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/krkr2-addfont");
+        let source_dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/krkr2-addfont");
         let binaries = service.tools.root.join("adapter-components");
         fs::create_dir_all(&binaries).unwrap();
         fs::copy(source_dir.join("addFont.dll"), binaries.join("addFont.dll")).unwrap();
         let details = inspect(&service, &query, &CancellationToken::new()).unwrap();
-        assert!(details["api"].as_str().unwrap().contains("register_expression"));
+        assert!(
+            details["api"]
+                .as_str()
+                .unwrap()
+                .contains("register_expression")
+        );
         let workspace = tempfile::tempdir().unwrap();
         let mut state = Session::default();
-        copy(&service, workspace.path(), &mut state, &json!({"ids":["kirikiri-addfont"]})).unwrap();
+        copy(
+            &service,
+            workspace.path(),
+            &mut state,
+            &json!({"ids":["kirikiri-addfont"]}),
+        )
+        .unwrap();
         for name in ["addFont.dll", "addFont-readme.txt", "KiriKiri-LICENSE.txt"] {
             let path = format!("src/tools/{name}");
             let content = fs::read(workspace.path().join(&path)).unwrap();
             assert_eq!(content, fs::read(source_dir.join(name)).unwrap());
             assert!(matches_shipped_dependency(&service, &path, &hash_bytes(&content)).unwrap());
         }
-        assert!(state.release_files.iter().any(|file| file.path == "tools/KiriKiri-LICENSE.txt" && file.role == "license"));
+        assert!(
+            state
+                .release_files
+                .iter()
+                .any(|file| file.path == "tools/KiriKiri-LICENSE.txt" && file.role == "license")
+        );
     }
 
     #[test]
@@ -1405,8 +1463,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let service = service(root.path());
         let reader = "kirikiri-scn-text";
-        let inspected = inspect(&service, &json!({"id": reader}), &CancellationToken::new())
-            .unwrap();
+        let inspected =
+            inspect(&service, &json!({"id": reader}), &CancellationToken::new()).unwrap();
         let mut state = Session::default();
         let copied = copy(&service, root.path(), &mut state, &json!({"ids":[reader]})).unwrap();
         let advice = &inspected["recommendedComponents"];
@@ -1448,9 +1506,20 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let service = service(root.path());
         let mut state = Session::default();
-        let copied = copy(&service, root.path(), &mut state, &json!({"ids":["unreal-locres"]})).unwrap();
-        let entry = copied["components"][0]["probeCall"]["arguments"]["script"].as_str().unwrap();
-        assert_eq!(fs::read(root.path().join(entry)).unwrap(), include_bytes!("../../../adapters/components/unreal_locres.py"));
+        let copied = copy(
+            &service,
+            root.path(),
+            &mut state,
+            &json!({"ids":["unreal-locres"]}),
+        )
+        .unwrap();
+        let entry = copied["components"][0]["probeCall"]["arguments"]["script"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            fs::read(root.path().join(entry)).unwrap(),
+            include_bytes!("../../../adapters/components/unreal_locres.py")
+        );
         assert_eq!(state.release_files[0].path, "tools/unreal_locres.py");
     }
 
@@ -1652,7 +1721,9 @@ mod tests {
             &json!({"ids":["sfnt-patch-font","windows-font-metrics"]}),
         )
         .unwrap();
-        let probe = description["probeCall"]["arguments"]["script"].as_str().unwrap();
+        let probe = description["probeCall"]["arguments"]["script"]
+            .as_str()
+            .unwrap();
         assert!(root.path().join(probe).is_file());
         assert!(root.path().join("work/windows_font_metrics.py").is_file());
         let files: BTreeSet<_> = state
@@ -1673,7 +1744,14 @@ mod tests {
 
     #[test]
     fn bitmap_font_is_searchable_and_shares_its_build_renderer_with_tft() {
-        for query in ["bitmap-font", "位图字形", "位图字体", "图集", "raster", "font atlas"] {
+        for query in [
+            "bitmap-font",
+            "位图字形",
+            "位图字体",
+            "图集",
+            "raster",
+            "font atlas",
+        ] {
             let matches = list(query).unwrap();
             assert!(matches.iter().any(|entry| entry["id"] == "bitmap-font"));
         }
@@ -1682,7 +1760,9 @@ mod tests {
         let mut state = Session::default();
         let bitmap_args = json!({"ids":["bitmap-font"]});
         let result = copy(&service, workspace.path(), &mut state, &bitmap_args).unwrap();
-        let probe = result["components"][0]["probeCall"]["arguments"]["script"].as_str().unwrap();
+        let probe = result["components"][0]["probeCall"]["arguments"]["script"]
+            .as_str()
+            .unwrap();
         assert!(workspace.path().join(probe).is_file());
         let tft_args = json!({"ids":["kirikiri-tft"]});
         let tft = copy(&service, workspace.path(), &mut state, &tft_args).unwrap();
@@ -1983,5 +2063,35 @@ mod tests {
                 .iter()
                 .any(|file| file.path.ends_with(".cs"))
         );
+    }
+
+    #[test]
+    fn component_catalog_references_bundled_sources() {
+        let components = catalog().expect("valid adapter-components.json");
+        for component in &components {
+            for file in &component.files {
+                if !file.binary {
+                    source(&file.name).unwrap_or_else(|err| {
+                        panic!(
+                            "component {} references unbundled file {}: {err}",
+                            component.id, file.name
+                        )
+                    });
+                }
+            }
+            if let Some(sample) = &component.sample_check {
+                let sample_bytes = sample_source(&component.id).unwrap_or_else(|err| {
+                    panic!(
+                        "component {} sampleCheck {sample} is invalid: {err}",
+                        component.id
+                    )
+                });
+                assert!(
+                    sample_bytes.is_some(),
+                    "missing sample source for {}",
+                    component.id
+                );
+            }
+        }
     }
 }

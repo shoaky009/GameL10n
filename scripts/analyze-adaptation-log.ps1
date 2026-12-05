@@ -5,6 +5,9 @@ param(
     [datetimeoffset]$Until = [datetimeoffset]::Now,
     [ValidateRange(0, 2147483647)][Nullable[int]]$FromTurn,
     [ValidateRange(0, 2147483647)][Nullable[int]]$ToTurn,
+    [string]$CallId,
+    [switch]$SessionSummary,
+    [ValidateRange(64, 32768)][int]$MaxPreviewChars = 2000,
     [switch]$Detail
 )
 $ErrorActionPreference = 'Stop'
@@ -78,6 +81,164 @@ function Limit-Text($value, [int]$length = 240) {
     $text = [string]$value
     $text.Substring(0, [Math]::Min($length, $text.Length))
 }
+function Extract-CallFromMessage($message, [string]$targetId, [int]$previewLimit) {
+    if ($null -eq $message) { return $null }
+    $containers = @()
+    if ($null -ne $message.toolCalls) { $containers += @($message.toolCalls) }
+    if ($null -ne $message.tool_calls) { $containers += @($message.tool_calls) }
+    foreach ($call in $containers) {
+        $cid = if ($call.id) { [string]$call.id } elseif ($call.call_id) { [string]$call.call_id } elseif ($call.toolCallId) { [string]$call.toolCallId } elseif ($call.tool_call_id) { [string]$call.tool_call_id } else { '' }
+        if ($cid -cne $targetId) { continue }
+        $name = if ($call.name) { [string]$call.name } elseif ($call.function.name) { [string]$call.function.name } else { $null }
+        $rawArgs = if ($null -ne $call.arguments) { $call.arguments } elseif ($null -ne $call.function.arguments) { $call.function.arguments } else { $null }
+        $argText = if ($rawArgs -is [string]) { $rawArgs } elseif ($null -ne $rawArgs) { $rawArgs | ConvertTo-Json -Depth 8 -Compress } else { $null }
+        return [ordered]@{
+            source = 'toolCalls'
+            callId = $cid
+            name = $name
+            argumentsPreview = if ($null -ne $argText) { Limit-Text $argText $previewLimit } else { $null }
+            argumentsLength = if ($null -ne $argText) { $argText.Length } else { 0 }
+        }
+    }
+    if ($null -ne $message.providerData) {
+        $items = if ($message.providerData -is [Array]) { @($message.providerData) }
+            elseif ($null -ne $message.providerData.output) { @($message.providerData.output) }
+            else { @($message.providerData) }
+        foreach ($item in $items) {
+            if ($item.type -ne 'function_call') { continue }
+            $cid = if ($item.call_id) { [string]$item.call_id } elseif ($item.id) { [string]$item.id } else { '' }
+            if ($cid -cne $targetId) { continue }
+            $rawArgs = $item.arguments
+            $argText = if ($rawArgs -is [string]) { $rawArgs } elseif ($null -ne $rawArgs) { $rawArgs | ConvertTo-Json -Depth 8 -Compress } else { $null }
+            return [ordered]@{
+                source = 'providerData.function_call'
+                callId = $cid
+                name = [string]$item.name
+                argumentsPreview = if ($null -ne $argText) { Limit-Text $argText $previewLimit } else { $null }
+                argumentsLength = if ($null -ne $argText) { $argText.Length } else { 0 }
+            }
+        }
+    }
+    $null
+}
+function Extract-ResultFromMessage($message, [string]$targetId, [int]$previewLimit) {
+    if ($null -eq $message) { return $null }
+    $cid = if ($message.toolCallId) { [string]$message.toolCallId }
+        elseif ($message.tool_call_id) { [string]$message.tool_call_id }
+        elseif ($message.call_id) { [string]$message.call_id }
+        else { '' }
+    if ($cid -cne $targetId) { return $null }
+    $raw = if ($null -ne $message.content) { $message.content } elseif ($null -ne $message.output) { $message.output } else { $null }
+    $contentText = if ($raw -is [string]) { $raw } elseif ($null -ne $raw) { $raw | ConvertTo-Json -Depth 8 -Compress } else { '' }
+    [ordered]@{
+        role = $message.role
+        callId = $cid
+        contentLength = $contentText.Length
+        contentPreview = Limit-Text $contentText $previewLimit
+        truncated = ($contentText.Length -gt $previewLimit)
+    }
+}
+function Inspect-ArchivedSessionCall([string]$path, [long]$byteLimit, [string]$targetId, [int]$previewLimit) {
+    $evidence = [ordered]@{ call = $null; result = $null }
+    if ($byteLimit -eq 0) { return $evidence }
+    $stream = [IO.File]::Open($path, 'Open', 'Read', [IO.FileShare]::ReadWrite)
+    $line = [IO.MemoryStream]::new()
+    try {
+        if ($byteLimit -lt 0 -or $stream.Length -lt $byteLimit) {
+            throw 'Committed session history length is invalid or the archive is incomplete.'
+        }
+        $remaining = $byteLimit
+        $buffer = [byte[]]::new(65536)
+        $utf8 = [Text.UTF8Encoding]::new($false, $true)
+        # The history writer commits whole LF-terminated records. Assemble one line at a time
+        # before decoding UTF-8 so byte boundaries may fall inside a multibyte character.
+        while ($remaining -gt 0) {
+            $count = $stream.Read($buffer, 0, [int][Math]::Min($buffer.Length, $remaining))
+            if ($count -eq 0) { throw 'Committed session history is incomplete.' }
+            $remaining -= $count
+            $start = 0
+            while ($start -lt $count) {
+                $end = [Array]::IndexOf($buffer, [byte]10, $start, $count - $start)
+                if ($end -lt 0) {
+                    $line.Write($buffer, $start, $count - $start)
+                    break
+                }
+                $line.Write($buffer, $start, $end - $start)
+                $start = $end + 1
+                try {
+                    $msg = $utf8.GetString($line.GetBuffer(), 0, [int]$line.Length) | ConvertFrom-Json
+                } catch {
+                    continue
+                } finally {
+                    $line.SetLength(0)
+                }
+                if ($null -eq $evidence.call) { $evidence.call = Extract-CallFromMessage $msg $targetId $previewLimit }
+                if ($null -eq $evidence.result) { $evidence.result = Extract-ResultFromMessage $msg $targetId $previewLimit }
+                if ($null -ne $evidence.call -and $null -ne $evidence.result) { return $evidence }
+            }
+        }
+        if ($line.Length -gt 0) { throw 'Committed session history ends inside a record.' }
+        $evidence
+    }
+    finally { $line.Dispose(); $stream.Dispose() }
+}
+function Read-SessionSummary([string]$projectRoot, [int]$previewLimit) {
+    $sessionPath = Join-Path $projectRoot 'adaptation/current/session.json'
+    if (-not (Test-Path -LiteralPath $sessionPath)) { return $null }
+    $session = Get-Content -LiteralPath $sessionPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $diagJson = if ($null -ne $session.verificationDiagnostics) { $session.verificationDiagnostics | ConvertTo-Json -Depth 8 -Compress } else { $null }
+    $notesText = if ($null -ne $session.notes) {
+        if ($session.notes -is [string]) { $session.notes } else { $session.notes | ConvertTo-Json -Depth 6 -Compress }
+    } else { $null }
+    [ordered]@{
+        sessionPath = $sessionPath
+        historyStorage = if ($null -ne $session.historyStorage) {
+            [ordered]@{
+                bytes = $session.historyStorage.bytes
+                count = $session.historyStorage.count
+                base = $session.historyStorage.base
+                offset = $session.historyStorage.offset
+            }
+        } else { $null }
+        legacyMessageCount = if ($null -ne $session.messages) { @($session.messages).Count } else { 0 }
+        releaseFileCount = if ($null -ne $session.releaseFiles) { @($session.releaseFiles).Count } else { 0 }
+        notesPreview = if ($null -ne $notesText) { Limit-Text $notesText $previewLimit } else { $null }
+        verificationDiagnosticsPreview = if ($null -ne $diagJson) { Limit-Text $diagJson $previewLimit } else { $null }
+    }
+}
+function Inspect-SessionCall([string]$projectRoot, [string]$targetId, [int]$previewLimit) {
+    $sessionPath = Join-Path $projectRoot 'adaptation/current/session.json'
+    if (-not (Test-Path -LiteralPath $sessionPath)) {
+        return [ordered]@{ sessionFound = $false; historySource = $null; committedBytes = $null; call = $null; result = $null }
+    }
+    $session = Get-Content -LiteralPath $sessionPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $foundCall = $null
+    $foundResult = $null
+    $historySource = 'legacy-messages'
+    $committedBytes = $null
+    if ($null -ne $session.historyStorage) {
+        $historySource = 'session-history.jsonl'
+        $committedBytes = [long]$session.historyStorage.bytes
+        $historyPath = Join-Path (Split-Path $sessionPath -Parent) 'session-history.jsonl'
+        $evidence = Inspect-ArchivedSessionCall $historyPath $committedBytes $targetId $previewLimit
+        $foundCall = $evidence.call
+        $foundResult = $evidence.result
+    }
+    elseif ($null -ne $session.messages) {
+        foreach ($msg in @($session.messages)) {
+            if ($null -eq $foundCall) { $foundCall = Extract-CallFromMessage $msg $targetId $previewLimit }
+            if ($null -eq $foundResult) { $foundResult = Extract-ResultFromMessage $msg $targetId $previewLimit }
+            if ($null -ne $foundCall -and $null -ne $foundResult) { break }
+        }
+    }
+    [ordered]@{
+        sessionFound = $true
+        historySource = $historySource
+        committedBytes = $committedBytes
+        call = $foundCall
+        result = $foundResult
+    }
+}
 function Event-Reference($row) {
     [ordered]@{ at = $row.at; runId = $row.runId; turn = $row.turn; callId = $row.entry.call.id }
 }
@@ -132,7 +293,7 @@ foreach ($row in $rows) {
 
 # Rust logs tool starts and ends separately; only ends count as completed calls.
 # Keep selectors from starts when the matching end does not repeat them.
-$toolStarts = @{}
+$toolStarts = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
 foreach ($row in $rows) {
     $entry = $row.entry
     if ($entry.operation -notin @('tool-start', 'tool-end')) { continue }
@@ -148,7 +309,7 @@ foreach ($row in $rows) {
                 $entry.call | Add-Member -NotePropertyName $field -NotePropertyValue $start.entry.call.$field -Force
             }
         }
-        $toolStarts.Remove($key)
+        [void]$toolStarts.Remove($key)
     }
     if (-not $entry.tool) { $entry | Add-Member -NotePropertyName tool -NotePropertyValue $entry.call.name -Force }
     if (-not $entry.status -and $entry.success -is [bool]) {
@@ -183,6 +344,36 @@ function In-Window($row) {
         ($null -eq $FromTurn -or $row.turn -ge $FromTurn) -and ($null -eq $ToTurn -or $row.turn -le $ToTurn)
 }
 $rows = @($rows | Where-Object { In-Window $_ })
+if ($CallId) {
+    $matchedRows = @($rows | Where-Object { $_.entry.call.id -ceq $CallId } | ForEach-Object {
+        [ordered]@{
+            at = $_.at
+            runId = $_.runId
+            turn = $_.turn
+            operation = $_.entry.operation
+            tool = if ($_.entry.tool) { $_.entry.tool } else { $_.entry.call.name }
+            status = $_.entry.status
+            seconds = Seconds $_.entry.elapsedMs
+            outputBytes = $_.entry.outputBytes
+            selectors = $_.entry.call.selectors
+            error = if ($_.entry.error) { Limit-Text $_.entry.error $MaxPreviewChars } elseif ($_.entry.result.error) { Limit-Text $_.entry.result.error $MaxPreviewChars } else { $null }
+            result = $_.entry.result
+        }
+    })
+    $sessionEvidence = Inspect-SessionCall ([IO.Path]::GetFullPath($ProjectDirectory)) $CallId $MaxPreviewChars
+    $callOutput = [ordered]@{
+        project = [IO.Path]::GetFullPath($ProjectDirectory)
+        callId = $CallId
+        logEvents = $matchedRows
+        session = $sessionEvidence
+        note = 'Targeted call lookup reads only committed bytes within historyStorage.bytes (or legacy session.messages), matches toolCallId/tool_call_id/call_id and providerData function_call items, and omits reasoning or encrypted providerData.'
+    }
+    if ($SessionSummary) {
+        $callOutput.sessionSummary = Read-SessionSummary ([IO.Path]::GetFullPath($ProjectDirectory)) $MaxPreviewChars
+    }
+    $callOutput | ConvertTo-Json -Depth 12 -Compress:(-not $Detail)
+    return
+}
 if ($rows.Count -eq 0) { throw 'No adaptation timing events found in the selected window.' }
 $attempts = @($attempts | Where-Object { In-Window $_.row })
 $modelRows = @($attempts | ForEach-Object { $_.row })
@@ -444,5 +635,8 @@ if ($Detail) {
         $item.verificationConfigured = $_.row.entry.verificationConfigured
         $item
     })
+}
+if ($SessionSummary) {
+    $result.sessionSummary = Read-SessionSummary ([IO.Path]::GetFullPath($ProjectDirectory)) $MaxPreviewChars
 }
 $result | ConvertTo-Json -Depth 12 -Compress:(-not $Detail)
