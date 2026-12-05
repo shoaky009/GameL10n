@@ -8,6 +8,7 @@ this module does not install a runtime, modify an EXE, or prove rendering.
 
 Read-only JSON CLI: {"operation":"probe","input":"TBLSTR.ARC",
                      "index":"TBLSTR.ARI"}
+The verify operation additionally checks a representable edited record.
 """
 from dataclasses import dataclass
 import json
@@ -33,9 +34,14 @@ class Record:
     text: str
     group: int
     field: int
+    ordinal: int = -1
+
+    @property
+    def payload(self):
+        return self.raw[8:]
 
 
-def _structure(data):
+def _structure(data, allow_extended_slots=False):
     if len(data) > MAX_TABLE_BYTES:
         raise ValueError('TBLSTR exceeds the 64 MiB table limit')
     if len(data) < 16 or struct.unpack_from('<I', data)[0] != len(data):
@@ -56,14 +62,14 @@ def _structure(data):
         if end < 0:
             raise ValueError(f'TBLSTR terminator is missing at {pos:#x}')
         text_length = end - pos - 8
-        if length != ((text_length + 4) & ~3):
+        if not allow_extended_slots and length != ((text_length + 4) & ~3):
             raise ValueError(f'TBLSTR payload has bytes beyond alignment padding at {pos:#x}')
         if kind == 0:
             group += 1
             field = 0
         elif group < 0:
             raise ValueError('TBLSTR secondary record precedes the first primary record')
-        records.append(Record(pos, kind, data[pos:pos + 8 + length], '', group, field))
+        records.append(Record(pos, kind, data[pos:pos + 8 + length], '', group, field, len(records)))
         field += 1
         pos += 8 + length
     return records
@@ -85,67 +91,110 @@ def _index(index, records):
             raise ValueError('TBLSTR ARI addresses do not exactly match primary records')
 
 
-def _decode(records, decode):
+def _decode(records, decode, decode_slot=None):
     for record in records:
-        payload = record.raw[8:]
-        end = payload.index(0)
-        record.text = decode(bytes(value ^ 255 for value in payload[:end]))
+        if decode_slot is None:
+            payload = record.payload
+            end = payload.index(0)
+            record.text = decode(bytes(value ^ 255 for value in payload[:end]))
+        else:
+            record.text = decode_slot(record)
         if not isinstance(record.text, str):
             raise ValueError('TBLSTR decoder must return text')
     return records
 
 
-def read_table(data, index, decode=None):
-    """Validate ARC/ARI completely, then decode text (strict CP932 by default)."""
-    records = _structure(data)
+def read_table(data, index, decode=None, *, allow_extended_slots=False, decode_slot=None):
+    """Validate ARC/ARI, then decode text (strict CP932 by default).
+
+    A custom decode_slot receives the complete validated Record, including its
+    stored payload and padding. Extended slots require explicit opt-in.
+    """
+    records = _structure(data, allow_extended_slots)
     _index(index, records)
-    return _decode(records, decode or (lambda value: value.decode('cp932')))
+    return _decode(records, decode or (lambda value: value.decode('cp932')), decode_slot)
 
 
-def locator(record):
+def locator(record, id_style='group'):
+    if id_style == 'record':
+        if record.ordinal < 0:
+            raise ValueError('Record ordinal is required for record IDs')
+        return f'record:{record.ordinal}'
+    if id_style != 'group':
+        raise ValueError('TBLSTR id_style must be group or record')
     return f'group:{record.group}/field:{record.field}/type:{record.type}'
 
 
-def unit_id(path, record):
-    return path + '#' + locator(record)
+def unit_id(path, record, id_style='group'):
+    separator = ':' if id_style == 'record' else '#'
+    return path + separator + locator(record, id_style)
 
 
-def units(path, records):
-    return [dict(id=unit_id(path, r), resourcePath=path, locator=locator(r),
+def units(path, records, *, id_style='group'):
+    return [dict(id=unit_id(path, r, id_style), resourcePath=path, locator=locator(r, id_style),
                  sourceText=r.text, context=f'TBLSTR group {r.group}, field {r.field}',
                  speaker=None, kind=KINDS[r.type])
             for r in records if r.text.strip()]
 
 
-def rebuild(path, records, translations, encode):
+def rebuild(path, records, translations, encode, **options):
     """Return ARC/ARI bytes; offsets change, semantic group/field IDs do not."""
+    arc, index, _ = rebuild_with_offsets(path, records, translations, encode, **options)
+    return arc, index
+
+
+def rebuild_with_offsets(path, records, translations, encode, *, id_style='group',
+                         preserve_slot_length=False, encode_slot=None):
+    """Return ARC, ARI and a mapping from every original record offset to its new offset.
+
+    preserve_slot_length retains original capacity for fitting edits. A custom
+    encode_slot(text, record) can supply a complete stored payload, including
+    its terminator and alignment padding. Read such outputs with matching slot
+    settings and codec.
+    """
     output = bytearray(4)
     offsets = []
+    relocated = {}
     count = 0
+    old_offset = 4
     for record in records:
         count += 1
         if count > MAX_RECORDS:
             raise ValueError('TBLSTR record count limit exceeded')
+        if record.offset != old_offset or len(record.raw) < 12:
+            raise ValueError('TBLSTR records must retain their original order and offsets')
+        old_kind, old_length = struct.unpack_from('<II', record.raw)
+        if old_kind != record.type or old_length != len(record.payload):
+            raise ValueError('TBLSTR record header disagrees with the original record')
+        relocated[record.offset] = len(output)
+        old_offset += len(record.raw)
         if record.type == 0:
             offsets.append(len(output))
-        text = translations.get(unit_id(path, record), record.text)
+        text = translations.get(unit_id(path, record, id_style), record.text)
         if not isinstance(text, str):
             raise ValueError('TBLSTR translation must be text')
         if text == record.text:
             raw = record.raw
         else:
-            encoded = encode(text)
-            if b'\xff' in encoded or b'\0' in encoded:
-                raise ValueError('Translation encoding conflicts with the TBLSTR terminator')
-            payload = bytes(value ^ 255 for value in encoded) + b'\0'
-            payload += bytes((-len(payload)) % 4)
+            if encode_slot is None:
+                encoded = encode(text)
+                if not isinstance(encoded, (bytes, bytearray)) or b'\xff' in encoded or b'\0' in encoded:
+                    raise ValueError('Translation encoding conflicts with the TBLSTR terminator')
+                payload = bytes(value ^ 255 for value in encoded) + b'\0'
+                payload += bytes((-len(payload)) % 4)
+            else:
+                payload = encode_slot(text, record)
+                if not isinstance(payload, bytes) or len(payload) % 4 or b'\0' not in payload:
+                    raise ValueError('Custom TBLSTR slot must include a terminator and alignment')
+            if preserve_slot_length and len(payload) < old_length:
+                payload += bytes(old_length - len(payload))
             raw = struct.pack('<II', record.type, len(payload)) + payload
         if len(output) + len(raw) > MAX_TABLE_BYTES:
             raise ValueError('TBLSTR rebuild exceeds the 64 MiB table limit')
         output.extend(raw)
     struct.pack_into('<I', output, 0, len(output))
     index = struct.pack('<I', len(offsets) + 1) + b''.join(struct.pack('<I', p) for p in offsets)
-    return bytes(output), index
+    return bytes(output), index, relocated
 
 
 def _read_file(path, maximum):
@@ -169,12 +218,15 @@ def _chinese_capability():
                 scope='Encoding only; Chinese rendering requires independent runtime evidence')
 
 
-def probe(input_path, index_path, sample_limit=2):
+def probe(input_path, index_path, sample_limit=2, *, check_roundtrip=True,
+          check_translation=False):
     """Inspect files without writing; matched establishes this table variant only."""
     result = dict(status='rejected', format=FORMAT,
                   checks=dict(structure=None, index=None, encoding=None, byteRoundtrip=None),
                   counts=None, encoding='cp932', cp932Chinese=_chinese_capability(),
-                  runtimeTested=False, samples=[])
+                  runtimeTested=False, samples=[], success=False, fieldCount=0,
+                  parseStatus='failed', roundtripStatus='not-checked',
+                  translationStatus='not-checked')
     checks = result['checks']
     try:
         if type(sample_limit) is not int or not 0 <= sample_limit <= 2:
@@ -197,42 +249,74 @@ def probe(input_path, index_path, sample_limit=2):
         checks['encoding'] = False
         _decode(records, lambda value: value.decode('cp932'))
         checks['encoding'] = True
-        checks['byteRoundtrip'] = False
-        rebuilt, rebuilt_index = rebuild(str(input_path), records, {}, lambda text: text.encode('cp932'))
-        checks['byteRoundtrip'] = rebuilt == data and rebuilt_index == index
-        if not checks['byteRoundtrip']:
-            raise ValueError('TBLSTR original-byte roundtrip failed')
-        nonblank = any(record.text.strip() for record in records)
+        result['parseStatus'] = 'passed'
+        result['fieldCount'] = sum(bool(record.text.strip()) for record in records)
+        path = str(input_path)
+        encode = lambda text: text.encode('cp932')
+        if check_roundtrip:
+            checks['byteRoundtrip'] = False
+            result['roundtripStatus'] = 'failed'
+            rebuilt, rebuilt_index = rebuild(path, records, {}, encode)
+            checks['byteRoundtrip'] = rebuilt == data and rebuilt_index == index
+            if not checks['byteRoundtrip']:
+                raise ValueError('TBLSTR original-byte roundtrip failed')
+            result['roundtripStatus'] = 'passed'
+        if check_translation:
+            trial = next((r for r in records if r.text.strip()), None)
+            result['translationStatus'] = 'inconclusive'
+            result['translationScope'] = 'Representable CP932 edit only; Chinese runtime untested'
+            if trial is not None:
+                result['translationStatus'] = 'failed'
+                result['representableEditStatus'] = 'failed'
+                changed = trial.text + ' TEST'
+                rebuilt, rebuilt_index = rebuild(path, records, {unit_id(path, trial): changed}, encode)
+                after = read_table(rebuilt, rebuilt_index)
+                if len(after) != len(records) or any(
+                    (before.type, before.group, before.field) != (current.type, current.group, current.field)
+                    or current.text != (changed if before is trial else before.text)
+                    or (before is not trial and current.raw != before.raw)
+                    for before, current in zip(records, after)
+                ):
+                    raise ValueError('TBLSTR edited-record readback failed')
+                result['representableEditStatus'] = 'passed'
+                result['translationStatus'] = 'inconclusive'
         for record in records if sample_limit else []:
             if record.text.strip():
                 result['samples'].append(dict(locator=locator(record), type=record.type, text=record.text[:100]))
                 if len(result['samples']) == sample_limit:
                     break
-        if nonblank:
-            result.update(status='matched', reason='Aligned XOR-FF CP932 table and primary-record index matched')
+        if result['fieldCount']:
+            result.update(status='matched', success=True, reason='Aligned XOR-FF CP932 table and primary-record index matched')
         else:
-            result.update(status='needs-evidence', reason='Structure matched, but no nonblank text confirms text semantics')
+            result.update(status='needs-evidence', success=True, reason='Structure matched, but no nonblank text confirms text semantics')
     except FileNotFoundError:
         result.update(status='needs-evidence', reason='A required ARC or ARI file is missing')
     except (OSError, ValueError, TypeError) as error:
         result['reason'] = str(error)[:300]
+        result['diagnostic'] = dict(errorType=type(error).__name__, message=result['reason'])
     return result
 
 
-def main():
+def main(request=None):
     try:
-        raw = sys.stdin.read(16_385)
-        if len(raw) > 16_384:
-            raise ValueError('Probe request exceeds 16 KiB')
-        request = json.loads(raw)
-        if not isinstance(request, dict) or request.get('operation') != 'probe':
-            raise ValueError('operation must be probe')
-        result = probe(request.get('input'), request.get('index'), request.get('sampleLimit', 2))
+        if request is None:
+            raw = sys.stdin.read(16_385)
+            if len(raw) > 16_384:
+                raise ValueError('Probe request exceeds 16 KiB')
+            request = json.loads(raw)
+        if not isinstance(request, dict) or request.get('operation') not in ('probe', 'verify'):
+            raise ValueError('operation must be probe or verify')
+        verify = request['operation'] == 'verify'
+        return probe(request.get('input'), request.get('index'), request.get('sampleLimit', 0 if verify else 2),
+                     check_roundtrip=request.get('checkRoundtrip', True),
+                     check_translation=verify and request.get('checkTranslation', True))
     except (ValueError, TypeError) as error:
-        result = dict(status='rejected', format=FORMAT, reason=str(error)[:300], runtimeTested=False)
-    print(json.dumps(result, ensure_ascii=True))
-    return 0 if result['status'] == 'matched' else 1
+        return dict(status='rejected', format=FORMAT, reason=str(error)[:300], runtimeTested=False,
+                    success=False, fieldCount=0, parseStatus='failed', roundtripStatus='not-checked',
+                    translationStatus='not-checked', diagnostic=dict(errorType=type(error).__name__, message=str(error)[:300]))
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    result = main()
+    print(json.dumps(result, ensure_ascii=True))
+    raise SystemExit(0 if result['status'] == 'matched' else 1)

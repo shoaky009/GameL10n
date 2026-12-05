@@ -664,6 +664,54 @@ pub(super) fn remember_trial(
     state.extra.insert("builtinTrials".into(), json!(trials));
 }
 
+fn component_paths(
+    format: &str,
+    file: &str,
+    root: &Path,
+    known_files: &[String],
+    resolve: impl Fn(&str) -> Result<PathBuf, EngineError>,
+) -> Result<BTreeMap<String, (String, PathBuf)>, EngineError> {
+    let files = match components::sample_discovery(format)? {
+        Some(discovery) => discovery.paths(file),
+        None => BTreeMap::from([("input".into(), file.to_owned())]),
+    };
+    files.into_iter().map(|(role, mut relative)| {
+        if role != "input" {
+            if let Some(known) = known_files.iter().find(|known| known.eq_ignore_ascii_case(&relative)) {
+                relative = known.clone();
+            } else {
+                // Preserve the disk spelling of companion paths even on case-insensitive hosts.
+                let logical = resolve_relative(root, &relative)?;
+                let name = logical.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+                if let Some(parent) = logical.parent()
+                    && let Ok(entries) = fs::read_dir(parent)
+                {
+                    let mut matches = entries.filter_map(Result::ok)
+                        .filter(|entry| entry.file_name().to_str().is_some_and(|file| file.eq_ignore_ascii_case(name)));
+                    if let Some(entry) = matches.next() {
+                        if matches.next().is_some() {
+                            return Err(reject(format!("伴随资源路径存在多个大小写匹配项：{relative}")));
+                        }
+                        relative = Path::new(&relative).with_file_name(entry.file_name())
+                            .to_string_lossy().replace('\\', "/");
+                    }
+                }
+            }
+        }
+        let path = resolve(&relative)?;
+        if !path.is_file() {
+            return Err(reject(format!("小样缺少必需资源：{relative}")));
+        }
+        Ok((role, (relative, path)))
+    }).collect()
+}
+
+fn component_sample_bytes(paths: &BTreeMap<String, (String, PathBuf)>) -> Result<u64, EngineError> {
+    paths.values().try_fold(0_u64, |sum, (_, path)| {
+        Ok(sum.saturating_add(path.metadata()?.len()))
+    })
+}
+
 async fn try_component_sample(
     service: &EngineService,
     workspace: &Path,
@@ -673,92 +721,102 @@ async fn try_component_sample(
     checks: (bool, bool),
     token: &CancellationToken,
 ) -> Result<Value, EngineError> {
-    let source =
-        components::sample_source(format)?.ok_or_else(|| reject("该组件未提供小样检查入口。"))?;
-    let input = resources::file(workspace, state, file)?;
-    let _input_handles =
-        crate::source::lock_inputs(&BTreeMap::from([(file.to_string(), input.clone())]), token)?;
-    let size = input.metadata()?.len();
-    if size > MAX_TRIAL_SAMPLE_BYTES {
-        return Err(reject("小样超过 64 MiB 预算。"));
+    let (directory, relative) = file.split_once('/').ok_or_else(|| reject("小样路径无效。"))?;
+    let known_files = component_known_files(state, directory);
+    let paths = component_paths(format, relative, &workspace.join(directory), &known_files, |relative| {
+        resources::file(workspace, state, &format!("{directory}/{relative}"))
+    })?;
+    try_component_paths(service, workspace, state, format, directory, &paths, checks, token).await
+}
+
+fn component_known_files(state: &Session, directory: &str) -> Vec<String> {
+    if directory == "resources" {
+        state.extra.get("resourcePaths").and_then(Value::as_object).into_iter().flatten()
+            .map(|(file, _)| file.clone()).collect()
+    } else {
+        Vec::new()
     }
+}
+
+async fn try_component_paths(
+    service: &EngineService,
+    workspace: &Path,
+    state: &mut Session,
+    format: &str,
+    directory: &str,
+    paths: &BTreeMap<String, (String, PathBuf)>,
+    checks: (bool, bool),
+    token: &CancellationToken,
+) -> Result<Value, EngineError> {
+    let source = components::sample_source(format)?
+        .ok_or_else(|| reject("该组件未提供小样检查入口。"))?;
+    let inputs: BTreeMap<_, _> = paths.values().cloned().collect();
+    let lengths = inputs.iter().map(|(file, path)| Ok((file.clone(), path.metadata()?.len())))
+        .collect::<Result<BTreeMap<_, _>, EngineError>>()?;
+    let size: u64 = lengths.values().fold(0_u64, |sum, size| sum.saturating_add(*size));
+    if inputs.len() > MAX_TRIAL_FILES || size > MAX_TRIAL_SAMPLE_BYTES {
+        return Err(reject("小样超过 12 文件／64 MiB 预算。"));
+    }
+    let _input_handles = crate::source::lock_inputs(&inputs, token)?;
     let started = Instant::now();
+    let hash_samples = || inputs.iter().map(|(file, path)| {
+        Ok((file.clone(), checked_hash(path, lengths[file], token)?))
+    }).collect::<Result<BTreeMap<_, _>, EngineError>>();
     let outcome = async {
-    let digest = checked_hash(&input, size, token)?;
-    let reference = service.adaptation_reference(workspace, state)?;
-    let library = service.reference_library(&reference)?;
-    let fingerprint = hash_text(&json!({"revision":1,"format":format,"file":file,"hash":digest,"component":gamel10n_translation::files::hash_bytes(source),"reference":reference,"checks":checks}).to_string());
-    if let Some(trial) = state
-        .extra
-        .get("builtinTrials")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|trial| trial["fingerprint"] == fingerprint)
-    {
-        let mut result = trial.clone();
-        result["cached"] = json!(true);
+        let hashes = hash_samples()?;
+        let reference = service.adaptation_reference(workspace, state)?;
+        let library = service.reference_library(&reference)?;
+        let component = gamel10n_translation::files::hash_bytes(source);
+        let fingerprint = if inputs.len() == 1 {
+            let file = &paths["input"].0;
+            hash_text(&json!({"revision":1,"format":format,"file":format!("{directory}/{file}"),"hash":hashes[file],"component":component,"reference":reference,"checks":checks}).to_string())
+        } else {
+            let roles: BTreeMap<_, _> = paths.iter().map(|(role, (file, _))| (role, file)).collect();
+            hash_text(&json!({"revision":2,"format":format,"directory":directory,"files":hashes,"roles":roles,"component":component,"reference":reference,"checks":checks}).to_string())
+        };
+        if let Some(trial) = state.extra.get("builtinTrials").and_then(Value::as_array)
+            .into_iter().flatten().find(|trial| trial["fingerprint"] == fingerprint)
+        {
+            let mut result = trial.clone();
+            result["cached"] = json!(true);
+            parser_reuse(workspace, format, &mut result);
+            if result["status"] == "passed" {
+                components::recommend_for_sample(format, &mut result)?;
+            }
+            return Ok(result);
+        }
+        let mut request = json!({"operation":"verify","checkRoundtrip":checks.0,"checkTranslation":checks.1});
+        for (role, (_, path)) in paths {
+            request[role] = json!(path);
+        }
+        let mut result = components::check_sample(service, &library, source, &request, token).await?;
+        if hash_samples()? != hashes {
+            return Err(reject("小样检查期间输入发生变化，结果未保存。"));
+        }
+        result["format"] = json!(format);
+        result["status"] = json!(if result["success"] == true {
+            if result["fieldCount"] == 0 { "no-text" } else { "passed" }
+        } else { "failed" });
+        result["unitCount"] = result["fieldCount"].clone();
+        result["sourceHashes"] = json!(hashes);
+        result["runtimeStatus"] = json!("not-tested");
+        result["cached"] = json!(false);
+        if result["success"] == true || matches!(
+            result["diagnostic"]["errorType"].as_str(),
+            Some("ValueError" | "IndexError" | "KeyError" | "UnicodeDecodeError" | "UnicodeEncodeError" | "struct.error")
+        ) {
+            result["fingerprint"] = json!(fingerprint);
+        }
         parser_reuse(workspace, format, &mut result);
         if result["status"] == "passed" {
             components::recommend_for_sample(format, &mut result)?;
         }
-        return Ok(result);
-    }
-    let mut result = components::check_sample(service, &library, source,
-        &json!({"operation":"verify","input":input,"checkRoundtrip":checks.0,"checkTranslation":checks.1}), token).await?;
-    if checked_hash(&input, size, token)? != digest {
-        return Err(reject("小样检查期间输入发生变化，结果未保存。"));
-    }
-    let (directory, relative) = file
-        .split_once('/')
-        .ok_or_else(|| reject("小样路径无效。"))?;
-    result["format"] = json!(format);
-    result["status"] = json!(if result["success"] == true {
-        if result["fieldCount"] == 0 {
-            "no-text"
-        } else {
-            "passed"
-        }
-    } else {
-        "failed"
-    });
-    result["unitCount"] = result["fieldCount"].clone();
-    result["sourceHashes"] = json!({relative:digest});
-    result["runtimeStatus"] = json!("not-tested");
-    result["cached"] = json!(false);
-    if result["success"] == true
-        || matches!(
-            result["diagnostic"]["errorType"].as_str(),
-            Some(
-                "ValueError"
-                    | "IndexError"
-                    | "KeyError"
-                    | "UnicodeDecodeError"
-                    | "UnicodeEncodeError"
-                    | "struct.error"
-            )
-        )
-    {
-        result["fingerprint"] = json!(fingerprint);
-    }
-    parser_reuse(workspace, format, &mut result);
-    remember_trial(state, directory, &[relative.into()], &result);
-    if result["status"] == "passed" {
-        components::recommend_for_sample(format, &mut result)?;
-    }
-    Ok(result)
+        remember_trial(state, directory, &inputs.keys().cloned().collect::<Vec<_>>(), &result);
+        Ok(result)
     }.await;
-    state.sample_checks.record(
-        started,
-        1,
-        size,
-        outcome
-            .as_ref()
-            .is_ok_and(|result| result["cached"] == true),
-    );
+    state.sample_checks.record(started, inputs.len(), size, outcome.as_ref().is_ok_and(|result| result["cached"] == true));
     outcome
 }
-
 pub(super) async fn component_trials(
     service: &EngineService,
     workspace: &Path,
@@ -775,13 +833,28 @@ pub(super) async fn component_trials(
     if files.is_empty() {
         return Err(reject("请明确选择要检查的完整样本。"));
     }
-    let total = files.iter().try_fold(0_u64, |sum, file| {
-        Ok::<_, EngineError>(
-            sum.saturating_add(resources::file(workspace, state, file)?.metadata()?.len()),
-        )
+    let format = text(args, "format")?;
+    let discovery = components::sample_discovery(format)?;
+    let (known_directory, _) = files[0].split_once('/').ok_or_else(|| reject("小样路径无效。"))?;
+    let mut known_files = component_known_files(state, known_directory);
+    known_files.extend(files.iter().filter_map(|file| file.split_once('/').map(|(_, relative)| relative.to_owned())));
+    let groups = files.iter()
+        .filter(|file| !discovery.as_ref().is_some_and(|discovery| discovery.is_companion(file)))
+        .map(|file| {
+            let (directory, relative) = file.split_once('/').ok_or_else(|| reject("小样路径无效。"))?;
+            let paths = component_paths(format, relative, &workspace.join(directory), &known_files, |relative| {
+                resources::file(workspace, state, &format!("{directory}/{relative}"))
+            })?;
+            Ok((directory, paths))
+        })
+        .collect::<Result<Vec<_>, EngineError>>()?;
+    let total = groups.iter().try_fold(0_u64, |sum, (_, paths)| {
+        Ok::<_, EngineError>(sum.saturating_add(component_sample_bytes(paths)?))
     })?;
-    if total > MAX_TRIAL_SAMPLE_BYTES {
-        return Err(reject("小样合计超过 64 MiB 预算。"));
+    if groups.is_empty() || groups.iter().map(|(_, paths)| paths.len()).sum::<usize>() > MAX_TRIAL_FILES
+        || total > MAX_TRIAL_SAMPLE_BYTES
+    {
+        return Err(reject("请选择完整的主样本及伴随资源，合计不得超过 12 文件／64 MiB。"));
     }
     let checks = (
         boolean(args, "checkRoundtrip", true)?,
@@ -789,14 +862,15 @@ pub(super) async fn component_trials(
     );
     let budget = Budget::new(cancellation, AUTOMATIC_PHASE_BUDGET);
     let mut trials = Vec::new();
-    for file in files {
+    for (directory, paths) in groups {
         trials.push(
-            try_component_sample(
+            try_component_paths(
                 service,
                 workspace,
                 state,
-                text(args, "format")?,
-                &file,
+                format,
+                directory,
+                &paths,
                 checks,
                 &budget.token,
             )
@@ -1098,14 +1172,22 @@ pub(super) async fn inspect_samples(
                 {
                     break;
                 }
-                let size = bindings.file(workspace, file)?.metadata()?.len();
+                let Some((directory, relative)) = file.split_once('/') else {
+                    continue;
+                };
+                let known_files = component_known_files(state, directory);
+                let paths = match component_paths(id, relative, &workspace.join(directory), &known_files, |relative| {
+                    bindings.file(workspace, &format!("{directory}/{relative}"))
+                }) {
+                    Ok(paths) => paths,
+                    Err(_) => continue,
+                };
+                let size = component_sample_bytes(&paths)?;
                 if selected_bytes.saturating_add(size) > MAX_TRIAL_SAMPLE_BYTES {
                     continue;
                 }
                 selected_bytes += size;
-                let trial =
-                    try_component_sample(service, workspace, state, id, file, (true, true), token)
-                        .await?;
+                let trial = try_component_paths(service, workspace, state, id, directory, &paths, (true,true), token).await?;
                 result["trials"]
                     .as_array_mut()
                     .ok_or_else(|| reject("试用结果列表无效。"))?
@@ -1489,6 +1571,16 @@ pub(super) async fn run_trials(
     cancellation: &CancellationToken,
     progress: ProgressCallback<'_>,
 ) -> Result<(), EngineError> {
+    let mut declared_components = Vec::new();
+    for component in state.extra.get("builtinDiscovery").and_then(|report| report["components"].as_array())
+        .into_iter().flatten()
+    {
+        if let Some(id) = component["id"].as_str()
+            && components::sample_discovery(id)?.is_some()
+        {
+            declared_components.push(component.clone());
+        }
+    }
     // Bound originals may differ from installed files. Explicit workspace samples
     // remain available for these tasks without replacing their production inputs.
     if !request.inputs.files.is_empty() || !request.inputs.excluded.is_empty() {
@@ -1497,10 +1589,16 @@ pub(super) async fn run_trials(
             "custom-resource-inputs",
             Value::Null,
         ));
-        return Ok(());
+        if declared_components.is_empty() {
+            return Ok(());
+        }
     }
-    let mut candidates = candidates(state);
-    if candidates.is_empty() {
+    let mut candidates = if request.inputs.files.is_empty() && request.inputs.excluded.is_empty() {
+        candidates(state)
+    } else {
+        Vec::new()
+    };
+    if candidates.is_empty() && declared_components.is_empty() {
         state.preparation_skips.push(preparation_skip(
             "script-trial",
             "no-detected-candidate",
@@ -1524,6 +1622,50 @@ pub(super) async fn run_trials(
     )
     .await?;
     let outcome=async{
+        for component in declared_components {
+            let id = text(&component, "id")?;
+            if service.disabled_families.contains(&format!("engine.{id}")) {
+                continue;
+            }
+            for file in component["sampleFiles"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                if attempted >= MAX_AUTOMATIC_TRIALS_PER_PASS {
+                    break;
+                }
+                cancelled(token)?;
+                let known_files = request.inputs.files.keys().cloned().collect::<Vec<_>>();
+                let paths = match component_paths(id, file, &request.game_directory, &known_files, |relative| {
+                    request.inputs.file(&request.game_directory, relative)
+                }) {
+                    Ok(paths) => paths,
+                    Err(_) => continue,
+                };
+                let bytes = match component_sample_bytes(&paths) {
+                    Ok(bytes) => bytes,
+                    Err(_) => continue,
+                };
+                if bytes > MAX_TRIAL_SAMPLE_BYTES.saturating_sub(selected_bytes) {
+                    continue;
+                }
+                selected_bytes += bytes;
+                attempted += 1;
+                EngineService::report(progress, "自动试用内置组件", format!("正在检查 {id} 的 {} 个配套资源。", paths.len()));
+                let trial_budget = Budget::new(token, COMPONENT_PROBE_TIMEOUT);
+                match try_component_paths(
+                    service, workspace, state, id, "game", &paths, (true, true), &trial_budget.token,
+                ).await {
+                    Ok(trial) => {
+                        reused += u32::from(trial["cached"] == true);
+                        save_session(path, state).await?;
+                    }
+                    Err(EngineError::Cancelled) if token.is_cancelled() => return Err(EngineError::Cancelled),
+                    Err(error) => {
+                        if skipped.len() < MAX_SKIPPED_TRIAL_NOTES {
+                            skipped.push(format!("{id}：{}", limit(&error.to_string(), ARCHIVE_ERROR_PREVIEW_CHARS)));
+                        }
+                    }
+                }
+            }
+        }
         for candidate in candidates{
             if attempted>=MAX_AUTOMATIC_TRIALS_PER_PASS{break;}cancelled(token)?;
             let catalog=crate::adaptation_context::builtin_catalog();let Some(definition)=catalog.iter().find(|definition|definition["format"]==candidate["format"])else{continue;};
@@ -2214,6 +2356,87 @@ mod tests {
             workspace,
             state,
         )
+    }
+
+    fn paired_table() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend(16_u32.to_le_bytes());
+        bytes.extend(0_u32.to_le_bytes());
+        bytes.extend(4_u32.to_le_bytes());
+        bytes.extend([b'A' ^ 255, b'B' ^ 255, b'C' ^ 255, 0]);
+        bytes
+    }
+
+    #[tokio::test]
+    async fn automatic_paired_component_uses_bound_originals_and_hashes_both_files() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, mut request, workspace, mut state) =
+            fixture(root.path(), "unused", "ARC/TBLSTR.ARC");
+        let game = &request.game_directory;
+        fs::create_dir_all(game.join("ARC")).unwrap();
+        fs::write(game.join("ARC/TBLSTR.ARC"), b"installed patch").unwrap();
+        fs::write(game.join("ARC/TBLSTR.ARI"), b"installed index").unwrap();
+        let arc = game.join("ARC/TBLSTR.ARC.bak");
+        let ari = game.join("ARC/TBLSTR.ARI.bak");
+        fs::write(&arc, paired_table()).unwrap();
+        fs::write(&ari, [2, 0, 0, 0, 4, 0, 0, 0]).unwrap();
+        request.inputs.files.insert("ARC/TBLSTR.ARC".into(), arc);
+        request.inputs.files.insert("ARC/TBLSTR.ARI".into(), ari.clone());
+        let token = CancellationToken::new();
+        let report = crate::adaptation_context::inspect_builtin_discovery(game, &token).unwrap();
+        assert_eq!(report["components"][0]["id"], "kaguya-tblstr");
+        state.extra.insert("builtinDiscovery".into(), report);
+        let path = workspace.join("session.json");
+        run_trials(&service, &request, &workspace, &mut state, &path, &token, None)
+            .await.unwrap();
+        let trial = &state.extra["builtinTrials"][0];
+        assert_eq!(trial["status"], "passed", "{trial}");
+        assert_eq!(trial["unitCount"], 1);
+        assert_eq!(trial["roundtripStatus"], "passed");
+        assert_eq!(trial["translationStatus"], "inconclusive");
+        assert_eq!(trial["representableEditStatus"], "passed");
+        assert_eq!(trial["files"], json!(["ARC/TBLSTR.ARC", "ARC/TBLSTR.ARI"]));
+        assert_eq!(trial["sourceHashes"].as_object().unwrap().len(), 2);
+        let recommendations = trial["recommendedComponents"].as_array().unwrap();
+        assert!(recommendations.iter().any(|component| component["id"] == "kaguya-tblstr"));
+        assert!(recommendations.iter().any(|component| component["id"] == "kaguya-wfl1"));
+        let context = crate::adaptation_context::builtin_context(&state, &BTreeSet::new()).unwrap();
+        assert!(context.contains("copy_adapter_components"));
+        assert!(context.contains("representableEditStatus"));
+        assert!(context.contains("kaguya-tblstr"));
+        assert_eq!(state.sample_checks.sample_count, 2);
+        assert_eq!(state.sample_checks.sample_bytes, 24);
+        run_trials(&service, &request, &workspace, &mut state, &path, &token, None)
+            .await.unwrap();
+        assert_eq!(state.sample_checks.cache_hits, 1);
+        fs::write(ari, [2, 0, 0, 0, 5, 0, 0, 0]).unwrap();
+        run_trials(&service, &request, &workspace, &mut state, &path, &token, None)
+            .await.unwrap();
+        assert_eq!(state.sample_checks.cache_hits, 1);
+        assert_eq!(state.sample_checks.sample_count, 6);
+        assert_eq!(state.extra["builtinTrials"][0]["status"], "failed");
+        assert_eq!(fs::read(game.join("ARC/TBLSTR.ARC")).unwrap(), b"installed patch");
+    }
+
+    #[tokio::test]
+    async fn manual_pair_trial_discovers_companion_and_does_not_retry_it_as_a_script() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, _, workspace, mut state) =
+            fixture(root.path(), "unused", "test.arc");
+        fs::write(workspace.join("work/sample.arc"), paired_table()).unwrap();
+        fs::write(workspace.join("work/sample.ARI"), [2, 0, 0, 0, 4, 0, 0, 0]).unwrap();
+        let token = CancellationToken::new();
+        let args = json!({"format":"kaguya-tblstr","directory":"work","files":["sample.arc"]});
+        let result = component_trials(&service, &workspace, &mut state, &args, &token)
+            .await.unwrap();
+        assert_eq!(result["status"], "passed", "{result}");
+        assert!(result["sourceHashes"].get("sample.ARI").is_some());
+        let args = json!({"format":"kaguya-tblstr","directory":"work","files":["sample.arc","sample.ARI"]});
+        let repeated = component_trials(&service, &workspace, &mut state, &args, &token)
+            .await.unwrap();
+        assert_eq!(repeated["cached"], true);
+        assert_eq!(state.sample_checks.checks, 2);
+        assert_eq!(state.sample_checks.sample_count, 4);
     }
 
     #[tokio::test]

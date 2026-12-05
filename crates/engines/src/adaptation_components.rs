@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.30.0";
+const VERSION: &str = "2.31.0";
 const SLOW_STAGE_MS: u64 = 10_000;
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
@@ -70,6 +70,7 @@ struct Component {
     #[serde(default)]
     search_aliases: Vec<String>,
     sample_check: Option<String>,
+    sample_discovery: Option<SampleDiscovery>,
     probe_call: Option<Value>,
     partial_build_match: Option<PartialBuildMatch>,
     #[serde(default)]
@@ -78,6 +79,59 @@ struct Component {
     performance_stages: Vec<String>,
     #[serde(default)]
     native_tools: bool,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SampleDiscovery {
+    file_names: Vec<String>,
+    magic_hex: Option<String>,
+    #[serde(default)]
+    companions: BTreeMap<String, String>,
+}
+
+impl SampleDiscovery {
+    pub(crate) fn matches(&self, file: &str, header: &[u8]) -> bool {
+        let Some(name) = Path::new(file).file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        self.file_names.iter().any(|known| known.eq_ignore_ascii_case(name))
+            && self.magic_hex.as_ref().is_none_or(|magic| {
+                magic.len() % 2 == 0
+                    && header.get(..magic.len() / 2).is_some_and(|prefix| {
+                        prefix.iter().map(|byte| format!("{byte:02x}"))
+                            .collect::<String>().eq_ignore_ascii_case(magic)
+                    })
+            })
+    }
+
+    pub(crate) fn is_companion(&self, file: &str) -> bool {
+        Path::new(file).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+            self.companions.values().any(|expected| ext.eq_ignore_ascii_case(expected))
+        })
+    }
+
+    /// The argument names are defined by the component's sample-check entry point.
+    pub(crate) fn paths(&self, input: &str) -> BTreeMap<String, String> {
+        let mut paths = BTreeMap::from([("input".into(), input.to_owned())]);
+        for (role, extension) in &self.companions {
+            let path = Path::new(input).with_extension(extension);
+            paths.insert(role.clone(), path.to_string_lossy().replace('\\', "/"));
+        }
+        paths
+    }
+}
+
+pub(crate) fn sample_discoveries() -> Result<Vec<(String, SampleDiscovery)>, EngineError> {
+    Ok(catalog()?.into_iter().filter_map(|component| {
+        component.sample_check?;
+        Some((component.id, component.sample_discovery?))
+    }).collect())
+}
+
+pub(super) fn sample_discovery(id: &str) -> Result<Option<SampleDiscovery>, EngineError> {
+    Ok(catalog()?.into_iter().find(|component| component.id == id)
+        .and_then(|component| component.sample_discovery))
 }
 
 #[derive(Deserialize)]
@@ -429,7 +483,13 @@ fn recommendations(components: &[Component], ids: &[&str]) -> Vec<Value> {
 }
 
 pub(super) fn recommend_for_sample(id: &str, result: &mut Value) -> Result<(), EngineError> {
-    let recommendations = recommendations(&catalog()?, &[id]);
+    let catalog = catalog()?;
+    let mut recommendations = recommendations(&catalog, &[id]);
+    if let Some(component) = catalog.iter().find(|component|
+        component.id == id && component.sample_discovery.is_some())
+    {
+        recommendations.insert(0, component.recommendation());
+    }
     if !recommendations.is_empty() {
         result["recommendedComponents"] = json!(recommendations);
     }
@@ -555,6 +615,15 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         )),
         "kaguya_tblstr.py" => Ok(include_bytes!(
             "../../../adapters/components/kaguya_tblstr.py"
+        )),
+        "kaguya_uf01.py" => Ok(include_bytes!(
+            "../../../adapters/components/kaguya_uf01.py"
+        )),
+        "kaguya_wfl1.py" => Ok(include_bytes!(
+            "../../../adapters/components/kaguya_wfl1.py"
+        )),
+        "kaguya-tblstr.md" => Ok(include_bytes!(
+            "../../../docs/adapters/engines/kaguya-tblstr.md"
         )),
         "xp3_adler.py" => Ok(include_bytes!(
             "../../../adapters/components/kirikiri/xp3_adler.py"

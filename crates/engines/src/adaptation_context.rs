@@ -19,7 +19,7 @@ use crate::{
 mod kirikiri;
 mod resource_routes;
 
-pub(crate) const DISCOVERY_REVISION: u64 = 24;
+pub(crate) const DISCOVERY_REVISION: u64 = 25;
 const CONTAINERS: &[&str] = &[
     "xp3", "rpa", "rpyc", "pack", "pak", "arc", "ypf", "int", "pfs",
 ];
@@ -656,6 +656,8 @@ fn inspect_builtin_files(
     let mut bsscript = Vec::new();
     let mut scn = Vec::new();
     let mut components = Vec::new();
+    let sample_discoveries = crate::adaptation::components::sample_discoveries()?;
+    let mut declared_samples = BTreeMap::<String, Vec<String>>::new();
     let mut flash_movies = Vec::new();
     let mut ain_scripts = Vec::new();
     let mut pfs_archives = Vec::new();
@@ -687,6 +689,18 @@ fn inspect_builtin_files(
                 continue;
             }
         };
+        for (id, discovery) in &sample_discoveries {
+            if !discovery.matches(path, &head) {
+                continue;
+            }
+            let paths = discovery.paths(path);
+            if paths.values().all(|file| inputs.file(root, file).is_ok_and(|file| file.is_file())) {
+                let samples = declared_samples.entry(id.clone()).or_default();
+                if samples.len() < 2 {
+                    samples.push(path.clone());
+                }
+            }
+        }
         if resource_routes.observe(path, &ext, &head, &tail, length) {
             identified.insert(path.to_lowercase());
             continue;
@@ -969,6 +983,11 @@ fn inspect_builtin_files(
             "evidence":"完整的哈希命名脚本可试用 Whale CP932 文本解析。",
             "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"whale-script"}}}));
     }
+    for (id, sample_files) in declared_samples {
+        components.push(json!({"id":id,"sampleFiles":sample_files,
+            "evidence":"文件名、声明的文件头及伴随资源符合组件探测条件，须用完整样本确认。",
+            "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":id}}}));
+    }
     script_archives.sort_by_key(|(hint, _)| !hint);
     let script_archives: Vec<_> = script_archives
         .into_iter()
@@ -1023,6 +1042,15 @@ pub(crate) fn knowledge_candidates(state: &Session) -> Vec<String> {
                 if let Some(value) = candidate[field].as_str() {
                     keys.insert(value.into());
                 }
+            }
+        }
+    }
+    if let Some(components) = state.extra.get("builtinDiscovery")
+        .and_then(|report| report["components"].as_array())
+    {
+        for component in components {
+            if let Some(id) = component["id"].as_str() {
+                keys.insert(id.into());
             }
         }
     }
@@ -1271,6 +1299,8 @@ pub(crate) fn builtin_trial_summaries(state: &Session) -> Vec<Value> {
             ("parseStatus", 64),
             ("roundtripStatus", 64),
             ("translationStatus", 64),
+            ("representableEditStatus", 64),
+            ("translationScope", 192),
             ("runtimeStatus", 64),
             ("error", 384),
             ("diagnostic", 512),
@@ -1280,6 +1310,7 @@ pub(crate) fn builtin_trial_summaries(state: &Session) -> Vec<Value> {
             ("profile", 1536),
             ("fingerprint", 128),
             ("reuseCall", 768),
+            ("recommendedComponents", 1024),
             ("nextAction", 384),
             ("observedAt", 64),
             ("unitCount", 32),
@@ -1410,6 +1441,24 @@ pub(crate) fn builtin_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declared_component_discovery_distinguishes_paired_and_signature_samples() {
+        let root = tempfile::tempdir().unwrap();
+        for directory in ["paired", "missing-index", "embedded"] {
+            fs::create_dir(root.path().join(directory)).unwrap();
+        }
+        fs::write(root.path().join("paired/tblstr.arc"), b"table header").unwrap();
+        fs::write(root.path().join("paired/TBLSTR.ARI"), b"index header").unwrap();
+        fs::write(root.path().join("missing-index/TBLSTR.ARC"), b"table header").unwrap();
+        fs::write(root.path().join("embedded/TBLSTR.ARC"), b"UF01").unwrap();
+        let result = inspect_builtin_discovery(root.path(), &CancellationToken::new()).unwrap();
+        let components = result["components"].as_array().unwrap();
+        let paired = components.iter().find(|item| item["id"] == "kaguya-tblstr").unwrap();
+        assert_eq!(paired["sampleFiles"], json!(["paired/tblstr.arc"]));
+        let embedded = components.iter().find(|item| item["id"] == "kaguya-uf01").unwrap();
+        assert_eq!(embedded["sampleFiles"], json!(["embedded/TBLSTR.ARC"]));
+    }
 
     #[test]
     fn ypf_script_volume_precedes_media_in_bounded_discovery() {

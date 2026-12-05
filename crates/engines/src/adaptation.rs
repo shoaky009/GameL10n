@@ -26,7 +26,7 @@ mod automatic;
 #[path = "adaptation_capability.rs"]
 mod capability;
 #[path = "adaptation_components.rs"]
-mod components;
+pub(crate) mod components;
 #[path = "adaptation_decision.rs"]
 mod decision;
 #[path = "adaptation_editor.rs"]

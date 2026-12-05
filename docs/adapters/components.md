@@ -4,7 +4,7 @@
 
 | 需要 | 组件或入口 |
 | --- | --- |
-| EAGLS 脚本、KaGuYa 表格、Unity 容器 | `eagls-script`、`kaguya-tblstr`、`unity-serialized-file` |
+| EAGLS 脚本、KaGuYa 表格、Unity 容器 | `eagls-script`、`kaguya-tblstr`、`kaguya-uf01`、`kaguya-wfl1`、`unity-serialized-file` |
 | AliceSoft System4 消息表 | `system4-ain` 检查 AI2 封装的 MSG1，按槽位变长回填 |
 | 局部回填 | `patch-locations` 按资源分组本次译文的原始文本位置 |
 | XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理 SMIL 映射，`xp3-yuz-cx` 读取和局部回填已确认配置的 Yuz CX 场景，`xp3-sen-readback` 校验 `sen:` 追加式回填 |
@@ -29,7 +29,7 @@
 
 组件可登记 `recommendedWith`。检查或复制配套解析器，或者通过解析器的小样检查时，工具会返回建议组件的适用范围和接入入口。模型根据实际资源决定是否采用。
 
-具有 `sampleCheck` 的组件可用完整小样检查解析、原文往返和中文复提。小样通过后仍需验收当前适配器和全部选中资源。
+具有 `sampleCheck` 的组件可用完整小样核对解析、原文往返及组件支持的中文复提。组件可以声明候选文件名、文件头和同目录同名的伴随索引，以便宿主自动发现并检查配对资源。小样通过后仍需验收当前适配器和全部选中资源。[KaGuYa TBLSTR](engines/kaguya-tblstr.md)
 
 ## 固定解析器与校验上下文
 

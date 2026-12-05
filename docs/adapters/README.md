@@ -7,6 +7,7 @@
 | 引擎或格式 | 可用能力 | 适用条件 |
 | --- | --- | --- |
 | [VNTextPatch 脚本](engines/vntextpatch.md) | 内置解析器 | 已解包脚本，按格式表核对编码和伴随文件 |
+| [KaGuYa TBLSTR](engines/kaguya-tblstr.md) | 文本表与关联脚本组件 | 四字节对齐 ARC/ARI 或 UF01 内嵌索引，按布局核对引用与中文运行 |
 | [KiriKiri SMIL / SmileCrypt](engines/kirikiri-smil-smile.md) | 内置适配器 | 已确认过滤器的独立 XP3，支持 PSB SCN 与部分源码脚本 |
 | [Siglus / Scene.pck](engines/siglus.md) | 内置适配器 | 已确认场景、显示调用和字库布局 |
 | [LiLiM SFA16 / AOS v2](engines/sfa16-aos-v2.md) | 内置适配器 | AOS v2 剧情脚本，中文入口须匹配运行程序 |

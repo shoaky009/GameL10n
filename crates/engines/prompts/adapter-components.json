@@ -216,20 +216,52 @@
   {
     "id": "kaguya-tblstr",
     "name": "KaGuYa TBLSTR 对齐文本表",
-    "scope": "ARC/ARI 配对、四字节对齐、XOR-FF 与严格 CP932 的 TBLSTR 变体；核对类型 0/2/3 与主记录索引。只确认表结构，不代表其他脚本、中文运行或整个引擎兼容。",
+    "scope": "ARC/ARI 配对、四字节对齐、XOR-FF 与严格 CP932 的 TBLSTR 变体。核对类型 0/2/3 与主记录索引。槽位变长时检查关联脚本中指向名称、选项的绝对地址。中文运行可按实际显示路径复用 sjis-tunnel、vntextproxy-runtime 和字体组件。",
     "origin": "根据已验证的 TBLSTR 解析与原字节回填实现整理；Python 标准库，不依赖游戏名称或固定资源路径。",
-    "api": "run_engine_python(script='src/tools/kaguya_tblstr.py', stdin=JSON)。JSON 为 {operation:'probe',input:'resources/table.arc',index:'resources/table.ari'}，可选 sampleLimit=0..2。返回结构、索引、编码、原字节回环与中文编码限制。适配器可直接复用 read_table/units/rebuild；未修改记录保留原字节，类型语义仍须当前样本确认。",
+    "api": "run_engine_python(script='src/tools/kaguya_tblstr.py', stdin=JSON)。JSON 为 {operation:'probe',input:'resources/table.arc',index:'resources/table.ari'}，可选 sampleLimit=0..2。返回结构、索引、编码、原字节回环与中文编码限制。适配器复用 read_table/units/rebuild，未修改记录保留原字节。rebuild_with_offsets 返回 ARC、ARI、旧到新记录偏移映射。已有文本按原 ID 规则提取与回填，支持 group 或 record ID。自定义槽位编解码须核对实际格式。用 inspect_adapter_component(id='kaguya-tblstr',path='work/kaguya-tblstr.md') 查看变长引用、编码、字体及实机试译经验。",
     "example": "copy_adapter_components(ids=[\"kaguya-tblstr\"])\nrun_engine_python(script=\"src/tools/kaguya_tblstr.py\", stdin='{\"operation\":\"probe\",\"input\":\"resources/table.arc\",\"index\":\"resources/table.ari\"}')\n# In an adapter: from tools.kaguya_tblstr import read_table, units, rebuild\n# Chinese output needs an independently verified runtime route; inspect sjis-tunnel only when applicable.",
+    "sampleCheck": "kaguya_tblstr.py",
+    "sampleDiscovery": {"fileNames":["TBLSTR.ARC"],"companions":{"index":"ari"}},
+    "searchAliases": ["KaGuYa","TBLSTR","TBLSTR.ARC","TBLSTR.ARI","ARC/ARI"],
     "files": [
       {
         "name": "kaguya_tblstr.py",
         "path": "src/tools/kaguya_tblstr.py",
         "binary": false
-      }
+      },
+      {"name":"kaguya-tblstr.md","path":"work/kaguya-tblstr.md","binary":false}
     ],
     "engineFamilies": [
       "kaguya"
     ]
+  },
+  {
+    "id": "kaguya-uf01",
+    "name": "KaGuYa UF01 内嵌索引文本表",
+    "scope": "UF01 文件头、变长 XOR-FF 记录与内嵌的绝对记录地址索引。读取类型 0/2/3 并保留未修改记录的原字节。中文编码和关联资源引用按实际游戏确认。",
+    "origin": "依据已验证的 UF01 表格结构和索引实现，Python 标准库。",
+    "api": "from tools.kaguya_uf01 import read_table, units, rebuild, rebuild_with_offsets。read_table(data) 检查记录、索引及 CP932，units(path,records) 使用 record 序号定位。rebuild(path,records,translations,encode) 返回更新内嵌索引后的文件，rebuild_with_offsets 同时返回全部旧到新记录偏移映射。可传自定义 record 编解码。已有项目需核对并保留原 ID 和元数据。运行支持参阅 KaGuYa 家族说明。",
+    "example": "copy_adapter_components(ids=[\"kaguya-uf01\"])\nrun_engine_python(script=\"src/tools/kaguya_uf01.py\", stdin='{\"operation\":\"verify\",\"input\":\"resources/TBLSTR.ARC\",\"sampleLimit\":0}')\n# In an adapter: from tools.kaguya_uf01 import read_table, units, rebuild_with_offsets",
+    "sampleCheck": "kaguya_uf01.py",
+    "sampleDiscovery": {"fileNames":["TBLSTR.ARC"],"magicHex":"55463031"},
+    "searchAliases": ["UF01","uf01-tblstr","TBLSTR","TBLSTR.ARC"],
+    "files": [
+      {"name":"kaguya_uf01.py","path":"src/tools/kaguya_uf01.py","binary":false},
+      {"name":"kaguya-tblstr.md","path":"work/kaguya-tblstr.md","binary":false}
+    ],
+    "engineFamilies": ["kaguya","uf01"]
+  },
+  {
+    "id": "kaguya-wfl1",
+    "name": "KaGuYa WFL1 文本表关联引用",
+    "scope": "带外置 ARI 成员目录的 WFL1 脚本卷。核对成员边界及指向 TBLSTR 姓名、选项记录的候选地址，适配器确认字段语义后按原记录到新记录的地址映射更新。",
+    "origin": "依据已确认的 WFL1 成员目录和 TBLSTR 跨资源引用整理，Python 标准库。",
+    "api": "from tools.kaguya_wfl1 import read_members, reference_candidates, relocate_references。read_members(arc,ari) 核对成员边界；reference_candidates(arc,ari,records) 返回与记录类型及地址匹配的候选。确认当前版本字段用途后传选定候选与 kaguya-tblstr 的 rebuild_with_offsets 所得映射：relocate_references(arc,ari,confirmed,offsets) 返回重定位后的 ARC。ARI 成员目录保持原字节，复核仍须配合当前脚本结构和实机选择项。",
+    "example": "copy_adapter_components(ids=[\"kaguya-tblstr\",\"kaguya-wfl1\"])\n# Inspect original members and confirm name/choice references against the actual script layout.\nfrom tools.kaguya_tblstr import read_table, rebuild_with_offsets\nfrom tools.kaguya_wfl1 import reference_candidates, relocate_references\n# candidates = reference_candidates(script_arc, script_ari, original_records)\n# patched_script = relocate_references(script_arc, script_ari, confirmed_references, offsets)",
+    "recommendedWith": ["kaguya-tblstr"],
+    "searchAliases": ["WFL1","SCR.ARC","SCR.ARI","TBLSTR offsets"],
+    "files": [{"name":"kaguya_wfl1.py","path":"src/tools/kaguya_wfl1.py","binary":false}],
+    "engineFamilies": ["kaguya"]
   },
   {
     "id": "xp3-adler",
