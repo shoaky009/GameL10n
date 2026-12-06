@@ -2,7 +2,26 @@ name: Desktop packages
 
 on:
   workflow_call:
+    inputs:
+      source_ref:
+        description: Git ref to package
+        type: string
+      platform:
+        description: Platforms to package
+        type: string
+        default: windows
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platforms to package
+        type: choice
+        default: windows
+        options:
+          - windows
+          - linux
+          - macos
+          - linux-macos
+          - all
   push:
     branches: ['ci/**']
 
@@ -10,15 +29,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: packages-${{ github.ref }}
+  group: packages-${{ inputs.source_ref || github.ref }}-${{ inputs.platform || 'windows' }}
   cancel-in-progress: true
 
 jobs:
   windows:
+    if: ${{ !inputs.platform || inputs.platform == 'windows' || inputs.platform == 'all' }}
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: i686-pc-windows-msvc
@@ -49,16 +71,19 @@ jobs:
           if-no-files-found: error
 
   unix:
+    if: inputs.platform == 'linux' || inputs.platform == 'macos' || inputs.platform == 'linux-macos' || inputs.platform == 'all'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: ${{ fromJSON(inputs.platform == 'linux' && '["ubuntu-latest", "ubuntu-24.04-arm"]' || inputs.platform == 'macos' && '["macos-latest"]' || '["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]') }}
     env:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

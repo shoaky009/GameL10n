@@ -5,9 +5,29 @@ on:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-rc[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (e.g. v0.5.5)
+        required: true
+        type: string
+      platform:
+        description: Platforms to publish
+        type: choice
+        default: windows
+        options:
+          - windows
+          - linux
+          - macos
+          - linux-macos
+          - all
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -16,6 +36,9 @@ defaults:
 jobs:
   packages:
     uses: ./.github/workflows/desktop-packages.yml
+    with:
+      source_ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      platform: ${{ inputs.platform || 'windows' }}
 
   release:
     needs: packages
@@ -23,12 +46,16 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Read release notes
         run: |
-          $tag = [regex]::Match($env:GITHUB_REF_NAME, '^v(?<version>\d+\.\d+\.\d+)(?:-rc\d+)?$')
+          $tag = [regex]::Match($env:RELEASE_TAG, '^v(?<version>\d+\.\d+\.\d+)(?:-rc\d+)?$')
           if (-not $tag.Success) {
               throw 'Release tags must use vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rcN.'
           }
@@ -49,14 +76,15 @@ jobs:
       - name: Name release archives
         run: |
           foreach ($file in Get-ChildItem artifacts -File) {
-            $name = $file.Name -replace '^GameL10n-', "GameL10n-${env:GITHUB_REF_NAME}-"
+            $name = $file.Name -replace '^GameL10n-', "GameL10n-${env:RELEASE_TAG}-"
             Rename-Item -LiteralPath $file.FullName -NewName $name
           }
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          name: ${{ github.ref_name }}
-          prerelease: ${{ contains(github.ref_name, '-rc') }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_TAG }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-rc') }}
           body_path: ${{ runner.temp }}/release-notes.md
-          files: artifacts/GameL10n-${{ github.ref_name }}-*
+          files: artifacts/GameL10n-${{ env.RELEASE_TAG }}-*
           fail_on_unmatched_files: true

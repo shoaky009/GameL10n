@@ -69,4 +69,6 @@ cargo run -p gamel10n-core -- --data-directory 'D:\GameL10n Data' audit
 
 ## GitHub 发布
 
-在 [CHANGELOG.md](../CHANGELOG.md) 整理 `[X.Y.Z]` 的变更条目。提交后推送 `vX.Y.Z` 发布正式版，推送 `vX.Y.Z-rcN` 发布候选版。GitHub Releases 随变更条目提供 Windows x64 ZIP、Linux x86_64 和 ARM64 归档，以及 macOS Apple Silicon（ARM64）归档。[发布流程](../.github/workflows/release.yml)
+在 [CHANGELOG.md](../CHANGELOG.md) 整理 `[X.Y.Z]` 的变更条目。提交后推送 `vX.Y.Z` 发布正式版，推送 `vX.Y.Z-rcN` 发布候选版。自动发布仅构建 Windows x64 ZIP。
+
+如需补充其他平台的发行包，在 GitHub Actions 的 Release 工作流中选择 Run workflow，填写已有版本标签（例如 `v0.5.5`），并选择 Linux（x86_64 和 ARM64）、macOS（Apple Silicon）、Linux 和 macOS 或全部平台。构建使用指定标签的源码，产物上传至对应 GitHub Release。[发布流程](../.github/workflows/release.yml)
