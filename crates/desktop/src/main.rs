@@ -166,7 +166,7 @@ impl Context {
             );
         // Stamp every action at the click, including actions that only refresh an existing view.
         input.view_revision = if navigation
-            || matches!(action, "editor-step" | "review-next")
+            || matches!(action, "editor-step" | "review-next" | "locate-context")
             || action == "texts" && input.argument != page_arg::REFRESH
             || action == "metrics" && input.argument != "auto"
         {
@@ -184,6 +184,7 @@ impl Context {
                     | "save-edit"
                     | "editor-step"
                     | "review-next"
+                    | "locate-context"
                     | "unreview"
                     | "accept-candidate"
                     | "discard-candidate"
@@ -215,7 +216,7 @@ impl Context {
         }
         if input.page == page::PROJECT
             && input.tab == project_tab::WORKBENCH
-            && (matches!(action, "editor-step" | "review-next")
+            && (matches!(action, "editor-step" | "review-next" | "locate-context")
                 || action == "texts" && (list_navigation || app.get_texts().row_count() == 0))
         {
             app.set_loading(true);

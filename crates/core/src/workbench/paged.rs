@@ -592,6 +592,17 @@ impl Application {
         })
         .await
     }
+    pub(super) async fn disk_index(
+        &self,
+        id: &str,
+        unit: &str,
+    ) -> Result<Option<Option<usize>>, CoreError> {
+        let unit = unit.to_owned();
+        self.paged(id, Arc::new(self.lock_project(id).await?), move |s| {
+            s.pages.find(&unit)
+        })
+        .await
+    }
     pub(super) async fn disk_ids(
         &self,
         id: &str,

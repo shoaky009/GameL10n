@@ -1,5 +1,5 @@
 import { LineEdit, TextEdit, ComboBox, CheckBox, ScrollView, ListView } from "std-widgets.slint";
-import { App, Theme, Label, Caption, Heading, Link, IconButton, ActionButton, CopyButton, ClipboardBuffer, ReportText, Badge } from "state.slint";
+import { App, Theme, Icon, Label, Caption, Heading, Link, IconButton, ActionButton, CopyButton, ClipboardBuffer, ReportText, Badge } from "state.slint";
 
 component SelectableText inherits ReportText {
     callback activated;
@@ -31,6 +31,57 @@ component TextCell inherits Rectangle {
     }
 }
 
+component ContextLocateButton inherits Rectangle {
+    in property <string> tooltip: "清空搜索与筛选，跳到该条所在页查看相邻文本";
+    in property <bool> enabled: true;
+    in property <bool> emphasized: true;
+    out property <bool> highlighted: root.enabled && (hit.has-hover || keyboard.has-focus);
+    callback clicked;
+    height: 24px;
+    preferred-width: content.preferred-width;
+    min-width: content.min-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 4px;
+    background: root.highlighted ? Theme.hover : transparent;
+    border-width: keyboard.has-focus && root.enabled ? 1px : 0px;
+    border-color: Theme.accent;
+    opacity: !root.enabled ? 0.45 : root.emphasized || root.highlighted ? 1 : 0.55;
+    accessible-role: button;
+    accessible-label: "查看上下文";
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    if root.tooltip != "": Tooltip { text: @markdown("\{root.tooltip}"); }
+    content := HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        spacing: 4px;
+        alignment: center;
+        VerticalLayout { alignment: center; horizontal-stretch: 0;
+            Icon { name: "locate"; size: 13px; tint: root.enabled ? Theme.accent : Theme.muted; }
+        }
+        Text {
+            text: "查看上下文";
+            font-size: 12px;
+            color: root.enabled ? Theme.accent : Theme.muted;
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
+    }
+    keyboard := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { keyboard.focus(); root.clicked(); }
+    }
+}
+
 export component Workbench inherits FocusScope {
     property <bool> selection-enabled: !App.loading && !App.selection-busy;
     property <bool> editor-details;
@@ -48,6 +99,7 @@ export component Workbench inherits FocusScope {
         if root.editor-ready && App.editor-editable && event.modifiers.control && event.text == Key.Return { App.action("review-next", ""); return accept; }
         if root.editor-ready && event.modifiers.alt && event.text == Key.UpArrow { App.action("editor-step", "-1"); return accept; }
         if root.editor-ready && event.modifiers.alt && event.text == Key.DownArrow { App.action("editor-step", "1"); return accept; }
+        if root.editor-ready && root.has-active-filters && event.modifiers.alt && (event.text == "g" || event.text == "G") { App.action("locate-context", App.editor-id); return accept; }
         return reject;
     }
     VerticalLayout {
@@ -219,9 +271,12 @@ export component Workbench inherits FocusScope {
                         Caption { x: parent.translation-x; width: parent.column-width; text: "译文"; wrap: no-wrap; }
                     }
                 }
-                text-list := ListView { vertical-stretch: 1; content-y <=> App.text-scroll-y; horizontal-scrollbar-policy: always-off;
+                text-list := ListView {
+                    vertical-stretch: 1; content-y <=> App.text-scroll-y; horizontal-scrollbar-policy: always-off;
+                    init => { App.text-list-viewport-height = self.visible-height; }
+                    changed visible-height => { App.text-list-viewport-height = self.visible-height; }
                     for row in App.texts: Rectangle {
-                        width: text-list.visible-width; height: 132px; background: row.id == App.editor-id ? Theme.tint : Theme.surface;
+                        width: text-list.visible-width; height: App.text-row-height; background: row.id == App.editor-id ? Theme.tint : Theme.surface;
                         if row.id == App.editor-id: Rectangle { x: 0px; y: 8px; width: 3px; height: parent.height - 16px; background: Theme.accent; }
                         HorizontalLayout { padding: 8px; spacing: 8px;
                             CheckBox {
@@ -242,6 +297,11 @@ export component Workbench inherits FocusScope {
                                         if row.failed: Badge { text: "翻译失败"; tone: 5; }
                                         if row.candidate: Badge { text: "有候选"; tone: 1; }
                                         Rectangle { horizontal-stretch: 1; }
+                                        if root.has-active-filters: ContextLocateButton {
+                                            emphasized: row.id == App.editor-id;
+                                            enabled: root.selection-enabled;
+                                            clicked => { App.action("locate-context", row.id); }
+                                        }
                                     }
                                     TextColumns { height: 44px;
                                         TextCell {
@@ -326,9 +386,16 @@ export component Workbench inherits FocusScope {
                         clicked => { App.action("editor-step", "1"); }
                     }
                 }
-                HorizontalLayout { spacing: 10px;
+                HorizontalLayout { spacing: 6px;
                     Label { text: "原文"; font-weight: 600; vertical-alignment: center; }
-                    Link { text: root.editor-details ? "收起详情" : App.editor-has-issues || App.candidate != "" ? "查看问题与候选" : "展开详情"; font-size: 13px; clicked => { root.editor-details = !root.editor-details; } }
+                    VerticalLayout { alignment: center; horizontal-stretch: 0;
+                        Link { text: root.editor-details ? "收起详情" : App.editor-has-issues || App.candidate != "" ? "查看问题与候选" : "展开详情"; font-size: 13px; clicked => { root.editor-details = !root.editor-details; } }
+                    }
+                    if root.has-active-filters: ContextLocateButton {
+                        tooltip: "清空搜索与筛选，跳到该条所在页查看相邻文本 (Alt+G)";
+                        enabled: root.editor-ready;
+                        clicked => { App.action("locate-context", App.editor-id); }
+                    }
                     Rectangle { horizontal-stretch: 1; }
                     CopyButton { label: "复制原文"; value: root.editor-ready ? App.editor-source : ""; copy(value) => { clipboard.copy-text(value); } }
                 }

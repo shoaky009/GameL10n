@@ -48,6 +48,15 @@ async fn filtered_pages_keep_extraction_order_across_edits_and_index_recovery() 
         app.adjacent_text(&id, &query, "id-198", 1).await.unwrap(),
         Some(("id-200".into(), 100))
     );
+    assert_eq!(app.workbench_text_index(&id, "id-0").await.unwrap(), Some(0));
+    assert_eq!(
+        app.workbench_text_index(&id, "id-205").await.unwrap(),
+        Some(205)
+    );
+    assert_eq!(
+        app.workbench_text_index(&id, "missing").await.unwrap(),
+        None
+    );
     app.save_translation_edit(&id, "id-1", "needle".into(), false)
         .await
         .unwrap();

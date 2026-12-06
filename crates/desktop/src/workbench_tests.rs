@@ -363,11 +363,11 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         invoke_action(&ui, &ctx, "texts", "0").await;
         assert_eq!(app.get_text_total(), 221);
         assert_eq!(app.get_texts().row_count(), 100);
+        ui.show().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(1420, 900));
 
         // Slint exposes the live widget tree when compiled with SLINT_EMIT_DEBUG_INFO.
         if option_env!("SLINT_EMIT_DEBUG_INFO").is_some() {
-            ui.show().unwrap();
-            ui.window().set_size(slint::PhysicalSize::new(1420, 900));
             let first_checkbox = || {
                 i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "选择原文 Source line 000")
                     .next().expect("first text checkbox")
@@ -598,6 +598,79 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
                 .unwrap()
                 .is_empty()
         );
+
+        // Jumping to context clears every search/filter condition, flushes edits, and lands on the item's page.
+        invoke_action(&ui, &ctx, "select-text", "line-137").await;
+        invoke_action(&ui, &ctx, "select-text", "line-145").await;
+        crate::events::set_patch_failure_units(&app, &["line-137".into(), "line-145".into()]);
+        let story_b = app
+            .get_resources()
+            .iter()
+            .position(|resource| resource.as_str() == "story-b")
+            .unwrap() as i32;
+        app.set_text_query("Source line 1".into());
+        app.set_resource_filter(story_b);
+        app.set_kind_filter(1);
+        app.set_status_filter(1);
+        app.set_only_selected(true);
+        app.set_only_patch_failure(true);
+        invoke_action(&ui, &ctx, "texts", "0").await;
+        assert_eq!(app.get_text_total(), 2);
+        assert_eq!(app.get_editor_id().as_str(), "line-137");
+        app.set_editor_text("跳转前自动保存的译文".into());
+        app.set_editor_dirty(true);
+        invoke_action(&ui, &ctx, "locate-context", "line-145").await;
+        assert_eq!(app.get_text_query().as_str(), "");
+        assert_eq!(app.get_resource_filter(), 0);
+        assert_eq!(app.get_kind_filter(), 0);
+        assert_eq!(app.get_status_filter(), 0);
+        assert!(!app.get_only_selected());
+        assert!(!app.get_only_patch_failure());
+        assert_eq!(app.get_text_total(), 221);
+        assert_eq!(app.get_offset(), 100);
+        assert_eq!(app.get_texts().row_count(), 100);
+        assert_eq!(app.get_editor_id().as_str(), "line-145");
+        assert_eq!(app.get_editor_source().as_str(), "Source line 145");
+        assert_eq!(
+            app.get_texts().row_data(37).unwrap().translation.as_str(),
+            "跳转前自动保存的译文"
+        );
+        let row_height = app.get_text_row_height();
+        let expected_mid_scroll = -((45 - 2) as f32 * row_height);
+        assert!(
+            (app.get_text_scroll_y() - expected_mid_scroll).abs() < 1.0,
+            "expected scroll near {expected_mid_scroll}, got {}",
+            app.get_text_scroll_y()
+        );
+
+        app.set_text_query("line 001".into());
+        invoke_action(&ui, &ctx, "texts", "0").await;
+        assert_eq!(app.get_text_total(), 1);
+        assert_eq!(app.get_editor_id().as_str(), "line-001");
+        invoke_action(&ui, &ctx, "locate-context", "").await;
+        assert_eq!(app.get_text_query().as_str(), "");
+        assert_eq!(app.get_offset(), 0);
+        assert_eq!(app.get_editor_id().as_str(), "line-001");
+        assert_eq!(app.get_text_scroll_y(), 0.0);
+
+        app.set_text_query("line 220".into());
+        invoke_action(&ui, &ctx, "texts", "0").await;
+        assert_eq!(app.get_text_total(), 1);
+        invoke_action(&ui, &ctx, "locate-context", "line-220").await;
+        assert_eq!(app.get_offset(), 200);
+        assert_eq!(app.get_texts().row_count(), 21);
+        assert_eq!(app.get_editor_id().as_str(), "line-220");
+        let viewport = app.get_text_list_viewport_height();
+        assert!(viewport > 0.0, "expected laid out viewport height");
+        let max_scroll = ((21.0 * row_height) - viewport).max(0.0);
+        let expected_last_scroll = -((18.0 * row_height).min(max_scroll));
+        assert!(
+            (app.get_text_scroll_y() - expected_last_scroll).abs() < 1.0,
+            "expected scroll near {expected_last_scroll} (viewport={viewport}), got {}",
+            app.get_text_scroll_y()
+        );
+        crate::events::set_patch_failure_units(&app, &[]);
+        invoke_action(&ui, &ctx, "select-clear", "").await;
 
         let directory = ctx.app().await.project_directory(&project.id).unwrap();
         write_json(

@@ -904,6 +904,24 @@ impl Application {
             units.get(index + 1),
         ))
     }
+    pub async fn workbench_text_index(
+        &self,
+        id: &str,
+        unit_id: &str,
+    ) -> Result<Option<usize>, CoreError> {
+        if let Some(value) = self.disk_index(id, unit_id).await? {
+            return Ok(value);
+        }
+
+        let Some(analysis) = self.workbench_analysis(id).await? else {
+            return Ok(None);
+        };
+        Ok(analysis
+            .extraction()
+            .units
+            .iter()
+            .position(|unit| unit.id == unit_id))
+    }
     pub async fn load_text_selection(&self, id: &str) -> Result<Vec<String>, CoreError> {
         let directory = self.store.directory(id)?;
         let selection: Vec<String> =

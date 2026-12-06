@@ -44,6 +44,7 @@ const ORIGIN_UNKNOWN: i32 = 0;
 const ORIGIN_AUTOMATIC: i32 = 1;
 const ORIGIN_MANUAL: i32 = 2;
 const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+const CONTEXT_LEAD_ROWS: usize = 2;
 
 static EDIT_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static SELECTION_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -404,6 +405,15 @@ fn validation_message(row: &WorkbenchRow) -> String {
 }
 
 async fn render_editor(ctx: &Context, input: &UiInput, editor_id: &str) -> Result<(), CoreError> {
+    render_editor_from(ctx, input, &input.editor_id, editor_id).await
+}
+
+async fn render_editor_from(
+    ctx: &Context,
+    input: &UiInput,
+    previous_editor: &str,
+    editor_id: &str,
+) -> Result<(), CoreError> {
     let id = &input.project_id;
     let revision = input.editor_revision;
     let view_revision = input.view_revision;
@@ -438,7 +448,7 @@ async fn render_editor(ctx: &Context, input: &UiInput, editor_id: &str) -> Resul
     let generation = ctx.edit_generation.clone();
     let view_generation = ctx.generation.clone();
     let session = ctx.session.clone();
-    let previous_editor = input.editor_id.clone();
+    let previous_editor = previous_editor.to_owned();
     ctx.update(move |ui| {
         let a = ui.global::<App>();
         if a.get_project_id().as_str() != id
@@ -514,7 +524,22 @@ fn finish_loading(ctx: &Context, input: &UiInput) {
     });
 }
 
+#[derive(Default)]
+struct PageTransition {
+    clear_filters: bool,
+    scroll_to_row: Option<usize>,
+    previous_editor: Option<String>,
+}
+
 async fn texts(ctx: &Context, input: &UiInput) -> Result<(), CoreError> {
+    load_texts(ctx, input, PageTransition::default()).await
+}
+
+async fn load_texts(
+    ctx: &Context,
+    input: &UiInput,
+    transition: PageTransition,
+) -> Result<(), CoreError> {
     let revision = input.view_revision;
     let is_current = || {
         ctx.generation.load(Ordering::SeqCst) == revision
@@ -605,7 +630,7 @@ async fn texts(ctx: &Context, input: &UiInput) -> Result<(), CoreError> {
     let generation = ctx.generation.clone();
     let session = ctx.session.clone();
     let resource = input.resource_filter.clone();
-    let scroll = if matches!(
+    let default_scroll = if matches!(
         input.argument.as_str(),
         page_arg::FIRST | page_arg::NEXT | page_arg::PREVIOUS
     ) || input.offset != page.offset
@@ -614,6 +639,11 @@ async fn texts(ctx: &Context, input: &UiInput) -> Result<(), CoreError> {
     } else {
         input.text_scroll_y
     };
+    let clear_filters = transition.clear_filters;
+    let scroll_to_row = transition.scroll_to_row;
+    let previous_editor = transition
+        .previous_editor
+        .unwrap_or_else(|| input.editor_id.clone());
     let edit_generation = ctx.edit_generation.clone();
     ctx.update(move |ui| {
         let a = ui.global::<App>();
@@ -623,6 +653,13 @@ async fn texts(ctx: &Context, input: &UiInput) -> Result<(), CoreError> {
             || generation.load(Ordering::SeqCst) != revision
         {
             return;
+        }
+        if clear_filters {
+            a.set_text_query("".into());
+            a.set_kind_filter(0);
+            a.set_status_filter(0);
+            a.set_only_selected(false);
+            a.set_only_patch_failure(false);
         }
         let mut saved = session.lock().unwrap_or_else(|error| error.into_inner());
         let selected: HashSet<_> = saved
@@ -652,7 +689,8 @@ async fn texts(ctx: &Context, input: &UiInput) -> Result<(), CoreError> {
                 }
             })
             .collect::<Vec<_>>();
-        a.set_shown(rows.len() as i32);
+        let row_count = rows.len();
+        a.set_shown(row_count as i32);
         a.set_text_total(page.total.min(i32::MAX as usize) as i32);
         a.set_offset(page.offset.min(i32::MAX as usize) as i32);
         a.set_selected_texts(selected.len() as i32);
@@ -666,6 +704,21 @@ async fn texts(ctx: &Context, input: &UiInput) -> Result<(), CoreError> {
         resources.extend(page.resources.into_iter().map(Into::into));
         a.set_resources(ModelRc::new(VecModel::from(resources)));
         a.set_resource_filter(resource_index as i32);
+        let scroll = if let Some(row_index) = scroll_to_row {
+            let row_height = a.get_text_row_height();
+            let top_row = row_index.saturating_sub(CONTEXT_LEAD_ROWS);
+            let desired = (top_row as f32) * row_height;
+            let viewport = a.get_text_list_viewport_height();
+            let content = (row_count as f32) * row_height;
+            let clamped = if viewport > 0.0 {
+                desired.min((content - viewport).max(0.0))
+            } else {
+                desired
+            };
+            if clamped > 0.0 { -clamped } else { 0.0 }
+        } else {
+            default_scroll
+        };
         a.set_text_scroll_y(scroll);
         let view = saved.workbench_views.entry(id.clone()).or_default();
         view.offset = page.offset;
@@ -694,7 +747,7 @@ async fn texts(ctx: &Context, input: &UiInput) -> Result<(), CoreError> {
         && is_current()
         && ctx.edit_generation.load(Ordering::SeqCst) == editor_revision
     {
-        render_editor(ctx, input, &first).await?;
+        render_editor_from(ctx, input, &previous_editor, &first).await?;
     }
     Ok(())
 }
@@ -776,6 +829,64 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             if save_editor(ctx, input, false).await? {
                 ctx.refresh_texts(&input.project_id);
             }
+        }
+        "locate-context" => {
+            let target_id = if input.argument.is_empty() {
+                input.editor_id.clone()
+            } else {
+                input.argument.clone()
+            };
+            if input.project_id.is_empty() || target_id.is_empty() {
+                finish_loading(ctx, input);
+                return Ok(true);
+            }
+            if !flush_editor(ctx, input).await? {
+                finish_loading(ctx, input);
+                return Ok(true);
+            }
+            let revision = input.view_revision;
+            let is_current = || {
+                ctx.generation.load(Ordering::SeqCst) == revision
+                    && ctx.is_requested_project(&input.project_id)
+            };
+            if !is_current() {
+                return Ok(true);
+            }
+            let index = ctx
+                .app()
+                .await
+                .workbench_text_index(&input.project_id, &target_id)
+                .await?;
+            if !is_current() {
+                return Ok(true);
+            }
+            let Some(index) = index else {
+                finish_loading(ctx, input);
+                return Ok(true);
+            };
+            let mut page = input.clone();
+            page.argument = page_arg::CURRENT.into();
+            page.text_query.clear();
+            page.resource_filter.clear();
+            page.kind_filter = FILTER_ALL.into();
+            page.status_filter = FILTER_ALL.into();
+            page.only_selected = false;
+            page.patch_failure_filter = None;
+            page.offset = index / PAGE_SIZE * PAGE_SIZE;
+            if target_id != input.editor_id {
+                page.editor_scroll_y = 0.0;
+            }
+            page.editor_id = target_id;
+            load_texts(
+                ctx,
+                &page,
+                PageTransition {
+                    clear_filters: true,
+                    scroll_to_row: Some(index % PAGE_SIZE),
+                    previous_editor: Some(input.editor_id.clone()),
+                },
+            )
+            .await?;
         }
         "editor-step" | "review-next" => {
             let current = if action == "review-next" {

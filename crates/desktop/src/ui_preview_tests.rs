@@ -338,6 +338,12 @@ fn render_desktop_preview_fixtures() {
         app.set_texts(ModelRc::new(VecModel::from(combined)));
         app.set_tab(1);
         capture(&format!("workbench-states{suffix}"), 1120, 720);
+        app.set_text_query("書店".into());
+        app.set_editor_has_issues(true);
+        capture(&format!("workbench-filtered{suffix}"), 1120, 720);
+        capture(&format!("workbench-filtered{suffix}"), 1420, 900);
+        app.set_text_query("".into());
+        app.set_editor_has_issues(false);
         app.set_busy(true);
         app.set_task_operation("translate".into());
         app.set_activity("正在翻译所选文本 · 12 / 24".into());
