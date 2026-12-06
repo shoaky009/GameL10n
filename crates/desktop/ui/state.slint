@@ -244,6 +244,23 @@ export global App {
     in-out property <string> status: "选择或添加游戏";
     in-out property <string> counts;
     in-out property <string> task-message;
+    in property <[string]> patch-failure-unit-ids;
+    in-out property <bool> only-patch-failure;
+    out property <bool> can-locate-patch-failure: patch-failure-unit-ids.length > 0 && error != "" && error == task-message;
+    public function locate-patch-failure() {
+        if self.can-locate-patch-failure {
+            self.page = 0;
+            self.tab = 1;
+            self.modal = "";
+            self.text-query = "";
+            self.resource-filter = 0;
+            self.kind-filter = 0;
+            self.status-filter = 0;
+            self.only-selected = false;
+            self.only-patch-failure = true;
+            self.action("texts", "0");
+        }
+    }
     in-out property <string> task-operation;
     in-out property <string> task-rate;
     in-out property <string> task-provider-progress;

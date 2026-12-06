@@ -253,6 +253,7 @@ pub struct UiInput {
     pub kind_filter: String,
     pub status_filter: String,
     pub only_selected: bool,
+    pub patch_failure_filter: Option<Vec<String>>,
     pub offset: usize,
     pub engine_id: String,
     pub version_id: String,
@@ -363,6 +364,12 @@ impl UiInput {
                 .unwrap_or(&FILTER_ALL)
                 .to_string(),
             only_selected: a.get_only_selected(),
+            patch_failure_filter: a.get_only_patch_failure().then(|| {
+                a.get_patch_failure_unit_ids()
+                    .iter()
+                    .map(Into::into)
+                    .collect()
+            }),
             offset: a.get_offset().max(0) as usize,
             engine_id: a.get_engine_id().into(),
             version_id: a.get_version_id().into(),

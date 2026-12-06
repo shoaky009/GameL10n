@@ -224,6 +224,7 @@ fn update_current_task(app: &App, state: TaskState) {
     let was_busy = app.get_busy();
     let was_recognition = app.get_recognition_running();
     let is_translation = is_translation_operation(&state.operation);
+    set_patch_failure_units(app, &state.patch_failure_unit_ids);
     if state.running && (!was_busy || (recognition && !was_recognition)) {
         if !was_busy {
             app.set_error("".into());
@@ -277,6 +278,21 @@ fn update_current_task(app: &App, state: TaskState) {
         }
     }
     app.invoke_action("refresh-project".into(), "".into());
+}
+
+pub(crate) fn set_patch_failure_units(app: &App, ids: &[String]) {
+    if ids.is_empty() && app.get_patch_failure_unit_ids().row_count() == 0 {
+        return;
+    }
+    app.set_patch_failure_unit_ids(slint::ModelRc::new(slint::VecModel::from(
+        ids.iter().map(|id| id.as_str().into()).collect::<Vec<_>>(),
+    )));
+    if ids.is_empty() && app.get_only_patch_failure() {
+        app.set_only_patch_failure(false);
+        if app.get_page() == page::PROJECT && app.get_tab() == project_tab::WORKBENCH {
+            app.invoke_action("texts".into(), page_arg::REFRESH.into());
+        }
+    }
 }
 
 pub(super) fn update_review(app: &App, state: &gamel10n_core::ReviewState) {
@@ -641,6 +657,7 @@ mod tests {
         update_current_task(
             &app,
             TaskState {
+                patch_failure_unit_ids: Vec::new(),
                 project_id: "p1".into(),
                 operation: task_op::BUILD.into(),
                 running: true,

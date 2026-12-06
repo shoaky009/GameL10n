@@ -47,6 +47,10 @@ supports large extractions). An inline stdout JSON response is also supported fo
 Each CLI operation is cancellable. Probe has a 45-second total budget; other operations have a ten-minute timeout. stdout/stderr diagnostics are limited to 8 MiB for new
 packages; extraction responses written to responseFile have no fixed byte limit. Do not print extraction data to stdout.
 Response: {protocolVersion:1,success:true,error:null,probe|extraction|build|validation:...}; failures use success:false,error.
+Preserve the concrete build/validate failure from the writer or component. For a failed individual translation, include
+its public ID as unitId=<JSON string> in error (e.g. unitId="script:record:42"), or set validation.issues[].unitId.
+For a rejected glyph or unencodable character, report its Unicode code point (U+XXXX). For a whole-resource failure,
+identify the resource and reason. Only attach a unit ID that the failing operation actually identified.
 Resource operations may return errorKind:"incompatible" when the current implementation cannot handle the resources.
 During regular recognition, failed extraction, original rebuild or readback allows other candidates and then intelligent
 adaptation; legacy failures without errorKind use this fallback too. Report I/O or missing dependencies explicitly as

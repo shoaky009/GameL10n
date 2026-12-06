@@ -40,7 +40,7 @@ use gamel10n_engines::{
     service::GeneratedAdapterReuseFailure,
 };
 use gamel10n_translation::{
-    SharedTextGroups,
+    SharedTextGroups, ValidationIssue,
     files::{hash_file, hash_text, read_json, write_json, write_json_compact},
     provider::{ApiProtocol, OpenAiProvider, ProviderSettings, TranslationFormat},
     storage::SHA256_HEX_LEN,
@@ -2385,6 +2385,22 @@ impl Application {
         reviewed_only: bool,
         cancellation: &CancellationToken,
     ) -> Result<PathBuf, CoreError> {
+        let result = self
+            .build_patch(id, unit_ids, reviewed_only, cancellation)
+            .await;
+        if let Err(CoreError::PatchTextLocation { unit_ids, .. }) = &result {
+            self.set_patch_failure_units(id, unit_ids.clone()).await;
+        }
+        result
+    }
+
+    async fn build_patch(
+        &self,
+        id: &str,
+        unit_ids: Option<&[String]>,
+        reviewed_only: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<PathBuf, CoreError> {
         if cancellation.is_cancelled() {
             return Err(gamel10n_engines::EngineError::Cancelled.into());
         }
@@ -2402,7 +2418,19 @@ impl Application {
             .ok_or_else(|| CoreError::InvalidData("请先提取游戏文本。".into()))?;
         let units = &analysis.extraction().units;
         let shared_groups = SharedTextGroups::new(units)?;
-        let mut shared_unit_ids = shared_groups.expand_translations(&mut translations)?;
+        let expand = |translations: &mut BTreeMap<String, String>| {
+            shared_groups.expand_translations(translations).map_err(|error| {
+                let mut located = crate::patch_failure::LocatedUnits::default();
+                if let gamel10n_translation::TextError::ConflictingSharedText { indices, .. } = &error {
+                    for &index in indices {
+                        let unit = &units[index];
+                        located.add(unit, &translations[&unit.id]);
+                    }
+                }
+                located.attach(error.into())
+            })
+        };
+        let mut shared_unit_ids = expand(&mut translations)?;
         let (adapter, source_input, files, hashes, probe) =
             self.build_source(id, &analysis, cancellation).await?;
         let source = source_input.directory();
@@ -2415,7 +2443,7 @@ impl Application {
         if copy_count > 0 {
             self.check_patch_copies(id, &copies).await?;
             translations.extend(copies);
-            shared_unit_ids.extend(shared_groups.expand_translations(&mut translations)?);
+            shared_unit_ids.extend(expand(&mut translations)?);
         }
         copied_unit_ids.extend(shared_unit_ids.iter().cloned());
         let normalized_count = gamel10n_engines::vntextpatch::normalize_patch_translations(
@@ -2438,12 +2466,21 @@ impl Application {
         let root = self.project_directory(id)?;
         fs::create_dir_all(root.join(PATCHES_DIR))?;
         let failed_build_path = root.join(FAILED_BUILD_FILE);
-        let failed_build = |stage: &str, diagnostic: String| FailedPatchBuild {
-            source_hashes: hashes.clone(),
-            target_language: language.clone(),
-            translations: Arc::clone(&translations),
-            stage: stage.into(),
-            diagnostic,
+        let record_failure = async |stage: &str, error: CoreError, issues: &[ValidationIssue]| {
+            if cancellation.is_cancelled() {
+                return error;
+            }
+            let error = crate::patch_failure::locate(&error.to_string(), issues, &translations, units)
+                .attach(error);
+            let failed = FailedPatchBuild {
+                source_hashes: hashes.clone(),
+                target_language: language.clone(),
+                translations: Arc::clone(&translations),
+                stage: stage.into(),
+                diagnostic: error.to_string(),
+            };
+            self.record_failed_patch(id, &failed_build_path, &failed).await;
+            error
         };
         let target_language = probe
             .as_ref()
@@ -2543,8 +2580,8 @@ impl Application {
         let mut built = match build_result {
             Ok(built) => built,
             Err(error) => {
-                if records_failed_build(&error) && !cancellation.is_cancelled() {
-                    self.record_failed_patch(id, &failed_build_path, &failed_build(OP_BUILD, error.to_string())).await;
+                if records_failed_build(&error) {
+                    return Err(record_failure(OP_BUILD, error.into(), &[]).await);
                 }
                 return Err(error.into());
             }
@@ -2584,29 +2621,24 @@ impl Application {
             match result {
                 Ok(validation) => validation,
                 Err(error) => {
-                    if records_failed_build(&error) && !cancellation.is_cancelled() {
-                        self.record_failed_patch(id, &failed_build_path, &failed_build(OP_VALIDATE, error.to_string())).await;
+                    if records_failed_build(&error) {
+                        return Err(record_failure(OP_VALIDATE, error.into(), &[]).await);
                     }
                     return Err(error.into());
                 }
             }
         };
         if !validation.passed || !validation.issues.is_empty() {
-            if !cancellation.is_cancelled() {
-                self.record_failed_patch(
-                    id,
-                    &failed_build_path,
-                    &failed_build(OP_VALIDATE, validation.issue_summary()),
-                ).await;
-            }
             let report =
                 PathBuf::from(PATCHES_DIR).join(format!("{fingerprint}{PATCH_VALIDATION_SUFFIX}"));
-            write_json(&root.join(&report), &validation)?;
-            return Err(CoreError::InvalidData(format!(
+            let error = CoreError::InvalidData(format!(
                 "补丁结构验证失败：{}。完整校验报告：{}",
                 validation.issue_summary(),
                 report.display()
-            )));
+            ));
+            let error = record_failure(OP_VALIDATE, error, &validation.issues).await;
+            write_json(&root.join(&report), &validation)?;
+            return Err(error);
         }
         let mut manifest = build_manifest(patch.path(), &hashes)?;
         if let Some(warning) = service
@@ -4134,10 +4166,8 @@ mod tests {
             Some("乙")
         );
         let error = app.generate_patch(&project.id, None, false).await.unwrap_err();
-        assert!(matches!(
-            error,
-            CoreError::Text(gamel10n_translation::TextError::ConflictingSharedText(_))
-        ));
+        assert!(matches!(&error, CoreError::PatchTextLocation { unit_ids, .. } if unit_ids == &["0", "1"]));
+        assert_eq!(app.task_state(&project.id).await.unwrap().patch_failure_unit_ids, ["0", "1"]);
         assert!(error.to_string().contains("text.json"));
         assert_eq!(
             app.latest_patch(&project.id).await.unwrap().unwrap().patch_directory,
@@ -4367,6 +4397,13 @@ mod tests {
             )
             .unwrap();
             assert_eq!(failed.stage, OP_VALIDATE);
+            let state = app.task_state(&project.id).await.unwrap();
+            if issue_count == 0 {
+                assert!(state.patch_failure_unit_ids.is_empty());
+            } else {
+                assert_eq!(state.patch_failure_unit_ids, ["0"]);
+                assert!(state.message.contains("原文「one」"));
+            }
             assert_eq!(
                 failed.translations.as_ref(),
                 &BTreeMap::from([("0".into(), "译文".into())])
@@ -4410,7 +4447,7 @@ mod tests {
         let project = app.add_project(&game).await.unwrap();
         let script = include_str!("../../engines/tests/fixtures/json_adapter.py").replace(
             "    changed = [translations.get",
-            "    if translations.get('0') == 'bad translation':\n        out.update(success=False, error='resource writer failed')\n    changed = [translations.get",
+            "    if '직' in translations.get('0', ''):\n        out.update(success=False, error='resource writer failed: missing glyph U+C9C1')\n    changed = [translations.get",
         );
         let package = register_json_adapter(&app, "fixture", &script);
         let adapter = PackageManifest::load(&package).unwrap().handle(&package).unwrap();
@@ -4435,7 +4472,7 @@ mod tests {
         )
         .await
         .unwrap();
-        app.save_translation_edit(&project.id, "0", "bad translation".into(), true)
+        app.save_translation_edit(&project.id, "0", "含有직的译文".into(), true)
             .await
             .unwrap();
         app.save_translation_edit(&project.id, "1", "第二条译文".into(), true)
@@ -4446,6 +4483,9 @@ mod tests {
         let path = directory.join(FAILED_BUILD_FILE);
         let failure = app.generate_patch(&project.id, None, false).await.unwrap_err();
         assert!(failure.to_string().contains("resource writer failed"));
+        let stored: crate::TaskState = read_json(&directory.join("rust-task.json")).unwrap();
+        assert_eq!(stored.patch_failure_unit_ids, ["0"]);
+        assert!(stored.message.contains("含有직的译文"));
         let baseline = app.cached_analysis(&project.id).await.unwrap().unwrap();
         let captured = app
             .failed_patch_translations(&project.id, &directory, &baseline, &saved.0, None)
@@ -4483,6 +4523,7 @@ mod tests {
             .unwrap();
         app.generate_patch(&project.id, None, false).await.unwrap();
         assert!(!path.exists());
+        assert!(app.task_state(&project.id).await.unwrap().patch_failure_unit_ids.is_empty());
     }
 
     #[tokio::test]
@@ -5829,6 +5870,7 @@ mod tests {
                 running: false,
                 message: String::new(),
                 succeeded: None,
+                patch_failure_unit_ids: Vec::new(),
             };
             assert!(has_unfinished_adaptation(root.path(), Some(&interrupted)).unwrap());
         }

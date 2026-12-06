@@ -151,14 +151,24 @@ pub(crate) fn clear_editor(app: &App<'_>) {
 }
 
 fn filter(ctx: &Context, input: &UiInput) -> WorkbenchFilter {
+    let selection = input
+        .only_selected
+        .then(|| ctx.selection(&input.project_id));
+    let selected_ids = match (&input.patch_failure_filter, selection) {
+        (Some(affected), Some(mut selected)) => {
+            let affected: HashSet<_> = affected.iter().collect();
+            selected.retain(|id| affected.contains(id));
+            Some(selected)
+        }
+        (Some(affected), None) => Some(affected.clone()),
+        (None, selected) => selected,
+    };
     WorkbenchFilter {
         query: input.text_query.clone(),
         status: input.status_filter.clone(),
         kind: input.kind_filter.clone(),
         resource_path: (!input.resource_filter.is_empty()).then(|| input.resource_filter.clone()),
-        selected_ids: input
-            .only_selected
-            .then(|| ctx.selection(&input.project_id)),
+        selected_ids,
         ..Default::default()
     }
 }

@@ -114,8 +114,12 @@ pub enum TextError {
     DuplicateId(String),
     #[error("共享文本字段声明无效：{0}")]
     InvalidSharedText(String),
-    #[error("共享文本字段的译文不一致：{0}")]
-    ConflictingSharedText(String),
+    #[error("共享文本字段的译文不一致：{message}")]
+    ConflictingSharedText {
+        /// Positions in the extraction used to construct the shared groups.
+        indices: [usize; 2],
+        message: String,
+    },
 }
 
 /// Groups only explicit aliases of the same stored text field, scoped to each resource.
@@ -191,14 +195,14 @@ impl<'a> SharedTextGroups<'a> {
                     if let Some((other, value)) = chosen {
                         if value != text {
                             let original = &self.units[other];
-                            return Err(TextError::ConflictingSharedText(format!(
-                                "{} · {}（{}）与 {}（{}）",
-                                unit.resource_path,
-                                original.locator,
-                                original.id,
-                                unit.locator,
-                                unit.id
-                            )));
+                            return Err(TextError::ConflictingSharedText {
+                                indices: [other, index],
+                                message: format!(
+                                    "{} · {}（{}）与 {}（{}）",
+                                    unit.resource_path, original.locator, original.id,
+                                    unit.locator, unit.id
+                                ),
+                            });
                         }
                     } else {
                         chosen = Some((index, text));

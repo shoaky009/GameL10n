@@ -15,6 +15,7 @@ mod legacy;
 pub mod logs;
 pub mod metrics;
 pub mod patching;
+mod patch_failure;
 mod project_migrations;
 mod project_views;
 pub mod projects;
@@ -96,6 +97,12 @@ pub enum CoreError {
     Background(#[from] tokio::task::JoinError),
     #[error("数据无效：{0}")]
     InvalidData(String),
+    #[error("{source}\n{location}")]
+    PatchTextLocation {
+        source: Box<CoreError>,
+        location: String,
+        unit_ids: Vec<String>,
+    },
     #[error("找不到项目：{0}")]
     ProjectMissing(String),
     #[error("这个项目已有运行中的任务。")]

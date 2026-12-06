@@ -149,6 +149,7 @@ export component DialogLayer inherits FocusScope {
                 if App.modal == "feedback": ScrollView { height: min(400px, root.height - 240px); horizontal-scrollbar-policy: always-off; content-width: self.visible-width;
                     VerticalLayout { padding-right: 16px; alignment: start; ReportText { text: App.error; } }
                 }
+                if App.modal == "feedback" && App.can-locate-patch-failure: ActionButton { text: "定位译文"; clicked => { App.locate-patch-failure(); } }
                 if App.modal-message != "" && App.modal != "install" && App.modal != "api" && App.modal != "patch-texts" && App.modal != "engine-review" && App.modal != "feedback": Label { text: App.modal-message; }
                 if App.error != "" && App.modal != "engine-review" && App.modal != "feedback": ReportText { text: App.error; color: Theme.error; }
                 if App.modal == "adapt" || App.modal == "patch-repair": ScrollView {

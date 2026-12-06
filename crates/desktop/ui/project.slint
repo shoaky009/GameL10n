@@ -146,6 +146,7 @@ export component TaskFeedback inherits Rectangle {
         if App.error != "" || root.show-recognition-failure || App.activity != "": HorizontalLayout { spacing: 8px;
             Label { text: App.page == 0 && App.project-name != "" ? App.project-name : "操作提示"; color: Theme.secondary; max-width: 180px; min-width: 0px; overflow: elide; wrap: no-wrap; vertical-alignment: center; }
             Label { text: App.concise-text(App.error != "" ? App.error : root.show-recognition-failure ? App.recognition-failure-message : App.activity); color: App.error != "" || root.show-recognition-failure ? Theme.error : Theme.ink; min-width: 0px; horizontal-stretch: 1; overflow: elide; wrap: no-wrap; vertical-alignment: center; }
+            if App.can-locate-patch-failure: ActionButton { text: "定位译文"; compact: true; clicked => { App.locate-patch-failure(); } }
             if App.error != "": ActionButton { text: "查看原因"; compact: true; clicked => { App.modal = "feedback"; } }
             if root.show-recognition-failure: ActionButton { text: "查看原因"; compact: true; clicked => { App.action("tab", "0"); } }
             if App.error != "": IconButton { icon: "close"; button-size: 26px; icon-size: 14px; tooltip: "关闭错误提示"; clicked => { App.error = ""; } }

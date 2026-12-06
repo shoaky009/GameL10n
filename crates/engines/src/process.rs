@@ -249,6 +249,19 @@ impl ToolProcess {
         request: &Req,
         cancellation: &CancellationToken,
     ) -> Result<Res, EngineError> {
+        self.execute_with_stderr(request, cancellation)
+            .await
+            .map(|(response, _)| response)
+    }
+
+    pub(crate) async fn execute_with_stderr<
+        Req: Serialize,
+        Res: DeserializeOwned + Send + 'static,
+    >(
+        &self,
+        request: &Req,
+        cancellation: &CancellationToken,
+    ) -> Result<(Res, Vec<u8>), EngineError> {
         if cancellation.is_cancelled() {
             return Err(EngineError::Cancelled);
         }
@@ -382,7 +395,7 @@ impl ToolProcess {
                     && let Some(value) = read_response::<serde_json::Value>(response_file).await?
                     && value.get("success").and_then(serde_json::Value::as_bool) == Some(false)
                 {
-                    return Ok(serde_json::from_value(value)?);
+                    return Ok((serde_json::from_value(value)?, stderr));
                 }
                 let parsed = serde_json::from_slice::<serde_json::Value>(&stdout).ok();
                 let message = parsed
@@ -404,9 +417,9 @@ impl ToolProcess {
             }
             written?;
             if let Some(response) = read_response(response_file).await? {
-                return Ok(response);
+                return Ok((response, stderr));
             }
-            Ok(serde_json::from_slice::<Res>(&stdout)?)
+            Ok((serde_json::from_slice::<Res>(&stdout)?, stderr))
         };
         let mut work = Box::pin(work);
         let result = tokio::select! {

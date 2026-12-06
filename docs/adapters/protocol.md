@@ -31,6 +31,8 @@ Python 适配器入口为 `src/adapter.py`。从标准输入读取一份 UTF-8 J
 
 适配器可在 `responseFile` 中写入 `success: false`、`error` 和适用的 `errorKind` 后以非零状态退出。宿主按协议检查并保留错误详情。
 
+构建或校验失败时，保留写入器或组件报告的具体原因。若能定位到单条译文，在 `error` 中以 `unitId=<JSON 字符串>` 给出该条公开 ID，如 `unitId="script:record:42"`。校验问题直接填写 `validation.issues[].unitId`。缺字或字符无法编码时，给出实际码点（如 `U+C9C1`），宿主可据此检索本次提交的译文。整包错误应说明失败资源和原因。
+
 ## 探测与提取
 
 `probeFiles` 提供候选路径、文件长度和可用头部字节数。读取头部以外的内容时，可先在响应中提交 `probeReads: [{path, offset, length}]`，随后从 `probeRanges[].dataPath` 的起点读取相应片段。根据请求中的 `probeReadLimits` 选择范围，完成后返回最终的 `probe`。[识别规则](recognition.md) · [完整字段](../../crates/engines/prompts/adapter-protocol.md)

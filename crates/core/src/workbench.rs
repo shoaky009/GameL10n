@@ -1026,21 +1026,21 @@ impl Application {
             .await?;
         let workbench = workbench.lock().await;
         let units = &analysis.extraction().units;
+        let mut conflicts = crate::patch_failure::LocatedUnits::default();
         for (id, text) in copies {
             let index = workbench
                 .index(units, id)
                 .ok_or_else(|| CoreError::InvalidData("脚本副本与提取记录不一致。".into()))?;
-            if workbench
-                .state(index)
-                .text()
-                .is_some_and(|saved| saved != text)
+            if let Some(saved) = workbench.state(index).text()
+                && saved != text
             {
-                let unit = &units[index];
-                return Err(CoreError::InvalidData(format!(
-                    "{} · {} 的脚本副本已有不同译文，请明确选择各副本的译文。",
-                    unit.resource_path, unit.locator
-                )));
+                conflicts.add(&units[index], saved);
             }
+        }
+        if conflicts.count() > 0 {
+            return Err(conflicts.attach(CoreError::InvalidData(
+                "脚本副本已有不同译文，请明确选择各副本的译文。".into(),
+            )));
         }
         Ok(())
     }
@@ -1125,7 +1125,7 @@ impl Application {
             unit_ids.map(|ids| ids.iter().map(String::as_str).collect());
         let mut result = BTreeMap::new();
         let mut selected_count = 0;
-        let mut invalid_count = 0;
+        let mut invalid_units = crate::patch_failure::LocatedUnits::default();
         let mut unencodable_count = 0;
         let mut sample = None;
         let mut encoding_sample = None;
@@ -1145,7 +1145,7 @@ impl Application {
             }
             if let Some(text) = row.text() {
                 if !row.issues.is_empty() {
-                    invalid_count += 1;
+                    invalid_units.add(unit, text);
                     let describe = |issue: &ValidationIssue| {
                         format!(
                             "{} · {}：{}",
@@ -1173,14 +1173,15 @@ impl Application {
             return Err(CoreError::InvalidData("文本选区为空或已失效。".into()));
         }
         if let Some(sample) = encoding_sample.or(sample) {
+            let invalid_count = invalid_units.count();
             let details = if unencodable_count == 0 {
                 String::new()
             } else {
                 format!("，其中 {unencodable_count} 条无法用适配器的输出编码表示")
             };
-            return Err(CoreError::InvalidData(format!(
+            return Err(invalid_units.attach(CoreError::InvalidData(format!(
                 "所选译文中有 {invalid_count} 条存在格式问题{details}。请在翻译与校对中筛选“格式问题”。示例：{sample}"
-            )));
+            ))));
         }
         if result.is_empty() {
             return Err(CoreError::InvalidData(
@@ -1406,6 +1407,12 @@ mod tests {
         app.save_translation_edit(&id, &unit.id, "新译文".into(), true)
             .await
             .unwrap();
+        let conflict = app
+            .check_patch_copies(&id, &BTreeMap::from([(unit.id.clone(), "试译".into())]))
+            .await
+            .unwrap_err();
+        assert!(matches!(&conflict, CoreError::PatchTextLocation { unit_ids, .. } if unit_ids == std::slice::from_ref(&unit.id)));
+        assert!(conflict.to_string().contains("译文「新译文」"));
         assert_eq!(
             app.saved_translations(&id, Some(std::slice::from_ref(&unit.id)), true)
                 .await

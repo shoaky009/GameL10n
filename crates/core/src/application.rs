@@ -50,6 +50,8 @@ pub struct TaskState {
     pub running: bool,
     pub message: String,
     pub succeeded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patch_failure_unit_ids: Vec<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -980,6 +982,7 @@ impl Application {
             running: true,
             message: "翻译任务等待执行。".into(),
             succeeded: None,
+            patch_failure_unit_ids: Vec::new(),
         };
         let cancellation = CancellationToken::new();
         let active = Arc::new(());
@@ -1582,6 +1585,7 @@ impl Application {
             running: true,
             message: message.into(),
             succeeded: None,
+            patch_failure_unit_ids: Vec::new(),
         };
         let project_directory = self.project_directory(id)?;
         let path = project_directory.join(TASK_STATE_FILENAME);
@@ -1678,10 +1682,17 @@ impl Application {
             running: true,
             message: message.into(),
             succeeded: None,
+            patch_failure_unit_ids: Vec::new(),
         };
         entry.state = state.clone();
         let _ = self.events.send(AppEvent::TaskChanged(state));
         true
+    }
+
+    pub(crate) async fn set_patch_failure_units(&self, id: &str, unit_ids: Vec<String>) {
+        if let Some(entry) = self.tasks.lock().await.get_mut(id) {
+            entry.state.patch_failure_unit_ids = unit_ids;
+        }
     }
 
     pub(crate) async fn finish(
@@ -1703,12 +1714,18 @@ impl Application {
     ) -> Result<(), CoreError> {
         let project_guard = self.lock_project(id).await?;
         let _lifecycle = self.project_lifecycle.lock().await;
-        let cancelled = self
-            .tasks
-            .lock()
-            .await
-            .get(id)
-            .is_some_and(|entry| entry.cancellation.is_cancelled());
+        let (cancelled, patch_failure_unit_ids) = self.tasks.lock().await
+            .get_mut(id)
+            .map(|entry| {
+                let cancelled = entry.cancellation.is_cancelled();
+                let ids = if !cancelled && result.is_err() && operation == task_op::BUILD {
+                    std::mem::take(&mut entry.state.patch_failure_unit_ids)
+                } else {
+                    Vec::new()
+                };
+                (cancelled, ids)
+            })
+            .unwrap_or_default();
         let succeeded = result.is_ok();
         let mut state = TaskState {
             project_id: id.into(),
@@ -1720,6 +1737,7 @@ impl Application {
                 result.unwrap_or_else(|error| error)
             },
             succeeded: if cancelled { None } else { Some(succeeded) },
+            patch_failure_unit_ids,
         };
         let (summary, detail_error) = match self.completed_task_summary(&state) {
             Ok(summary) => (summary, None),

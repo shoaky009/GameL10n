@@ -724,6 +724,8 @@ async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError>
         a.set_project_archived(false);
         a.set_project_completed(false);
         a.set_patch_path("".into());
+        a.set_only_patch_failure(false);
+        a.set_patch_failure_unit_ids(Default::default());
         a.set_patch_install_state(patch_install::NOT_INSTALLED);
         a.set_patch_install_summary("".into());
         a.set_patch_latest_not_installed(false);
@@ -1517,6 +1519,12 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
                 .map(|s| s.operation.as_str())
                 .unwrap_or("")
                 .into(),
+        );
+        crate::events::set_patch_failure_units(
+            &a,
+            state
+                .as_ref()
+                .map_or(&[], |state| state.patch_failure_unit_ids.as_slice()),
         );
         a.set_task_api_summary(api_summary.into());
         if opening

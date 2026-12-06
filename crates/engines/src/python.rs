@@ -220,12 +220,64 @@ impl PythonAdapter {
                 .with_isolation(self.paths.isolated_runner(), read_paths, write_paths)
                 .with_isolated_inputs(vec![request.source_directory.clone()]);
         }
-        process
+        let (mut response, stderr) = process
             .with_response_file(response_file)
             .with_failure_response()
-            .execute::<_, AdapterResponse>(&request, cancellation)
-            .await
+            .execute_with_stderr::<_, AdapterResponse>(&request, cancellation)
+            .await?;
+        if matches!(request.operation.as_str(), OP_BUILD | OP_VALIDATE) {
+            retain_patch_failure_detail(&mut response, &stderr);
+        }
+        Ok(response)
     }
+}
+
+fn retain_patch_failure_detail(response: &mut AdapterResponse, stderr: &[u8]) {
+    if stderr.is_empty()
+        || (response.success && response.validation.as_ref().is_none_or(|v| v.passed))
+    {
+        return;
+    }
+    let stderr = String::from_utf8_lossy(stderr);
+    let Some((summary, reason)) = terminal_python_exception(&stderr) else {
+        return;
+    };
+    let message = if !response.success {
+        response.error.get_or_insert_with(String::new)
+    } else if let Some(validation) = &mut response.validation
+        && let [issue] = validation.issues.as_mut_slice()
+    {
+        &mut issue.message
+    } else {
+        return;
+    };
+    if message.contains(reason) {
+        return;
+    }
+    if !message.is_empty() {
+        message.push('\n');
+    }
+    message.extend(summary.chars().take(1000));
+}
+
+// Legacy adapters can report a generic failure in JSON and print the concrete exception on stderr.
+fn terminal_python_exception(stderr: &str) -> Option<(&str, &str)> {
+    let (_, trace) = stderr.rsplit_once("Traceback (most recent call last):")?;
+    let (frames, summary) = trace.trim_end().rsplit_once('\n')?;
+    let (kind, reason) = summary.split_once(": ")?;
+    if !frames.lines().any(|line| line.starts_with("  File \""))
+        || frames
+            .lines()
+            .any(|line| !line.is_empty() && !line.starts_with(char::is_whitespace))
+        || kind.is_empty()
+        || !kind
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_'))
+        || reason.trim().is_empty()
+    {
+        return None;
+    }
+    Some((summary, reason))
 }
 
 #[cfg(all(test, windows))]
@@ -246,6 +298,31 @@ pub(crate) fn copy_python_runtime(paths: &ToolPaths, destination: &Path) -> std:
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn failed_python_patch_preserves_only_its_terminal_traceback_summary() {
+        const TRACE: &str = "Traceback (most recent call last):\r\n  File \"writer.py\", line 12, in build\r\n    raise RuntimeError(reason)\r\nRuntimeError: missing glyph U+C9C1\r\n";
+        let mut failure: AdapterResponse = serde_json::from_value(serde_json::json!({
+            "protocolVersion": 1, "success": false, "error": "写入失败"
+        }))
+        .unwrap();
+        retain_patch_failure_detail(&mut failure, format!("{TRACE}INFO: recovered\n").as_bytes());
+        assert_eq!(failure.error.as_deref(), Some("写入失败"));
+        retain_patch_failure_detail(&mut failure, TRACE.as_bytes());
+        retain_patch_failure_detail(&mut failure, TRACE.as_bytes());
+        assert_eq!(
+            failure.error.as_deref(),
+            Some("写入失败\nRuntimeError: missing glyph U+C9C1")
+        );
+
+        let mut validation: AdapterResponse = serde_json::from_value(serde_json::json!({
+            "protocolVersion": 1, "success": true,
+            "validation": {"passed": true, "runtimeStatus": "not-tested", "issues": []}
+        }))
+        .unwrap();
+        retain_patch_failure_detail(&mut validation, TRACE.as_bytes());
+        assert!(validation.error.is_none() && validation.validation.unwrap().issues.is_empty());
+    }
 
     #[test]
     fn portable_python_accepts_only_a_known_equivalent_host_archive() {

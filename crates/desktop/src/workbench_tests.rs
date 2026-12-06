@@ -1,5 +1,5 @@
 use crate::{
-    Context, UiSession, install_actions,
+    Context, UiSession, install_actions, ui_contract::project_tab,
     view::{App, MainWindow},
 };
 use gamel10n_core::{Application, StoredAnalysis, ToolPaths, settings::ApiProfile};
@@ -402,6 +402,23 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         invoke_action(&ui, &ctx, "select-page", "").await;
         assert_eq!(app.get_selected_texts(), 100);
         assert!(app.get_texts().iter().all(|row| row.selected));
+
+        app.set_error("缺少字形 U+C9C1".into());
+        app.set_task_message(app.get_error());
+        crate::events::set_patch_failure_units(&app, &["line-137".into(), "line-219".into()]);
+        app.set_tab(project_tab::PATCH);
+        app.invoke_locate_patch_failure();
+        app.set_error("".into());
+        wait_for_actions(&ui, &ctx, "locate affected translations").await;
+        assert_eq!(app.get_tab(), project_tab::WORKBENCH);
+        assert_eq!(app.get_text_total(), 2);
+        assert_eq!(app.get_editor_id().as_str(), "line-137");
+        assert_eq!(app.get_texts().row_data(1).unwrap().id.as_str(), "line-219");
+        assert_eq!(app.get_selected_texts(), 100);
+        crate::events::set_patch_failure_units(&app, &[]);
+        wait_for_actions(&ui, &ctx, "clear obsolete build error").await;
+        assert!(!app.get_only_patch_failure());
+        assert_eq!(app.get_text_total(), 221);
 
         invoke_action(&ui, &ctx, "texts", "next").await;
         assert_eq!(app.get_offset(), 100);

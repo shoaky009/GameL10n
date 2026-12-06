@@ -222,12 +222,13 @@ async fn fixed_encoding_flags_saved_translations_and_edits_in_paged_workbench() 
             .any(|issue| issue.code == ISSUE_UNENCODABLE_TRANSLATION)
     }));
     let failure = app
-        .saved_translations(&id, None, false)
+        .generate_patch(&id, None, false)
         .await
         .unwrap_err()
         .to_string();
     assert!(failure.contains("2 条无法用适配器的输出编码表示"));
     assert!(failure.contains("story · 1"));
+    assert_eq!(app.task_state(&id).await.unwrap().patch_failure_unit_ids, ["1", "2"]);
 
     app.save_translation_edit(&id, "1", "你好[name]".into(), true)
         .await

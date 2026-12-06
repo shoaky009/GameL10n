@@ -34,7 +34,7 @@ component TextCell inherits Rectangle {
 export component Workbench inherits FocusScope {
     property <bool> selection-enabled: !App.loading && !App.selection-busy;
     property <bool> editor-details;
-    property <bool> has-active-filters: App.text-query != "" || App.resource-filter > 0 || App.kind-filter > 0 || App.status-filter > 0 || App.only-selected;
+    property <bool> has-active-filters: App.text-query != "" || App.resource-filter > 0 || App.kind-filter > 0 || App.status-filter > 0 || App.only-selected || App.only-patch-failure;
     private property <string> editor-key: App.editor-id;
     changed editor-key => { self.editor-details = false; }
     private property <string> candidate-key: App.candidate;
@@ -104,10 +104,15 @@ export component Workbench inherits FocusScope {
             icon: "filter-x"; button-size: 30px; icon-size: 15px;
             tooltip: "清除全部搜索与筛选条件";
             clicked => {
-                App.text-query = ""; App.resource-filter = 0; App.kind-filter = 0; App.status-filter = 0; App.only-selected = false;
+                App.text-query = ""; App.resource-filter = 0; App.kind-filter = 0; App.status-filter = 0; App.only-selected = false; App.only-patch-failure = false;
                 App.action("texts", "0");
             }
         }
+    }
+    if App.patch-failure-unit-ids.length > 0: CheckBox {
+        text: "仅显示构建错误关联的译文";
+        checked <=> App.only-patch-failure;
+        toggled => { App.action("texts", "0"); }
     }
     Rectangle {
         border-radius: 5px;
@@ -278,7 +283,7 @@ export component Workbench inherits FocusScope {
                 if !App.loading && App.has-workbench-text && root.has-active-filters: Link {
                     text: "清除筛选";
                     clicked => {
-                        App.text-query = ""; App.resource-filter = 0; App.kind-filter = 0; App.status-filter = 0; App.only-selected = false;
+                        App.text-query = ""; App.resource-filter = 0; App.kind-filter = 0; App.status-filter = 0; App.only-selected = false; App.only-patch-failure = false;
                         App.action("texts", "0");
                     }
                 }

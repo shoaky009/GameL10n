@@ -850,6 +850,7 @@ mod tests {
         for state in [
             None,
             Some(TaskState {
+                patch_failure_unit_ids: Vec::new(),
                 project_id: "one".into(),
                 operation: "adapt".into(),
                 running: false,
@@ -857,6 +858,7 @@ mod tests {
                 message: "请先选择分析 API。".into(),
             }),
             Some(TaskState {
+                patch_failure_unit_ids: Vec::new(),
                 project_id: "one".into(),
                 operation: "adapt".into(),
                 running: true,
@@ -906,6 +908,7 @@ mod tests {
             }
             let extra = BTreeMap::from([("analysis".into(), analysis)]);
             let state = TaskState {
+                patch_failure_unit_ids: Vec::new(),
                 project_id: "one".into(),
                 operation: "adapt".into(),
                 running: false,
@@ -924,6 +927,7 @@ mod tests {
     fn completed_partial_adaptation_keeps_full_result_and_discards_stale_finish_progress() {
         let summary = "完整总结\n支持对白与部分界面。\n仍需验证字体。";
         let state = TaskState {
+            patch_failure_unit_ids: Vec::new(),
             project_id: "one".into(),
             operation: "adapt".into(),
             running: false,
@@ -1016,6 +1020,7 @@ mod tests {
             (false, None),
         ] {
             let state = TaskState {
+                patch_failure_unit_ids: Vec::new(),
                 project_id: "one".into(),
                 operation: "review".into(),
                 running,
@@ -1043,6 +1048,7 @@ mod tests {
         });
         for running in [true, false] {
             let state = TaskState {
+                patch_failure_unit_ids: Vec::new(),
                 project_id: "one".into(),
                 operation: "review".into(),
                 running,
@@ -1059,6 +1065,7 @@ mod tests {
     #[test]
     fn running_adaptation_labels_previous_result_and_preserves_structured_progress() {
         let mut state = TaskState {
+            patch_failure_unit_ids: Vec::new(),
             project_id: "one".into(),
             operation: "adapt".into(),
             running: true,
@@ -1104,6 +1111,7 @@ mod tests {
     fn failed_or_paused_run_does_not_turn_the_previous_adaptation_into_current_success() {
         for succeeded in [Some(false), None] {
             let state = TaskState {
+                patch_failure_unit_ids: Vec::new(),
                 project_id: "one".into(),
                 operation: "adapt".into(),
                 running: false,
@@ -1142,6 +1150,7 @@ mod tests {
             json!({"unitCount":123, "warnings":["暂不支持菜单图片"]}),
         )]);
         let state = TaskState {
+            patch_failure_unit_ids: Vec::new(),
             project_id: "one".into(),
             operation: "adapt".into(),
             running: false,
@@ -1183,6 +1192,7 @@ mod tests {
     #[test]
     fn legacy_failed_result_uses_diagnostics_as_failure_even_when_task_said_success() {
         let state = TaskState {
+            patch_failure_unit_ids: Vec::new(),
             project_id: "one".into(),
             operation: "adapt".into(),
             running: false,
@@ -1222,6 +1232,7 @@ mod tests {
             ("recognize", false, Some(true)),
         ] {
             let state = TaskState {
+                patch_failure_unit_ids: Vec::new(),
                 project_id: "one".into(),
                 operation: operation.into(),
                 running,
@@ -1238,6 +1249,7 @@ mod tests {
     #[test]
     fn newer_task_failure_takes_priority_over_a_previous_failed_result() {
         let state = TaskState {
+            patch_failure_unit_ids: Vec::new(),
             project_id: "one".into(),
             operation: "adapt".into(),
             running: false,
@@ -1290,6 +1302,7 @@ mod tests {
             json!({"operation":"adapt", "succeeded":true, "adaptationStatus":"Cancelled"}),
         )]);
         let running = TaskState {
+            patch_failure_unit_ids: Vec::new(),
             project_id: "one".into(),
             operation: "translate".into(),
             running: true,
