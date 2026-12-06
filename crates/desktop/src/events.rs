@@ -138,6 +138,12 @@ fn dispatch(ctx: &Context, event: AppEvent) {
                 update_engine_progress(&app, &progress);
             }
         }),
+        AppEvent::AdaptationApiSelected { project_id, api } => ctx.update(move |ui| {
+            let app = ui.global::<App>();
+            if app.get_project_id().as_str() == project_id && app.get_busy() {
+                recognition_ui::set_adaptation_api(&app, &api);
+            }
+        }),
         AppEvent::Log { project_id, line } => ctx.update(move |ui| {
             let app = ui.global::<App>();
             if app.get_project_id().as_str() != project_id {

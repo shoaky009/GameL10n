@@ -178,6 +178,7 @@ export global App {
     out property <length> catalog-row-height: 62px;
     in-out property <[TermRow]> terms;
     in-out property <[string]> api-names;
+    in-out property <[string]> repair-api-names;
     in-out property <[string]> resources;
     in-out property <string> data-directory;
     in property <bool> can-add-app-bundle;
@@ -377,9 +378,11 @@ export global App {
     in-out property <bool> source-materials-cleared;
     out property <bool> cleanup-selected: cleanup-items.length == 4 && (cleanup-items[0].selected || cleanup-items[1].selected || cleanup-items[2].selected || cleanup-items[3].selected);
     in-out property <int> analysis-index: -1;
+    in-out property <int> repair-index: 0;
     in-out property <int> chain-index: -1;
     in-out property <int> candidate-api-index: -1;
     in-out property <int> loaded-analysis-index: -1;
+    in-out property <int> loaded-repair-index: 0;
     in-out property <string> budget: "1000000";
     in-out property <string> loaded-budget: "1000000";
     out property <TokenDisplay> budget-preview: format-token-budget(budget);

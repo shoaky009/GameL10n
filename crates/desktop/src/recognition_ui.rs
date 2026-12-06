@@ -286,6 +286,13 @@ pub fn recognition_task(operation: &str) -> bool {
 }
 
 pub fn task_api<'a>(operation: &str, summary: &'a str) -> &'a str {
+    if operation == task_op::ADAPT
+        && let Some(api) = summary
+            .lines()
+            .find_map(|line| line.strip_prefix("当前适配 API："))
+    {
+        return api;
+    }
     let prefix = match operation {
         task_op::ADAPT | task_op::REVIEW => "分析 API：",
         task_op::TRANSLATE | task_op::RETRANSLATE | task_op::CANDIDATE => "翻译 API：",
@@ -295,6 +302,17 @@ pub fn task_api<'a>(operation: &str, summary: &'a str) -> &'a str {
         .lines()
         .find_map(|line| line.strip_prefix(prefix))
         .unwrap_or("")
+}
+
+pub fn set_adaptation_api(app: &App, api: &str) {
+    let summary = app.get_task_api_summary();
+    let mut lines: Vec<_> = summary
+        .lines()
+        .filter(|line| !line.starts_with("当前适配 API："))
+        .collect();
+    let current = format!("当前适配 API：{api}");
+    lines.push(&current);
+    app.set_task_api_summary(lines.join("\n").into());
 }
 
 fn adaptation_stage(status: Option<&str>, partial: bool) -> &'static str {

@@ -434,20 +434,39 @@ impl Application {
         &self,
         id: &str,
     ) -> Result<(OpenAiProvider, AdaptationLimits), CoreError> {
+        let (provider, limits, _) = self
+            .adaptation_provider(id, AdaptationObjective::Develop)
+            .await?;
+        Ok((provider, limits))
+    }
+
+    pub(crate) async fn adaptation_provider(
+        &self,
+        id: &str,
+        objective: AdaptationObjective,
+    ) -> Result<(OpenAiProvider, AdaptationLimits, String), CoreError> {
         let settings = self.settings().await?;
         let project = self.store.get(id).await?;
-        let profile_id = project
-            .settings
-            .get(project_settings_keys::ANALYSIS_PROFILE_ID)
-            .and_then(Value::as_str)
-            .or(settings.api_configuration.analysis_profile_id.as_deref())
-            .ok_or_else(|| CoreError::InvalidData("请先选择分析 API。".into()))?;
+        let configuration = &settings.api_configuration;
+        let (profile_id, purpose) = if objective == AdaptationObjective::Repair {
+            (
+                configuration.project_repair_profile_id(&project.settings),
+                "修复",
+            )
+        } else {
+            (
+                configuration.project_analysis_profile_id(&project.settings),
+                "分析",
+            )
+        };
+        let profile_id =
+            profile_id.ok_or_else(|| CoreError::InvalidData(format!("请先选择{purpose} API。")))?;
         let p = settings
             .api_configuration
             .profiles
             .iter()
             .find(|p| p.id == profile_id)
-            .ok_or_else(|| CoreError::InvalidData("分析 API 配置不存在。".into()))?;
+            .ok_or_else(|| CoreError::InvalidData(format!("{purpose} API 配置不存在。")))?;
         let provider = OpenAiProvider::new(ProviderSettings {
             endpoint: p.endpoint.clone(),
             api_key: self.decrypt_key(p).await?,
@@ -471,7 +490,8 @@ impl Application {
                 .and_then(Value::as_u64)
                 .unwrap_or(settings.adaptation_token_budget),
         };
-        Ok((provider, limits))
+        let label = format!("{}（{} · {}）", p.name, p.model, p.protocol);
+        Ok((provider, limits, label))
     }
     pub async fn recognize(&self, id: &str) -> Result<RecognitionResult, CoreError> {
         self.recognize_with_instruction(id, String::new()).await
@@ -1654,8 +1674,12 @@ impl Application {
             || crate::projects::extraction_coverage_pending(&project.extra);
         crate::game_directory::validate(&project.game_directory)?;
         // Validate configuration before creating an adaptation workspace or changing its state.
-        let (provider, limits) = self.analysis_provider(id).await?;
         let objective = start.objective;
+        let (provider, limits, api) = self.adaptation_provider(id, objective).await?;
+        let _ = self.events.send(crate::AppEvent::AdaptationApiSelected {
+            project_id: id.to_owned(),
+            api: api.clone(),
+        });
         self.metrics_provider(id, task_op::ADAPT, &provider).await;
         let task = match objective {
             AdaptationObjective::Repair => Some(task_op::REPAIR),
@@ -1790,8 +1814,12 @@ impl Application {
             self.store.save(&project).await?;
             project
         };
-        let api = self.task_api_summary(id).await?;
-        self.log_task_message(id, api.lines().next().unwrap_or("分析 API 已选择。"))
+        let purpose = if objective == AdaptationObjective::Repair {
+            "修复"
+        } else {
+            "分析"
+        };
+        self.log_task_message(id, &format!("{purpose} API：{api}"))
             .await;
         let discovery = project.extra.get("discovery");
         let reuse_failures = discovery

@@ -180,6 +180,18 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
         .position(|p| Some(p.id.as_str()) == analysis)
         .map(|i| i as i32)
         .unwrap_or(NO_SELECTION);
+    let repair = if project_id.is_some() {
+        ps.get(project_settings_keys::REPAIR_PROFILE_ID)
+            .and_then(Value::as_str)
+    } else {
+        config.repair_profile_id.as_deref()
+    };
+    let repair_index = config
+        .profiles
+        .iter()
+        .position(|p| Some(p.id.as_str()) == repair)
+        .map(|i| i as i32 + 1)
+        .unwrap_or(0);
     let (ids, primary_count) = config.project_translation_groups(&ps);
     let inherited = project_id.is_some()
         && !ps[project_settings_keys::TRANSLATION_PROFILE_IDS].is_array()
@@ -221,11 +233,21 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
             enabled: true,
         })
         .collect::<Vec<_>>();
-    let names = config
+    let names: Vec<slint::SharedString> = config
         .profiles
         .iter()
         .map(|p| p.name.clone().into())
         .collect::<Vec<_>>();
+    let mut repair_names = names.clone();
+    repair_names.insert(
+        0,
+        if project_id.is_some() {
+            "使用全局配置"
+        } else {
+            "跟随识别 API"
+        }
+        .into(),
+    );
     let available_apis: Vec<_> = apis
         .iter()
         .filter(|row| !ids.iter().any(|id| id == row.id.as_str()))
@@ -246,6 +268,7 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
         }
         a.set_apis(ModelRc::new(VecModel::from(apis)));
         a.set_api_names(ModelRc::new(VecModel::from(names)));
+        a.set_repair_api_names(ModelRc::new(VecModel::from(repair_names)));
         let previous_index = a.get_chain_index().max(0) as usize;
         let previous_primary = a.get_primary_chain();
         let previous_fallback = a.get_fallback_chain();
@@ -268,6 +291,8 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
         a.set_available_translation_api_names(ModelRc::new(VecModel::from(available_names)));
         a.set_analysis_index(index);
         a.set_loaded_analysis_index(index);
+        a.set_repair_index(repair_index);
+        a.set_loaded_repair_index(repair_index);
         if !a.get_busy()
             && let Some(api_summary) = api_summary
         {
@@ -362,6 +387,7 @@ fn project_settings_updates(
     action: &str,
     input: &UiInput,
     analysis: Option<String>,
+    repair: Option<String>,
     chain: Vec<String>,
     primary_count: usize,
 ) -> Result<Value, CoreError> {
@@ -369,6 +395,9 @@ fn project_settings_updates(
     match action {
         "analysis-api" if input.analysis_index != input.loaded_analysis_index => {
             updates[project_settings_keys::ANALYSIS_PROFILE_ID] = json!(analysis);
+        }
+        "repair-api" if input.repair_index != input.loaded_repair_index => {
+            updates[project_settings_keys::REPAIR_PROFILE_ID] = json!(repair);
         }
         "chain-add-primary" | "chain-add-fallback" | "chain-remove" | "chain-up" | "chain-down"
         | "chain-promote" | "chain-demote"
@@ -699,6 +728,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             refresh(ctx, None).await?;
         }
         "analysis-api"
+        | "repair-api"
         | "chain-add-primary"
         | "chain-add-fallback"
         | "chain-remove"
@@ -717,6 +747,11 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 .profiles
                 .get(input.analysis_index as usize)
                 .map(|p| p.id.clone());
+            let repair = settings
+                .api_configuration
+                .profiles
+                .get((input.repair_index - 1) as usize)
+                .map(|p| p.id.clone());
             let edits_budget = action == "save-defaults" || action == "save-project-settings";
             let budget = if edits_budget && input.page == page::APIS {
                 input
@@ -728,12 +763,18 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 settings.adaptation_token_budget
             };
             if input.page == page::APIS {
-                host.save_grouped_defaults(analysis, chain, primary_count, budget)
+                host.save_grouped_api_defaults(analysis, repair, chain, primary_count, budget)
                     .await?;
                 refresh(ctx, None).await?;
             } else {
-                let updates =
-                    project_settings_updates(action, input, analysis, chain, primary_count)?;
+                let updates = project_settings_updates(
+                    action,
+                    input,
+                    analysis,
+                    repair,
+                    chain,
+                    primary_count,
+                )?;
                 let saved = host
                     .save_project_settings_with_terminology_impact(&input.project_id, updates)
                     .await?;
@@ -864,6 +905,7 @@ mod tests {
             "save-project-settings",
             &input,
             Some("analysis-default".into()),
+            None,
             input.chain.clone(),
             input.primary_profile_count,
         )
@@ -900,6 +942,7 @@ mod tests {
                 "analysis-api",
                 &input,
                 Some("analysis-default".into()),
+                None,
                 input.chain.clone(),
                 input.primary_profile_count
             )
@@ -910,6 +953,7 @@ mod tests {
             project_settings_updates(
                 "chain-add-primary",
                 &input,
+                None,
                 None,
                 input.chain.clone(),
                 input.primary_profile_count,
@@ -923,6 +967,7 @@ mod tests {
                 "analysis-api",
                 &input,
                 Some("analysis-custom".into()),
+                None,
                 input.chain.clone(),
                 input.primary_profile_count
             )
@@ -930,13 +975,43 @@ mod tests {
             json!({"analysisProfileId": "analysis-custom"})
         );
         assert_eq!(
-            project_settings_updates("chain-remove", &input, None, Vec::new(), 0).unwrap(),
+            project_settings_updates("chain-remove", &input, None, None, Vec::new(), 0).unwrap(),
             json!({"translationProfileIds": [], "translationPrimaryProfileCount": 0, "translationProfileId": null})
         );
         assert_eq!(
-            project_settings_updates("chain-inherit", &input, None, input.chain.clone(), 1)
+            project_settings_updates("chain-inherit", &input, None, None, input.chain.clone(), 1)
                 .unwrap(),
             json!({"translationProfileIds": null, "translationPrimaryProfileCount": null, "translationProfileId": null})
+        );
+    }
+
+    #[test]
+    fn repair_api_edits_preserve_project_inheritance() {
+        let mut input = loaded_input();
+        assert_eq!(
+            project_settings_updates("repair-api", &input, None, None, input.chain.clone(), 1)
+                .unwrap(),
+            json!({})
+        );
+        input.repair_index = 2;
+        assert_eq!(
+            project_settings_updates(
+                "repair-api",
+                &input,
+                None,
+                Some("repair-custom".into()),
+                input.chain.clone(),
+                1
+            )
+            .unwrap(),
+            json!({"repairProfileId": "repair-custom"})
+        );
+        input.loaded_repair_index = 2;
+        input.repair_index = 0;
+        assert_eq!(
+            project_settings_updates("repair-api", &input, None, None, input.chain.clone(), 1)
+                .unwrap(),
+            json!({"repairProfileId": null})
         );
     }
 }

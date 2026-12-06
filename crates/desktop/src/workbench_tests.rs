@@ -773,6 +773,27 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
             assert_eq!(app.get_loaded_analysis_index(), index);
         }
 
+        invoke_action(&ui, &ctx, "navigate", "apis").await;
+        assert_eq!(app.get_repair_api_names().row_data(0).unwrap(), "跟随识别 API");
+        assert_eq!(app.get_repair_index(), 0);
+        app.set_repair_index(2);
+        invoke_action(&ui, &ctx, "repair-api", "").await;
+        assert_eq!(host.settings().await.unwrap().api_configuration.repair_profile_id.as_deref(), Some("second"));
+        invoke_action(&ui, &ctx, "tab", "3").await;
+        assert_eq!(app.get_repair_api_names().row_data(0).unwrap(), "使用全局配置");
+        assert_eq!(app.get_repair_index(), 0);
+        app.set_repair_index(3);
+        invoke_action(&ui, &ctx, "repair-api", "").await;
+        assert_eq!(host.open_project(&other_project.id).await.unwrap().settings["repairProfileId"], "third");
+        app.set_repair_index(0);
+        invoke_action(&ui, &ctx, "repair-api", "").await;
+        assert_eq!(host.open_project(&other_project.id).await.unwrap().settings["repairProfileId"], serde_json::Value::Null);
+        assert_eq!(host.settings().await.unwrap().api_configuration.repair_profile_id.as_deref(), Some("second"));
+        invoke_action(&ui, &ctx, "navigate", "apis").await;
+        app.set_repair_index(0);
+        invoke_action(&ui, &ctx, "repair-api", "").await;
+        assert!(host.settings().await.unwrap().api_configuration.repair_profile_id.is_none());
+
         let directory = host.data_directory().join("metrics");
         std::fs::create_dir_all(&directory).unwrap();
         let records = [

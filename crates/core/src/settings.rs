@@ -22,6 +22,7 @@ pub const DEFAULT_TRANSLATION_STYLE: &str = "自然流畅，保留人物语气�
 /// JSON property names stored under `GameProject.settings`.
 pub mod project_settings_keys {
     pub const ANALYSIS_PROFILE_ID: &str = "analysisProfileId";
+    pub const REPAIR_PROFILE_ID: &str = "repairProfileId";
     pub const TRANSLATION_PROFILE_ID: &str = "translationProfileId";
     pub const TRANSLATION_PROFILE_IDS: &str = "translationProfileIds";
     pub const TRANSLATION_PRIMARY_PROFILE_COUNT: &str = "translationPrimaryProfileCount";
@@ -33,8 +34,9 @@ pub mod project_settings_keys {
     pub const RECOGNITION_GOAL: &str = "recognitionGoal";
     pub const LAUNCH_METHOD: &str = "launchMethod";
 
-    pub const INDEXED_API_SETTINGS: [&str; 4] = [
+    pub const INDEXED_API_SETTINGS: [&str; 5] = [
         ANALYSIS_PROFILE_ID,
+        REPAIR_PROFILE_ID,
         TRANSLATION_PROFILE_IDS,
         TRANSLATION_PROFILE_ID,
         TRANSLATION_PRIMARY_PROFILE_COUNT,
@@ -149,6 +151,8 @@ impl ApiProfile {
 pub struct ApiConfiguration {
     pub profiles: Vec<ApiProfile>,
     pub analysis_profile_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair_profile_id: Option<String>,
     pub translation_profile_id: Option<String>,
     pub translation_profile_ids: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -157,6 +161,23 @@ pub struct ApiConfiguration {
     pub extra: BTreeMap<String, Value>,
 }
 impl ApiConfiguration {
+    pub fn project_analysis_profile_id<'a>(&'a self, settings: &'a Value) -> Option<&'a str> {
+        settings[project_settings_keys::ANALYSIS_PROFILE_ID]
+            .as_str()
+            .or(self.analysis_profile_id.as_deref())
+    }
+
+    pub fn project_repair_profile_id<'a>(&'a self, settings: &'a Value) -> Option<&'a str> {
+        [
+            settings[project_settings_keys::REPAIR_PROFILE_ID].as_str(),
+            self.repair_profile_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|id| self.profiles.iter().any(|p| p.id == *id))
+        .or_else(|| self.project_analysis_profile_id(settings))
+    }
+
     pub fn chain(&self) -> Vec<String> {
         self.translation_profile_ids
             .clone()
@@ -383,10 +404,38 @@ impl Application {
         primary_count: usize,
         budget: u64,
     ) -> Result<(), CoreError> {
+        self.save_grouped_defaults_inner(analysis, None, ids, primary_count, budget)
+            .await
+    }
+
+    pub async fn save_grouped_api_defaults(
+        &self,
+        analysis: Option<String>,
+        repair: Option<String>,
+        ids: Vec<String>,
+        primary_count: usize,
+        budget: u64,
+    ) -> Result<(), CoreError> {
+        self.save_grouped_defaults_inner(analysis, Some(repair), ids, primary_count, budget)
+            .await
+    }
+
+    async fn save_grouped_defaults_inner(
+        &self,
+        analysis: Option<String>,
+        repair_update: Option<Option<String>>,
+        ids: Vec<String>,
+        primary_count: usize,
+        budget: u64,
+    ) -> Result<(), CoreError> {
         validate_token_budget(budget)?;
         self.update_settings(|s| {
             validate_profiles(&s.api_configuration, analysis.as_deref(), &ids)?;
             validate_primary_count(ids.len(), primary_count)?;
+            if let Some(repair) = repair_update {
+                validate_repair_profile(&s.api_configuration, repair.as_deref())?;
+                s.api_configuration.repair_profile_id = repair;
+            }
             s.api_configuration.analysis_profile_id = analysis;
             s.api_configuration
                 .set_translation_groups(ids, primary_count);
@@ -531,6 +580,9 @@ impl Application {
             if c.analysis_profile_id.as_deref() == Some(id) {
                 c.analysis_profile_id = None;
             }
+            if c.repair_profile_id.as_deref() == Some(id) {
+                c.repair_profile_id = None;
+            }
             let (profiles, primary_count) = c.project_translation_profiles(&Value::Null);
             let ids = profiles
                 .into_iter()
@@ -645,6 +697,14 @@ impl Application {
             )));
         }
         let defaults = self.settings().await?;
+        if let Some(repair) = map.get(project_settings_keys::REPAIR_PROFILE_ID)
+            && !repair.is_null()
+        {
+            let profile_id = repair
+                .as_str()
+                .ok_or_else(|| CoreError::InvalidData("修复 API 配置无效。".into()))?;
+            validate_repair_profile(&defaults.api_configuration, Some(profile_id))?;
+        }
         validate_token_budget(
             s.get(project_settings_keys::ADAPTATION_TOKEN_BUDGET)
                 .and_then(Value::as_u64)
@@ -748,6 +808,13 @@ fn validate_primary_count(total: usize, primary_count: usize) -> Result<(), Core
         return Err(CoreError::InvalidData(
             "请至少选择一个主力翻译 API，或清空翻译 API 列表。".into(),
         ));
+    }
+    Ok(())
+}
+
+fn validate_repair_profile(c: &ApiConfiguration, repair: Option<&str>) -> Result<(), CoreError> {
+    if repair.is_some_and(|id| !c.profiles.iter().any(|p| p.id == id)) {
+        return Err(CoreError::InvalidData("修复 API 配置不存在。".into()));
     }
     Ok(())
 }
@@ -927,6 +994,147 @@ mod tests {
                 .analysis_output_limit()
                 .unwrap(),
             64_000
+        );
+    }
+
+    #[tokio::test]
+    async fn repair_api_inherits_analysis_and_respects_global_and_project_choices() {
+        use crate::engine_tasks::AdaptationObjective;
+
+        let root = tempfile::tempdir().unwrap();
+        let app = Application::open(root.path().join("data"), &crate::ToolPaths::new("missing"))
+            .await
+            .unwrap();
+        let game = root.path().join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let project = app.add_project(&game).await.unwrap();
+        for (id, output, effort) in [
+            ("analysis", 16000, None),
+            ("repair", 64000, Some("high")),
+            ("override", 128000, Some("medium")),
+        ] {
+            app.save_api_profile(
+                ApiProfile {
+                    id: id.into(),
+                    name: id.into(),
+                    model: id.into(),
+                    endpoint: "http://127.0.0.1:9/v1".into(),
+                    protocol: PROTOCOL_CHAT_COMPLETIONS.into(),
+                    analysis_max_output_tokens: Some(output),
+                    analysis_reasoning_effort: effort.map(str::to_owned),
+                    ..Default::default()
+                },
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        }
+        let id = &project.id;
+        let budget = app.settings().await.unwrap().adaptation_token_budget;
+        let (provider, _, _) = app
+            .adaptation_provider(id, AdaptationObjective::Repair)
+            .await
+            .unwrap();
+        assert_eq!(provider.model(), "analysis");
+
+        app.save_grouped_api_defaults(
+            Some("analysis".into()),
+            Some("repair".into()),
+            vec![],
+            0,
+            budget,
+        )
+        .await
+        .unwrap();
+        let (provider, limits, _) = app
+            .adaptation_provider(id, AdaptationObjective::Repair)
+            .await
+            .unwrap();
+        assert_eq!(provider.model(), "repair");
+        assert_eq!(provider.analysis_reasoning_effort(), Some("high"));
+        assert_eq!(limits.maximum_output_tokens, 64_000);
+        for objective in [
+            AdaptationObjective::Develop,
+            AdaptationObjective::ExpandCoverage,
+        ] {
+            assert_eq!(
+                app.adaptation_provider(id, objective)
+                    .await
+                    .unwrap()
+                    .0
+                    .model(),
+                "analysis"
+            );
+        }
+        assert_eq!(
+            app.analysis_provider(id).await.unwrap().0.model(),
+            "analysis"
+        );
+
+        app.save_project_settings(id, json!({"repairProfileId":"override"}))
+            .await
+            .unwrap();
+        let (provider, limits, _) = app
+            .adaptation_provider(id, AdaptationObjective::Repair)
+            .await
+            .unwrap();
+        assert_eq!(provider.model(), "override");
+        assert_eq!(limits.maximum_output_tokens, 128_000);
+        assert!(
+            app.task_api_summary(id)
+                .await
+                .unwrap()
+                .contains("修复 API：override")
+        );
+        assert!(
+            app.save_project_settings(id, json!({"repairProfileId":"missing"}))
+                .await
+                .is_err()
+        );
+        assert!(
+            app.save_grouped_api_defaults(
+                Some("analysis".into()),
+                Some("missing".into()),
+                vec![],
+                0,
+                budget
+            )
+            .await
+            .is_err()
+        );
+        app.save_defaults(Some("analysis".into()), vec![], budget)
+            .await
+            .unwrap();
+        app.delete_api_profile("override").await.unwrap();
+        assert_eq!(
+            app.adaptation_provider(id, AdaptationObjective::Repair)
+                .await
+                .unwrap()
+                .0
+                .model(),
+            "repair"
+        );
+
+        app.save_project_settings(id, json!({"repairProfileId":null}))
+            .await
+            .unwrap();
+        app.delete_api_profile("repair").await.unwrap();
+        assert!(
+            app.settings()
+                .await
+                .unwrap()
+                .api_configuration
+                .repair_profile_id
+                .is_none()
+        );
+        assert_eq!(
+            app.adaptation_provider(id, AdaptationObjective::Repair)
+                .await
+                .unwrap()
+                .0
+                .model(),
+            "analysis"
         );
     }
 

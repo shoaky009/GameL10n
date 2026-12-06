@@ -1257,11 +1257,8 @@ impl Application {
         let project = self.store.get(id).await?;
         let settings = self.settings().await?;
         let configuration = &settings.api_configuration;
-        let analysis = project
-            .settings
-            .get(project_settings_keys::ANALYSIS_PROFILE_ID)
-            .and_then(Value::as_str)
-            .or(configuration.analysis_profile_id.as_deref());
+        let analysis = configuration.project_analysis_profile_id(&project.settings);
+        let repair = configuration.project_repair_profile_id(&project.settings);
         let label = |id: &str| {
             configuration
                 .profiles
@@ -1276,10 +1273,21 @@ impl Application {
                 .unwrap_or_else(|| "配置不可用".into())
         };
         let analysis = analysis.map(label).unwrap_or_else(|| "未选择".into());
+        let repair = repair.map(label).unwrap_or_else(|| "未选择".into());
+        let current = if project
+            .extra
+            .get("adaptationObjective")
+            .and_then(Value::as_str)
+            == Some("Repair")
+        {
+            &repair
+        } else {
+            &analysis
+        };
         let (ids, primary_count) = configuration.project_translation_groups(&project.settings);
         let translation = format_translation_groups(&ids, primary_count, |id| label(id));
         Ok(format!(
-            "分析 API：{analysis}\n用途：智能识别、适配和总结\n翻译 API：{translation}\n用途：文本翻译、重译和候选译文"
+            "分析 API：{analysis}\n用途：智能识别、适配和总结\n修复 API：{repair}\n用途：崩溃、字体及补丁问题修复\n翻译 API：{translation}\n用途：文本翻译、重译和候选译文\n当前适配 API：{current}"
         ))
     }
 }

@@ -88,6 +88,10 @@ pub enum AppEvent {
         project_id: String,
         progress: gamel10n_engines::EngineProgress,
     },
+    AdaptationApiSelected {
+        project_id: String,
+        api: String,
+    },
 }
 
 /// One committed extraction file, cached in memory after its first load.

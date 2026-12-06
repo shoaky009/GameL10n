@@ -225,6 +225,12 @@ fn render_desktop_preview_fixtures() {
             .collect::<Vec<_>>(),
     )));
     app.set_analysis_index(0);
+    app.set_repair_api_names(ModelRc::new(VecModel::from(
+        std::iter::once("跟随识别 API".into())
+            .chain(api_rows.iter().map(|row| row.name.clone()))
+            .collect::<Vec<_>>(),
+    )));
+    app.set_repair_index(0);
     app.set_primary_chain(ModelRc::new(VecModel::from(api_rows[..2].to_vec())));
     app.set_fallback_chain(ModelRc::new(VecModel::from(api_rows[2..4].to_vec())));
     app.set_available_translation_apis(ModelRc::new(VecModel::from(api_rows[4..].to_vec())));

@@ -59,6 +59,9 @@ component ApiSelection inherits VerticalLayout {
     spacing: 10px; alignment: start;
     if App.apis.length > 0: Label { text: "智能识别与适配 API"; font-weight: 600; }
     if App.apis.length > 0: ComboBox { model: App.api-names; current-index <=> App.analysis-index; selected => { App.action("analysis-api", ""); } }
+    if App.apis.length > 0: Label { text: "问题修复 API"; font-weight: 600; }
+    if App.apis.length > 0: ComboBox { model: App.repair-api-names; current-index <=> App.repair-index; selected => { App.action("repair-api", ""); } }
+    if App.apis.length > 0: Caption { text: "用于游戏崩溃、字体显示异常等问题的智能修复。"; }
     if App.apis.length > 0: Divider {}
     HorizontalLayout { spacing: 8px;
         Label { text: "文本翻译 API"; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
