@@ -752,9 +752,6 @@ pub(super) async fn prepare_repair(
     {
         return Ok(None);
     }
-    let Some(files) = &request.inputs.repair_font_files else {
-        return Ok(None);
-    };
     let Some((path, legacy)) = &request.inputs.repair_translations else {
         return Ok(None);
     };
@@ -828,36 +825,172 @@ pub(super) async fn prepare_repair(
         return Ok(None);
     };
     let characters: String = characters.into_iter().collect();
-    let binding = service
-        .inspect_dialogue_font(
-            json!({
-                "gameDirectory": request.game_directory, "files": files,
-                "resource": resource, "characters": characters,
-            }),
-            cancellation,
-        )
-        .await?;
-    Ok(binding
-        .is_object()
-        .then(|| crate::service::glyph_repair::GlyphRepair {
-            resource: resource.clone(),
-            translations,
-            characters,
-            fallback_characters: binding["missing"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .flat_map(str::chars)
-                .filter(|c| !required.contains(c))
-                .collect(),
-            binding,
-        }))
+    let binding = if let Some(files) = &request.inputs.repair_font_files {
+        service
+            .inspect_dialogue_font(
+                json!({
+                    "gameDirectory": request.game_directory, "files": files,
+                    "resource": resource, "characters": characters,
+                }),
+                cancellation,
+            )
+            .await?
+    } else {
+        Value::Null
+    };
+    // Without a resolved font, retain which characters were reported for appearance only.
+    // A later resolved binding can then distinguish these from required missing glyphs.
+    let fallback_characters = if binding.is_object() {
+        binding["missing"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .flat_map(str::chars)
+            .filter(|c| !required.contains(c))
+            .collect()
+    } else {
+        characters
+            .chars()
+            .filter(|c| !required.contains(c))
+            .collect()
+    };
+    Ok(Some(crate::service::glyph_repair::GlyphRepair {
+        resource: resource.clone(),
+        translations,
+        characters,
+        fallback_characters,
+        binding,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn feedback_dialogue_is_replayed_even_without_a_font_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, mut request, workspace, mut state) =
+            super::super::tests::fixture(root.path());
+        if !service.tools.python().is_file() {
+            return;
+        }
+        let snapshot = root.path().join("translations.json");
+        let line = "那是一个月色美丽的夜晚。";
+        fs::write(&snapshot, serde_json::to_vec(&json!({"0":line})).unwrap()).unwrap();
+        request.inputs.repair_issue = Some(RepairIssue::Font);
+        request.inputs.repair_translations = Some((snapshot, false));
+        let units = [TranslationUnit {
+            id: "0".into(),
+            resource_path: "text.json".into(),
+            locator: "0".into(),
+            source_text: "原文".into(),
+            context: "stable".into(),
+            speaker: None,
+            kind: "dialogue".into(),
+            protected_tokens: None,
+            shared_text_group: None,
+        }];
+        let mut request = AdaptationRequest {
+            baseline_units: &units,
+            ..request
+        };
+        let token = CancellationToken::new();
+        let reported = BTreeMap::from([("0".into(), "丽".into())]);
+        // A missing font-file snapshot must not discard an available feedback line.
+        let visible = prepare_repair(&service, &request, &reported, true, None, &token)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(visible.binding.is_null());
+        assert_eq!(visible.fallback_characters, "丽");
+        assert_eq!(visible.translations["0"], line);
+
+        // The game format does not have a registered dialogue-font reader.
+        request.inputs.repair_font_files = Some(BTreeMap::from([(
+            "text.json".into(),
+            request.game_directory.join("text.json"),
+        )]));
+        state
+            .extra
+            .insert("dialogueFontRepair".into(), json!(visible));
+        let selected = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "inspect_existing_text",
+                &json!({"patchTextQuery":line,"selectedGlyphs":"丽月"}),
+                &token,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(selected["feedbackReplay"]["fontBindingKnown"], false);
+        assert!(selected.get("selectedDialogueFont").is_none());
+        let visible: crate::service::glyph_repair::GlyphRepair =
+            serde_json::from_value(state.extra["dialogueFontRepair"].clone()).unwrap();
+        assert!(visible.binding.is_null());
+        assert_eq!(visible.fallback_characters, "丽月");
+        let missing = prepare_repair(&service, &request, &reported, false, Some(&visible), &token)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(missing.binding.is_null());
+        assert_eq!(missing.fallback_characters, "月");
+        let resumed = prepare_repair(
+            &service,
+            &request,
+            &BTreeMap::new(),
+            true,
+            Some(&missing),
+            &token,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(resumed.fallback_characters, "月");
+        assert_eq!(resumed.translations["0"], line);
+
+        // Simulate a defect affecting the feedback translation only. The normal
+        // acceptance entry point must exercise it even without a known font.
+        state
+            .extra
+            .insert("dialogueFontRepair".into(), json!(resumed));
+        let adapter = workspace.join("src/adapter.py");
+        let source = fs::read_to_string(&adapter).unwrap();
+        let broken = source.replace(
+            "    changed = [",
+            "    if '月色美丽' in translations.get('0', ''):\n        raise ValueError('feedback line build failure')\n    changed = [",
+        );
+        fs::write(&adapter, broken).unwrap();
+        let args = json!({"kind":"engine", "key":"fixture", "name":"Fixture", "resourcePatterns":["*.json"]});
+        let failed = service
+            .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+            .await
+            .unwrap();
+        assert_eq!(failed["passed"], false, "{failed}");
+        assert!(
+            failed["diagnostics"]
+                .to_string()
+                .contains("feedback line build failure"),
+            "{failed}"
+        );
+
+        fs::write(&adapter, source).unwrap();
+        let verified = service
+            .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+            .await
+            .unwrap();
+        assert_eq!(verified["passed"], true, "{verified}");
+        assert!(
+            verified["diagnostics"]
+                .to_string()
+                .contains("反馈字符「丽月」的显示效果需要实机确认"),
+            "{verified}"
+        );
+    }
 
     #[tokio::test]
     async fn resumed_context_recalls_only_the_observed_original_dialogue_font() {

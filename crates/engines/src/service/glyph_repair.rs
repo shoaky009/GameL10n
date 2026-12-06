@@ -5,6 +5,8 @@ pub(crate) struct GlyphRepair {
     pub resource: String,
     pub translations: BTreeMap<String, String>,
     pub characters: String,
+    /// Appearance-only characters allowed to retain their previous fallback. With an
+    /// unresolved binding, this records the reported appearance characters for later merging.
     #[serde(default, rename = "fallbackCharacters")]
     pub fallback_characters: String,
     pub binding: Value,
@@ -31,6 +33,12 @@ impl GlyphRepair {
         built: &crate::protocol::BuildResult,
         token: &CancellationToken,
     ) -> Result<Option<String>, EngineError> {
+        if !self.binding.is_object() {
+            return Ok(Some(format!(
+                "已用反馈台词构建复测补丁，尚未确认游戏实际使用的字体。反馈字符「{}」的显示效果需要实机确认。",
+                self.characters
+            )));
+        }
         let files = built
             .files
             .iter()

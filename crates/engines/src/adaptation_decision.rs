@@ -582,7 +582,9 @@ fn snapshot(
         })),
         "dialogueFontRepair":state.extra.get("dialogueFontRepair").map(|check| json!({
             "resource":check["resource"], "characters":check["characters"], "binding":check["binding"],
-            "fallbackCharacters":check["fallbackCharacters"]
+            "fallbackCharacters":check["binding"].is_object().then_some(&check["fallbackCharacters"]),
+            "feedbackLineCount":check["translations"].as_object().map(|rows|rows.len()),
+            "fontBindingKnown":check["binding"].is_object()
         })),
         "problem":state.decision.current_problem,"modelHypotheses":state.decision.hypotheses,
         "objectiveGuidance":flow::objective_context(&state.objective),

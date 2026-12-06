@@ -78,10 +78,11 @@ impl RepairIssue {
                     "\nFor font feedback, locate a reported character in the tested patch or use a repairPatch sample. Use the pictured or reported display area when available. ",
                     "Follow it and a normal neighbor in the same style through decoding, substitutions and the effective glyph source under the reported launch route. ",
                     "For invisible characters, locate where the character is dropped or its glyph draws no ink. For boxes or replacement symbols, check whether decoding produced the symbol or the renderer drew it for the intended character. ",
-                    "Use dialogueFontRepair when available. With inspect_existing_text and patchTextQuery, pass the intended characters as missingGlyphs for blanks or placeholders, or selectedGlyphs for visible small/thin characters. ",
+                    "dialogueFontRepair replays the reported translation, with a statically identified font binding when the host has one. With inspect_existing_text and patchTextQuery, pass the intended characters as missingGlyphs for blanks or placeholders, or selectedGlyphs for visible small/thin characters. ",
                     "For garbled runs check decoding, for a different legible character compare its stored code and glyph mapping. For partial thinness compare primary and fallback coverage on the line and repair the shared path. ",
                     "For overall thinness check weight, for blur check rasterization and scaling. For overlap or spacing compare advances and line height, for clipping check glyph and text bounds. ",
                     "Compare the reported build with the rebuilt sample at the binding, slot or rendered glyph that explains the symptom. ",
+                    "For repeated visible-thin feedback, first compare the actual installed and rebuilt selection path and the reported character's ink and stroke width against normal neighbors at the same size, weight and raster mode. A candidate face's coverage establishes its capacity; follow the actual render path to establish the changed glyph source. ",
                     "A change visible only in game belongs in runtimeChecks with the line and expected difference."
                 )
             }
@@ -1161,7 +1162,10 @@ impl EngineService {
                                 && (missing.is_none() || !check.fallback_characters.contains(c))
                         })
                     {
-                        result["selectedDialogueFont"] = check.binding.clone();
+                        if check.binding.is_object() {
+                            result["selectedDialogueFont"] = check.binding.clone();
+                        }
+                        result["feedbackReplay"] = json!({"characters":check.characters,"fontBindingKnown":check.binding.is_object()});
                         return Ok(result);
                     }
                     let reported = rows
@@ -1178,7 +1182,10 @@ impl EngineService {
                     )
                     .await?
                     {
-                        result["selectedDialogueFont"] = check.binding.clone();
+                        if check.binding.is_object() {
+                            result["selectedDialogueFont"] = check.binding.clone();
+                        }
+                        result["feedbackReplay"] = json!({"characters":check.characters,"fontBindingKnown":check.binding.is_object()});
                         state
                             .extra
                             .insert("dialogueFontRepair".into(), json!(check));
