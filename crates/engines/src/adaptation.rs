@@ -71,7 +71,11 @@ impl RepairIssue {
     fn guidance(self) -> &'static str {
         match self {
             Self::Crash => {
-                "\nRepair focus: game crash. Start with the reported launch route, failure stage and any actual error. Compare the affected original and patched inputs, loader dependencies, archive structure and script encoding. Narrow the change that explains the failure. Record runtime confirmation separately."
+                concat!(
+                    "\nRepair focus: game crash. For a crash reported after patch installation, treat successful launch of the original game using the same route as the default baseline unless the user explicitly reports otherwise. ",
+                    "Begin investigating the patch regression immediately, without asking the user to confirm or repeat the original launch. Use prior successful display or runtime feedback as evidence of startup. ",
+                    "Start with the reported launch route, failure stage and any actual error. Compare the affected original and patched inputs, loader dependencies, archive structure and script encoding. Narrow the change that explains the failure. Record runtime confirmation separately."
+                )
             }
             Self::Font => {
                 concat!(
