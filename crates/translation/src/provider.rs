@@ -804,7 +804,7 @@ fn refusal_text(text: &str) -> bool {
 }
 impl OpenAiProvider {
     pub const DEFAULT_MAX_CONCURRENCY: usize = 1;
-    pub const MAX_CONCURRENCY: usize = 16;
+    pub const MAX_CONCURRENCY: usize = 32;
 
     pub fn new(settings: ProviderSettings) -> Result<Self, ProviderError> {
         let max_concurrency = settings

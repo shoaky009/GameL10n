@@ -833,7 +833,10 @@ mod tests {
         update_api_profile(&mut profile, &input).unwrap();
         assert_eq!(profile.max_concurrency, Some(4));
         assert_eq!(profile.concurrency_limit().unwrap(), 4);
-        input.api_concurrency = 17;
+        input.api_concurrency = 32;
+        update_api_profile(&mut profile, &input).unwrap();
+        assert_eq!(profile.concurrency_limit().unwrap(), 32);
+        input.api_concurrency = 33;
         assert!(update_api_profile(&mut profile, &input).is_err());
     }
 
