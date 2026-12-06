@@ -21,6 +21,8 @@ const KAGUYA_REFERENCE: &str = include_str!("../references/Kaguya_MESSAGE_v4_0_r
 const YURIS_REFERENCE: &str = include_str!("../references/Yuris_text_encoding.md");
 const ARTEMIS_REFERENCE: &str = include_str!("../references/Artemis_pfs_overlay.md");
 const RENPY_REFERENCE: &str = include_str!("../references/Renpy_runtime.md");
+const BGI_REFERENCE: &str = include_str!("../references/Ethornell_runtime.md");
+const BGI_GUIDANCE: &str = "带头 V1 脚本优先复用固定 python.engines.bgi 的 scan_v1、export_v1、patch_v1，按成员处理 bgiV1Samples 中的结构和动态事件诊断。用 archive.bgi 的 rebuild 回填布局可逐字节复现的原卷。中文编码失败时先定位实际对白解码路径。检查脚本卷以外的初始化成员（如 ipl._bp）及字体名，沿实际字体选择核对字符集和本地化名称。详细接口和验证条件见 inspect_builtin_adapter(format='Ethornell',path='reference/Ethornell_runtime.md')。";
 const KAGUYA_WARNING: &str = "KaGuYa MESSAGE v4.0 内置适配器只提供 CP932 脚本提取和回填；可提取不代表已支持中文运行。CP932 无法表示的译文会报错，中文编码、字节遍历和字体绘制仍需验证。";
 const GRAPHICS_SHA256: &str = "E1292E3D47D1C65F4AE52A30B1159A476137422BD7A9272A5A2E0129F3CB0684";
 pub(crate) const ARTEMIS_PFS_TEMPLATE: &str = "artemis-pfs8-ast";
@@ -206,9 +208,7 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         fallback_sample_name: "sample.dat",
         sample_component: None,
         passed_versions: &[],
-        passed_next_action: Some(
-            "沿用已通过原文往返的 Ethornell 解析。带头 V1 脚本可用 archive.bgi 的 rebuild 回填到可逐字节复现布局的原卷，保留其余成员。继续验收译文编码与游戏加载",
-        ),
+        passed_next_action: Some(BGI_GUIDANCE),
     },
 ];
 
@@ -876,6 +876,7 @@ fn reference(format: &str) -> Option<(&'static str, &'static str)> {
             Some(("reference/Kirikiri_text_encoding.md", KIRIKIRI_REFERENCE))
         }
         "Renpy" => Some(("reference/Renpy_runtime.md", RENPY_REFERENCE)),
+        "Ethornell" => Some(("reference/Ethornell_runtime.md", BGI_REFERENCE)),
         _ => None,
     }
 }
@@ -1038,6 +1039,8 @@ pub(crate) async fn inspect_builtin(
         )?)
     } else if matches!(key, "KirikiriKs" | "KirikiriSoc") {
         kirikiri_guidance()
+    } else if key == "Ethornell" {
+        json!({"runtimePlan":BGI_GUIDANCE,"referenceSource":"reference/Ethornell_runtime.md"})
     } else if matches!(key, "ArtemisAsb" | "ArtemisAst" | "ArtemisTxt") {
         json!({
             "patchArchives":"现有证据已确认独立 PFS 覆盖卷与加载优先级时，复用 python.archives.pfs.build 写入修改成员及必要伴随资源，build.mode='overlay'；按原资源＋补丁复提，保留公共文本身份。原文无修改可返回空 files。接入见 reference/Artemis_pfs_overlay.md。未知规则保留 replace，不为体积增加研究、下载、Hook 开发或验收阶段。",
@@ -1414,5 +1417,13 @@ mod tests {
         let (path, content) = reference("Renpy").expect("renpy runtime reference");
         assert_eq!(path, "reference/Renpy_runtime.md");
         assert!(content.contains("force_archives"));
+        let (path, content) = reference("Ethornell").expect("BGI runtime reference");
+        assert_eq!(path, "reference/Ethornell_runtime.md");
+        assert!(content.contains("PROFILE_VNTEXTPATCH"));
+        assert!(
+            archive_sample_next_action("Ethornell", &json!({"version":2}), true)
+                .unwrap()
+                .contains(path)
+        );
     }
 }

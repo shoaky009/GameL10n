@@ -684,16 +684,45 @@ def execute_indexed(request, source):
     return report
 
 
+def bgi_v1_sample(name, data):
+    from python.engines import bgi
+
+    report = dict(member=name, profile=bgi.PROFILE, encoding="cp932")
+    try:
+        analysis = bgi.scan_v1(data)
+    except bgi.BgiV1Error as error:
+        return dict(report, status="structural-unavailable", diagnostics=[dict(
+            code=error.code, message=str(error)[:160], offset=error.offset,
+            opcode=error.opcode, relative_offset=error.relative_offset)])
+    if analysis.semantic_diagnostics:
+        report.update(status="semantic-unsupported", diagnostics=analysis.semantic_diagnostics)
+        comparison = dict(profile=bgi.PROFILE_VNTEXTPATCH)
+        try:
+            weaker = bgi.scan_v1(data, profile=bgi.PROFILE_VNTEXTPATCH)
+            if weaker.semantic_diagnostics:
+                comparison["diagnostics"] = weaker.semantic_diagnostics
+            else:
+                rows, _, _ = bgi.export_v1(weaker)
+                comparison["eventCount"] = len(rows)
+        except bgi.BgiV1Error as error:
+            comparison["error"] = str(error)[:160]
+        report["comparison"] = comparison
+        return report
+    rows, _, _ = bgi.export_v1(analysis)
+    return dict(report, status="passed", eventCount=len(rows),
+                unitCount=sum(1 for row in rows for text in row.values() if text.strip()))
+
+
 def script_samples(format_name, source, output, executables=None):
     component, extensions = {
-        "Ethornell": ("archive.bgi", {".bgi", ""}),
+        "Ethornell": ("archive.bgi", {".bgi", "._bs", ""}),
         "CatSystem": ("archive.kif", {".cst"}),
         "Yuris": ("archive.ypf", {".ybn"}),
         "willplus-wsc": ("archive.will-v1", {".wsc"}),
         "NekoSDK": ("archive.nekopack4a", {".txt"}),
     }[format_name]
     maximum, target_size = 2 << 20, 64 << 10
-    samples, errors = [], []
+    samples, errors, bgi_v1_samples = [], [], []
     with checked_path(source).open("rb") as raw:
         stream = ArchiveInput(raw)
         key_executable = None
@@ -746,11 +775,15 @@ def script_samples(format_name, source, output, executables=None):
                 with destination.open("xb") as target:
                     target.write(payload)
             samples.append(dict(member=entry.name, path=str(len(samples)), files=list(members)))
+            if format_name == "Ethornell" and data.startswith(b"BurikoCompiledScriptVer1.00\0"):
+                bgi_v1_samples.append(bgi_v1_sample(entry.name, data))
             if len(samples) == 3:
                 break
     status = "sampled" if samples else "sample-unavailable" if errors else "no-script-member"
     report = dict(status=status, version=version, indexBytes=index_bytes, samples=samples,
                   memberBytesRead=stream.bytes_read - index_bytes, diagnostics=errors[:3])
+    if bgi_v1_samples:
+        report["bgiV1Samples"] = bgi_v1_samples
     if key_executable:
         report["keyExecutable"] = key_executable
     return report

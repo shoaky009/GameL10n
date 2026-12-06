@@ -113,6 +113,31 @@ class IndexedArchivesTest(unittest.TestCase):
             self.run_component("archive.bgi", "rebuild", outputFile=str(self.root / "refused.arc"),
                                replacements={"story": str(replacement)})
 
+    def test_bgi_v1_samples_include_system_scripts_and_coverage_diagnostics(self):
+        header = BGI_SCRIPT_MAGIC + struct.pack("<I", 4)
+        literal = header + struct.pack("<IIII", 3, 16, 0x0140, 0x001B) + b"Hello\0"
+        dynamic = header + struct.pack("<6I", 2, 0, 8, 4, 0x0160, 0x001B)
+        unknown = header + struct.pack("<I", 0x45746547)
+        self.source.write_bytes(bgi_writer.build_archive([
+            ("framework._bs", bgi_writer.pack_member(dynamic, compress=True)),
+            ("scene.bgi", literal),
+            ("stub", unknown),
+            ("non-script._bs", b"not BGI"),
+        ], version=2))
+        result = archive.script_samples("Ethornell", self.source, self.root)
+        self.assertEqual(result["status"], "sampled")
+        samples = {sample["member"]: sample for sample in result["samples"]}
+        self.assertEqual(set(samples), {"framework._bs", "scene.bgi", "stub"})
+        self.assertEqual((self.root / samples["framework._bs"]["path"] / "framework._bs").read_bytes(), dynamic)
+        reports = {sample["member"]: sample for sample in result["bgiV1Samples"]}
+        self.assertEqual(reports["scene.bgi"]["status"], "passed")
+        self.assertEqual(reports["scene.bgi"]["unitCount"], 1)
+        self.assertEqual(reports["framework._bs"]["status"], "semantic-unsupported")
+        self.assertEqual(reports["framework._bs"]["diagnostics"][0]["opcode"], 0x0160)
+        self.assertEqual(reports["framework._bs"]["comparison"]["eventCount"], 0)
+        self.assertEqual(reports["stub"]["status"], "structural-unavailable")
+        self.assertEqual(reports["stub"]["diagnostics"][0]["code"], "unsupported_opcode")
+
     def test_plain_kif_samples_and_encrypted_kif_diagnostic(self):
         payload = b"CatScene" + bytes(16)
         directory = b"scene.cst".ljust(32, b"\0") + struct.pack("<II", 48, len(payload))
