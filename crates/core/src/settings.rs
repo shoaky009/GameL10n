@@ -237,10 +237,6 @@ impl ApiConfiguration {
         (available, primaries)
     }
 
-    pub fn project_translation_chain(&self, settings: &Value) -> Vec<String> {
-        self.project_translation_groups(settings).0
-    }
-
     fn set_translation_groups(&mut self, ids: Vec<String>, primary_count: usize) {
         self.translation_profile_id = ids.first().cloned();
         self.translation_profile_ids = Some(ids);

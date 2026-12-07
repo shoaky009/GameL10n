@@ -2421,7 +2421,8 @@ mod tests {
                 let paths = service
                     .tool_paths(Some(package), &CancellationToken::new())
                     .await
-                    .unwrap();
+                    .unwrap()
+                    .paths;
                 assert!(!package.join(native_tools::PIN_PATH).exists());
                 assert!(paths.get("vnTextPatchCommand").is_none());
             }

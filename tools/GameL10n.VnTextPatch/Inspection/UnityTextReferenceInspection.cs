@@ -3,7 +3,7 @@ using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
-using GameL10n.Core.Serialization;
+using GameL10n.VnTextPatch;
 
 namespace GameL10n.Core.Development;
 
@@ -243,7 +243,7 @@ public static class UnityTextReferenceInspection
                     { ["name"] = c.name, ["methodVa"] = c.methodVa, ["referenceVa"] = c.referenceVa, ["slotVa"] = c.slotVa }).ToArray()),
                 ["consumersTruncated"] = consumers.Length > 12,
                 ["unmappedReferenceCount"] = sites.Count(r => r.MethodAddress is null),
-                ["unmappedReferenceVas"] = EngineJson.Node(sites.Where(r => r.MethodAddress is null).Take(3).Select(r => Hex(r.Address)).ToArray(), EngineJson.Web)
+                ["unmappedReferenceVas"] = VnTextPatchJson.Node(sites.Where(r => r.MethodAddress is null).Take(3).Select(r => Hex(r.Address)).ToArray(), VnTextPatchJson.Web)
             };
         }).ToArray();
         return new JsonObject
@@ -264,7 +264,7 @@ public static class UnityTextReferenceInspection
             ["offset"] = offset,
             ["more"] = offset + page.Length < matches.Length,
             ["nextOffset"] = offset + page.Length,
-            ["literals"] = EngineJson.Array(page),
+            ["literals"] = VnTextPatchJson.Array(page),
             ["notice"] = "仅识别标准 v31 模块注册表及 x64 RIP 相对 mov/lea 候选字节模式；未完整反汇编、未解析全部泛型/间接引用，也未执行游戏。无引用或仅显示方法命中不能证明可安全替换。",
             ["nextAction"] = "用 method 查询检查整组显示函数及其辅助函数，再用 inspect_pe_code 核对调用和用途。检查共用词的其他消费者，区分显示文字与枚举/输入/查找键；未知或截断的引用需继续核实。只将审核过的文字加入对应版本适配器，不改通用翻译规则。"
         };

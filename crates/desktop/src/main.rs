@@ -356,10 +356,10 @@ impl UiInput {
             } else {
                 String::new()
             },
-            kind_filter: workbench_ui::KIND_FILTERS
-                .get(a.get_kind_filter().max(0) as usize)
-                .unwrap_or(&FILTER_ALL)
-                .to_string(),
+            kind_filter: workbench_ui::kind_filters()
+                .nth(a.get_kind_filter().max(0) as usize)
+                .map_or(FILTER_ALL, |(key, _)| key)
+                .into(),
             status_filter: workbench_ui::STATUS_FILTERS
                 .get(a.get_status_filter().max(0) as usize)
                 .unwrap_or(&FILTER_ALL)
@@ -683,6 +683,11 @@ fn install_actions(ui: &MainWindow, context: &Context) {
         "sans-serif"
     };
     ui.set_interface_font(font.into());
+    let kinds = workbench_ui::kind_filters()
+        .map(|(_, label)| label.into())
+        .collect::<Vec<_>>();
+    ui.global::<App>()
+        .set_kind_labels(ModelRc::new(VecModel::from(kinds)));
     ui.global::<App>()
         .set_can_add_app_bundle(cfg!(target_os = "macos"));
     font_feedback_ui::install_callbacks(ui, context);

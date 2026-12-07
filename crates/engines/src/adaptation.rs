@@ -109,7 +109,10 @@ use crate::{
     },
     native_tools,
     protocol::{AdapterRequest, OP_BUILD, OP_EXTRACT},
-    service::{ADAPTER_COMPONENTS_DIR, ENGINE_REFERENCE_PIN, hashes, read_engine_reference_pin},
+    service::{
+        ADAPTER_COMPONENTS_DIR, ENGINE_REFERENCE_PIN, ReferenceKind, hashes,
+        read_engine_reference_pin,
+    },
 };
 use gamel10n_translation::provider::ESTIMATED_BYTES_PER_TOKEN;
 
@@ -1551,26 +1554,19 @@ impl EngineService {
         let path = resolve_relative(workspace, &workspace_file(ENGINE_REFERENCE_PIN))?;
         let pin = read_engine_reference_pin(&path)?;
         // General reference tools always need the GalTransl catalog, including in Siglus workspaces.
-        let bound = pin
-            .as_ref()
-            .map(|pin| &pin["reference"])
-            .filter(|r| r["kind"] != "siglus");
-        self.select_adaptation_reference(bound, state)
+        if let Some(pin) = pin
+            && ReferenceKind::of(&pin["reference"]) == ReferenceKind::GalTransl
+        {
+            return Ok(pin["reference"].clone());
+        }
+        self.session_catalog_reference(state)
     }
 
-    fn select_adaptation_reference(
-        &self,
-        bound: Option<&Value>,
-        state: &Session,
-    ) -> Result<Value, EngineError> {
-        // GalTransl pins historically omitted kind. A Siglus runtime is chosen by its adapter manifest.
-        let recorded = state
-            .extra
-            .get("engineReference")
-            .filter(|r| r["kind"] != "siglus");
-        match bound.or(recorded) {
-            Some(reference) => Ok(reference.clone()),
-            None => self.current_reference(),
+    fn session_catalog_reference(&self, state: &Session) -> Result<Value, EngineError> {
+        // Earlier sessions sometimes stored the Siglus runtime here after a Python probe.
+        match state.extra.get("engineReference") {
+            Some(pin) if ReferenceKind::of(pin) == ReferenceKind::GalTransl => Ok(pin.clone()),
+            _ => self.current_reference(),
         }
     }
 
@@ -1686,7 +1682,7 @@ impl EngineService {
             });
         }
         Ok(
-            json!({"candidates":candidates,"observedAt":state.extra.get("builtinDiscoveryObservedAt"),"regularProbes":state.extra.get("builtinProbes").cloned().unwrap_or(json!([])),"published":packages,"builtIns":builtins,"siglus":if !self.disabled_families.contains("engine.siglus")&&(query.is_empty()||"siglus engine.siglus scene.pck fkds".contains(&query)){crate::adaptation_assets::siglus_description()}else{Value::Null},"components":components,"engineComponents":engine_components,"templates":templates,"usage":"候选是本地线索，不代表兼容验证。已发布实现可用 inspect_adapter_source 定向读源码，copy_adapter(files=[发布路径]) 将选定模块参考复制到 work/，不覆盖已有 src。按容器、过滤、脚本、编码、字体和加载分别复用，仅调查不兼容部分。内置解析器用 inspect_builtin_adapter、try_builtin_adapter 小样验证后 copy_adapter。封包用 inspect_engine_component / run_engine_component；文本及运行组件用 inspect_adapter_component、copy_adapter_components。复用仍须当前游戏验收。"}),
+            json!({"candidates":candidates,"observedAt":state.extra.get("builtinDiscoveryObservedAt"),"regularProbes":state.extra.get("builtinProbes").cloned().unwrap_or(json!([])),"published":packages,"builtIns":builtins,"siglus":if !self.disabled_families.contains(crate::discovery::SIGLUS.id)&&(query.is_empty()||"siglus engine.siglus scene.pck fkds".contains(&query)){crate::adaptation_assets::siglus_description()}else{Value::Null},"components":components,"engineComponents":engine_components,"templates":templates,"usage":"候选是本地线索，不代表兼容验证。已发布实现可用 inspect_adapter_source 定向读源码，copy_adapter(files=[发布路径]) 将选定模块参考复制到 work/，不覆盖已有 src。按容器、过滤、脚本、编码、字体和加载分别复用，仅调查不兼容部分。内置解析器用 inspect_builtin_adapter、try_builtin_adapter 小样验证后 copy_adapter。封包用 inspect_engine_component / run_engine_component；文本及运行组件用 inspect_adapter_component、copy_adapter_components。复用仍须当前游戏验收。"}),
         )
     }
 
@@ -1787,14 +1783,12 @@ impl EngineService {
     ) -> Result<Value, EngineError> {
         let reference_path = resolve_relative(workspace, &workspace_file(ENGINE_REFERENCE_PIN))?;
         let existing = read_engine_reference_pin(&reference_path)?;
-        let reference = match reference {
-            Some(value) => value,
-            None => self.select_adaptation_reference(
-                existing.as_ref().map(|pin| &pin["reference"]),
-                state,
-            )?,
+        let reference = match (reference, &existing) {
+            (Some(reference), _) => reference,
+            (None, Some(pin)) => pin["reference"].clone(),
+            (None, None) => self.session_catalog_reference(state)?,
         };
-        if reference.get("kind").and_then(Value::as_str) != Some("siglus") {
+        if ReferenceKind::of(&reference) == ReferenceKind::GalTransl {
             self.reference_library(&reference)?;
         }
         let runtime: Value =
@@ -1885,7 +1879,10 @@ impl EngineService {
             return published_reuse::copy_selected(request, workspace, args, cancellation);
         }
         let scoped = args.get("resourceFiles").is_some();
-        if !scoped && id == "engine.siglus" && version == "1.0.0" {
+        if !scoped
+            && id == crate::discovery::SIGLUS.id
+            && version == crate::discovery::SIGLUS.version
+        {
             let files = [
                 (
                     "src/adapter.py",
@@ -1922,12 +1919,7 @@ impl EngineService {
         }
         if !scoped
             && version == crate::vntextpatch::ADAPTER_VERSION
-            && let Some(format) = id.strip_prefix("engine.vntextpatch-").and_then(|key| {
-                crate::vntextpatch::FORMATS
-                    .iter()
-                    .copied()
-                    .find(|format| format.to_ascii_lowercase() == key)
-            })
+            && let Some(format) = crate::vntextpatch::catalog_format(id)
         {
             let entry = format!(
                 "import json\nimport sys\nfrom tools.gamel10n_host import parser, write_response\nrequest=json.load(sys.stdin)\nwrite_response(request,parser(request,{format:?}))\n"
@@ -4009,7 +4001,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn siglus_probe_uses_the_bound_archive_and_looks_up_galtransl_guides() {
+    async fn siglus_reference_aliases_return_the_builtin_adapter_description() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        let cancel = CancellationToken::new();
+        let description = crate::adaptation_assets::inspect_builtin(
+            &service,
+            &request,
+            &state,
+            &json!({"format":"Siglus"}),
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(description["id"], "engine.siglus");
+        // Bundled searches work even when a recorded catalog is unavailable.
+        state.extra.insert("engineReference".into(), json!({}));
+        for query in ["Siglus", "SiglusEngine", "Scene.pck", "Siglus²", "Siglus𐐀"] {
+            let result = tools::query_engine_reference(
+                &service,
+                &workspace,
+                &state,
+                "search_engine_references",
+                &json!({"query":query}),
+                &cancel,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result["status"], "bundled");
+            assert_eq!(result["capability"], description);
+        }
+    }
+
+    #[tokio::test]
+    async fn siglus_probes_preserve_the_sessions_galtransl_catalog() {
         let root = tempfile::tempdir().unwrap();
         let (service, request, workspace, mut state) = fixture(root.path());
         if !service.tools.python().is_file() {
@@ -4021,11 +4046,36 @@ mod tests {
                 .join("third_party/engine-tools/siglus-legacy.json"),
         )
         .unwrap();
+        let catalog: Value = read_json(
+            &service
+                .asset_root
+                .join("third_party/engine-tools/galtransl-442ae2f.json"),
+        )
+        .unwrap();
         let current = service.current_reference().unwrap();
         let cancel = CancellationToken::new();
         service
             .bind_reference(&workspace, &mut state, Some(old.clone()), false, &cancel)
             .unwrap();
+        // A historical Siglus-only session has no recorded GalTransl revision.
+        state.extra.insert("engineReference".into(), old.clone());
+        assert_eq!(
+            service.adaptation_reference(&workspace, &state).unwrap(),
+            current
+        );
+        state.extra.insert("engineReference".into(), catalog.clone());
+        let failed = tools::run_engine_python(
+            &service,
+            &request,
+            &workspace,
+            &mut state,
+            &json!({"script":"work/fail.py","content":"raise ValueError('bad sample')"}),
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(failed["success"], false);
+        assert_eq!(state.extra["engineReference"], catalog);
         let probe = json!({"script":"work/version.py","content":"import siglus_ssu\nprint(siglus_ssu.__file__)"});
         let result =
             tools::run_engine_python(&service, &request, &workspace, &mut state, &probe, &cancel)
@@ -4038,7 +4088,8 @@ mod tests {
                 .unwrap()
                 .contains(old["revision"].as_str().unwrap())
         );
-        assert_eq!(state.extra["engineReference"], old);
+        assert_eq!(result["revision"], old["revision"]);
+        assert_eq!(state.extra["engineReference"], catalog);
         let page = tools::query_engine_reference(
             &service,
             &workspace,
@@ -4049,7 +4100,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(page["revision"], current["revision"]);
+        assert_eq!(page["revision"], catalog["revision"]);
     }
 
     #[test]

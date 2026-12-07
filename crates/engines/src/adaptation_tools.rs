@@ -428,49 +428,48 @@ pub(super) async fn query_engine_reference(
             params[key] = value.clone();
         }
     }
-    if name == "search_engine_references" {
+    let needs_catalog = if name == "search_engine_references" {
         params["sourceProjects"] = serde_json::from_str(REFERENCE_PROJECTS)?;
         let query = text(args, "query")?;
         let mut hints = components::list(query)?;
         params["formatManual"] = json!(include_str!("../../../third_party/msg-tool/README.md"));
         hints.truncate(6);
         params["localComponents"] = json!(hints);
+        let key: String = query
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        !matches!(key.as_str(), "siglus" | "siglusengine" | "scenepck")
     } else if let Some(path) = args["path"].as_str()
         && let Some(content) = source_document(path)
     {
         params["sourceDocument"] = json!(content);
-        return service.helper(&params, cancellation).await;
-    }
-    let bundled_siglus = name == "search_engine_references"
-        && text(args, "query").is_ok_and(|query| {
-            matches!(
-                query
-                    .trim()
-                    .chars()
-                    .filter(|character| character.is_alphanumeric())
-                    .flat_map(char::to_lowercase)
-                    .collect::<String>()
-                    .as_str(),
-                "siglus" | "siglusengine" | "scenepck"
-            )
-        });
-    if bundled_siglus {
-        return service.helper(&params, cancellation).await;
-    }
-    let reference = service.adaptation_reference(workspace, state);
-    let library = reference
-        .as_ref()
-        .map_err(|error| EngineError::Rejected(error.to_string()))
-        .and_then(|reference| service.reference_library(reference));
-    match library {
-        Ok(library) => {
-            params["library"] = json!(library);
-            params["revision"] = reference?["revision"].clone();
+        false
+    } else {
+        true
+    };
+    if needs_catalog {
+        let catalog = service
+            .adaptation_reference(workspace, state)
+            .and_then(|pin| service.resolve_catalog(pin));
+        match catalog {
+            Ok(library) => {
+                params["library"] = json!(library.path);
+                params["revision"] = library.pin["revision"].clone();
+                if let Some(upstream) = library.pin.get("upstreamRevision") {
+                    params["upstreamRevision"] = upstream.clone();
+                }
+            }
+            Err(error) if name == "inspect_engine_reference" => return Err(error),
+            Err(error) => params["referenceIndexError"] = json!(error.to_string()),
         }
-        Err(error) if name == "inspect_engine_reference" => return Err(error),
-        Err(error) => params["referenceIndexError"] = json!(error.to_string()),
     }
-    service.helper(&params, cancellation).await
+    let mut result = service.helper(&params, cancellation).await?;
+    if result["capability"] == crate::discovery::SIGLUS.id {
+        result["capability"] = crate::adaptation_assets::siglus_description();
+    }
+    Ok(result)
 }
 
 pub(super) async fn run_engine_python(
@@ -511,20 +510,20 @@ pub(super) async fn run_engine_python(
     {
         params["questionId"] = json!(problem.id);
     }
-    let (paths, bound) = service
-        .tool_paths_checked(Some(&workspace.join("src")), false, cancellation)
+    let resolved = service
+        .tool_paths(Some(&workspace.join("src")), cancellation)
         .await?;
-    let reference = service.select_adaptation_reference(bound.as_ref(), state)?;
-    params["library"] = match paths.get("engineLibrary") {
-        Some(library) => library.clone(),
-        None => json!(service.reference_library(&reference)?),
+    let library = match resolved.library {
+        Some(library) => library,
+        None => service.resolve_catalog(service.session_catalog_reference(state)?)?,
     };
-    params["toolPaths"] = paths;
-    state
-        .extra
-        .insert("engineReference".into(), reference.clone());
+    params["library"] = json!(library.path);
+    params["toolPaths"] = resolved.paths;
     let mut result = service.helper(&params, cancellation).await?;
-    result["revision"] = reference["revision"].clone();
+    result["revision"] = library.pin["revision"].clone();
+    if ReferenceKind::of(&library.pin) == ReferenceKind::GalTransl {
+        state.extra.insert("engineReference".into(), library.pin);
+    }
     if result["success"] == true {
         let outputs: Vec<_> = result["writtenFiles"]
             .as_array()

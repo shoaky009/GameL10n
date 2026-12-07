@@ -47,20 +47,56 @@ pub struct WorkbenchFilter {
     pub selected_ids: Option<Vec<String>>,
 }
 
-/// Workbench category used for display and filtering of a stored adapter kind.
-pub fn kind_category(kind: &str) -> &str {
-    match kind {
-        "narration" => "dialogue",
-        "menu" => "ui",
-        "prompt" => "system",
-        other => other,
+/// Standard workbench categories. Adapters may also supply their own raw kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkbenchKind {
+    Dialogue,
+    Name,
+    Choice,
+    Ui,
+    Item,
+    Skill,
+    System,
+}
+
+impl WorkbenchKind {
+    /// Stable filter order and persisted filter keys.
+    pub const FILTERS: &[(Self, &str)] = &[
+        (Self::Dialogue, "dialogue"),
+        (Self::Name, "name"),
+        (Self::Choice, "choice"),
+        (Self::Ui, "ui"),
+        (Self::Item, "item"),
+        (Self::Skill, "skill"),
+        (Self::System, "system"),
+    ];
+
+    pub fn from_kind(kind: &str) -> Option<Self> {
+        Self::alias(kind).or_else(|| {
+            Self::FILTERS
+                .iter()
+                .find(|(_, key)| *key == kind)
+                .map(|(category, _)| *category)
+        })
+    }
+
+    fn alias(kind: &str) -> Option<Self> {
+        match kind {
+            "narration" => Some(Self::Dialogue),
+            "menu" | "title" => Some(Self::Ui),
+            "prompt" => Some(Self::System),
+            _ => None,
+        }
     }
 }
 
 impl WorkbenchFilter {
     fn matches_kind(&self, kind: &str) -> bool {
         let selected = self.kind.as_str();
-        matches!(selected, "" | FILTER_ALL) || selected == kind || selected == kind_category(kind)
+        matches!(selected, "" | FILTER_ALL)
+            || selected == kind
+            || WorkbenchKind::alias(kind)
+                .is_some_and(|category| WorkbenchKind::FILTERS.contains(&(category, selected)))
     }
 }
 

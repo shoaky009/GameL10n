@@ -348,6 +348,7 @@ export global App {
         && !(busy && (task-operation == "adapt" || task-operation == "recognize"));
     in-out property <string> text-query;
     in-out property <int> resource-filter;
+    in property <[string]> kind-labels;
     in-out property <int> kind-filter;
     in-out property <int> status-filter;
     in-out property <bool> only-selected;

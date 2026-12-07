@@ -5,29 +5,9 @@ using ValidationIssue = GameL10n.VnTextPatch.Issue;
 
 namespace GameL10n.Core.Validation;
 
-public sealed record ExecutableAnalysis(string FileName, string Architecture, ulong PreferredImageBase,
-    bool DynamicBase, bool HasRelocations, IReadOnlyList<string> Constraints);
-
 /// <summary>Host checks for PE loading hazards; passing these checks never establishes runtime compatibility.</summary>
 internal static class ExecutableChecks
 {
-    public static ExecutableAnalysis Analyze(string fileName, byte[] bytes)
-    {
-        var image = ReadImage(bytes);
-        var header = image.PEHeader!;
-        var dynamicBase = (header.DllCharacteristics & DllCharacteristics.DynamicBase) != 0;
-        var relocations = ReadRelocations(bytes, image);
-        var constraints = new List<string>
-        {
-            "静态结构检查、成功启动、译文显示与剧情运行必须分别验证，不能相互替代。",
-            "中文启动程序和对应资源必须一起安装；生成目录通常不包含运行游戏所需的全部资源。"
-        };
-        if (dynamicBase)
-            constraints.Add("EXE 启用 ASLR：改写绝对地址指令时必须同步处理重定位；新增代码使用位置无关寻址或提供正确的重定位项。不得通过关闭 ASLR 回避问题。");
-        return new(fileName, image.CoffHeader.Machine.ToString(), header.ImageBase, dynamicBase,
-            relocations.Count != 0, constraints);
-    }
-
     public static ValidationResult Validate(byte[]? original, byte[] output)
     {
         var issues = new List<ValidationIssue>();

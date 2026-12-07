@@ -2,7 +2,7 @@
 
 智能适配可识别 UnityFS 封包和小端 v20、v22 序列化资源。对 `.bundle`、`.assetbundle`、`.unity3d` 和 `.ab`，自动发现会检查最长 4096 字节前缀后的 UnityFS 签名，并用版本字段和封包声明长度核对带前缀的候选。遇到 UnityFS 时，用 `inspect_adapter_component(id="unityfs-bundle")` 给出的 `probeCall` 分页查看节点目录，按节点提取需要检查的 SerializedFile。组件支持 UnityFS 6、7、8 版的未压缩、LZMA、LZ4 和 LZ4HC 数据。
 
-替换节点时，块目录中的 16 字节哈希为全零的封包可重建为未压缩格式。组件保留文件前缀并从重建的封包回读核对节点。Addressables 的 catalog、CRC、依赖关系及实际加载的资源须按游戏核对，译文显示由实机试译确认。[UnityFS 格式与读写参考](https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/blob/d94f9e13efc4d5300f3715c4c69dbb78495823c0/python/archives/unityfs.py)
+当前固定库的 `python.archives.unityfs` 与复制组件共用读写实现。按需解码块的默认读取预算为 128 MiB，整包重建预算为 64 MiB。替换内容与原节点相同时保留原封包字节。节点内容变化时，块目录中的 16 字节哈希为全零的封包可重建为未压缩格式。组件保留文件前缀并从重建的封包回读核对节点。Addressables 的 catalog、CRC、依赖关系及实际加载的资源须按游戏核对，译文显示由实机试译确认。[UnityFS 格式与读写参考](https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/blob/d94f9e13efc4d5300f3715c4c69dbb78495823c0/python/archives/unityfs.py)
 
 通过 `copy_adapter_components` 取得 `unity-serialized-file` 后，用 `SerializedFile.text_assets()` 读取小端 v22 资源中的稳定对象 ID、TextAsset 名称和脚本字节。以对象 ID 调用 `rebuild_text_assets`，保留未修改对象、引用和名称。[容器实现](../../../adapters/unity/serialized_file.py)
 

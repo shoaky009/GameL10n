@@ -8,7 +8,7 @@ use crate::{
 use gamel10n_core::{
     Application, CoreError, DEFAULT_PAGE_SIZE as PAGE_SIZE,
     settings::project_settings_keys,
-    workbench::{FILTER_ALL, WorkbenchFilter, WorkbenchRow, kind_category, parse_terminology},
+    workbench::{FILTER_ALL, WorkbenchFilter, WorkbenchRow, WorkbenchKind, parse_terminology},
 };
 use gamel10n_translation::{
     execution::{RETRANSLATION_ID_HEX_LEN, TranslationOptions},
@@ -22,9 +22,26 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-pub(crate) const KIND_FILTERS: [&str; 8] = [
-    FILTER_ALL, "dialogue", "name", "choice", "ui", "item", "skill", "system",
-];
+fn kind_label(kind: WorkbenchKind) -> &'static str {
+    match kind {
+        WorkbenchKind::Dialogue => "对白 / 旁白",
+        WorkbenchKind::Name => "角色名",
+        WorkbenchKind::Choice => "选项",
+        WorkbenchKind::Ui => "菜单 / 界面",
+        WorkbenchKind::Item => "物品 / 装备",
+        WorkbenchKind::Skill => "技能 / 天赋",
+        WorkbenchKind::System => "提示 / 说明",
+    }
+}
+
+pub(crate) fn kind_filters() -> impl Iterator<Item = (&'static str, &'static str)> {
+    std::iter::once((FILTER_ALL, "全部类型")).chain(
+        WorkbenchKind::FILTERS
+            .iter()
+            .map(|&(kind, key)| (key, kind_label(kind))),
+    )
+}
+
 pub(crate) const STATUS_FILTERS: [&str; 11] = [
     FILTER_ALL,
     "missing",
@@ -110,9 +127,8 @@ pub fn restore_view(app: &App<'_>, view: &WorkbenchView) {
     app.set_only_selected(view.only_selected);
     app.set_offset(view.offset as i32);
     app.set_kind_filter(
-        KIND_FILTERS
-            .iter()
-            .position(|kind| *kind == view.kind)
+        kind_filters()
+            .position(|(key, _)| key == view.kind)
             .unwrap_or(0) as i32,
     );
     app.set_status_filter(
@@ -362,16 +378,9 @@ fn origin_code(row: &WorkbenchRow) -> i32 {
 }
 
 fn row_metadata(row: &WorkbenchRow) -> String {
-    let kind = match kind_category(&row.unit.kind) {
-        "dialogue" => "对白 / 旁白",
-        "name" => "角色名",
-        "choice" => "选项",
-        "ui" => "菜单 / 界面",
-        "item" => "物品 / 装备",
-        "skill" => "技能 / 天赋",
-        "system" => "提示 / 说明",
-        other => other,
-    };
+    let kind = WorkbenchKind::from_kind(&row.unit.kind)
+        .map(kind_label)
+        .unwrap_or(&row.unit.kind);
     format!(
         "{}{}",
         row.unit

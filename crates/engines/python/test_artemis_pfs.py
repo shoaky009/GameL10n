@@ -4,11 +4,10 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from reference_test_library import reference_library
 
 ROOT = Path(__file__).resolve().parents[3]
-TOOLS = ROOT / "third_party/engine-tools"
-PIN = json.loads((TOOLS / "current.json").read_text(encoding="utf-8"))
-sys.path[:0] = [str(ROOT), str(TOOLS / "references" / PIN["revision"] / "library.zip")]
+sys.path[:0] = [str(ROOT), str(reference_library())]
 
 from adapters.components.artemis_pfs_adapter import execute
 from python.archives import pfs

@@ -290,7 +290,8 @@ mod tests {
         let paths = service
             .tool_paths(Some(&package), &CancellationToken::new())
             .await
-            .expect("current runtime");
+            .expect("current runtime")
+            .paths;
         let executable = service.tools.vntextpatch();
         let path: PathBuf =
             serde_json::from_value(paths["vnTextPatch"].clone()).expect("runtime path");

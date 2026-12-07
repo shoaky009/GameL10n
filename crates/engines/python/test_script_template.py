@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import zlib
+from reference_test_library import reference_library
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -19,37 +20,47 @@ sys.modules[SPEC.name] = TEMPLATE
 SPEC.loader.exec_module(TEMPLATE)
 
 
-def rpa_file(path, members, protocol=3):
+def rpa_file(path, members, protocol=3, python2_names=False):
     data, entries = bytearray(b' ' * 34), {}
     for name, content in members.items():
         entries[name] = [(len(data), len(content))]
         data.extend(content)
     offset = len(data)
-    data.extend(zlib.compress(pickle.dumps(entries, protocol=protocol)))
+    index = pickle.dumps(entries, protocol=protocol)
+    if python2_names:
+        # Python 2 BINSTRING and BINUNICODE share a four-byte length prefix.
+        for name in members:
+            raw = name.encode('utf-8')
+            literal = len(raw).to_bytes(4, 'little') + raw
+            index = index.replace(pickle.BINUNICODE + literal, pickle.BINSTRING + literal)
+    data.extend(zlib.compress(index))
     data[:34] = f'RPA-3.0 {offset:016x} 00000000\n'.encode('ascii')
     path.write_bytes(data)
 
 
 class ScriptTemplateTest(unittest.TestCase):
     def test_rpa_streaming_rebuild_retains_the_original_pickle_protocol(self):
-        pin = json.loads((ROOT / 'third_party/engine-tools/current.json').read_bytes())
-        sys.path.insert(0, str(ROOT / 'third_party/engine-tools/references' / pin['revision'] / 'library.zip'))
+        sys.path.insert(0, str(reference_library()))
         self.addCleanup(sys.path.pop, 0)
         from python.archives import rpa
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             replacement = root / 'new.rpy'
             replacement.write_bytes(b'a longer story')
-            for protocol in (0, 1, 2, 4, 5):
+            for protocol in range(6):
                 with self.subTest(protocol=protocol):
                     source, output = root / 'archive.rpa', root / f'patch-{protocol}.rpa'
-                    rpa_file(source, {'story.rpy': b'original', 'sound.ogg': b'audio'}, protocol)
+                    names = ['story.rpy', 'sound.ogg']
+                    rpa_file(source, dict(zip(names, [b'original', b'audio'])), protocol,
+                             python2_names=protocol == 2)
                     TEMPLATE.archive.execute(dict(protocolVersion=1, component='archive.rpa3',
                                                   operation='rebuild', archive=str(source), outputFile=str(output),
                                                   replacements={'story.rpy': str(replacement)}))
                     with output.open('rb') as stream:
                         index = rpa.read_index(stream)
                         self.assertEqual(index.protocol, protocol)
+                        self.assertEqual([entry.raw_name for entry in index.entries],
+                                         [name.encode() for name in names] if protocol == 2 else names)
                         self.assertEqual([rpa.read_entry(stream, entry) for entry in index.entries],
                                          [replacement.read_bytes(), b'audio'])
 
@@ -97,8 +108,7 @@ class ScriptTemplateTest(unittest.TestCase):
                 self.assertFalse(TEMPLATE.execute(request)['validation']['passed'])
 
     def test_original_build_skips_writers_but_changed_and_invalid_ids_keep_their_contracts(self):
-        pin = json.loads((ROOT / 'third_party/engine-tools/current.json').read_text(encoding='utf-8-sig'))
-        library = str(ROOT / 'third_party/engine-tools/references' / pin['revision'] / 'library.zip')
+        library = str(reference_library())
         with tempfile.TemporaryDirectory() as directory, patch.object(sys, 'path', [library, *sys.path]):
             root = Path(directory)
 
@@ -200,8 +210,7 @@ class ScriptTemplateTest(unittest.TestCase):
                         self.assertEqual({file: (source / file).read_bytes() for file in files}, originals)
 
     def test_rpa_index_handles_archives_over_2gib_while_keeping_script_budgets(self):
-        pin = json.loads((ROOT / 'third_party/engine-tools/current.json').read_text(encoding='utf-8-sig'))
-        library = str(ROOT / 'third_party/engine-tools/references' / pin['revision'] / 'library.zip')
+        library = str(reference_library())
         media_size = (4 << 30) + (512 << 20)
         script_bytes = b'label start:\n    "hello"\n'
         script_offset = 34 + media_size

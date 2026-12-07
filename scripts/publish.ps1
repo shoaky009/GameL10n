@@ -59,8 +59,6 @@ $runtimeFiles = @(
         Where-Object { $_.FullName -notmatch '[/\\]__pycache__[/\\]' }
     Get-Item -LiteralPath (Join-Path $repo 'adapters/components/shared/zh-hans-probe.txt')
     Get-Item -LiteralPath (Join-Path $repo 'adapters/components/shared/VNTextProxy-LICENSE.txt')
-    Get-ChildItem -LiteralPath (Join-Path $repo 'adapters/siglus') -File |
-        Where-Object { $_.Extension -in @('.py', '.json') }
 )
 # Only these two generated trees are synchronized; project data and repository sources are separate.
 $previousFiles = @()

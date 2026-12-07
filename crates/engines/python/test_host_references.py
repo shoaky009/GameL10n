@@ -21,6 +21,7 @@ class ReferenceToolsTest(unittest.TestCase):
     def setUpClass(cls):
         pin = json.loads((ROOT / 'third_party/engine-tools/current.json').read_text(encoding='utf-8-sig'))
         cls.revision = pin['revision']
+        cls.upstream = pin['upstreamRevision']
         cls.library = ROOT / 'third_party/engine-tools/references' / cls.revision / 'library.zip'
         (ROOT / 'target').mkdir(exist_ok=True)
         cls.temporary = tempfile.TemporaryDirectory(prefix='reference-tests-', dir=ROOT / 'target')
@@ -28,7 +29,8 @@ class ReferenceToolsTest(unittest.TestCase):
         cls.directory = Path(cls.temporary.name)
 
     def call(self, operation='search_engine_references', **args):
-        return EXECUTE(dict(library=str(self.library), revision=self.revision, operation=operation, **args))
+        return EXECUTE(dict(library=str(self.library), revision=self.revision, upstreamRevision=self.upstream,
+                            operation=operation, **args))
 
     def fixture(self, engines, files=None):
         archive = self.directory / (self.id().rsplit('.', 1)[-1] + '.zip')
@@ -48,7 +50,7 @@ class ReferenceToolsTest(unittest.TestCase):
         self.assertEqual(result['totalMatches'], 1)
         self.assertEqual([item['id'] for item in result['matches']], ['alicesoft'])
         match = result['matches'][0]
-        self.assertTrue(match['documentUrl'].endswith(self.revision + '/engines/alicesoft.md'))
+        self.assertTrue(match['documentUrl'].endswith(self.upstream + '/engines/alicesoft.md'))
         self.assertEqual(match['publicSymbols']['python/archives/ain.py'], ['unpack', 'repack'])
         self.assertEqual(len(match['sourceUrls']), 2)
         self.assertEqual(len(result['contentSha256']), 64)
@@ -94,14 +96,6 @@ class ReferenceToolsTest(unittest.TestCase):
                 self.call(query=query)
         with self.assertRaisesRegex(ValueError, 'Missing string argument: query'):
             self.call()
-
-    def test_siglus_uses_bundled_capability_without_catalog(self):
-        for query in ['Siglus', 'SiglusEngine', 'Scene.pck']:
-            with self.subTest(query=query):
-                result = EXECUTE(dict(operation='search_engine_references', query=query))
-                self.assertEqual(result['status'], 'bundled')
-                self.assertEqual(result['capability']['id'], 'engine.siglus')
-                self.assertIn('siglus_ssu/GEI.py', result['capability']['sources'])
 
     def test_eagls_reference_points_to_the_callable_script_component(self):
         archive = self.fixture([self.engine('eagls')], {'engines/eagls.md': 'EAGLS script support'})

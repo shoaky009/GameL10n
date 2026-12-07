@@ -75,10 +75,6 @@ pub mod task_op {
     }
 }
 
-pub fn native_formats() -> &'static [&'static str] {
-    gamel10n_engines::vntextpatch::FORMATS
-}
-
 #[derive(Debug, Error)]
 pub enum CoreError {
     #[error("工作台分页缓存损坏：{0}")]

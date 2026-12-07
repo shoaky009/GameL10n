@@ -34,9 +34,55 @@ pub const PYTHON_MANIFEST_VERSION: u32 = 4;
 pub const PACKAGE_MANIFEST_FILE: &str = "package.json";
 pub const ADAPTER_ENTRY_PATH: &str = "src/adapter.py";
 pub const ADAPTER_SRC_DIR: &str = "src";
-pub const BUILTIN_SIGLUS_ID: &str = "engine.siglus";
-pub const BUILTIN_SFA16_ID: &str = "engine.sfa16.aos-v2";
-pub const BUILTIN_KIRIKIRI_SMIL_ID: &str = "engine.kirikiri-smil-smile";
+pub(crate) struct BundledAdapter {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub version: &'static str,
+}
+
+pub(crate) const SIGLUS: BundledAdapter = BundledAdapter {
+    id: "engine.siglus",
+    name: "Siglus / Scene.pck",
+    version: "1.0.0",
+};
+const SFA16: BundledAdapter = BundledAdapter {
+    id: "engine.sfa16.aos-v2",
+    name: "LiLiM SFA16 / AOS v2 / SCR",
+    version: "2.0.4",
+};
+const KIRIKIRI_SMIL: BundledAdapter = BundledAdapter {
+    id: "engine.kirikiri-smil-smile",
+    name: "KiriKiri / SMIL / SmileCrypt / PSB SCN",
+    version: "1",
+};
+
+pub const BUILTIN_SIGLUS_ID: &str = SIGLUS.id;
+pub const BUILTIN_SFA16_ID: &str = SFA16.id;
+pub const BUILTIN_KIRIKIRI_SMIL_ID: &str = KIRIKIRI_SMIL.id;
+
+/// Installed engine families presented by the library and their bundled versions.
+pub struct BuiltinFamily {
+    pub key: String,
+    pub name: &'static str,
+    pub version: &'static str,
+}
+
+pub fn builtin_families() -> impl Iterator<Item = BuiltinFamily> {
+    let native = crate::vntextpatch::adapter_families().map(|(key, name)| BuiltinFamily {
+        key,
+        name,
+        version: crate::vntextpatch::ADAPTER_VERSION,
+    });
+    native.chain(
+        [SIGLUS, SFA16, KIRIKIRI_SMIL]
+            .into_iter()
+            .map(|adapter| BuiltinFamily {
+                key: adapter.id.trim_start_matches("engine.").to_owned(),
+                name: adapter.name,
+                version: adapter.version,
+            }),
+    )
+}
 
 const RULE_FILE_LIMIT: usize = 128;
 const RECOGNITION_SCHEMA_VERSION: u32 = 1;

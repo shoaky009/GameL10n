@@ -93,8 +93,8 @@ their upstream licenses, including GPLv3 and file-specific third-party notices.
 Adapters referring to this library must meet the corresponding source and distribution
 obligations. UIF binaries, fonts and hook DLLs are not installed by this integration.
 
-The optional UnityFS component includes a standalone adaptation of the UnityFS
-reader and writer at revision `d94f9e13efc4d5300f3715c4c69dbb78495823c0`.
+The shared library and the optional standalone UnityFS component use the same
+adapted UnityFS reader and writer from upstream revision `d94f9e13efc4d5300f3715c4c69dbb78495823c0`.
 It carries its Python source and GPL-3.0-only license into adapters that use it.
 [Upstream source](https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/blob/d94f9e13efc4d5300f3715c4c69dbb78495823c0/python/archives/unityfs.py) · [Format references](third_party/GalGameReverse/unity-containers.json)
 

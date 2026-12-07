@@ -835,7 +835,7 @@ pub(crate) fn engine_components() -> Vec<Value> {
 }
 
 pub(crate) fn siglus_description() -> Value {
-    json!({"id":"engine.siglus","version":"1.0.0","name":"Siglus / Scene.pck","upstream":"SiglusSceneScriptUtility 0.5.7 (Unlicense OR 0BSD)",
+    json!({"id":crate::discovery::SIGLUS.id,"version":crate::discovery::SIGLUS.version,"name":crate::discovery::SIGLUS.name,"upstream":"SiglusSceneScriptUtility 0.5.7 (Unlicense OR 0BSD)",
         "capabilities":["Scene.pck 解包及重封包","内嵌源码查询","字节码参数字符串引用","变长 UTF-16 回填","GDI 字体检查及 FKDS 图片字库补字","独立中文启动入口"],
         "templates":["标准 CD_TEXT/CD_NAME","FKDS 气泡对白"],
         "sources":["gamel10n_siglus.py","siglus_binary.py","siglus_font.py","siglus_ssu/pck.py","siglus_ssu/dat.py","siglus_ssu/g00.py","siglus_ssu/disam.py","siglus_ssu/GEI.py"],
@@ -938,7 +938,7 @@ pub(crate) async fn inspect_builtin(
     cancellation: &CancellationToken,
 ) -> Result<Value, EngineError> {
     let key = text(args, "format")?;
-    if key.eq_ignore_ascii_case("Siglus") || key == "engine.siglus" {
+    if key.eq_ignore_ascii_case("Siglus") || key == crate::discovery::SIGLUS.id {
         if let Some(path) = args.get("path").and_then(Value::as_str) {
             let prepared = service.siglus(cancellation).await?;
             return read_siglus_source(service, &prepared, path, args, cancellation).await;

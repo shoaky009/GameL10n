@@ -944,7 +944,7 @@ fn inspect_builtin_files(
                 && header[..4] == (SIGLUS_SCENE_HEADER_BYTES as u32).to_le_bytes())
         };
         match read() {
-            Ok(true)=>result.insert(0,json!({"format":"Siglus","adapterId":"engine.siglus","name":"Siglus / Scene.pck","evidenceKind":"container-header",
+            Ok(true)=>result.insert(0,json!({"format":"Siglus","adapterId":crate::discovery::SIGLUS.id,"name":crate::discovery::SIGLUS.name,"evidenceKind":"container-header",
                 "evidence":["Scene.pck 的 92 字节文件头与 Gameexe.dat；可调用 inspect_siglus_game 检查实际场景和显示模板。"],"sampleFiles":["Scene.pck","Gameexe.dat"],"missingCapabilities":["需要检查当前版本的文本调用和中文字库。"]})),
             Ok(false)=>{},
             Err(error)=>warn(&mut warnings,&mut partial,format!("无法检查 Siglus：{}",diagnostic(error))),
@@ -1083,23 +1083,8 @@ pub(crate) fn engine_root(value: &str) -> Option<String> {
             break;
         }
     }
-    let format_root = |value: &str| {
-        BUILTIN_FORMATS
-            .iter()
-            .find(|format| {
-                format.key.eq_ignore_ascii_case(value)
-                    || adapter_id(format.key).eq_ignore_ascii_case(value)
-                    || format.name.eq_ignore_ascii_case(value)
-            })
-            .map(|format| normalized(format.name.split('/').next().unwrap_or("")))
-    };
-    if let Some(root) = format_root(&value) {
-        return Some(root);
-    }
-    if let Some(rest) = value.strip_prefix("vntextpatch-")
-        && let Some(root) = format_root(rest)
-    {
-        return Some(root);
+    if let Some(format) = crate::vntextpatch::find_reference_format(&value) {
+        return Some(normalized(format.name.split('/').next().unwrap_or("")));
     }
     let mut names: Vec<_> = BUILTIN_FORMATS
         .iter()

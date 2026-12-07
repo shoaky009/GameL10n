@@ -142,14 +142,12 @@ pub(super) async fn inspect(
     state: &mut Session,
     cancellation: &CancellationToken,
 ) -> Result<Option<Value>, EngineError> {
-    if service
-        .disabled_families
-        .contains("engine.vntextpatch-qlie")
-    {
+    let family = crate::vntextpatch::adapter_id("Qlie");
+    if service.disabled_families.contains(&family) {
         record_trial_skip(
             state,
             "family-disabled",
-            json!({"adapterId":"engine.vntextpatch-qlie"}),
+            json!({"adapterId":family}),
         );
         return Ok(None);
     }

@@ -1,15 +1,13 @@
 """EAGLS field identities, profile checks and independent sample stages."""
-import json
 from pathlib import Path
 import struct
 import sys
 import tempfile
 import unittest
+from reference_test_library import reference_library
 
 ROOT = Path(__file__).resolve().parents[3]
-PIN = json.loads((ROOT / 'third_party/engine-tools/current.json').read_text('utf-8'))
-sys.path[:0] = [str(ROOT / 'adapters/components'),
-               str(ROOT / 'third_party/engine-tools/references' / PIN['revision'] / 'library.zip')]
+sys.path[:0] = [str(ROOT / 'adapters/components'), str(reference_library())]
 from eagls_script import Profile, ScriptText, main, protected_tokens
 from python.engines.eagls import crypt_script
 
@@ -21,6 +19,15 @@ def member(text, version=2, text_offset=3600):
 
 
 class EaglsScriptTest(unittest.TestCase):
+    def test_display_map_and_literal_parentheses_round_trip_with_command_tokens(self):
+        profile = Profile(source_characters='愛', target_characters='爱')
+        scene = ScriptText(member('&1"愛の声(e)"\r\n'), profile)
+        self.assertEqual(scene.fields, [('dialogue|1|0', '爱の声(e)', 'dialogue')])
+        changed = scene.build({'dialogue|1|0': '爱(A)mailto:staff(e)'})
+        self.assertEqual(ScriptText(changed, profile).fields[0][1], '爱(A)mailto:staff(e)')
+        with self.assertRaisesRegex(ValueError, 'changed EAGLS inline controls'):
+            scene.build({'dialogue|1|0': '爱(A)mailto:staff'})
+
     def test_glued_labels_shift_with_edits_and_explicit_character_map(self):
         profile = Profile(text_offset=3600, source_characters='愛', target_characters='爱')
         text = '43("a",0)$Start\n&1"愛の声"$End\n&2"後半"\r\n'.encode('cp932')

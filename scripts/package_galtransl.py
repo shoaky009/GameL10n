@@ -3,9 +3,11 @@ import argparse
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -50,6 +52,10 @@ ZIP_EDITS = {
 
 
 def zip_module(name, data):
+    if name == "python/archives/unityfs.py":
+        if hashlib.sha256(data).hexdigest() != "4b8feb2a78d5be6068b7f283d54a3a804e02898b184b6513c2b1e2779fba58e5":
+            raise ValueError("Upstream UnityFS changed; update the shared UnityFS component first")
+        return (ROOT / "third_party/GalGameReverse/unityfs.py").read_bytes()
     if name not in ZIP_EDITS:
         return data
     source = data.decode("utf-8")
@@ -61,9 +67,19 @@ def zip_module(name, data):
     return ("# GameL10n (2026-12-07): load bundled data from the pinned Python ZIP.\n" + source).encode()
 
 
+def verify_adapter_contracts(library):
+    tests = ROOT / "crates/engines/python"
+    env = dict(os.environ, GAMEL10N_TEST_REFERENCE_LIBRARY=str(library.resolve()))
+    for filename in ("test_artemis_pfs.py", "test_script_template.py", "test_eagls_script.py"):
+        if not (tests / filename).is_file():
+            raise FileNotFoundError(tests / filename)
+        subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-m", "unittest",
+                        "discover", "-s", str(tests), "-p", filename], check=True, env=env)
+
+
 def build(upstream, output):
     pin = json.loads(PIN.read_bytes())
-    source = subprocess.check_output(["git", "-C", upstream, "archive", "--format=tar", pin["revision"]])
+    source = subprocess.check_output(["git", "-C", upstream, "archive", "--format=tar", pin["upstreamRevision"]])
     if hashlib.sha256(source).hexdigest() != pin["sourceSha256"]:
         raise ValueError("Upstream git archive differs from the pinned source")
     with tarfile.open(fileobj=io.BytesIO(source)) as archive:
@@ -84,6 +100,7 @@ def build(upstream, output):
                 info.create_system = 3
                 info.external_attr = 0o100644 << 16
                 library.writestr(info, content, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+        verify_adapter_contracts(target)
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
         target.replace(output)
     return digest
@@ -91,7 +108,7 @@ def build(upstream, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("upstream", type=Path, help="checkout containing the revision in current.json")
+    parser.add_argument("upstream", type=Path, help="checkout containing the upstream commit in current.json")
     parser.add_argument("output", type=Path, help="destination library.zip")
     args = parser.parse_args()
     print(build(args.upstream, args.output))

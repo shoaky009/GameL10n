@@ -203,8 +203,8 @@ pub struct ProjectAdapterOption {
 pub(crate) fn project_adapter(project: &crate::GameProject) -> Option<AdapterVersion> {
     let mut version = crate::adapter_feedback::current_adapter(&project.extra)?;
     // The native worker reports vntextpatch-* while the library groups it under engine.*.
-    if version.adapter_id.starts_with("vntextpatch-") {
-        version.adapter_id.insert_str(0, "engine.");
+    if let Some(id) = gamel10n_engines::vntextpatch::normalize_adapter_id(&version.adapter_id) {
+        version.adapter_id = id;
     }
     Some(version)
 }
@@ -1861,44 +1861,17 @@ fn empty_family(family: AdapterFamily) -> IndexFamily {
 }
 
 fn add_builtins(index: &mut LibraryIndex) {
-    for (key, name) in gamel10n_engines::vntextpatch::adapter_families() {
+    for family in gamel10n_engines::discovery::builtin_families() {
         insert_builtin(
             index,
             AdapterFamily {
                 kind: "engine".into(),
-                key,
-                name: name.into(),
+                key: family.key,
+                name: family.name.into(),
             },
-            gamel10n_engines::vntextpatch::ADAPTER_VERSION,
+            family.version,
         );
     }
-    insert_builtin(
-        index,
-        AdapterFamily {
-            kind: "engine".into(),
-            key: "siglus".into(),
-            name: "Siglus / Scene.pck".into(),
-        },
-        "1.0.0",
-    );
-    insert_builtin(
-        index,
-        AdapterFamily {
-            kind: "engine".into(),
-            key: "sfa16.aos-v2".into(),
-            name: "LiLiM SFA16 / AOS v2 / SCR".into(),
-        },
-        "2.0.4",
-    );
-    insert_builtin(
-        index,
-        AdapterFamily {
-            kind: "engine".into(),
-            key: "kirikiri-smil-smile".into(),
-            name: "KiriKiri / SMIL / SmileCrypt / PSB SCN".into(),
-        },
-        "1",
-    );
 }
 
 fn insert_builtin(index: &mut LibraryIndex, family: AdapterFamily, version: &str) {

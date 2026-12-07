@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using GameL10n.Core.Serialization;
+using GameL10n.VnTextPatch;
 
 namespace GameL10n.Core.Development;
 
@@ -100,7 +100,7 @@ internal static class PeCodeInspection
                     ["decodedBytes"] = consumed,
                     ["stopped"] = consumed == available ? "range-end" : decoded.Count >= instructionLimit ? "instruction-limit" : "undecodable-or-truncated",
                     ["nextAddress"] = Hex(address + (ulong)consumed),
-                    ["instructions"] = EngineJson.Node(instructions, EngineJson.Web)
+                    ["instructions"] = VnTextPatchJson.Node(instructions, VnTextPatchJson.Web)
                 });
             }
             catch (Exception error) when (error is InvalidDataException or OverflowException)
@@ -120,7 +120,7 @@ internal static class PeCodeInspection
             ["imageBase"] = Hex(header.ImageBase),
             ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(bytes)),
             ["decoder"] = "Capstone 5.0.6",
-            ["ranges"] = EngineJson.Node((output).ToArray(), EngineJson.Web),
+            ["ranges"] = VnTextPatchJson.Node((output).ToArray(), VnTextPatchJson.Web),
             ["instructionFormat"] = compact
                 ? "Each line: VA HEX_BYTES INSTRUCTION. Branch targets are in operands. RVA = VA - imageBase; file offset = range.fileOffset + (VA - range.va). nextAddress is always VA."
                 : "Per-instruction VA, RVA, file offset, bytes, instruction and direct branch target.",

@@ -8,28 +8,10 @@ using VNTextPatch.Shared.Scripts.Yuris;
 
 namespace GameL10n.VnTextPatch;
 
-public static class Worker
+internal static class Worker
 {
     internal static readonly JsonSerializerOptions Json = new(VnTextPatchJson.Web);
-    private static readonly object Gate = new();
     private const string RuntimeWarning = "脚本已由内置解析器处理；游戏启动、字体及译文显示尚未实机验证。";
-    public static IReadOnlyList<string> SupportedFormats { get; } = Array.AsReadOnly(Format.All.Select(f => f.Key).ToArray());
-
-    public static string ExecuteJson(string requestJson)
-    {
-        lock (Gate)
-        {
-            try
-            {
-                var request = JsonSerializer.Deserialize<Request>(requestJson, VnTextPatchJson.TypeInfo<Request>(Json)) ?? throw new InvalidDataException("请求内容为空。");
-                return JsonSerializer.Serialize(Execute(request), VnTextPatchJson.TypeInfo<Response>(Json));
-            }
-            catch (Exception error)
-            {
-                return JsonSerializer.Serialize(Failure(error), VnTextPatchJson.TypeInfo<Response>(Json));
-            }
-        }
-    }
 
     internal static Response Failure(Exception error)
     {

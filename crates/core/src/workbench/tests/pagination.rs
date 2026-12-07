@@ -11,7 +11,12 @@ async fn category_filters_match_stored_adapter_kinds() {
     let mut analysis: crate::StoredAnalysis = read_json(&source).unwrap();
     analysis.extraction.units[0].kind = "prompt".into();
     analysis.extraction.units[1].kind = "system".into();
-    for (id, kind) in [("4", "narration"), ("5", "menu")] {
+    for (id, kind) in [
+        ("4", "narration"),
+        ("5", "menu"),
+        ("6", "title"),
+        ("7", "prologue"),
+    ] {
         analysis.extraction.units.push(TranslationUnit {
             id: id.into(),
             locator: id.into(),
@@ -25,7 +30,9 @@ async fn category_filters_match_stored_adapter_kinds() {
         ("prompt", vec!["1"]),
         ("choice", vec!["3"]),
         ("dialogue", vec!["4"]),
-        ("ui", vec!["5"]),
+        ("ui", vec!["5", "6"]),
+        ("title", vec!["6"]),
+        ("prologue", vec!["7"]),
     ] {
         let filter = WorkbenchFilter {
             kind: kind.into(),

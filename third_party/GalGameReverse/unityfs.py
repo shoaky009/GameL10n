@@ -32,8 +32,11 @@ import re
 import struct
 
 
-class FormatError(ValueError):
-    """Malformed or unsupported UnityFS data."""
+if __package__ == "python.archives":
+    from ..common.binary import FormatError
+else:
+    class FormatError(ValueError):
+        """Malformed or unsupported UnityFS data in a standalone adapter."""
 
 
 SIGNATURE = b"UnityFS\0"

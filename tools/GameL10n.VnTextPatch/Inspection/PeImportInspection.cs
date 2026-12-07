@@ -3,7 +3,7 @@ using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
-using GameL10n.Core.Serialization;
+using GameL10n.VnTextPatch;
 
 namespace GameL10n.Core.Development;
 
@@ -158,16 +158,16 @@ internal static class PeImportInspection
             ["more"] = offset + selected.Length < matches.Length,
             ["nextOffset"] = offset + selected.Length < matches.Length ? (int?)(offset + selected.Length) : null,
             ["partial"] = partial,
-            ["imports"] = EngineJson.Array(selected.Select(item => new JsonObject
+            ["imports"] = VnTextPatchJson.Array(selected.Select(item => new JsonObject
             {
                 ["library"] = item.Library,
                 ["name"] = item.Name,
                 ["iatRva"] = item.IatRva,
                 ["iatFileOffset"] = FileOffset(item.IatRva, pointerSize),
-                ["candidateReferences"] = EngineJson.Node((sites[item.IatRva]).ToArray(), EngineJson.Web),
+                ["candidateReferences"] = VnTextPatchJson.Node((sites[item.IatRva]).ToArray(), VnTextPatchJson.Web),
                 ["candidateReferenceCount"] = counts[item.IatRva]
             })),
-            ["warnings"] = EngineJson.Node((warnings).ToArray(), EngineJson.Web),
+            ["warnings"] = VnTextPatchJson.Node((warnings).ToArray(), VnTextPatchJson.Web),
             ["scope"] = "普通 PE 导入表为结构证据；调用位置仅匹配可执行节中的 x86/x64 FF15/FF25 字节模式，尚未确认指令边界、可达性和实际执行。其他寻址方式及动态解析不在引用扫描范围内；零命中不代表函数未使用。请围绕候选位置做有界反汇编，验证参数、字符遍历和字体路径，不能据此宣称游戏译文显示通过。"
         };
     }

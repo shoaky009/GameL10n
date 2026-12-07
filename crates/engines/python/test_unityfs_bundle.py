@@ -6,6 +6,7 @@ import shutil
 import struct
 import tempfile
 import unittest
+import zipfile
 
 from test_unity_serialized_file import ROOT, SerializedFile, container, text_payload
 
@@ -94,6 +95,30 @@ class UnityFSBundleTest(unittest.TestCase):
         self.call('rebuild', replacements={'CAB-story.resS': 'sidecar'}, output='invalid.bundle',
                   expect_error='nonzero data hash')
         self.assertFalse((self.root / 'invalid.bundle').exists())
+
+    def test_pinned_module_and_copied_component_share_noop_and_budgets(self):
+        tools = ROOT / 'third_party/engine-tools'
+        pin = json.loads((tools / 'current.json').read_bytes())
+        library = tools / 'references' / pin['revision'] / 'library.zip'
+        with zipfile.ZipFile(library) as archive:
+            self.assertEqual(archive.read('python/archives/unityfs.py'),
+                             (self.root / 'src/tools/unityfs.py').read_bytes())
+        raw = bundle(self.asset, bytes(range(16)))[len(PREFIX):]
+        (self.root / 'original.bundle').write_bytes(raw)
+        script = """from pathlib import Path
+from python.archives import unityfs
+from python.common.binary import FormatError
+from tools import unityfs as component
+
+assert unityfs.FormatError is FormatError
+assert (unityfs.MAX_READ, unityfs.MAX_REBUILD) == (component.MAX_READ, component.MAX_REBUILD)
+data = Path('original.bundle').read_bytes()
+_, _, contents = unityfs.read_bundle(data)
+assert unityfs.rebuild(data, {'CAB-story': contents['CAB-story']}) == data
+"""
+        result = HOST_RUN(dict(workspace=str(self.root), library=str(library),
+                               script='work/readback.py', content=script))
+        self.assertTrue(result['success'], result)
 
 
 if __name__ == '__main__':

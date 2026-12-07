@@ -42,12 +42,8 @@ def install_resources(dest, include_windows_payloads=False):
         tool(Path("engine-tools") / pin.name)
         revision = json.loads(pin.read_text())["revision"]
         tool(Path("engine-tools/references") / revision / "library.zip")
-    adapters = ROOT / "adapters"
-    for path in (adapters / "components").rglob("*"):
+    for path in (ROOT / "adapters/components").rglob("*"):
         if path.is_file() and path.suffix in (".py", ".txt"):
-            copy_file(path, dest / path.relative_to(ROOT))
-    for path in (adapters / "siglus").iterdir():
-        if path.suffix in (".py", ".json"):
             copy_file(path, dest / path.relative_to(ROOT))
     for name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "DISCLAIMER.md"):
         copy_file(ROOT / name, dest / name)

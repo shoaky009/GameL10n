@@ -299,19 +299,6 @@ def kirikiri_scn_support():
                 fontCheck='Unicode 读写成功后仍需检查原字体的中文覆盖。内置字体或个别字重叠时，inspect_adapter_component(id=windows-font-metrics) 后直接调用诊断脚本，核对字体回退及旧设置恢复。')
 
 
-def siglus_reference_capability():
-    return dict(id='engine.siglus', version='1.0.0', name='Siglus / Scene.pck',
-                upstream='SiglusSceneScriptUtility 0.5.7 (Unlicense OR 0BSD)',
-                capabilities=['Scene.pck 解包及重封包', '内嵌源码查询', '字节码参数字符串引用', '变长 UTF-16 回填', 'GDI 字体检查及 FKDS 图片字库补字', '独立中文启动入口'],
-                templates=['标准 CD_TEXT/CD_NAME', 'FKDS 气泡对白'],
-                sources=['gamel10n_siglus.py', 'siglus_binary.py', 'siglus_font.py', 'siglus_ssu/pck.py', 'siglus_ssu/dat.py', 'siglus_ssu/g00.py', 'siglus_ssu/disam.py', 'siglus_ssu/GEI.py'],
-                usage=('inspect_siglus_game 直接分析当前游戏，返回结构、已识别文本和待处理调用；source/query 按需读取内嵌源码。'
-                       'copy_adapter id=engine.siglus/version=1.0.0 生成固定依赖和 JSON 调用桥。规则放在 src/tools/siglus-rules.json，'
-                       "commandRules:[{command:'精确函数名',argument:1,kind:'dialogue'}] 的 argument 从 0 开始。"
-                       '仅选择源码或已验证语义确认的显示参数；不要按字符串内容猜测引用。test_adapter 仍须通过。'),
-                limits='引擎版本、显示模板和 EXE 补丁特征分别检查；未识别的调用不自动翻译，游戏实际显示需试译确认。')
-
-
 VALKYRIA_GUIDANCE = (
     'DAT/SDT 先复用固定库的容器与字符串结构，定长回写能力不代表已支持 VM 变长重定位。'
     '采用追加指令时，须用实际指令解析或调度路径核对跳转基准、返回位置和原入口；从输出实际跳转目标解析正文/姓名/选项，再比较预期译文，sidecar 偏移须与该处一致。'
@@ -599,14 +586,15 @@ def search_engine_references(request):
         raise ValueError('请使用 2 到 128 字符的引擎名称、别名或格式标识查询。')
     key = reference_key(query)
     if key in ('siglus', 'siglusengine', 'scenepck'):
-        return dict(query=query, status='bundled', capability=siglus_reference_capability(), **local_sources(request, query))
+        return dict(query=query, status='bundled', capability='engine.siglus', **local_sources(request, query))
     if len(key) < 2:
         raise ValueError('查询必须包含引擎名称或格式标识。')
     key = REFERENCE_ALIASES.get(key, key)
     terms = [REFERENCE_ALIASES.get(term, term) for term in reference_terms(query)]
     root = REFERENCE_ROOT
-    if request.get('revision'):
-        root = root.replace('/main/', '/' + request['revision'] + '/')
+    upstream = request.get('upstreamRevision') or request.get('revision')
+    if upstream:
+        root = root.replace('/main/', '/' + upstream + '/')
     url = root + REFERENCE_CATALOG_PATH
     error, content_hash, retrieved_at = None, None, None
     matches, files, total = [], [], 0
@@ -702,14 +690,10 @@ def inspect_engine_reference(request):
         return result
 
 
-def library(request):
-    if request.get('engine'):
-        return inspect_engine_reference(request)
-    if request.get('path'):
-        path = reference_path(request['path'])
-        with zipfile.ZipFile(request['library']) as source:
-            return dict(path=path, **page(reference_text(source, path), request))
-    return search_engine_references(request)
+def read_library_file(request):
+    path = request['path']
+    with zipfile.ZipFile(request['library']) as source:
+        return dict(path=path, **page(reference_text(source, path), request))
 
 
 def builtin_sources(request):
@@ -1496,7 +1480,7 @@ def execute(request):
     if operation == 'builtin_sources': return builtin_sources(request)
     if operation == 'read_file': return read_file(request)
     if operation == 'search_text': return search_text(request)
-    if operation == 'library': return library(request)
+    if operation == 'library': return read_library_file(request)
     if operation == 'search_engine_references': return search_engine_references(request)
     if operation == 'inspect_engine_reference': return inspect_engine_reference(request)
     if operation == 'prepare_siglus': return prepare_siglus(request)

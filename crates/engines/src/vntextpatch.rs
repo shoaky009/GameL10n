@@ -74,6 +74,41 @@ pub(crate) fn adapter_id(format: &str) -> String {
     format!("engine.{}", family_key(format))
 }
 
+fn adapter_format_key(id: &str) -> Option<&str> {
+    let family = id.strip_prefix("engine.").unwrap_or(id);
+    family
+        .strip_prefix("vntextpatch-")
+        .or_else(|| family.strip_prefix("vntextpatch."))
+}
+
+/// Resolve native worker IDs, catalog IDs and older dotted snapshot IDs.
+pub fn parse_format(id: &str) -> Option<&'static str> {
+    let key = adapter_format_key(id)?;
+    FORMATS
+        .iter()
+        .copied()
+        .find(|format| format.eq_ignore_ascii_case(key))
+}
+
+/// Normalize project evidence for catalog grouping, including unknown worker families.
+pub fn normalize_adapter_id(id: &str) -> Option<String> {
+    parse_format(id).map(adapter_id).or_else(|| {
+        id.starts_with("vntextpatch-")
+            .then(|| format!("engine.{id}"))
+    })
+}
+
+pub(crate) fn catalog_format(id: &str) -> Option<&'static str> {
+    parse_format(id).filter(|format| adapter_id(format) == id)
+}
+
+pub(crate) fn find_reference_format(query: &str) -> Option<&'static BuiltinFormat> {
+    let key = adapter_format_key(query).unwrap_or(query);
+    BUILTIN_FORMATS.iter().find(|format| {
+        format.key.eq_ignore_ascii_case(key) || format.name.eq_ignore_ascii_case(key)
+    })
+}
+
 /// Family keys and display names for the application's adapter catalog.
 pub fn adapter_families() -> impl Iterator<Item = (String, &'static str)> {
     BUILTIN_FORMATS
@@ -330,13 +365,6 @@ pub(crate) fn trial_diagnostic(diagnostic: &Value) -> Value {
     summary
 }
 
-/// Resources in a saved native extraction that belong to another script runtime.
-pub fn incompatible_resources(game: &Path, format: &str, resources: &[String]) -> BTreeSet<String> {
-    incompatible_resources_with(format, resources, |file| {
-        crate::discovery::resolve_relative(game, file).is_ok_and(|path| path.is_file())
-    })
-}
-
 /// A paged extraction can retain the observed marker files and recheck them on reopen.
 pub fn incompatible_resources_with(
     format: &str,
@@ -363,12 +391,6 @@ impl VnTextPatch {
     pub fn new(paths: &ToolPaths) -> Self {
         Self {
             process: ToolProcess::new(paths.vntextpatch()),
-        }
-    }
-
-    pub fn from_executable(executable: impl Into<std::path::PathBuf>) -> Self {
-        Self {
-            process: ToolProcess::new(executable),
         }
     }
 
@@ -418,6 +440,33 @@ impl VnTextPatch {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn stored_native_ids_and_public_catalog_ids_resolve_in_their_own_context() {
+        for id in [
+            "vntextpatch-kirikiriks",
+            "vntextpatch.KirikiriKs",
+            "engine.vntextpatch.KirikiriKs",
+        ] {
+            assert_eq!(parse_format(id), Some("KirikiriKs"));
+            assert_eq!(
+                normalize_adapter_id(id).as_deref(),
+                Some("engine.vntextpatch-kirikiriks")
+            );
+            assert_eq!(catalog_format(id), None);
+        }
+        assert_eq!(
+            catalog_format("engine.vntextpatch-kirikiriks"),
+            Some("KirikiriKs")
+        );
+        assert_eq!(catalog_format("engine.vntextpatch-KirikiriKs"), None);
+        assert_eq!(parse_format("engine.other"), None);
+        assert_eq!(parse_format("vntextpatch-future"), None);
+        assert_eq!(
+            normalize_adapter_id("vntextpatch-future").as_deref(),
+            Some("engine.vntextpatch-future")
+        );
+    }
 
     #[test]
     fn majiro_patch_normalizes_added_boundary_whitespace_for_native_and_wrapped_parsers() {

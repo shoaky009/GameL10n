@@ -150,7 +150,7 @@ export component Workbench inherits FocusScope {
     HorizontalLayout { spacing: 8px;
         search-input := LineEdit { placeholder-text: "搜索原文、译文或位置 (Ctrl+K)"; text <=> App.text-query; edited => { App.action("texts", "0"); } horizontal-stretch: 1; min-width: 120px; }
         ComboBox { model: App.resources; current-index <=> App.resource-filter; width: 150px; selected => { App.action("texts", "0"); } }
-        ComboBox { model: ["全部类型", "对白 / 旁白", "角色名", "选项", "菜单 / 界面", "物品 / 装备", "技能 / 天赋", "提示 / 说明"]; current-index <=> App.kind-filter; width: 120px; selected => { App.action("texts", "0"); } }
+        ComboBox { model: App.kind-labels; current-index <=> App.kind-filter; width: 120px; selected => { App.action("texts", "0"); } }
         ComboBox { model: ["全部状态与来源", "未翻译", "待校对", "已校对", "已保护译文", "格式问题", "翻译失败", "有候选", "自动译文", "人工译文", "历史来源未记录"]; current-index <=> App.status-filter; width: 156px; selected => { App.action("texts", "0"); } }
         if root.has-active-filters: IconButton {
             icon: "filter-x"; button-size: 30px; icon-size: 15px;

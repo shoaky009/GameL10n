@@ -1,4 +1,4 @@
-"""EAGLS script fields over the pinned source-text reader and writer.
+"""Display fields, inline controls and character maps for EAGLS scripts.
 
 Archive indexing, encryption and label repair belong to the shared library.
 Only established message, choice and literal name syntax is exposed here.
@@ -114,7 +114,7 @@ class ScriptText:
         return export_script(self.data, self.profile)[1]
 
     def build(self, translations):
-        """Rebuild selected fields; shared checks preserve labels and untouched rows."""
+        """Validate field edits, apply them with the pinned label writer and verify readback."""
         if not isinstance(translations, dict) or translations.keys() - self._targets.keys():
             raise ValueError('translation references an unknown field')
         edits = []

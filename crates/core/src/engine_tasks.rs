@@ -2163,18 +2163,10 @@ impl Application {
         let adapter = if package.is_dir() {
             let (manifest, runtime) = PackageManifest::load_runtime(&package)?;
             manifest.handle(&runtime)?
-        } else if let Some(format) = probe
-            .adapter_id
-            .strip_prefix("vntextpatch.")
-            .or_else(|| probe.adapter_id.strip_prefix("engine.vntextpatch."))
-            .or_else(|| probe.adapter_id.strip_prefix("engine.vntextpatch-"))
+        } else if let Some(format) = gamel10n_engines::vntextpatch::parse_format(&probe.adapter_id)
         {
             AdapterHandle::Native {
-                format: gamel10n_engines::vntextpatch::FORMATS
-                    .iter()
-                    .find(|candidate| candidate.eq_ignore_ascii_case(format))
-                    .ok_or_else(|| CoreError::InvalidData("原文记录的内置脚本格式未知。".into()))?
-                    .to_string(),
+                format: format.into(),
             }
         } else if probe.adapter_id == BUILTIN_SIGLUS_ID {
             AdapterHandle::BuiltinSiglus
@@ -3594,6 +3586,38 @@ mod tests {
             adapter: None,
             probe: None,
         }
+    }
+
+    #[tokio::test]
+    async fn legacy_snapshot_restores_the_native_worker_adapter_id() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir(&game).unwrap();
+        let app = Application::open(root.path().join("data"), &crate::ToolPaths::development())
+            .await
+            .unwrap();
+        let project = app.add_project(&game).await.unwrap();
+        let directory = app.project_directory(&project.id).unwrap();
+        let saved = baseline_analysis(&directory);
+        write_json(
+            &directory.join("source.json"),
+            &json!({
+                "directory":"sources/baseline",
+                "probe":{"engineId":"Renpy","adapterId":"vntextpatch-renpy","adapterVersion":"1.0.1",
+                    "description":"Ren'Py","requiredFiles":["data.bin"]},
+                "files":[{"relativePath":"data.bin","sha256":saved.source_hashes["data.bin"]}],
+            }),
+        )
+        .unwrap();
+        let cache = Arc::new(CachedAnalysis::Legacy(saved.extraction));
+        let (adapter, _, files, hashes, probe) = app
+            .build_source(&project.id, &cache, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(matches!(adapter, AdapterHandle::Native { format } if format == "Renpy"));
+        assert_eq!(files, ["data.bin"]);
+        assert_eq!(hashes, saved.source_hashes);
+        assert_eq!(probe.unwrap().adapter_id, "vntextpatch-renpy");
     }
 
     #[test]

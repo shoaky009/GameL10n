@@ -5,7 +5,7 @@ using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Text.Json.Nodes;
-using GameL10n.Core.Serialization;
+using GameL10n.VnTextPatch;
 
 namespace GameL10n.Core.Development;
 
@@ -100,8 +100,8 @@ public static class UnitySchemaInspection
             ["offset"] = offset,
             ["nextOffset"] = offset + page.Length,
             ["more"] = offset + page.Length < selected.Count,
-            ["types"] = EngineJson.Node(page.Select(type => View(type, detail ? 64 : 0)).ToArray(), EngineJson.Web),
-            ["relatedTypes"] = EngineJson.Node(related.Select(type => View(type, 24)).ToArray(), EngineJson.Web),
+            ["types"] = VnTextPatchJson.Node(page.Select(type => View(type, detail ? 64 : 0)).ToArray(), VnTextPatchJson.Web),
+            ["relatedTypes"] = VnTextPatchJson.Node(related.Select(type => View(type, 24)).ToArray(), VnTextPatchJson.Web),
             ["interpretation"] = format == "il2cpp"
                 ? "字段按声明顺序排列；typeIndex 是运行时类型表索引，不是类型定义行号。已解析名称只来自 byvalTypeIndex 的精确匹配。数组/泛型索引可能未解析，需对应 GameAssembly 注册表或匹配 dummy DLL。元数据本身不提供序列化偏移或字段 static/NonSerialized 属性。"
                 : "字段包含声明类型和 static/NotSerialized 标志。外部程序集类型未自动解析。dummy DLL 必须与游戏版本匹配；托管字段声明或 FieldOffset 均不能直接当作 Unity 资源序列化偏移。",
@@ -168,7 +168,7 @@ public static class UnitySchemaInspection
             ["matched"] = matched,
             ["offset"] = offset,
             ["nextOffset"] = offset + matches.Count < matched ? (int?)(offset + matches.Count) : null,
-            ["literals"] = EngineJson.Node((matches).ToArray(), EngineJson.Web),
+            ["literals"] = VnTextPatchJson.Node((matches).ToArray(), VnTextPatchJson.Web),
             ["guidance"] = Guidance,
             ["notice"] = "字面量同时包含显示文案、查找键和诊断信息。匹配文字不能证明它仅用于显示；结合截图/消费者逐项审核，不要整表翻译。"
         };
@@ -183,12 +183,12 @@ public static class UnitySchemaInspection
         ["baseTypeIndex"] = type.BaseTypeIndex,
         ["metadataOffset"] = type.MetadataOffset,
         ["fieldCount"] = type.Fields.Count,
-        ["fields"] = EngineJson.Node(type.Fields.Take(fieldLimit).ToArray(), EngineJson.Web),
+        ["fields"] = VnTextPatchJson.Node(type.Fields.Take(fieldLimit).ToArray(), VnTextPatchJson.Web),
         ["fieldsTruncated"] = type.Fields.Count > fieldLimit,
         ["unresolvedFieldTypes"] = type.Fields.Count(field => field.Type is null),
         ["methodCount"] = type.MethodCount,
         ["textMethodCount"] = type.TextMethods.Count,
-        ["textMethods"] = EngineJson.Node(type.TextMethods.Take(fieldLimit > 0 ? 16 : 0).ToArray(), EngineJson.Web),
+        ["textMethods"] = VnTextPatchJson.Node(type.TextMethods.Take(fieldLimit > 0 ? 16 : 0).ToArray(), VnTextPatchJson.Web),
         ["textMethodsTruncated"] = type.TextMethods.Count > (fieldLimit > 0 ? 16 : 0)
     };
 

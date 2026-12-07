@@ -74,6 +74,33 @@ pub(crate) fn read_engine_reference_pin(path: &Path) -> Result<Option<Value>, En
     Ok(Some(pin))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReferenceKind {
+    GalTransl,
+    Siglus,
+}
+
+impl ReferenceKind {
+    pub(crate) fn of(pin: &Value) -> Self {
+        // Older GalTransl manifests omit the kind field.
+        if pin["kind"] == "siglus" {
+            Self::Siglus
+        } else {
+            Self::GalTransl
+        }
+    }
+}
+
+pub(crate) struct ResolvedEngineLibrary {
+    pub(crate) pin: Value,
+    pub(crate) path: PathBuf,
+}
+
+pub(crate) struct ResolvedToolPaths {
+    pub(crate) paths: Value,
+    pub(crate) library: Option<ResolvedEngineLibrary>,
+}
+
 fn canonical_output(path: &Path) -> Result<PathBuf, EngineError> {
     let path = std::path::absolute(path)?;
     for ancestor in path.ancestors() {
@@ -766,6 +793,11 @@ impl EngineService {
         self.resolve_reference_library(reference, false)
     }
 
+    pub(crate) fn resolve_catalog(&self, pin: Value) -> Result<ResolvedEngineLibrary, EngineError> {
+        let path = self.reference_library(&pin)?;
+        Ok(ResolvedEngineLibrary { pin, path })
+    }
+
     async fn reference_library_checked(
         &self,
         reference: &Value,
@@ -823,11 +855,8 @@ impl EngineService {
         &self,
         package: Option<&Path>,
         cancellation: &CancellationToken,
-    ) -> Result<Value, EngineError> {
-        let (paths, _) = self
-            .tool_paths_checked(package, false, cancellation)
-            .await?;
-        Ok(paths)
+    ) -> Result<ResolvedToolPaths, EngineError> {
+        self.tool_paths_checked(package, false, cancellation).await
     }
 
     fn host_tool_paths(&self) -> Value {
@@ -847,14 +876,14 @@ impl EngineService {
         paths
     }
 
-    pub(crate) async fn tool_paths_checked(
+    async fn tool_paths_checked(
         &self,
         package: Option<&Path>,
         force_rehash: bool,
         cancellation: &CancellationToken,
-    ) -> Result<(Value, Option<Value>), EngineError> {
+    ) -> Result<ResolvedToolPaths, EngineError> {
         let mut paths = self.host_tool_paths();
-        let mut bound_reference = None;
+        let mut bound_library = None;
         let mut native = Some(self.tools.vntextpatch());
         if let Some(package) = package {
             let native_pin = package.join(crate::native_tools::PIN_PATH);
@@ -899,7 +928,7 @@ impl EngineService {
                     .map_err(|error| EngineError::Protocol(error.to_string()))??;
                 }
                 let reference = pin["reference"].take();
-                let library = if reference.get("kind").and_then(Value::as_str) == Some("siglus") {
+                let library = if ReferenceKind::of(&reference) == ReferenceKind::Siglus {
                     let prepared = self
                         .siglus_checked(Some(&reference), force_rehash, cancellation)
                         .await?;
@@ -913,7 +942,10 @@ impl EngineService {
                         .await?
                 };
                 paths["engineLibrary"] = json!(library);
-                bound_reference = Some(reference);
+                bound_library = Some(ResolvedEngineLibrary {
+                    pin: reference,
+                    path: library,
+                });
             }
         }
         if let Some(executable) = native {
@@ -921,7 +953,10 @@ impl EngineService {
             paths["vnTextPatchCommand"] = json!([executable]);
             paths["hostCommand"] = json!([executable]);
         }
-        Ok((paths, bound_reference))
+        Ok(ResolvedToolPaths {
+            paths,
+            library: bound_library,
+        })
     }
 
     pub async fn execute(
@@ -1058,7 +1093,8 @@ impl EngineService {
                 request.extra.insert(
                     "toolPaths".into(),
                     self.tool_paths(package_directory.as_deref(), cancellation)
-                        .await?,
+                        .await?
+                        .paths,
                 );
                 PythonAdapter::new(&self.tools, entry)?
                     .with_execution_isolation(self.isolate_execution)
