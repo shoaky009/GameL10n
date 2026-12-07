@@ -60,23 +60,36 @@ pub enum WorkbenchKind {
 }
 
 impl WorkbenchKind {
-    /// Stable filter order and persisted filter keys.
-    pub const FILTERS: &[(Self, &str)] = &[
-        (Self::Dialogue, "dialogue"),
-        (Self::Name, "name"),
-        (Self::Choice, "choice"),
-        (Self::Ui, "ui"),
-        (Self::Item, "item"),
-        (Self::Skill, "skill"),
-        (Self::System, "system"),
+    /// Workbench categories in filter order.
+    pub const FILTERS: &[Self] = &[
+        Self::Dialogue,
+        Self::Name,
+        Self::Choice,
+        Self::Ui,
+        Self::Item,
+        Self::Skill,
+        Self::System,
     ];
+
+    /// Stable key used by workbench filters.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Dialogue => "dialogue",
+            Self::Name => "name",
+            Self::Choice => "choice",
+            Self::Ui => "ui",
+            Self::Item => "item",
+            Self::Skill => "skill",
+            Self::System => "system",
+        }
+    }
 
     pub fn from_kind(kind: &str) -> Option<Self> {
         Self::alias(kind).or_else(|| {
             Self::FILTERS
                 .iter()
-                .find(|(_, key)| *key == kind)
-                .map(|(category, _)| *category)
+                .copied()
+                .find(|category| category.key() == kind)
         })
     }
 
@@ -95,8 +108,7 @@ impl WorkbenchFilter {
         let selected = self.kind.as_str();
         matches!(selected, "" | FILTER_ALL)
             || selected == kind
-            || WorkbenchKind::alias(kind)
-                .is_some_and(|category| WorkbenchKind::FILTERS.contains(&(category, selected)))
+            || WorkbenchKind::alias(kind).is_some_and(|category| category.key() == selected)
     }
 }
 

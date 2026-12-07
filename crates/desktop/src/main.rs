@@ -683,11 +683,7 @@ fn install_actions(ui: &MainWindow, context: &Context) {
         "sans-serif"
     };
     ui.set_interface_font(font.into());
-    let kinds = workbench_ui::kind_filters()
-        .map(|(_, label)| label.into())
-        .collect::<Vec<_>>();
-    ui.global::<App>()
-        .set_kind_labels(ModelRc::new(VecModel::from(kinds)));
+    workbench_ui::set_kind_labels(&ui.global::<App>());
     ui.global::<App>()
         .set_can_add_app_bundle(cfg!(target_os = "macos"));
     font_feedback_ui::install_callbacks(ui, context);

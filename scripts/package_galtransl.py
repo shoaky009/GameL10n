@@ -70,7 +70,8 @@ def zip_module(name, data):
 def verify_adapter_contracts(library):
     tests = ROOT / "crates/engines/python"
     env = dict(os.environ, GAMEL10N_TEST_REFERENCE_LIBRARY=str(library.resolve()))
-    for filename in ("test_artemis_pfs.py", "test_script_template.py", "test_eagls_script.py"):
+    for filename in ("test_artemis_pfs.py", "test_script_template.py", "test_eagls_script.py",
+                     "test_unityfs_bundle.py", "test_indexed_archives.py"):
         if not (tests / filename).is_file():
             raise FileNotFoundError(tests / filename)
         subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-m", "unittest",

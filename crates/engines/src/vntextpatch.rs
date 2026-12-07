@@ -53,7 +53,7 @@ pub fn normalize_patch_translations(
 }
 
 /// Version shared by the built-in VNTextPatch adapter families.
-pub const ADAPTER_VERSION: &str = "1.0.1";
+pub(crate) const ADAPTER_VERSION: &str = "1.0.1";
 
 /// Native parser keys in discovery order, also exposed by the CLI.
 pub const FORMATS: &[&str] = &{
@@ -110,7 +110,7 @@ pub(crate) fn find_reference_format(query: &str) -> Option<&'static BuiltinForma
 }
 
 /// Family keys and display names for the application's adapter catalog.
-pub fn adapter_families() -> impl Iterator<Item = (String, &'static str)> {
+pub(crate) fn adapter_families() -> impl Iterator<Item = (String, &'static str)> {
     BUILTIN_FORMATS
         .iter()
         .map(|format| (family_key(format.key), format.name))

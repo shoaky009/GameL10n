@@ -56,9 +56,9 @@ const KIRIKIRI_SMIL: BundledAdapter = BundledAdapter {
     version: "1",
 };
 
-pub const BUILTIN_SIGLUS_ID: &str = SIGLUS.id;
-pub const BUILTIN_SFA16_ID: &str = SFA16.id;
-pub const BUILTIN_KIRIKIRI_SMIL_ID: &str = KIRIKIRI_SMIL.id;
+const BUILTIN_SIGLUS_ID: &str = SIGLUS.id;
+const BUILTIN_SFA16_ID: &str = SFA16.id;
+pub(crate) const BUILTIN_KIRIKIRI_SMIL_ID: &str = KIRIKIRI_SMIL.id;
 
 /// Installed engine families presented by the library and their bundled versions.
 pub struct BuiltinFamily {
@@ -73,15 +73,17 @@ pub fn builtin_families() -> impl Iterator<Item = BuiltinFamily> {
         name,
         version: crate::vntextpatch::ADAPTER_VERSION,
     });
-    native.chain(
-        [SIGLUS, SFA16, KIRIKIRI_SMIL]
-            .into_iter()
-            .map(|adapter| BuiltinFamily {
-                key: adapter.id.trim_start_matches("engine.").to_owned(),
-                name: adapter.name,
-                version: adapter.version,
-            }),
-    )
+    native.chain([SIGLUS, SFA16, KIRIKIRI_SMIL].into_iter().map(|adapter| {
+        BuiltinFamily {
+            key: adapter
+                .id
+                .strip_prefix("engine.")
+                .unwrap_or(adapter.id)
+                .to_owned(),
+            name: adapter.name,
+            version: adapter.version,
+        }
+    }))
 }
 
 const RULE_FILE_LIMIT: usize = 128;
@@ -114,6 +116,18 @@ pub enum AdapterHandle {
 }
 
 impl AdapterHandle {
+    /// Resolve a probe's adapter ID when restoring a snapshot backed by a built-in adapter.
+    pub fn builtin_from_id(id: &str) -> Option<Self> {
+        match id {
+            BUILTIN_SIGLUS_ID => Some(Self::BuiltinSiglus),
+            BUILTIN_SFA16_ID => Some(Self::BuiltinSfa16),
+            BUILTIN_KIRIKIRI_SMIL_ID => Some(Self::BuiltinKirikiriSmil),
+            _ => crate::vntextpatch::parse_format(id).map(|format| Self::Native {
+                format: format.into(),
+            }),
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::Native { format } => format,

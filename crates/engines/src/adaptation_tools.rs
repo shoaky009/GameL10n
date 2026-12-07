@@ -428,28 +428,20 @@ pub(super) async fn query_engine_reference(
             params[key] = value.clone();
         }
     }
-    let needs_catalog = if name == "search_engine_references" {
+    if name == "search_engine_references" {
         params["sourceProjects"] = serde_json::from_str(REFERENCE_PROJECTS)?;
         let query = text(args, "query")?;
         let mut hints = components::list(query)?;
         params["formatManual"] = json!(include_str!("../../../third_party/msg-tool/README.md"));
         hints.truncate(6);
         params["localComponents"] = json!(hints);
-        let key: String = query
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect();
-        !matches!(key.as_str(), "siglus" | "siglusengine" | "scenepck")
-    } else if let Some(path) = args["path"].as_str()
+    }
+    if name == "inspect_engine_reference"
+        && let Some(path) = args["path"].as_str()
         && let Some(content) = source_document(path)
     {
         params["sourceDocument"] = json!(content);
-        false
     } else {
-        true
-    };
-    if needs_catalog {
         let catalog = service
             .adaptation_reference(workspace, state)
             .and_then(|pin| service.resolve_catalog(pin));

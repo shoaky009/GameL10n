@@ -55,6 +55,11 @@ fn render_desktop_preview_fixtures() {
     .unwrap();
     let ui = MainWindow::new().unwrap();
     let app = ui.global::<App>();
+    crate::workbench_ui::set_kind_labels(&app);
+    assert_eq!(
+        app.get_kind_labels().row_count(),
+        crate::workbench_ui::kind_filters().count()
+    );
     app.on_concise_text(|text| crate::recognition_ui::concise_text(&text).into());
     app.on_task_api_for(|operation, text| {
         crate::recognition_ui::task_api(&operation, &text).into()

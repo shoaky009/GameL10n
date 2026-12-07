@@ -4015,19 +4015,39 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(description["id"], "engine.siglus");
-        // Bundled searches work even when a recorded catalog is unavailable.
-        state.extra.insert("engineReference".into(), json!({}));
-        for query in ["Siglus", "SiglusEngine", "Scene.pck", "Siglus²", "Siglus𐐀"] {
-            let result = tools::query_engine_reference(
+        let search = async |state: &Session, query: &str| {
+            tools::query_engine_reference(
                 &service,
                 &workspace,
-                &state,
+                state,
                 "search_engine_references",
                 &json!({"query":query}),
                 &cancel,
             )
             .await
+            .unwrap()
+        };
+        service
+            .resolve_catalog(service.current_reference().unwrap())
             .unwrap();
+        let scene = search(&state, "Scene-Pck").await;
+        let registrations = scene["registrations"].as_array().unwrap();
+        assert!(!registrations.is_empty());
+        assert!(
+            registrations
+                .iter()
+                .all(|row| row["status"] == "upstream_release_table")
+        );
+        for query in ["Scene²Pck", "Scene𐐀Pck"] {
+            let alias = search(&state, query).await;
+            assert_eq!(alias["status"], "bundled");
+            assert_eq!(alias["registrations"], scene["registrations"]);
+            assert_eq!(alias["totalRegistrations"], scene["totalRegistrations"]);
+        }
+        // Bundled searches work even when a recorded catalog is unavailable.
+        state.extra.insert("engineReference".into(), json!({}));
+        for query in ["Siglus", "SiglusEngine", "Scene.pck", "Siglus²", "Siglus𐐀"] {
+            let result = search(&state, query).await;
             assert_eq!(result["status"], "bundled");
             assert_eq!(result["capability"], description);
         }

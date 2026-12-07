@@ -266,8 +266,7 @@ class ScriptTemplateTest(unittest.TestCase):
             self.assertEqual(rpa.read_entry(stream, script_entry), script_bytes)
 
     def test_rpa_rebuild_and_replacement_check_detect_untouched_media_mutation(self):
-        pin = json.loads((ROOT / 'third_party/engine-tools/current.json').read_text(encoding='utf-8-sig'))
-        library = str(ROOT / 'third_party/engine-tools/references' / pin['revision'] / 'library.zip')
+        library = str(reference_library())
         with tempfile.TemporaryDirectory() as directory, patch.object(sys, 'path', [library, *sys.path]):
             root = Path(directory)
             source = root / 'game.rpa'
@@ -308,8 +307,7 @@ class ScriptTemplateTest(unittest.TestCase):
                 TEMPLATE.archive.check_rpa_replacement(source, tampered, {'script.rpy'})
 
     def test_rpa3_renpy_rejects_archives_with_shadowing_rpyc(self):
-        pin = json.loads((ROOT / 'third_party/engine-tools/current.json').read_text(encoding='utf-8-sig'))
-        library = str(ROOT / 'third_party/engine-tools/references' / pin['revision'] / 'library.zip')
+        library = str(reference_library())
         with tempfile.TemporaryDirectory() as directory, patch.object(sys, 'path', [library, *sys.path]):
             root = Path(directory)
             source, package = root / 'source', root / 'package'

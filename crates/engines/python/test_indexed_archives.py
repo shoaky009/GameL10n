@@ -1,6 +1,5 @@
 """Selected member reads over the pinned archive library."""
 from io import BytesIO
-import json
 from pathlib import Path
 import struct
 import sys
@@ -9,10 +8,10 @@ import unittest
 from unittest.mock import patch
 import zlib
 
+from reference_test_library import reference_library
+
 ROOT = Path(__file__).resolve().parents[3]
-TOOLS = ROOT / "third_party/engine-tools"
-PIN = json.loads((TOOLS / "current.json").read_text(encoding="utf-8"))
-sys.path[:0] = [str(ROOT), str(TOOLS / "references" / PIN["revision"] / "library.zip")]
+sys.path[:0] = [str(ROOT), str(reference_library())]
 
 from adapters.components import engine_archive as archive, willplus_wsc
 from adapters.components.member_readback import build_readback, expected_members, record_members, verify_member

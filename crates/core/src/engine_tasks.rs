@@ -29,9 +29,7 @@ use gamel10n_engines::{
         AdaptationInputs, AdaptationLimits, AdaptationRequest, AdaptationResult,
         SMALL_EXTRACTION_THRESHOLD,
     },
-    discovery::{
-        ADAPTER_SRC_DIR, BUILTIN_KIRIKIRI_SMIL_ID, BUILTIN_SFA16_ID, BUILTIN_SIGLUS_ID, Inventory,
-    },
+    discovery::{ADAPTER_SRC_DIR, Inventory},
     protocol::{
         AdapterRequest, BuildMode, GAME_ROOT_DIR, OP_BUILD, OP_EXTRACT, OP_PROBE, OP_VALIDATE,
         PATCH_LOCATIONS_VERSION_HINT, ProbeResult,
@@ -2163,22 +2161,13 @@ impl Application {
         let adapter = if package.is_dir() {
             let (manifest, runtime) = PackageManifest::load_runtime(&package)?;
             manifest.handle(&runtime)?
-        } else if let Some(format) = gamel10n_engines::vntextpatch::parse_format(&probe.adapter_id)
-        {
-            AdapterHandle::Native {
-                format: format.into(),
-            }
-        } else if probe.adapter_id == BUILTIN_SIGLUS_ID {
-            AdapterHandle::BuiltinSiglus
-        } else if probe.adapter_id == BUILTIN_SFA16_ID {
-            AdapterHandle::BuiltinSfa16
-        } else if probe.adapter_id == BUILTIN_KIRIKIRI_SMIL_ID {
-            AdapterHandle::BuiltinKirikiriSmil
         } else {
-            return Err(CoreError::InvalidData(format!(
-                "适配器 {} {} 不存在或无法执行；已保存译文可继续校对和翻译。",
-                probe.adapter_id, probe.adapter_version
-            )));
+            AdapterHandle::builtin_from_id(&probe.adapter_id).ok_or_else(|| {
+                CoreError::InvalidData(format!(
+                    "适配器 {} {} 不存在或无法执行；已保存译文可继续校对和翻译。",
+                    probe.adapter_id, probe.adapter_version
+                ))
+            })?
         };
         let mut hashes = BTreeMap::new();
         for item in record

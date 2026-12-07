@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import zipfile
 
+from reference_test_library import reference_library
 from test_unity_serialized_file import ROOT, SerializedFile, container, text_payload
 
 
@@ -97,9 +98,7 @@ class UnityFSBundleTest(unittest.TestCase):
         self.assertFalse((self.root / 'invalid.bundle').exists())
 
     def test_pinned_module_and_copied_component_share_noop_and_budgets(self):
-        tools = ROOT / 'third_party/engine-tools'
-        pin = json.loads((tools / 'current.json').read_bytes())
-        library = tools / 'references' / pin['revision'] / 'library.zip'
+        library = reference_library()
         with zipfile.ZipFile(library) as archive:
             self.assertEqual(archive.read('python/archives/unityfs.py'),
                              (self.root / 'src/tools/unityfs.py').read_bytes())

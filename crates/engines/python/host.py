@@ -516,7 +516,7 @@ def manual_format_rows(manual, project):
                 yield project['id'], [*names, cells[2]], record
 
 
-def local_sources(request, query):
+def local_sources(request, query, library=None):
     projects = request.get('sourceProjects', [])
     selected = request.get('source')
     if selected and selected not in {p['id'] for p in projects}:
@@ -562,9 +562,9 @@ def local_sources(request, query):
         if project.get('formatTable') and request.get('formatManual'):
             collect(manual_format_rows(request['formatManual'], project))
     result = {}
-    if request.get('library') and (terms or source_ids):
+    if library and (terms or source_ids):
         try:
-            with zipfile.ZipFile(request['library']) as archive:
+            with zipfile.ZipFile(library) as archive:
                 collect(registry_rows(archive))
         except (OSError, zipfile.BadZipFile, KeyError, ValueError) as error:
             result['registryError'] = reference_limit(str(error), 500)
@@ -617,7 +617,7 @@ def search_engine_references(request):
         matches = [reference_summary(item, root) for _, item in ranked[:6]]
     except (OSError, zipfile.BadZipFile, KeyError, ValueError) as exception:
         error = reference_limit(str(exception), 500)
-    sources = local_sources(request, query)
+    sources = local_sources(request, query, library=request.get('library'))
     if files:
         sources['referenceFiles'] = files
     if request.get('localComponents'):

@@ -38,8 +38,15 @@ pub(crate) fn kind_filters() -> impl Iterator<Item = (&'static str, &'static str
     std::iter::once((FILTER_ALL, "全部类型")).chain(
         WorkbenchKind::FILTERS
             .iter()
-            .map(|&(kind, key)| (key, kind_label(kind))),
+            .map(|&kind| (kind.key(), kind_label(kind))),
     )
+}
+
+pub(crate) fn set_kind_labels(app: &App<'_>) {
+    let labels = kind_filters()
+        .map(|(_, label)| label.into())
+        .collect::<Vec<_>>();
+    app.set_kind_labels(ModelRc::new(VecModel::from(labels)));
 }
 
 pub(crate) const STATUS_FILTERS: [&str; 11] = [
