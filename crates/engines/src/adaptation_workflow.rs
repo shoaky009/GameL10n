@@ -195,11 +195,11 @@ mod tests {
     fn fixture(root: &Path) -> Session {
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(root.join("src/adapter.py"), "# writer").unwrap();
-        let mut state = Session {
+        let mut state = Session::from(SessionRecord {
             family: json!({"kind":"engine","key":"fixture","name":"Fixture"}),
             resource_patterns: vec!["*.json".into()],
-            ..Session::default()
-        };
+            ..Default::default()
+        });
         state.release_files.push(ReleaseFile {
             path: "src/adapter.py".into(),
             role: "source".into(),
@@ -272,7 +272,7 @@ mod tests {
             &json!({"passed":false,"stage":"verification","issues":[{"code":"timeout","stage":"full-translation-build"}]}),
         );
         let mut state: Session =
-            serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+            Session::from_snapshot(serde_json::to_value(state.record).unwrap()).unwrap();
         fs::write(root.path().join("src/adapter.py"), "# edited writer").unwrap();
         observe(
             &mut state,

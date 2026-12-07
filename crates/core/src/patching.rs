@@ -976,12 +976,12 @@ impl PatchInstaller {
         check_path(&current)?;
         let legacy = game.join(LEGACY_INSTALLER_DIR).join("patch-journal.json");
         check_path(&legacy)?;
-        let mut journal: Option<InstallationJournal> = if current.is_file() {
+        let mut journal: Option<InstallationJournal> = if current.try_exists()? {
             Some(read_installation_journal(&current)?)
         } else {
             None
         };
-        if legacy.is_file() {
+        if legacy.try_exists()? {
             let old = read_installation_journal(&legacy)?;
             if let Some(current) = &journal {
                 let left =

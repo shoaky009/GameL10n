@@ -1422,8 +1422,9 @@ mod tests {
         fs::write(&font_path, font()).unwrap();
         let mut state = Session::default();
         state
-            .extra
-            .insert("resourcePaths".into(), json!({"face.ttf":font_path}));
+            .bindings
+            .files
+            .insert("face.ttf".into(), font_path.clone());
         let args = json!({"patchTextQuery":"请","fonts":[{"path":"resources/face.ttf"}],"reportFile":"work/result.json"});
         let mut lines: BTreeMap<_, _> = (0..120)
             .map(|i| (format!("line-{i:03}"), json!("中")))

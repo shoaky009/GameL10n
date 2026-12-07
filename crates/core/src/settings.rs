@@ -637,7 +637,17 @@ impl Application {
 
     pub async fn save_project_settings(&self, id: &str, updates: Value) -> Result<(), CoreError> {
         // Keep the metadata read/modify/write atomic with task-summary recovery and removal.
-        let _project = self.lock_project(id).await?;
+        let project_guard = self.lock_project(id).await?;
+        self.save_project_settings_locked(id, updates, &project_guard)
+            .await
+    }
+
+    pub(crate) async fn save_project_settings_locked(
+        &self,
+        id: &str,
+        updates: Value,
+        _project_guard: &tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<(), CoreError> {
         let _lifecycle = self.project_lifecycle.lock().await;
         self.ensure_writable().await?;
         let mut project = self.store.get(id).await?;

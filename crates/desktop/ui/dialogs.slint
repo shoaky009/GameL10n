@@ -105,7 +105,7 @@ export component DialogLayer inherits FocusScope {
                     Caption { text: "配置名称"; } LineEdit { text <=> App.api-name; edited => { App.api-test-result = ""; } }
                     Caption { text: "API 地址"; } LineEdit { text <=> App.api-endpoint; placeholder-text: "http://localhost:8080/v1"; edited => { App.api-test-result = ""; } }
                     HorizontalLayout { spacing: 8px; ComboBox { model: ["Chat Completions", "Responses"]; current-index <=> App.api-protocol; selected => { App.api-test-result = ""; } } LineEdit { text <=> App.api-model; placeholder-text: "模型名称"; horizontal-stretch: 1; edited => { App.api-test-result = ""; } } }
-                    Caption { text: "API Key（本地服务可留空）"; } LineEdit { text <=> App.api-key; input-type: password; edited => { App.api-test-result = ""; } }
+                    Caption { text: "API Key（本地服务可留空）"; } LineEdit { text <=> App.api-key; input-type: password; edited => { App.api-key-edited = true; App.api-test-result = ""; } }
                     CheckBox { text: "记住 API Key（在本机加密保存）"; checked <=> App.api-remember-key; }
                     Caption { text: "分析输出上限（Token，仅用于智能识别与适配）"; }
                     LineEdit { text <=> App.api-output-tokens; input-type: number; placeholder-text: "64000（默认），可设置 128–128000，需在接口支持范围内"; edited => { App.api-test-result = ""; } }

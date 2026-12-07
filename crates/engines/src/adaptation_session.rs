@@ -14,7 +14,7 @@ pub(crate) struct HistoryStorage {
 
 pub(super) fn restore(path: &Path, state: &mut Session) -> Result<(), EngineError> {
     state.history_file = path.with_file_name("session-history.jsonl");
-    if let Some(storage) = &state.history_storage {
+    if let Some(storage) = &state.record.history_storage {
         if storage.bytes == 0 && storage.count == 0 && storage.base == 0 {
             return Ok(());
         }
@@ -53,7 +53,7 @@ pub(super) async fn save(path: &Path, state: &mut Session) -> Result<(), EngineE
     let added = state.messages[persisted..].to_vec();
     let mut offsets = state.history_offsets.clone();
     let keep_from = state.history_start;
-    let mut snapshot = serde_json::to_value(&*state)?;
+    let mut snapshot = state.record.clone();
     let path = path.to_owned();
     let history_file = path.with_file_name("session-history.jsonl");
     let saved_history_file = history_file.clone();
@@ -85,8 +85,8 @@ pub(super) async fn save(path: &Path, state: &mut Session) -> Result<(), EngineE
             offset: offsets.get(keep_from).copied().unwrap_or(end),
             digest,
         };
-        snapshot["historyStorage"] = serde_json::to_value(&storage)?;
-        snapshot["historyStart"] = json!(0);
+        snapshot.history_storage = Some(storage.clone());
+        snapshot.history_start = 0;
         write_json(&path, &snapshot).map_err(file_error)?;
         offsets.drain(..keep_from);
         Ok((storage, offsets))
@@ -230,8 +230,11 @@ mod tests {
         let path = root.path().join("adaptation/current/session.json");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut state = Session {
-            game_id: "fixture".into(),
-            game_directory: game.clone(),
+            record: SessionRecord {
+                game_id: "fixture".into(),
+                game_directory: game.clone(),
+                ..Default::default()
+            },
             messages: vec![json!({"role":"user","content":"saved progress"})],
             ..Default::default()
         };

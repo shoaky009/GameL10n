@@ -30,6 +30,7 @@ pub mod patch_install {
     pub const INSTALLED: i32 = 1;
     pub const LEGACY_INSTALLED: i32 = 2;
     pub const INTERRUPTED: i32 = 3;
+    pub const UNAVAILABLE: i32 = 4;
 }
 
 pub mod page_arg {

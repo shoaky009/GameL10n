@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 gamel10n-translation.workspace = true
 gamel10n-engines.workspace = true
+uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

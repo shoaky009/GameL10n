@@ -10,7 +10,9 @@ use crate::{
 use gamel10n_engines::protocol::ExtractionResult;
 use gamel10n_translation::files::{read_json, write_json, write_json_compact};
 use gamel10n_translation::{
-    execution::{MEMORY_DIR, TranslationEngine, TranslationOptions, TranslationRunResult},
+    execution::{
+        MEMORY_DIR, TranslationEngine, TranslationOptions, TranslationRunResult, TranslationTask,
+    },
     provider::OpenAiProvider,
 };
 use serde::{Deserialize, Serialize};
@@ -220,7 +222,8 @@ mod tests {
         assert!(!options.install_patch_after);
         assert_eq!(options.retranslation_id, Some("a".repeat(32)));
         let persisted =
-            serde_json::to_value(TranslationScope::from_options(&options, false)).unwrap();
+            serde_json::to_value(TranslationScope::from_options(options.clone(), None, false))
+                .unwrap();
         assert_eq!(persisted["unitIds"][0], "original-id");
         assert_eq!(persisted["buildPatchAfter"], true);
         assert_eq!(persisted["installPatchAfter"], false);
@@ -229,7 +232,8 @@ mod tests {
         let mut install_options = options;
         install_options.install_patch_after = true;
         let roundtrip: TranslationScope = serde_json::from_value(
-            serde_json::to_value(TranslationScope::from_options(&install_options, false)).unwrap(),
+            serde_json::to_value(TranslationScope::from_options(install_options, None, false))
+                .unwrap(),
         )
         .unwrap();
         assert!(roundtrip.options().install_patch_after);
@@ -259,7 +263,7 @@ mod tests {
         std::fs::write(&extraction, b"invalid extraction JSON").unwrap();
         let review = app.begin_review(&id).await.unwrap();
         let mut events = app.subscribe();
-        let run = app.translate_project(&id, options);
+        let run = app.translate_project(&id, options.clone());
         tokio::pin!(run);
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -286,7 +290,9 @@ mod tests {
             Err(CoreError::Engine(gamel10n_engines::EngineError::Cancelled))
         ));
         assert!(!app.task_state(&id).await.unwrap().running);
-        assert!(!app.translation_scope(&id).await.unwrap().unwrap().completed);
+        let paused = app.translation_scope(&id).await.unwrap().unwrap();
+        assert!(!paused.completed);
+        let task_id = paused.task_id.unwrap();
 
         std::fs::write(&extraction, original).unwrap();
         drop(permit);
@@ -301,6 +307,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(app.task_state(&id).await.unwrap().succeeded, Some(true));
+        let completed = app.translation_scope(&id).await.unwrap().unwrap();
+        assert!(completed.completed);
+        assert_eq!(completed.task_id, Some(task_id));
+        app.translate_project(&id, options).await.unwrap();
+        let next = app.translation_scope(&id).await.unwrap().unwrap();
+        assert_ne!(next.task_id.unwrap(), task_id);
+    }
+
+    #[tokio::test]
+    async fn a_committed_translation_cannot_resume_on_a_live_preview() {
+        let (_root, app, id, mut options) = trial_fixture().await;
+        options.build_patch_after = false;
+        let task_id = Some(uuid::Uuid::new_v4());
+        app.save_translation_scope(&id, TranslationScope::from_options(options, task_id, false))
+            .await
+            .unwrap();
+        let recognition = app.begin(&id, task_op::ADAPT, "正在识别。").await.unwrap();
+        let analysis = app.cached_analysis(&id).await.unwrap().unwrap();
+        app.publish_translation_preview(&id, Arc::new(analysis.extraction().clone()))
+            .await;
+        assert!(matches!(
+            app.resume_translation(&id, false).await,
+            Err(CoreError::ProjectBusy)
+        ));
+        let saved = app.translation_scope(&id).await.unwrap().unwrap();
+        assert_eq!(saved.task_id, task_id);
+        assert!(saved.preview_slot.is_none() && !saved.completed);
+        app.finish(&id, task_op::ADAPT, Err("暂停".into()))
+            .await
+            .unwrap();
+        drop(recognition);
+        assert_eq!(
+            app.resume_translation(&id, true)
+                .await
+                .unwrap()
+                .translations["line-1"],
+            "你好"
+        );
     }
 
     #[tokio::test]
@@ -690,6 +734,9 @@ mod tests {
     async fn trial_cancellation_at_build_transition_preserves_task_and_selection() {
         let (_root, app, id, options) = trial_fixture().await;
         let mut events = app.subscribe();
+        // Hold cache invalidation until the build's progress log can act as a barrier.
+        let mut cache_guard = Some(app.workbenches.lock().await);
+        let mut build_log_guard = None;
         let task = app.translate_project(&id, options);
         tokio::pin!(task);
         let mut cancelled_at_build = false;
@@ -699,13 +746,21 @@ mod tests {
                 tokio::select! {
                     biased;
                     event = events.recv() => {
-                        if let crate::AppEvent::TaskChanged(state) = event.unwrap() {
-                            if state.running && state.operation == "build" && !cancelled_at_build {
-                                assert!(matches!(app.begin(&id, "recognize", "blocked").await, Err(CoreError::ProjectBusy)));
-                                app.cancel(&id).await;
-                                cancelled_at_build = true;
+                        match event.unwrap() {
+                            crate::AppEvent::TranslationChanged { progress, .. } if progress.stage == "翻译完成" => {
+                                build_log_guard = Some(app.lock_log(&id).await);
+                                drop(cache_guard.take());
                             }
-                            states.push(state);
+                            crate::AppEvent::TaskChanged(state) => {
+                                if state.running && state.operation == "build" && !cancelled_at_build {
+                                    assert!(matches!(app.begin(&id, "recognize", "blocked").await, Err(CoreError::ProjectBusy)));
+                                    app.cancel(&id).await;
+                                    drop(build_log_guard.take());
+                                    cancelled_at_build = true;
+                                }
+                                states.push(state);
+                            }
+                            _ => {}
                         }
                     }
                     result = &mut task => break result,
@@ -735,6 +790,8 @@ struct Permit(Arc<TranslationScheduler>);
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TranslationScope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<uuid::Uuid>,
     pub unit_ids: Option<Vec<String>>,
     pub build_patch_after: bool,
     pub install_patch_after: bool,
@@ -747,27 +804,37 @@ pub struct TranslationScope {
 }
 impl TranslationScope {
     pub fn options(&self) -> TranslationOptions {
-        let mut options = self.options.clone().unwrap_or_default();
-        options.unit_ids = self.unit_ids.clone();
-        options.retranslation_id = self.retranslation_id.clone();
+        self.clone().into_options()
+    }
+
+    fn into_options(self) -> TranslationOptions {
+        let mut options = self.options.unwrap_or_default();
+        options.unit_ids = self.unit_ids;
+        options.retranslation_id = self.retranslation_id;
         options.build_patch_after = self.build_patch_after || self.install_patch_after;
         options.install_patch_after = self.install_patch_after;
         options
     }
-    fn from_options(options: &TranslationOptions, completed: bool) -> Self {
+    fn from_options(
+        options: TranslationOptions,
+        task_id: Option<uuid::Uuid>,
+        completed: bool,
+    ) -> Self {
         Self {
+            task_id,
             unit_ids: options.unit_ids.clone(),
             build_patch_after: options.build_patch_after || options.install_patch_after,
             install_patch_after: options.install_patch_after,
             completed,
             retranslation_id: options.retranslation_id.clone(),
-            options: Some(options.clone()),
+            options: Some(options),
             preview_slot: None,
         }
     }
 }
-pub(crate) enum TranslationInput {
+enum TranslationInput {
     Committed,
+    ResumeCommitted,
     Preview(Arc<CachedAnalysis>),
     ResumePreview(u8),
 }
@@ -864,10 +931,11 @@ impl Application {
     }
 
     /// Translates inside an existing project task and releases its scheduler permit before returning.
-    pub(crate) async fn translate_in_task(
+    async fn translate_in_task(
         &self,
         id: &str,
-        mut options: TranslationOptions,
+        options: &mut TranslationOptions,
+        task_id: Option<uuid::Uuid>,
         operation: &str,
         input: TranslationInput,
         cancellation: &CancellationToken,
@@ -903,21 +971,24 @@ impl Application {
         .await;
         match &input {
             TranslationInput::Preview(analysis) => {
-                self.save_preview_input(id, &options, Arc::clone(analysis))
+                let scope = TranslationScope::from_options(options.clone(), task_id, false);
+                self.save_preview_input(id, scope, Arc::clone(analysis))
                     .await?
             }
             TranslationInput::Committed if !options.candidate_only => {
-                self.save_translation_scope(id, &options, false).await?
+                let scope = TranslationScope::from_options(options.clone(), task_id, false);
+                self.save_translation_scope(id, scope).await?
             }
             _ => {}
         }
         // Release translation concurrency capacity before building, but keep the project task.
         let result = {
             let _permit = self.translation_permit(cancellation).await?;
-            let mode = if matches!(input, TranslationInput::ResumePreview(_)) {
-                MODE_CONTINUED
-            } else {
-                MODE_NEW
+            let mode = match input {
+                TranslationInput::ResumeCommitted | TranslationInput::ResumePreview(_) => {
+                    MODE_CONTINUED
+                }
+                TranslationInput::Committed | TranslationInput::Preview(_) => MODE_NEW,
             };
             let analysis = match input {
                 TranslationInput::Preview(analysis) => analysis,
@@ -928,7 +999,7 @@ impl Application {
                     gamel10n_translation::validate_units(&extraction.units)?;
                     Arc::new(CachedAnalysis::Preview(Arc::new(extraction)))
                 }
-                TranslationInput::Committed => self
+                TranslationInput::Committed | TranslationInput::ResumeCommitted => self
                     .cached_analysis(id)
                     .await?
                     .ok_or_else(|| CoreError::InvalidData("请先识别并提取游戏文本。".into()))?,
@@ -951,11 +1022,14 @@ impl Application {
                 let _ = progress_tx.send(progress);
             };
             let source = crate::workbench::TranslationSource::new(&analysis, &policy);
-            let run = engine.run(
+            let run = engine.run_task(
                 &analysis.extraction().units,
                 &providers,
                 &policy,
-                &options,
+                TranslationTask {
+                    id: task_id,
+                    options,
+                },
                 cancellation,
                 report,
             );
@@ -964,12 +1038,12 @@ impl Application {
                 tokio::select! {
                     result = &mut run => break result,
                     Some(progress) = progress_rx.recv() => {
-                        self.translation_progress(id, operation, &source, &options, progress).await;
+                        self.translation_progress(id, operation, &source, options, progress).await;
                     },
                 }
             };
             while let Ok(progress) = progress_rx.try_recv() {
-                self.translation_progress(id, operation, &source, &options, progress)
+                self.translation_progress(id, operation, &source, options, progress)
                     .await;
             }
             let metrics_succeeded = match &result {
@@ -999,14 +1073,21 @@ impl Application {
         id: &str,
         options: TranslationOptions,
     ) -> Result<TranslationRunResult, CoreError> {
-        self.run_translation(id, options, None).await
+        self.run_translation(
+            id,
+            options,
+            Some(uuid::Uuid::new_v4()),
+            TranslationInput::Committed,
+        )
+        .await
     }
 
     async fn run_translation(
         &self,
         id: &str,
-        options: TranslationOptions,
-        resume_slot: Option<u8>,
+        mut options: TranslationOptions,
+        task_id: Option<uuid::Uuid>,
+        mut input: TranslationInput,
     ) -> Result<TranslationRunResult, CoreError> {
         let operation = if options.retranslation_id.is_some() {
             task_op::RETRANSLATE
@@ -1018,9 +1099,14 @@ impl Application {
         let side_task = if operation == task_op::TRANSLATE
             && !options.build_patch_after
             && !options.install_patch_after
+            && !matches!(input, TranslationInput::ResumeCommitted)
         {
-            self.begin_preview_translation(id, resume_slot.is_some(), options.unit_ids.as_deref())
-                .await?
+            self.begin_preview_translation(
+                id,
+                matches!(input, TranslationInput::ResumePreview(_)),
+                options.unit_ids.as_deref(),
+            )
+            .await?
         } else {
             None
         };
@@ -1029,11 +1115,11 @@ impl Application {
             Some(task) => task,
             None => (self.begin(id, operation, "翻译任务等待执行。").await?, None),
         };
-        let input = match (resume_slot, preview) {
-            (Some(slot), _) => TranslationInput::ResumePreview(slot),
-            (_, Some(analysis)) => TranslationInput::Preview(analysis),
-            _ => TranslationInput::Committed,
-        };
+        if let Some(analysis) = preview
+            && matches!(input, TranslationInput::Committed)
+        {
+            input = TranslationInput::Preview(analysis);
+        }
         let operation = if parallel {
             task_op::PREVIEW_TRANSLATE
         } else {
@@ -1043,22 +1129,24 @@ impl Application {
         let mut patch = None;
         let mut installed = false;
         let result = async {
-            let options = if let Some(slot) = resume_slot {
-                let current = self
-                    .translation_scope(id)
-                    .await?
-                    .filter(|scope| !scope.completed && scope.preview_slot == Some(slot))
-                    .ok_or_else(|| {
-                        CoreError::InvalidData("上次翻译的范围已更新，请重新选择。".into())
-                    })?;
-                let mut saved = current.options();
-                saved.collect_translations = options.collect_translations;
-                saved
-            } else {
-                options
-            };
+            if matches!(
+                input,
+                TranslationInput::ResumeCommitted | TranslationInput::ResumePreview(_)
+            ) {
+                let current: ScopeHeader =
+                    read_json(&self.project_directory(id)?.join(TRANSLATION_SCOPE_FILE))?;
+                let slot = match input {
+                    TranslationInput::ResumePreview(slot) => Some(slot),
+                    _ => None,
+                };
+                if current.completed || current.task_id != task_id || current.preview_slot != slot {
+                    return Err(CoreError::InvalidData(
+                        "上次翻译的范围已更新，请重新选择。".into(),
+                    ));
+                }
+            }
             let result = self
-                .translate_in_task(id, options.clone(), operation, input, &cancellation)
+                .translate_in_task(id, &mut options, task_id, operation, input, &cancellation)
                 .await?;
             if options.candidate_only || result.failed != 0 {
                 return Ok(result);
@@ -1087,7 +1175,8 @@ impl Application {
             if cancellation.is_cancelled() {
                 return Err(gamel10n_engines::EngineError::Cancelled.into());
             }
-            self.save_translation_scope(id, &options, true).await?;
+            self.save_translation_scope(id, TranslationScope::from_options(options, task_id, true))
+                .await?;
             Ok::<_, CoreError>(result)
         }
         .await;
@@ -1125,13 +1214,18 @@ impl Application {
         let scope = self
             .translation_scope(id)
             .await?
+            .filter(|scope| !scope.completed)
             .ok_or_else(|| CoreError::InvalidData("找不到可继续的翻译任务。".into()))?;
-        if scope.preview_slot.is_some() {
+        let input = if let Some(slot) = scope.preview_slot {
             self.open_project(id).await?;
-        }
-        let mut options = scope.options();
+            TranslationInput::ResumePreview(slot)
+        } else {
+            TranslationInput::ResumeCommitted
+        };
+        let task_id = scope.task_id;
+        let mut options = scope.into_options();
         options.collect_translations = collect_translations;
-        self.run_translation(id, options, scope.preview_slot).await
+        self.run_translation(id, options, task_id, input).await
     }
 
     async fn report_translation_progress(
@@ -1179,11 +1273,10 @@ impl Application {
     async fn save_preview_input(
         &self,
         id: &str,
-        options: &TranslationOptions,
+        mut scope: TranslationScope,
         analysis: Arc<CachedAnalysis>,
     ) -> Result<(), CoreError> {
         let directory = self.project_directory(id)?;
-        let mut scope = TranslationScope::from_options(options, false);
         tokio::task::spawn_blocking(move || -> Result<(), CoreError> {
             let scope_path = directory.join(TRANSLATION_SCOPE_FILE);
             let previous = saved_preview_slot(&directory);
@@ -1227,15 +1320,13 @@ impl Application {
         .await?
     }
 
-    pub(crate) async fn save_translation_scope(
+    async fn save_translation_scope(
         &self,
         id: &str,
-        options: &TranslationOptions,
-        completed: bool,
+        scope: TranslationScope,
     ) -> Result<(), CoreError> {
         let directory = self.store.directory(id)?;
         let path = directory.join(TRANSLATION_SCOPE_FILE);
-        let scope = TranslationScope::from_options(options, completed);
         tokio::task::spawn_blocking(move || -> Result<(), CoreError> {
             write_json(&path, &scope)?;
             for slot in 0..=MAX_PREVIEW_SLOT {
@@ -1327,16 +1418,19 @@ fn preview_input_path(
         .join(format!("translation-input-{slot}.json")))
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ScopeHeader {
+    task_id: Option<uuid::Uuid>,
+    completed: bool,
+    preview_slot: Option<u8>,
+}
+
 pub(crate) fn saved_preview_slot(directory: &std::path::Path) -> Option<u8> {
     if !(0..=MAX_PREVIEW_SLOT)
         .any(|slot| preview_input_path(directory, slot).is_ok_and(|path| path.is_file()))
     {
         return None;
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct ScopeHeader {
-        preview_slot: Option<u8>,
     }
     let slot = read_json::<ScopeHeader>(&directory.join(TRANSLATION_SCOPE_FILE))
         .ok()?

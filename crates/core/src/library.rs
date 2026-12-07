@@ -128,13 +128,14 @@ impl ProjectLibraryState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum PatchInstallState {
     #[default]
     NotInstalled,
     Installed,
     LegacyInstalled,
     Interrupted,
+    Unavailable(String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -229,8 +230,17 @@ fn inspect_installed_patch(
     latest: Option<&PatchResult>,
 ) -> (InstalledPatchInfo, Option<PatchResult>) {
     let installer = PatchInstaller::new(root.to_path_buf());
-    let Ok(journal) = installer.read_journal(game_directory) else {
-        return (InstalledPatchInfo::default(), None);
+    let journal = match installer.read_journal(game_directory) {
+        Ok(journal) => journal,
+        Err(error) => {
+            return (
+                InstalledPatchInfo {
+                    state: PatchInstallState::Unavailable(error.to_string()),
+                    ..Default::default()
+                },
+                None,
+            );
+        }
     };
     let latest_id = latest.and_then(|patch| patch_id_from_dir(&patch.patch_directory));
     if journal.operation_pending() {
@@ -324,6 +334,7 @@ pub(crate) fn collect_disk_library_state(
     }
 
     match installed.state {
+        PatchInstallState::Unavailable(_) => {}
         PatchInstallState::Installed => {
             state.install_pending = false;
             state.legacy_installed = false;
@@ -391,10 +402,10 @@ pub(crate) fn collect_disk_library_state(
         }
     }
 
-    if let Some(outdated) = patch_outdated {
-        state.patch_outdated = state.has_installed_patch() && outdated;
-    } else if !state.has_installed_patch() {
-        state.patch_outdated = false;
+    if let Some(outdated) = patch_outdated
+        && matches!(installed.state, PatchInstallState::Installed | PatchInstallState::LegacyInstalled)
+    {
+        state.patch_outdated = outdated;
     }
     state
 }
@@ -473,7 +484,7 @@ impl Application {
         let project = self.store.get(id).await?;
         let root = self.project_directory(id)?;
         let game_directory = project.game_directory.clone();
-        let (latest, latest_runtime, installed, installed_patch, baseline_texts, ignored_missing, diff_against_installed) =
+        let (latest, latest_runtime, installed, baseline_texts, ignored_missing, diff_against_installed) =
             tokio::task::spawn_blocking(move || -> Result<_, CoreError> {
                 let latest = read_latest_patch_sync(&root);
                 let installer = PatchInstaller::new(root.clone());
@@ -483,21 +494,18 @@ impl Application {
                 let (installed, installed_patch) =
                     inspect_installed_patch(&root, &game_directory, latest.as_ref());
                 let (baseline_dir, baseline_patch, diff_against_installed) =
-                    if matches!(
-                        installed.state,
-                        PatchInstallState::Installed | PatchInstallState::LegacyInstalled
-                    ) {
-                        (
+                    match installed.state {
+                        PatchInstallState::Installed | PatchInstallState::LegacyInstalled => (
                             installed.patch_directory.as_deref(),
                             installed_patch.as_ref(),
                             true,
-                        )
-                    } else {
-                        (
+                        ),
+                        PatchInstallState::NotInstalled | PatchInstallState::Interrupted => (
                             latest.as_ref().map(|p| p.patch_directory.as_path()),
                             latest.as_ref(),
                             false,
-                        )
+                        ),
+                        PatchInstallState::Unavailable(_) => (None, None, false),
                     };
                 let baseline_texts = match baseline_dir {
                     Some(dir) => Application::read_patch_text_map(dir, false).ok().flatten(),
@@ -508,7 +516,6 @@ impl Application {
                     latest,
                     latest_runtime,
                     installed,
-                    installed_patch,
                     baseline_texts,
                     ignored_missing,
                     diff_against_installed,
@@ -536,18 +543,14 @@ impl Application {
                     !installed.matches_latest
                 }
                 PatchInstallState::NotInstalled | PatchInstallState::Interrupted => true,
+                PatchInstallState::Unavailable(_) => false,
             };
-        let outdated_for_installed = diff_against_installed
-            && translation_diff
-                .as_ref()
-                .is_some_and(|diff| diff.changed() > 0);
-        let _ = installed_patch;
+        let outdated_for_installed = translation_diff
+            .as_ref()
+            .filter(|_| diff_against_installed)
+            .map(|diff| diff.changed() > 0);
         let _ = self
-            .sync_project_library_state(
-                id,
-                summary.as_ref(),
-                diff_against_installed.then_some(outdated_for_installed),
-            )
+            .sync_project_library_state(id, summary.as_ref(), outdated_for_installed)
             .await;
 
         Ok(ProjectPatchStatus {
@@ -903,6 +906,27 @@ mod tests {
         );
         let refreshed = app.open_project(&project.id).await.unwrap();
         assert!(ProjectLibraryState::from_extra(&refreshed.extra).patch_outdated);
+
+        let confirmed = ProjectLibraryState::from_extra(&refreshed.extra);
+        let texts = root.join(PATCHES_DIR).join(format!("{patch_id}{PATCH_TEXTS_SUFFIX}"));
+        let snapshot = fs::read(&texts).unwrap();
+        fs::remove_file(&texts).unwrap();
+        let unavailable = app.project_patch_status(&project.id).await.unwrap();
+        assert!(unavailable.translation_diff.is_none());
+        let persisted = app.store.get(&project.id).await.unwrap();
+        assert_eq!(ProjectLibraryState::from_extra(&persisted.extra), confirmed);
+        fs::write(texts, snapshot).unwrap();
+
+        let journal = PatchInstaller::new(root.clone()).journal_path();
+        let receipt = fs::read(&journal).unwrap();
+        fs::write(&journal, "{").unwrap();
+        let unavailable = app.project_patch_status(&project.id).await.unwrap();
+        assert!(matches!(unavailable.installed.state, PatchInstallState::Unavailable(_)));
+        assert!(!unavailable.latest_not_installed && unavailable.translation_diff.is_none());
+        let persisted = app.store.get(&project.id).await.unwrap();
+        assert_eq!(ProjectLibraryState::from_extra(&persisted.extra), confirmed);
+        assert_eq!(fs::read(game.join("script.txt")).unwrap(), patched_bytes);
+        fs::write(journal, receipt).unwrap();
 
         // Edit back to original -> diff drops back to 0 and clears outdated flag.
         app.save_translation_edit(&project.id, "u1", "你好".into(), true)

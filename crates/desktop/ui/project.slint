@@ -431,7 +431,7 @@ export component PatchPage inherits ScrollView {
                     VerticalLayout { alignment: center; horizontal-stretch: 0;
                         StatusDot {
                             size: 8px;
-                            tint: App.patch-install-state == 3 ? Theme.error
+                            tint: (App.patch-install-state == 3 || App.patch-install-state == 4) ? Theme.error
                                 : App.patch-pending-changes > 0 || App.patch-latest-not-installed ? Theme.pending
                                 : App.patch-install-state == 1 || App.patch-install-state == 2 ? Theme.success
                                 : Theme.muted;
@@ -440,7 +440,7 @@ export component PatchPage inherits ScrollView {
                     Label {
                         text: App.patch-install-summary;
                         font-weight: 600;
-                        color: App.patch-install-state == 3 ? Theme.error : Theme.title;
+                        color: (App.patch-install-state == 3 || App.patch-install-state == 4) ? Theme.error : Theme.title;
                         horizontal-stretch: 1;
                         min-width: 0px;
                     }

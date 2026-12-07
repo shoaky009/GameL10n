@@ -140,6 +140,24 @@ fn update_api_profile(profile: &mut ApiProfile, input: &UiInput) -> Result<(), C
     Ok(())
 }
 
+fn api_key_update(profile: &ApiProfile, input: &UiInput) -> Result<Option<String>, CoreError> {
+    let remembered = !profile.requires_session_key;
+    let storage_changed = input.api_remember_key != remembered;
+    if !input.api_key_edited && !input.api_copying && !input.api_id.is_empty() && !storage_changed {
+        return Ok(None);
+    }
+    let key = input.api_key.trim();
+    if key.is_empty()
+        && !input.api_key_edited
+        && (profile.encrypted_api_key.is_some() || profile.requires_session_key)
+    {
+        return Err(CoreError::InvalidData(
+            "请重新填写 API Key 以复制配置或更改密钥保存方式。".into(),
+        ));
+    }
+    Ok(Some(key.to_owned()))
+}
+
 fn draft_matches(ui: &crate::view::MainWindow, input: &UiInput) -> bool {
     let app = ui.global::<App>();
     app.get_api_id().as_str() == input.api_id
@@ -147,6 +165,7 @@ fn draft_matches(ui: &crate::view::MainWindow, input: &UiInput) -> bool {
         && app.get_api_endpoint().as_str() == input.api_endpoint
         && app.get_api_model().as_str() == input.api_model
         && app.get_api_key().as_str() == input.api_key
+        && app.get_api_key_edited() == input.api_key_edited
         && app.get_api_protocol() == input.api_protocol
         && app.get_api_format() == input.api_format
         && app.get_api_reasoning() == input.api_reasoning
@@ -156,6 +175,8 @@ fn draft_matches(ui: &crate::view::MainWindow, input: &UiInput) -> bool {
 }
 
 pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), CoreError> {
+    let root_generation = ctx.root_generation.clone();
+    let epoch = root_generation.load(std::sync::atomic::Ordering::Relaxed);
     let host = ctx.app().await;
     let settings = host.settings().await?;
     let project = if let Some(id) = project_id {
@@ -257,15 +278,13 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
     let project_id = project_id.map(str::to_owned);
     ctx.update(move |ui| {
         let a = ui.global::<App>();
-        if project_id
-            .as_deref()
-            .is_some_and(|id| a.get_project_id().as_str() != id)
+        if root_generation.load(std::sync::atomic::Ordering::Relaxed) != epoch
+            || a.get_settings_project_id().as_str() != project_id.as_deref().unwrap_or("")
         {
             return;
         }
-        if project_id.is_none() && a.get_page() == page::PROJECT && !a.get_project_id().is_empty() {
-            return;
-        }
+        a.set_loaded_settings_project_id(a.get_settings_project_id());
+        a.set_settings_loaded(true);
         a.set_apis(ModelRc::new(VecModel::from(apis)));
         a.set_api_names(ModelRc::new(VecModel::from(names)));
         a.set_repair_api_names(ModelRc::new(VecModel::from(repair_names)));
@@ -344,15 +363,9 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
                 .unwrap_or(DEFAULT_TRANSLATION_STYLE)
                 .into(),
         );
-        let terminology = ps
-            .get(project_settings_keys::TERMINOLOGY)
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let terminology_count =
-            gamel10n_core::workbench::parse_terminology(&Value::String(terminology.to_owned()))
-                .len() as i32;
-        a.set_terminology(terminology.into());
-        a.set_terminology_count(terminology_count);
+        let terminology = &ps[project_settings_keys::TERMINOLOGY];
+        let count = gamel10n_core::workbench::parse_terminology(terminology).len();
+        crate::terminology_ui::load_terminology(&a, terminology, count);
         a.set_has_json_batch_api(has_json_batch_api);
         a.set_batch_size(
             ps.get(project_settings_keys::BATCH_SIZE)
@@ -417,7 +430,17 @@ fn project_settings_updates(
             updates = adaptation_budget_updates(input)?;
             updates[project_settings_keys::TARGET_LANGUAGE] = json!(input.language);
             updates[project_settings_keys::STYLE] = json!(input.style);
-            updates[project_settings_keys::TERMINOLOGY] = json!(input.terminology);
+            if input.terminology_edited {
+                updates[project_settings_keys::TERMINOLOGY] = if input.terminology_is_object {
+                    let map: serde_json::Map<String, Value> =
+                        serde_json::from_str(&input.terminology).map_err(|error| {
+                            CoreError::InvalidData(format!("术语表应为 JSON 对象：{error}"))
+                        })?;
+                    Value::Object(map)
+                } else {
+                    Value::String(input.terminology.clone())
+                };
+            }
             updates[project_settings_keys::BATCH_SIZE] = json!(input.batch_size);
         }
         _ => {}
@@ -517,20 +540,22 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 "analysis" => ConnectionTestKind::Analysis,
                 _ => return Err(CoreError::InvalidData("未知的接口测试类型。".into())),
             };
-            let (profile, key) = if input.api_test_draft {
-                let mut profile = ApiProfile::default();
+            let mut profile = host
+                .settings()
+                .await?
+                .api_configuration
+                .profiles
+                .into_iter()
+                .find(|profile| profile.id == input.api_id)
+                .unwrap_or_default();
+            let key = if input.api_test_draft {
+                let key = api_key_update(&profile, input)?;
                 update_api_profile(&mut profile, input)?;
-                (profile, Some(input.api_key.trim().to_owned()))
+                key
+            } else if profile.id.is_empty() {
+                return Err(CoreError::InvalidData("请先选择模型配置。".into()));
             } else {
-                let profile = host
-                    .settings()
-                    .await?
-                    .api_configuration
-                    .profiles
-                    .into_iter()
-                    .find(|profile| profile.id == input.api_id)
-                    .ok_or_else(|| CoreError::InvalidData("请先选择模型配置。".into()))?;
-                (profile, None)
+                None
             };
             let cancellation = ctx
                 .session
@@ -606,6 +631,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 a.set_api_endpoint("".into());
                 a.set_api_model("".into());
                 a.set_api_key("".into());
+                a.set_api_key_edited(false);
                 a.set_api_protocol(PROTOCOL_INDEX_CHAT_COMPLETIONS);
                 a.set_api_format(FORMAT_INDEX_JSON_BATCH);
                 a.set_api_reasoning(REASONING_INDEX_DEFAULT);
@@ -649,6 +675,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                     }
                 }
                 a.set_api_remember_key(!p.requires_session_key);
+                a.set_api_key_edited(false);
                 a.set_api_protocol(if p.protocol == PROTOCOL_RESPONSES {
                     PROTOCOL_INDEX_RESPONSES
                 } else {
@@ -689,14 +716,13 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 .into_iter()
                 .find(|p| p.id == input.api_id);
             let mut p = old.unwrap_or_else(ApiProfile::default);
-            if let Err(error) = update_api_profile(&mut p, input) {
-                ctx.update(|ui| ui.global::<App>().set_modal(modal::API.into()));
-                return Err(error);
+            let saved = async {
+                let key = api_key_update(&p, input)?;
+                update_api_profile(&mut p, input)?;
+                host.save_api_profile(p, key, input.api_remember_key).await
             }
-            let id = match host
-                .save_api_profile(p, Some(input.api_key.trim().into()), input.api_remember_key)
-                .await
-            {
+            .await;
+            let id = match saved {
                 Ok(id) => id,
                 Err(error) => {
                     ctx.update(|ui| ui.global::<App>().set_modal(modal::API.into()));
@@ -709,6 +735,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 a.set_api_copying(false);
                 a.set_api_key("".into());
                 a.set_api_test_result("".into());
+                a.set_error("".into());
             });
             refresh(ctx, None).await?;
         }
@@ -797,6 +824,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                     a.set_language(original.language.into());
                     a.set_style(original.style.into());
                     a.set_terminology(original.terminology.into());
+                    a.set_terminology_edited(original.terminology_edited);
                     a.set_batch_size(original.batch_size);
                     if !edits_budget {
                         a.set_budget(original.budget.into());
@@ -896,6 +924,71 @@ mod tests {
     }
 
     #[test]
+    fn an_unavailable_saved_key_survives_unrelated_edits() {
+        let profile = ApiProfile {
+            encrypted_api_key: Some("fixture".into()),
+            ..Default::default()
+        };
+        let mut input = UiInput {
+            api_id: "existing".into(),
+            api_remember_key: true,
+            ..Default::default()
+        };
+        assert_eq!(api_key_update(&profile, &input).unwrap(), None);
+        input.api_remember_key = false;
+        assert!(api_key_update(&profile, &input).is_err());
+        input.api_copying = true;
+        assert!(api_key_update(&profile, &input).is_err());
+        input.api_key_edited = true;
+        assert_eq!(
+            api_key_update(&profile, &input).unwrap().as_deref(),
+            Some("")
+        );
+        input.api_key = "replacement".into();
+        assert_eq!(
+            api_key_update(&profile, &input).unwrap().as_deref(),
+            Some("replacement")
+        );
+    }
+
+    #[test]
+    fn switching_scope_disables_the_previous_settings_form_until_loaded() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = crate::view::MainWindow::new().unwrap();
+        let app = ui.global::<App>();
+        app.set_project_id("project".into());
+        app.set_page(page::PROJECT);
+        app.set_loaded_settings_project_id(app.get_settings_project_id());
+        app.set_settings_loaded(true);
+        assert!(app.get_settings_ready());
+        app.set_page(page::APIS);
+        assert!(!app.get_settings_ready());
+        assert_eq!(app.get_settings_project_id(), "");
+        app.set_loaded_settings_project_id(app.get_settings_project_id());
+        assert!(app.get_settings_ready());
+        app.set_page(page::PROJECT);
+        assert!(!app.get_settings_ready());
+    }
+
+    #[test]
+    fn object_glossary_edits_preserve_json_and_unedited_forms_skip_the_field() {
+        let object = json!({"a=b": "value\ncontinued"});
+        let mut input = UiInput {
+            terminology_is_object: true,
+            terminology: object.to_string(),
+            ..loaded_input()
+        };
+        let save = |input: &UiInput| {
+            project_settings_updates("save-project-settings", input, None, None, Vec::new(), 0)
+        };
+        assert!(save(&input).unwrap().get("terminology").is_none());
+        input.terminology_edited = true;
+        assert_eq!(save(&input).unwrap()["terminology"], object);
+        input.terminology = "incomplete".into();
+        assert!(save(&input).is_err());
+    }
+
+    #[test]
     fn saving_translation_options_does_not_pin_global_defaults() {
         let input = UiInput {
             style: "保留原文语气".into(),
@@ -915,7 +1008,7 @@ mod tests {
             updates,
             json!({
                 "targetLanguage": "简体中文", "style": "保留原文语气",
-                "terminology": "", "batchSize": 50
+                "batchSize": 50
             })
         );
     }

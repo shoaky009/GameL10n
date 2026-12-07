@@ -360,13 +360,15 @@ pub(super) fn update(state: &mut Session, args: &Value) -> Result<(), EngineErro
 
 fn trim_references(state: &mut Session) {
     let pinned: BTreeSet<_> = state
+        .record
         .decision
         .hypotheses
         .iter()
         .flat_map(|h| h.evidence.iter())
         .collect();
-    while state.decision.evidence_refs.len() > MAX_REFERENCES {
+    while state.record.decision.evidence_refs.len() > MAX_REFERENCES {
         let Some(index) = state
+            .record
             .decision
             .evidence_refs
             .iter()
@@ -374,7 +376,7 @@ fn trim_references(state: &mut Session) {
         else {
             break;
         };
-        state.decision.evidence_refs.remove(index);
+        state.record.decision.evidence_refs.remove(index);
     }
 }
 
@@ -805,10 +807,10 @@ mod tests {
             "a".repeat(4090),
             "中".repeat(3500)
         );
-        let mut state = Session {
+        let mut state = Session::from(SessionRecord {
             user_instruction: full.clone(),
             ..Default::default()
-        };
+        });
         let context = snapshot(&state, root.path(), &BTreeSet::new(), false);
         let preview = context["userInstruction"].as_str().unwrap();
         assert!(preview.starts_with("启动崩溃") && preview.ends_with("异常结束"));
@@ -857,9 +859,9 @@ mod tests {
             "profile":{"version":2,"text_offset":3600}}]),
         );
         let first = build(&mut state, root.path(), &BTreeSet::new()).unwrap();
-        let serialized = serde_json::to_value(&state).unwrap();
+        let serialized = serde_json::to_value(&state.record).unwrap();
         state.sample_checks.record(Instant::now(), 1, 4096, true);
-        assert_eq!(serde_json::to_value(&state).unwrap(), serialized);
+        assert_eq!(serde_json::to_value(&state.record).unwrap(), serialized);
         let second = build(&mut state, root.path(), &BTreeSet::new()).unwrap();
         assert_eq!(second.replay.messages, first.replay.messages);
         assert_eq!(second.components["snapshotBytes"], 0);
@@ -871,10 +873,10 @@ mod tests {
     async fn switching_problems_appends_context_and_keeps_pinned_archived_evidence() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("session.json");
-        let mut state = Session {
+        let mut state = Session::from(SessionRecord {
             objective: "Develop".into(),
             ..Default::default()
-        };
+        });
         state
             .extra
             .insert("resourceHashes".into(), json!({"archive.bin":"input-v1"}));
@@ -967,7 +969,10 @@ mod tests {
     #[test]
     fn legacy_sessions_bootstrap_real_results_without_promoting_model_claims() {
         let mut state = Session {
-            summary: "Everything is verified".into(),
+            record: SessionRecord {
+                summary: "Everything is verified".into(),
+                ..Default::default()
+            },
             messages: vec![
                 json!({"type":"reasoning","encrypted_content":"keep"}),
                 json!({"type":"function_call","call_id":"a","name":"run_engine_python"}),
@@ -1119,10 +1124,10 @@ mod tests {
     #[test]
     fn consecutive_turns_preserve_decision_and_history_prefix_and_inject_omitted_protocol() {
         let root = tempfile::tempdir().unwrap();
-        let mut state = Session {
+        let mut state = Session::from(SessionRecord {
             objective: "Develop".into(),
             ..Default::default()
-        };
+        });
         state.extra.insert("protocolRead".into(), json!(true));
         let protocol_call = ToolCall {
             id: "proto".into(),

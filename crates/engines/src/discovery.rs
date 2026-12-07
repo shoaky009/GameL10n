@@ -106,6 +106,7 @@ pub enum AdapterHandle {
     },
     Python {
         entry: PathBuf,
+        #[serde(alias = "packageDirectory")]
         package_directory: Option<PathBuf>,
         id: String,
         version: String,
@@ -153,38 +154,43 @@ impl AdapterHandle {
                 version,
                 package_directory,
                 ..
-            } => {
-                let manifest = package_directory
-                    .as_deref()
-                    .filter(|directory| directory.join(PACKAGE_MANIFEST_FILE).is_file())
-                    .map(PackageManifest::load_runtime)
-                    .transpose()?
-                    .map(|(manifest, _)| manifest);
-                if manifest
-                    .as_ref()
-                    .is_some_and(|manifest| manifest.manifest_version != PYTHON_MANIFEST_VERSION)
-                {
-                    return Ok(None);
-                }
-                let (id, version) = manifest
-                    .as_ref()
-                    .map_or((id.as_str(), version.as_str()), |manifest| {
-                        (manifest.id.as_str(), manifest.version.as_str())
-                    });
-                if let Some(probe) =
-                    probe.filter(|probe| probe.adapter_id == id && probe.adapter_version == version)
-                    && let Some(encoding) = probe.fixed_output_encoding()?
-                {
-                    return Ok(Some(encoding));
-                }
-                if let Some(manifest) = manifest {
-                    return manifest.fixed_output_encoding();
-                }
-                Ok(None)
-            }
+            } => python_output_encoding(id, version, package_directory.as_deref(), probe),
             _ => Ok(None),
         }
     }
+}
+
+/// Reads the Python adapter's encoding constraint without opening its executable files.
+pub fn python_output_encoding(
+    id: &str,
+    version: &str,
+    directory: Option<&Path>,
+    probe: Option<&ProbeResult>,
+) -> Result<Option<FixedOutputEncoding>, EngineError> {
+    let manifest = directory
+        .filter(|directory| directory.join(PACKAGE_MANIFEST_FILE).is_file())
+        .map(|directory| PackageManifest::pinned_runtime(directory, id, version))
+        .transpose()?
+        .map(|(manifest, _)| manifest);
+    if manifest
+        .as_ref()
+        .is_some_and(|manifest| manifest.manifest_version != PYTHON_MANIFEST_VERSION)
+    {
+        return Ok(None);
+    }
+    let (id, version) = manifest.as_ref().map_or((id, version), |manifest| {
+        (manifest.id.as_str(), manifest.version.as_str())
+    });
+    if let Some(probe) =
+        probe.filter(|probe| probe.adapter_id == id && probe.adapter_version == version)
+        && let Some(encoding) = probe.fixed_output_encoding()?
+    {
+        return Ok(Some(encoding));
+    }
+    if let Some(manifest) = manifest {
+        return manifest.fixed_output_encoding();
+    }
+    Ok(None)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -232,7 +238,34 @@ impl PackageManifest {
 
     /// Resolves an explicitly verified Python replacement without changing a project's source identity.
     pub fn load_runtime(directory: &Path) -> Result<(Self, PathBuf), EngineError> {
+        Self::runtime_package(Self::load(directory)?, directory)
+    }
+
+    /// Restores an exact published adapter, including any verified migration for that version.
+    pub fn pinned_handle(
+        directory: &Path,
+        id: &str,
+        version: &str,
+    ) -> Result<AdapterHandle, EngineError> {
+        let (runtime, directory) = Self::pinned_runtime(directory, id, version)?;
+        runtime.handle(&directory)
+    }
+
+    fn pinned_runtime(
+        directory: &Path,
+        id: &str,
+        version: &str,
+    ) -> Result<(Self, PathBuf), EngineError> {
         let manifest = Self::load(directory)?;
+        if manifest.id != id || manifest.version != version {
+            return Err(EngineError::Rejected(format!(
+                "包清单与提取时的适配器 {id} {version} 不一致。"
+            )));
+        }
+        Self::runtime_package(manifest, directory)
+    }
+
+    fn runtime_package(manifest: Self, directory: &Path) -> Result<(Self, PathBuf), EngineError> {
         if !matches!(manifest.manifest_version, 2 | 3) {
             return Ok((manifest, directory.into()));
         }

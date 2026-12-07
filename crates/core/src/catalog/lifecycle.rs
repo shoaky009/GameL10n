@@ -133,7 +133,7 @@ impl EngineCatalog {
                 }
                 let recorded = lifecycle(setting, version)?;
                 if recorded.requires_confirmation && recorded.feedback.is_empty() {
-                    references.push(self.package_path(id, version)?);
+                    references.push(package_path(&self.root, id, version)?);
                 }
             }
         }

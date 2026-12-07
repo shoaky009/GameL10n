@@ -191,7 +191,7 @@ mod tests {
                 retry_after: None,
                 stream_timing: None,
             }));
-            let mut session = Session {
+            let mut session = Session::from(SessionRecord {
                 verification: Some(VerificationResult {
                     passed: false,
                     original_roundtrip_passed: true,
@@ -200,8 +200,8 @@ mod tests {
                     units: 12,
                     ..VerificationResult::default()
                 }),
-                ..Session::default()
-            };
+                ..Default::default()
+            });
             let completed = failed_result(
                 &mut session,
                 &error,

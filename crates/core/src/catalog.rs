@@ -725,15 +725,7 @@ impl EngineCatalog {
     }
 
     pub fn version_directory(&self, adapter_id: &str, version: &str) -> Result<PathBuf, CoreError> {
-        let path = self.package_path(adapter_id, version)?;
-        crate::patching::check_path(&path)?;
-        Ok(path)
-    }
-
-    fn package_path(&self, adapter_id: &str, version: &str) -> Result<PathBuf, CoreError> {
-        validate_family_id(adapter_id)?;
-        validate_part(version)?;
-        Ok(self.root.join(PACKAGES_DIR).join(adapter_id).join(version))
+        package_version_directory(&self.root, adapter_id, version)
     }
 
     /// Checks only the selected manifest and required entry files; payload hashes are checked for execution.
@@ -751,7 +743,7 @@ impl EngineCatalog {
         if detail.source != EngineLibrarySource::External {
             return Ok(detail);
         }
-        let directory = self.package_path(adapter_id, version)?;
+        let directory = package_path(&self.root, adapter_id, version)?;
         let manifest = safe_path(&directory, PACKAGE_MANIFEST_FILE)
             .and_then(|path| read_bounded_json::<Value>(&path, MAX_METADATA_JSON_BYTES));
         match manifest {
@@ -1287,7 +1279,7 @@ impl EngineCatalog {
         mut state: Value,
         retiring_project: Option<&str>,
     ) -> Result<EngineLibraryDeleteResult, CoreError> {
-        let path = self.package_path(adapter_id, version)?;
+        let path = package_path(&self.root, adapter_id, version)?;
         let mut cached = self.lock()?;
         let mut index = load_index(&self.root)?;
         if index
@@ -1914,6 +1906,22 @@ fn property<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value)
     })
+}
+
+pub(crate) fn package_version_directory(
+    extensions: &Path,
+    id: &str,
+    version: &str,
+) -> Result<PathBuf, CoreError> {
+    let path = package_path(extensions, id, version)?;
+    crate::patching::check_path(&path)?;
+    Ok(path)
+}
+
+fn package_path(extensions: &Path, id: &str, version: &str) -> Result<PathBuf, CoreError> {
+    validate_family_id(id)?;
+    validate_part(version)?;
+    Ok(extensions.join(PACKAGES_DIR).join(id).join(version))
 }
 
 pub(crate) fn validate_part(value: &str) -> Result<(), CoreError> {

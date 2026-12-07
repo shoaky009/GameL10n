@@ -4,6 +4,7 @@
 pub mod adapter_feedback;
 mod repair_history;
 mod application;
+mod extraction_adapter;
 pub mod catalog;
 pub mod cleanup;
 mod engine_review;
@@ -31,6 +32,7 @@ pub use application::{
     AppEvent, Application, LiveTranslationProgress, PreviewTranslationStatus, StoredAnalysis,
     TaskState, TextPage,
 };
+pub use extraction_adapter::ExtractionAdapter;
 pub use engine_review::ReviewState;
 pub use gamel10n_engines::{CancellationToken, ToolPaths};
 pub use gamel10n_translation::TranslationUnit;

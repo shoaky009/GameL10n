@@ -187,7 +187,9 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                 let scope = &refusal_scopes[index];
 
                 let mut current = next.groups;
-                if let Some(keys) = self.journal.refused_units.get(scope) {
+                if !self.options.candidate_only
+                    && let Some(keys) = self.journal.refused_units.get(scope)
+                {
                     let (refused, remaining): (Batch, Batch) = current
                         .into_iter()
                         .partition(|group| keys.contains(&memory_key(group[0], self.policy)));
@@ -220,12 +222,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     self.policy,
                     self.options,
                 );
-                let legacy_refusal = self
-                    .engine
-                    .directory
-                    .join(LEGACY_RESPONSES_DIR)
-                    .join(format!("{key}{LEGACY_REFUSAL_SUFFIX}"));
-                if self.journal.refusals.contains_key(&key) || legacy_refusal.is_file() {
+                if !self.options.candidate_only && self.previously_refused_batch(&key) {
                     ready.push_front(ReadyBatch {
                         providers: remaining_providers,
                         groups: current,
@@ -429,12 +426,16 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     let key = &task.intent.request_key;
                     if error.is_refusal() || provider.unusable_batch_output(&error) {
                         let next_failure = if error.is_refusal() {
-                            self.journal.refusals.insert(
-                                key.clone(),
-                                json!({
-                                    "request": task.intent, "recordedAt": now(), "diagnostic": error.diagnostic
-                                }),
-                            );
+                            if !self.options.candidate_only {
+                                self.journal.refusals.insert(
+                                    key.clone(),
+                                    json!({
+                                        "request": task.intent,
+                                        "recordedAt": now(),
+                                        "diagnostic": error.diagnostic,
+                                    }),
+                                );
+                            }
                             task.failure
                         } else {
                             ExecutionError::Invalid(format!("翻译 API 未返回有效结果。{reason}。"))
@@ -790,7 +791,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         prior_outcome_unknown: bool,
     ) -> Result<String, ExecutionError> {
         self.add_usage(&response.usage);
-        if !response.refused_ids.is_empty() {
+        if !self.options.candidate_only && !response.refused_ids.is_empty() {
             let refused = self
                 .journal
                 .refused_units
@@ -821,6 +822,17 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
     fn add_usage(&mut self, usage: &TokenUsage) {
         add_usage(&mut self.usage, usage);
         add_usage(&mut self.journal.usage, usage);
+    }
+
+    fn previously_refused_batch(&self, key: &str) -> bool {
+        self.journal.refusals.contains_key(key)
+            || (self.journal.refusal_task_id.is_none()
+                && self
+                    .engine
+                    .directory
+                    .join(LEGACY_RESPONSES_DIR)
+                    .join(format!("{key}{LEGACY_REFUSAL_SUFFIX}"))
+                    .is_file())
     }
 }
 

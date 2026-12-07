@@ -45,7 +45,7 @@ pub struct TerminologyExtraction {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TerminologySaveResult {
-    pub terminology: String,
+    pub terminology: Value,
     pub term_count: usize,
     pub changed_terms: Vec<String>,
     pub affected_unit_ids: Vec<String>,
@@ -352,14 +352,30 @@ impl Application {
         if entries.is_empty() {
             return Err(CoreError::InvalidData("请至少选择一条术语。".into()));
         }
+        let guard = self.lock_project(id).await?;
+        self.ensure_writable().await?;
         let project = self.store.get(id).await?;
-        let before_raw = project
-            .settings
-            .get(project_settings_keys::TERMINOLOGY)
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let merged = merge_terminology_text(before_raw, entries)?;
-        self.save_project_terminology_with_impact(id, merged).await
+        let existing = &project.settings[project_settings_keys::TERMINOLOGY];
+        let merged = if let Some(map) = existing.as_object() {
+            let mut map = map.clone();
+            for (source, target) in entries {
+                let (source, target) = validate_term_entry(source, target)?;
+                map.insert(source, Value::String(target));
+            }
+            Value::Object(map)
+        } else {
+            Value::String(merge_terminology_text(
+                existing.as_str().unwrap_or(""),
+                entries,
+            )?)
+        };
+        self.save_with_terminology(
+            id,
+            &project.settings,
+            json!({project_settings_keys::TERMINOLOGY: merged}),
+            &guard,
+        )
+        .await
     }
 
     /// Saves raw terminology text and computes translated units affected before cache invalidation.
@@ -368,30 +384,16 @@ impl Application {
         id: &str,
         terminology: String,
     ) -> Result<TerminologySaveResult, CoreError> {
+        let guard = self.lock_project(id).await?;
+        self.ensure_writable().await?;
         let project = self.store.get(id).await?;
-        let before = parse_terminology(
-            project
-                .settings
-                .get(project_settings_keys::TERMINOLOGY)
-                .unwrap_or(&Value::Null),
-        );
-        let after = parse_terminology(&Value::String(terminology.clone()));
-        let changed_terms = changed_terminology_keys(&before, &after);
-        // Compute impacted translated rows before saving invalidates TranslationMemory keys.
-        let affected_unit_ids = self
-            .translated_unit_ids_matching_terms(id, &changed_terms)
-            .await?;
-        self.save_project_settings(
+        self.save_with_terminology(
             id,
-            json!({ project_settings_keys::TERMINOLOGY: terminology }),
+            &project.settings,
+            json!({project_settings_keys::TERMINOLOGY: terminology}),
+            &guard,
         )
-        .await?;
-        Ok(TerminologySaveResult {
-            terminology,
-            term_count: after.len(),
-            changed_terms,
-            affected_unit_ids,
-        })
+        .await
     }
 
     /// Computes affected translated units for an arbitrary settings save before persisting it.
@@ -400,33 +402,39 @@ impl Application {
         id: &str,
         updates: Value,
     ) -> Result<Option<TerminologySaveResult>, CoreError> {
-        let Some(new_raw) = updates
-            .get(project_settings_keys::TERMINOLOGY)
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
+        if updates.get(project_settings_keys::TERMINOLOGY).is_none() {
             self.save_project_settings(id, updates).await?;
             return Ok(None);
-        };
+        }
+        let guard = self.lock_project(id).await?;
+        self.ensure_writable().await?;
         let project = self.store.get(id).await?;
-        let before = parse_terminology(
-            project
-                .settings
-                .get(project_settings_keys::TERMINOLOGY)
-                .unwrap_or(&Value::Null),
-        );
-        let after = parse_terminology(&Value::String(new_raw.clone()));
+        self.save_with_terminology(id, &project.settings, updates, &guard)
+            .await
+            .map(Some)
+    }
+
+    async fn save_with_terminology(
+        &self,
+        id: &str,
+        settings: &Value,
+        updates: Value,
+        guard: &tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<TerminologySaveResult, CoreError> {
+        let terminology = updates[project_settings_keys::TERMINOLOGY].clone();
+        let before = parse_terminology(&settings[project_settings_keys::TERMINOLOGY]);
+        let after = parse_terminology(&terminology);
         let changed_terms = changed_terminology_keys(&before, &after);
         let affected_unit_ids = self
             .translated_unit_ids_matching_terms(id, &changed_terms)
             .await?;
-        self.save_project_settings(id, updates).await?;
-        Ok(Some(TerminologySaveResult {
-            terminology: new_raw,
+        self.save_project_settings_locked(id, updates, guard).await?;
+        Ok(TerminologySaveResult {
+            terminology,
             term_count: after.len(),
             changed_terms,
             affected_unit_ids,
-        }))
+        })
     }
 }
 
@@ -540,6 +548,42 @@ mod tests {
         .unwrap();
         assert_eq!(merged, "Alice=爱丽丝\nBob=鲍勃\nGuild=公会");
         assert!(merge_terminology_text("", &[("a=b".into(), "c".into())]).is_err());
+    }
+
+    #[tokio::test]
+    async fn merging_into_an_object_glossary_preserves_existing_entries_and_format() {
+        let (_root, app, id) = fixture().await;
+        let original = json!({"Alice": "爱丽丝", "A=B": "带\n换行", "extra": null});
+        app.save_project_settings(&id, json!({"terminology": original}))
+            .await
+            .unwrap();
+        let result = app
+            .merge_project_terminology(&id, &[("Bob".into(), "鲍勃".into())])
+            .await
+            .unwrap();
+        let expected = json!({"Alice": "爱丽丝", "A=B": "带\n换行", "extra": null, "Bob": "鲍勃"});
+        assert_eq!(result.changed_terms, ["Bob"]);
+        assert_eq!(result.term_count, 3);
+        assert_eq!(result.terminology, expected);
+        assert_eq!(
+            app.open_project(&id).await.unwrap().settings["terminology"],
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_quick_adds_keep_both_terms() {
+        let (_root, app, id) = fixture().await;
+        let first = [("Alice".into(), "爱丽丝".into())];
+        let second = [("Bob".into(), "鲍勃".into())];
+        let (alice, bob) = tokio::join!(
+            app.merge_project_terminology(&id, &first),
+            app.merge_project_terminology(&id, &second),
+        );
+        assert_eq!(alice.unwrap().changed_terms, ["Alice"]);
+        assert_eq!(bob.unwrap().changed_terms, ["Bob"]);
+        let saved = app.open_project(&id).await.unwrap();
+        assert_eq!(parse_terminology(&saved.settings["terminology"]).len(), 2);
     }
 
     #[tokio::test]

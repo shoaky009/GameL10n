@@ -363,7 +363,7 @@ async fn reopening_pages_checks_the_game_markers_that_control_resource_compatibi
         .unwrap()
         .join("extraction/native.json");
     let mut stored: crate::StoredAnalysis = read_json(&native).unwrap();
-    stored.adapter = Some(gamel10n_engines::AdapterHandle::Native {
+    stored.adapter = Some(crate::ExtractionAdapter::Native {
         format: "KirikiriKs".into(),
     });
     stored.resource_files = vec!["data/story.ks".into(), "other.ks".into()];

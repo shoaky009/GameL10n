@@ -116,6 +116,7 @@ use crate::{
 };
 use gamel10n_translation::provider::ESTIMATED_BYTES_PER_TOKEN;
 
+pub const REGULAR_EXTRACTION_MARKER: &str = "superseded-by-regular-extraction";
 pub(super) const MAX_TRIAL_FILES: usize = 12;
 pub(super) const MAX_TRIAL_SAMPLE_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) const COMPONENT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -251,6 +252,39 @@ pub enum AdaptationStatus {
     Unsupported,
 }
 
+/// Reads the status field used by both Rust and earlier C# session snapshots.
+pub fn deserialize_session_status<'de, D>(
+    deserializer: D,
+) -> Result<Option<AdaptationStatus>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Status {
+        Name(AdaptationStatus),
+        Number(u64),
+    }
+    use AdaptationStatus::*;
+    Option::<Status>::deserialize(deserializer)?
+        .map(|value| match value {
+            Status::Name(status) => Ok(status),
+            Status::Number(index) => match index {
+                0 => Ok(Activated),
+                1 => Ok(Reused),
+                2 => Ok(Failed),
+                3 => Ok(Unavailable),
+                4 => Ok(BudgetExhausted),
+                5 => Ok(Cancelled),
+                6 => Ok(Incomplete),
+                7 => Ok(WaitingForUser),
+                8 => Ok(Unsupported),
+                _ => Err(serde::de::Error::custom("适配会话状态无效。")),
+            },
+        })
+        .transpose()
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdaptationResult {
@@ -293,24 +327,19 @@ pub(crate) struct ReleaseFile {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
-pub(crate) struct Session {
+pub(crate) struct SessionRecord {
     pub game_id: String,
     pub game_directory: PathBuf,
     pub objective: String,
     pub user_instruction: String,
     pub repair_issue: Option<RepairIssue>,
-    #[serde(default, skip_serializing)]
-    pub messages: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_storage: Option<session_store::HistoryStorage>,
-    #[serde(skip)]
-    history_offsets: Vec<u64>,
-    #[serde(skip)]
-    history_file: PathBuf,
     pub usage: TokenUsage,
     pub total_turns: u32,
     pub summary: String,
     pub next_action: String,
+    #[serde(deserialize_with = "deserialize_last_status")]
     pub last_status: AdaptationStatus,
     pub notes: String,
     pub checkpoint: String,
@@ -319,6 +348,8 @@ pub(crate) struct Session {
     pub running_tool_id: Option<String>,
     pub release_files: Vec<ReleaseFile>,
     pub resource_patterns: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    resources_referenced: bool,
     pub recognition: Option<crate::discovery::Recognition>,
     pub family: Value,
     pub text_coverage: Value,
@@ -329,16 +360,44 @@ pub(crate) struct Session {
     pub verified_package: Option<Value>,
     pub verified_fingerprint: Option<String>,
     pub verification: Option<VerificationResult>,
-    #[serde(skip)]
-    coverage_retry: Option<verification::PreviousVerification>,
-    #[serde(skip)]
-    sample_checks: automatic::SampleCheckMetrics,
-    #[serde(skip)]
-    preparation_skips: Vec<Value>,
-    #[serde(skip)]
-    reported_knowledge: BTreeSet<(String, String)>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Session {
+    record: SessionRecord,
+    pub messages: Vec<Value>,
+    history_offsets: Vec<u64>,
+    history_file: PathBuf,
+    bindings: resources::ResourceBindings,
+    coverage_retry: Option<verification::PreviousVerification>,
+    sample_checks: automatic::SampleCheckMetrics,
+    preparation_skips: Vec<Value>,
+    reported_knowledge: BTreeSet<(String, String)>,
+}
+
+impl From<SessionRecord> for Session {
+    fn from(record: SessionRecord) -> Self {
+        Self {
+            record,
+            ..Self::default()
+        }
+    }
+}
+
+impl std::ops::Deref for Session {
+    type Target = SessionRecord;
+
+    fn deref(&self) -> &Self::Target {
+        &self.record
+    }
+}
+
+impl std::ops::DerefMut for Session {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.record
+    }
 }
 
 impl Session {
@@ -392,8 +451,9 @@ impl Session {
         self.progress_note =
             json!({"kind":kind,"message":message,"updatedAt":chrono::Utc::now().to_rfc3339()});
         if matches!(kind, "breakthrough" | "verified") {
-            self.extra
-                .insert("lastBreakthrough".into(), self.progress_note.clone());
+            self.record
+                .extra
+                .insert("lastBreakthrough".into(), self.record.progress_note.clone());
         } else if kind == "correction" {
             self.extra.remove("lastBreakthrough");
         }
@@ -420,58 +480,76 @@ impl Session {
     }
 }
 
+fn deserialize_last_status<'de, D>(deserializer: D) -> Result<AdaptationStatus, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(deserialize_session_status(deserializer)?.unwrap_or_default())
+}
+
 /// Reads numeric C# enums, nullable optional fields and complete provider output without rewriting history.
 pub(crate) fn load_session(path: &Path) -> Result<Session, EngineError> {
-    let mut value: Value = serde_json::from_reader(std::io::BufReader::new(fs::File::open(path)?))?;
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| EngineError::Protocol("适配会话必须是 JSON 对象。".into()))?;
-    if let Some(index) = object.get("objective").and_then(Value::as_u64) {
-        let name = match index {
-            0 => "Develop",
-            1 => "Repair",
-            2 => "ExpandCoverage",
-            _ => return Err(EngineError::Protocol("适配会话目标无效。".into())),
-        };
-        object.insert("objective".into(), json!(name));
-    }
-    if let Some(index) = object.get("lastStatus").and_then(Value::as_u64) {
-        let name = match index {
-            0 => "Activated",
-            1 => "Reused",
-            2 => "Failed",
-            3 => "Unavailable",
-            4 => "BudgetExhausted",
-            5 => "Cancelled",
-            6 => "Incomplete",
-            7 => "WaitingForUser",
-            8 => "Unsupported",
-            _ => return Err(EngineError::Protocol("适配会话状态无效。".into())),
-        };
-        object.insert("lastStatus".into(), json!(name));
-    }
-    for field in [
-        "objective",
-        "lastStatus",
-        "checkpoint",
-        "releaseFiles",
-        "resourcePatterns",
-        "notes",
-        "userInstruction",
-        "summary",
-        "nextAction",
-        "pendingCalls",
-        "messages",
-        "historyStart",
-        "totalTurns",
-    ] {
-        if object.get(field).is_some_and(Value::is_null) {
-            object.remove(field);
-        }
-    }
-    let mut session: Session = serde_json::from_value(value)?;
+    let value = serde_json::from_reader(std::io::BufReader::new(fs::File::open(path)?))?;
+    let mut session = Session::from_snapshot(value)?;
     session_store::restore(path, &mut session)?;
     session.history_start = session.history_start.min(session.messages.len());
+    restore_protocol_read(&mut session);
+    Ok(session)
+}
+
+impl Session {
+    pub(crate) fn from_snapshot(mut value: Value) -> Result<Self, EngineError> {
+        let object = value
+            .as_object_mut()
+            .ok_or_else(|| EngineError::Protocol("适配会话必须是 JSON 对象。".into()))?;
+        if let Some(index) = object.get("objective").and_then(Value::as_u64) {
+            let name = match index {
+                0 => "Develop",
+                1 => "Repair",
+                2 => "ExpandCoverage",
+                _ => return Err(EngineError::Protocol("适配会话目标无效。".into())),
+            };
+            object.insert("objective".into(), json!(name));
+        }
+        for field in [
+            "objective",
+            "lastStatus",
+            "checkpoint",
+            "releaseFiles",
+            "resourcePatterns",
+            "notes",
+            "userInstruction",
+            "summary",
+            "nextAction",
+            "pendingCalls",
+            "messages",
+            "historyStart",
+            "totalTurns",
+        ] {
+            if object.get(field).is_some_and(Value::is_null) {
+                object.remove(field);
+            }
+        }
+        let messages = object
+            .remove("messages")
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        // Earlier reference-mode snapshots included absolute host paths. Only the mode survives a restart.
+        let referenced = object.remove("resourcePaths").is_some();
+        object.remove("resourceRoot");
+        object.remove("resourceExclusions");
+        let mut record: SessionRecord = serde_json::from_value(value)?;
+        record.resources_referenced |= referenced;
+        Ok(Self {
+            record,
+            messages,
+            ..Self::default()
+        })
+    }
+}
+
+fn restore_protocol_read(session: &mut Session) {
     if !session.extra.contains_key("protocolRead") {
         let calls: BTreeSet<_> = session
             .messages
@@ -500,7 +578,6 @@ pub(crate) fn load_session(path: &Path) -> Result<Session, EngineError> {
             session.extra.insert("protocolRead".into(), json!(true));
         }
     }
-    Ok(session)
 }
 
 pub(crate) fn visible_json(value: &Value) -> Value {
@@ -667,24 +744,24 @@ impl EngineService {
                     diagnostics.push(format!(
                         "之前的会话状态无法读取，继续使用现有源码和工作文件：{error}"
                     ));
-                    Session {
+                    Session::from(SessionRecord {
                         game_id: request.game_id.clone(),
                         game_directory: request.game_directory.clone(),
                         objective: request.objective.clone(),
                         summary:
                             "之前的会话状态无法读取，现有源码和工作文件仍可使用，请先检查这些文件。"
                                 .into(),
-                        ..Session::default()
-                    }
+                        ..Default::default()
+                    })
                 }
             }
         } else {
-            Session {
+            Session::from(SessionRecord {
                 game_id: request.game_id.clone(),
                 game_directory: request.game_directory.clone(),
                 objective: request.objective.clone(),
-                ..Session::default()
-            }
+                ..Default::default()
+            })
         };
         if state.game_id != request.game_id
             || !same_directory(&state.game_directory, &request.game_directory)
@@ -746,6 +823,12 @@ impl EngineService {
                     .extra
                     .insert("dialogueFontRepair".into(), json!(check));
             }
+        }
+        // An interrupted first save must leave this new attempt eligible for recovery.
+        if let Err(error) = fs::remove_file(workspace.join(REGULAR_EXTRACTION_MARKER))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.into());
         }
         save_session(&path, &mut state).await?;
         let runtime_changed = !cancellation.is_cancelled()
@@ -1349,8 +1432,9 @@ impl EngineService {
                 state.checkpoint = summary.into();
                 state.notes = summary.into();
                 state
+                    .record
                     .extra
-                    .insert("notesTurn".into(), json!(state.total_turns));
+                    .insert("notesTurn".into(), json!(state.record.total_turns));
                 Ok(
                     json!({"saved":true,"summary":state.checkpoint,"nextAction":"继续处理下一项具体实现或验收；完整验收通过后直接 finish。"}),
                 )
@@ -2394,8 +2478,8 @@ impl EngineService {
                 "验收版本、适配目标或已有文本基线发生变化，请重新完整验收。".into(),
             ));
         }
-        if state.verified_fingerprint.as_deref() != Some(&workspace_fingerprint(workspace, state)?)
-        {
+        let implementation = workspace_fingerprint(workspace, state)?;
+        if state.verified_fingerprint.as_deref() != Some(&implementation) {
             return Err(EngineError::Rejected(
                 "适配器、依赖或已知覆盖发生变化，请重新完整验收。".into(),
             ));
@@ -2449,11 +2533,7 @@ impl EngineService {
                 "仍有已知覆盖遗漏；完成当前目标或明确 allowPartial 并在 summary 披露。".into(),
             ));
         }
-        let source = PathBuf::from(
-            package["directoryPath"]
-                .as_str()
-                .ok_or_else(|| EngineError::Protocol("验收包目录无效。".into()))?,
-        );
+        let source = verification::build_directory(workspace, &implementation).join("package");
         let (manifest, handle) = verification::checked_package(&source, package)?;
         let game = request
             .inputs
@@ -4483,19 +4563,19 @@ mod tests {
             fs::write(path, relative).expect("project data");
         }
         fs::write(workspace.join("src/adapter.py"), b"old source").expect("source");
-        let mut state = Session {
+        let mut state = Session::from(SessionRecord {
             notes: "existing evidence".into(),
             verified_package: Some(json!({"id":"engine.fixture"})),
             verified_fingerprint: Some("old implementation".into()),
             progress_note: json!({"kind":"verified","message":"Previous verification passed"}),
-            ..Session::default()
-        };
+            ..Default::default()
+        });
         state
             .extra
             .insert("verificationCache".into(), json!({"passed":true}));
-        state
+        state.record
             .extra
-            .insert("lastBreakthrough".into(), state.progress_note.clone());
+            .insert("lastBreakthrough".into(), state.record.progress_note.clone());
         state.workflow.verification_args = Some(
             json!({"kind":"engine","key":"fixture","name":"Fixture","resourcePatterns":["*.dat"]}),
         );
@@ -4749,7 +4829,7 @@ mod tests {
         state
             .extra
             .insert("dependencyPins".into(), json!({"parser":"current"}));
-        let before = serde_json::to_value(&state).expect("state");
+        let before = serde_json::to_value(&state.record).expect("state");
         let entry = fs::read(workspace.join("src/adapter.py")).expect("current entry");
         let cancellation = CancellationToken::new();
         let base = json!({"id":"engine.reuse-fixture","version":"1"});
@@ -4823,7 +4903,7 @@ mod tests {
             .copy_adapter(&request, &workspace, &mut state, &copy_args, &cancellation)
             .await
             .expect("repeat copy");
-        assert_eq!(serde_json::to_value(&state).expect("state"), before);
+        assert_eq!(serde_json::to_value(&state.record).expect("state"), before);
         assert_eq!(
             fs::read(workspace.join("src/adapter.py")).expect("entry"),
             entry
@@ -5906,11 +5986,14 @@ else:
                 .expect("full note")
                 .contains("资源验收已通过")
         );
-        let package = PathBuf::from(
-            state.verified_package.as_ref().expect("package")["directoryPath"]
-                .as_str()
-                .expect("path"),
-        );
+        let package = verification::build_directory(
+            &workspace,
+            state
+                .verified_fingerprint
+                .as_deref()
+                .expect("verified implementation"),
+        )
+        .join("package");
         fs::write(package.join("src/adapter.py"), "invalid artifact").expect("damage package");
         let rebuilt = service
             .test_adapter(&request, &workspace, &mut state, &args, &cancellation, None)
@@ -6167,6 +6250,22 @@ else:
             .expect("full verification");
         assert_eq!(verified["passed"], true, "{verified}");
         assert_eq!(verified["stage"], "finish-ready");
+        // Older receipts contain an absolute package path from before data relocation.
+        let old_package = verification::build_directory(
+            &workspace,
+            session.verified_fingerprint.as_deref().unwrap(),
+        )
+        .join("package");
+        session.verified_package.as_mut().unwrap()["directoryPath"] = json!(old_package);
+        session.extra.get_mut(VERIFICATION_CACHE_KEY).unwrap()["package"]["directoryPath"] =
+            json!(old_package);
+        let moved = root.path().join("relocated");
+        save_session(&workspace.join("session.json"), &mut session)
+            .await
+            .unwrap();
+        fs::rename(&workspace, &moved).unwrap();
+        let workspace = moved;
+        let mut session = load_session(&workspace.join("session.json")).unwrap();
         let published = service
             .finish_adapter(
                 &request,
@@ -6178,6 +6277,18 @@ else:
             .await
             .expect("publish");
         assert_eq!(published["success"], true);
+        let rechecked = service
+            .test_adapter(
+                &request,
+                &workspace,
+                &mut session,
+                &args,
+                &cancellation,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(rechecked["reused"], true, "{rechecked}");
         fs::write(request.game_directory.join("extra.json"), "[]").expect("new resource");
         let changed = service
             .finish_adapter(
@@ -6254,14 +6365,14 @@ else:
 
     #[test]
     fn interrupted_conversations_keep_tool_order_and_unknown_session_fields() {
-        let mut state:Session=serde_json::from_value(json!({"messages":[{"role":"assistant","content":"","toolCalls":[{"id":"c","name":"write_file","arguments":"{}"}],"toolCallId":null,"providerData":null}],"domainRule":"retained"})).expect("legacy session");
+        let mut state:Session=Session::from_snapshot(json!({"messages":[{"role":"assistant","content":"","toolCalls":[{"id":"c","name":"write_file","arguments":"{}"}],"toolCallId":null,"providerData":null}],"domainRule":"retained"})).expect("legacy session");
         normalize_messages(&mut state.messages);
         assert_eq!(
             state.messages[0]["tool_calls"][0]["function"]["name"],
             "write_file"
         );
         assert_eq!(
-            serde_json::to_value(state).expect("state")["domainRule"],
+            serde_json::to_value(state.record).expect("state")["domainRule"],
             "retained"
         );
     }

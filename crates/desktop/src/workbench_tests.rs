@@ -756,11 +756,19 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         }
         host.save_project_settings(
             &other_project.id,
-            serde_json::json!({"translationProfileId": "second"}),
+            serde_json::json!({"translationProfileId": "second", "terminology": {"Alice": "爱丽丝"}}),
         )
         .await
         .unwrap();
         invoke_action(&ui, &ctx, "tab", "3").await;
+        assert!(app.get_terminology_is_object());
+        assert!(app.get_terminology().contains("爱丽丝"));
+        app.set_batch_size(12);
+        invoke_action(&ui, &ctx, "save-project-settings", "").await;
+        assert_eq!(
+            host.open_project(&other_project.id).await.unwrap().settings["terminology"],
+            serde_json::json!({"Alice": "爱丽丝"})
+        );
         assert_eq!(app.get_primary_chain().row_count(), 1);
         assert_eq!(app.get_primary_chain().row_data(0).unwrap().id, "second");
         assert_eq!(app.get_fallback_chain().row_count(), 0);
@@ -864,6 +872,8 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         }
 
         invoke_action(&ui, &ctx, "navigate", "apis").await;
+        crate::settings_ui::refresh(&ctx, Some(&other_project.id)).await.unwrap();
+        wait_for_actions(&ui, &ctx, "late project settings").await;
         assert_eq!(app.get_repair_api_names().row_data(0).unwrap(), "跟随识别 API");
         assert_eq!(app.get_repair_index(), 0);
         app.set_repair_index(2);
@@ -1025,6 +1035,26 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         invoke_action(&ui, &ctx, "api-copy", &source.id).await;
         assert_eq!(app.get_api_name(), "second（副本 2）");
         app.set_modal("".into());
+        let mut unreadable = source.clone();
+        unreadable.id = "unreadable-key".into();
+        unreadable.name = "Unreadable key".into();
+        unreadable.encrypted_api_key = Some("fixture-invalid-ciphertext".into());
+        unreadable.requires_session_key = false;
+        host.save_api_profile(unreadable.clone(), None, true).await.unwrap();
+        app.invoke_action("api-edit".into(), unreadable.id.as_str().into());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while app.get_modal() != "api" {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }).await.unwrap();
+        assert!(!app.get_error().is_empty());
+        assert!(app.get_api_key().is_empty());
+        app.set_api_name("Renamed".into());
+        invoke_action(&ui, &ctx, "confirm", "api").await;
+        let saved = host.settings().await.unwrap().api_configuration.profiles.into_iter()
+            .find(|profile| profile.id == unreadable.id).unwrap();
+        assert_eq!(saved.name, "Renamed");
+        assert_eq!(saved.encrypted_api_key, unreadable.encrypted_api_key);
         invoke_action(&ui, &ctx, "project", &project.id).await;
         assert_eq!(
             app.get_project_files_path().as_str(),

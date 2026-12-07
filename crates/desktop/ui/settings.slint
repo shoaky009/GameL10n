@@ -164,7 +164,7 @@ export component ProjectSettings inherits SettingsForm {
             Caption { text: "翻译风格"; } TextEdit { text <=> App.style; height: 70px; }
             HorizontalLayout { spacing: 8px;
                 Caption {
-                    text: App.terminology-count > 0 ? "术语表（每行：原文=译文 · 共 " + App.terminology-count + " 条）" : "术语表（每行：原文=译文）";
+                    text: "术语表（" + (App.terminology-is-object ? "JSON 对象" : "每行：原文=译文") + (App.terminology-count > 0 ? " · 共 " + App.terminology-count + " 条" : "") + "）";
                     vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
@@ -177,7 +177,7 @@ export component ProjectSettings inherits SettingsForm {
                     clicked => { App.action("terminology-extract", ""); }
                 }
             }
-            TextEdit { text <=> App.terminology; height: 120px; }
+            TextEdit { text <=> App.terminology; height: 120px; edited => { App.terminology-edited = true; } }
             if App.terminology-affected-count > 0: Rectangle {
                 height: settings-affected-row.preferred-height + 12px;
                 background: Theme.tint; border-radius: 5px;

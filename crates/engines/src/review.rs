@@ -1052,7 +1052,7 @@ mod knowledge_tests {
         fs::create_dir(root.path().join("logs")).unwrap();
         let source = root.path().join("adaptation/current/src/adapter.py");
         fs::write(&source, "one").unwrap();
-        let state: Session = serde_json::from_value(json!({"family":{"key":"fixture"}})).unwrap();
+        let state: Session = Session::from_snapshot(json!({"family":{"key":"fixture"}})).unwrap();
         let before = review_fingerprint(&state, &review_evidence(root.path()).unwrap().1).unwrap();
         fs::write(root.path().join("logs/20261107.log"), "task started").unwrap();
         fs::write(

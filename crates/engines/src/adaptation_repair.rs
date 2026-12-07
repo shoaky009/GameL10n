@@ -270,7 +270,7 @@ mod tests {
         begin(&mut state, &Scope::Full);
         assert_eq!(state.repairs[0].status, Status::Verifying);
         let mut restored: Session =
-            serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+            Session::from_snapshot(serde_json::to_value(state.record).unwrap()).unwrap();
         observe(
             &mut restored,
             Scope::Full,

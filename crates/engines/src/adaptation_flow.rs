@@ -282,18 +282,24 @@ pub(super) fn compact_context(
 }
 
 fn compact_history(state: &mut Session, disabled: &BTreeSet<String>) -> Result<(), EngineError> {
-    if !state.checkpoint.is_empty() {
-        state.notes.clone_from(&state.checkpoint);
+    if !state.record.checkpoint.is_empty() {
+        state.record.notes.clone_from(&state.record.checkpoint);
         state
+            .record
             .extra
-            .insert("notesTurn".into(), json!(state.total_turns));
+            .insert("notesTurn".into(), json!(state.record.total_turns));
     }
     let mut failures = history::failures(
         &state.messages,
-        state.history_start,
+        state.record.history_start,
         session_store::base(state),
     );
-    if let Some(previous) = state.extra.get("contextFailures").and_then(Value::as_array) {
+    if let Some(previous) = state
+        .record
+        .extra
+        .get("contextFailures")
+        .and_then(Value::as_array)
+    {
         for failure in previous {
             if failures.len() == 8 {
                 break;
@@ -307,13 +313,14 @@ fn compact_history(state: &mut Session, disabled: &BTreeSet<String>) -> Result<(
         }
     }
     state
+        .record
         .extra
         .insert("contextFailures".into(), json!(failures));
-    state.extra.insert(
+    state.record.extra.insert(
         "recoveryEvidenceIndex".into(),
         history::archive_index(
             &state.messages,
-            state.history_start,
+            state.record.history_start,
             session_store::base(state),
         ),
     );
@@ -1444,12 +1451,12 @@ mod tests {
             limits: AdaptationLimits::default(),
             baseline_units: &[],
         };
-        let state = Session {
+        let state = Session::from(SessionRecord {
             game_id: "g".into(),
             game_directory: request.game_directory.clone(),
             objective: "Develop".into(),
-            ..Session::default()
-        };
+            ..Default::default()
+        });
         (
             EngineService::new(root, crate::ToolPaths::new(root)),
             request,
@@ -1598,10 +1605,10 @@ mod tests {
 
     #[test]
     fn source_references_do_not_count_as_implementation_progress() {
-        let mut state = Session {
+        let mut state = Session::from(SessionRecord {
             total_turns: 12,
-            ..Session::default()
-        };
+            ..Default::default()
+        });
         set_number(&mut state, "lastImplementationTurn", 3);
         let call = ToolCall {
             id: "selected-source".into(),
@@ -2413,13 +2420,13 @@ mod tests {
                     .unwrap();
                 assert!(helper_done < verification_start);
                 assert!(state.verified_package.is_some());
-                let package = Path::new(
-                    state.verified_package.as_ref().unwrap()["directoryPath"]
-                        .as_str()
-                        .unwrap(),
-                );
+                let package = verification::build_directory(
+                    &workspace,
+                    state.verified_fingerprint.as_deref().unwrap(),
+                )
+                .join("package");
                 let paths = service
-                    .tool_paths(Some(package), &CancellationToken::new())
+                    .tool_paths(Some(&package), &CancellationToken::new())
                     .await
                     .unwrap()
                     .paths;
@@ -2760,12 +2767,12 @@ mod tests {
             workspace.join("resources/text.json"),
         )
         .unwrap();
-        let mut state = Session {
+        let mut state = Session::from(SessionRecord {
             game_id: second.game_id.clone(),
             game_directory: second.game_directory.clone(),
             objective: "Develop".into(),
-            ..Session::default()
-        };
+            ..Default::default()
+        });
         state.extra.insert(
             "resourceHashes".into(),
             json!({"text.json":hash_file(&second.game_directory.join("text.json")).unwrap()}),
@@ -3226,7 +3233,7 @@ mod tests {
         assert!(state.extra["resourceHashes"]["GameData/media.pack"].is_null());
         assert!(state.verified_package.is_none());
         assert_eq!(
-            state.workflow.verification_args.unwrap()["key"],
+            state.workflow.verification_args.as_ref().unwrap()["key"],
             "qlie-pack3-imos"
         );
         let requests = server.join().unwrap();
@@ -4110,7 +4117,7 @@ mod tests {
             limits: AdaptationLimits::default(),
             baseline_units: &[],
         };
-        let mut state = Session {
+        let mut state = Session::from(SessionRecord {
             objective: "Develop".into(),
             pending_calls: vec![
                 ToolCall {
@@ -4125,8 +4132,8 @@ mod tests {
                 },
             ],
             running_tool_id: Some("a".into()),
-            ..Session::default()
-        };
+            ..Default::default()
+        });
         state.extra.insert("modelIdentity".into(), json!("model"));
         recover(&mut state, &request, "model");
         assert_eq!(state.pending_calls.len(), 1);
@@ -4175,7 +4182,7 @@ mod tests {
         fs::write(game.join("data.xp3"), b"fixture").unwrap();
         let inventory = Inventory::scan(&game).unwrap();
 
-        let mut fresh_after_switch = Session {
+        let mut fresh_after_switch = Session::from(SessionRecord {
             game_id: "g".into(),
             game_directory: game.clone(),
             objective: "Develop".into(),
@@ -4187,8 +4194,8 @@ mod tests {
                 offset: 100,
                 digest: "digest".into(),
             }),
-            ..Session::default()
-        };
+            ..Default::default()
+        });
         let prompt = continuation(
             &fresh_after_switch,
             root.path(),
@@ -4264,6 +4271,11 @@ mod tests {
         assert_eq!(first.status, AdaptationStatus::Failed);
         assert_eq!(server_a.join().unwrap().len(), 3);
 
+        let marker = request
+            .project_directory
+            .join("adaptation/current")
+            .join(REGULAR_EXTRACTION_MARKER);
+        fs::write(&marker, []).unwrap();
         request.resume_session = true;
         let (provider_b, server_b) = model(vec![input_required_response("blocker")]);
         let events = std::sync::Mutex::new(Vec::new());
@@ -4278,6 +4290,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(second.status, AdaptationStatus::WaitingForUser);
+        assert!(!marker.exists());
         let requests = server_b.join().unwrap();
         assert_eq!(requests.len(), 1);
         let prompt = requests[0]["messages"]

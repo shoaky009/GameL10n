@@ -189,6 +189,9 @@ struct Receipt {
 struct ExecutionJournal {
     #[serde(default)]
     pending: BTreeMap<String, Receipt>,
+    /// Refusal routing belongs to one resumable translation task. Paid receipts span tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refusal_task_id: Option<uuid::Uuid>,
     #[serde(default)]
     refusals: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -218,9 +221,18 @@ fn cancelled(cancellation: &CancellationToken) -> Result<(), ExecutionError> {
     }
 }
 
+#[derive(Clone)]
 pub struct TranslationEngine {
     directory: PathBuf,
     legacy_memory: Option<PathBuf>,
+}
+
+/// The host saves the ID with a resumable task and passes it again on each continuation.
+/// A missing ID identifies a scope saved before task IDs were introduced.
+#[derive(Clone, Copy)]
+pub struct TranslationTask<'a> {
+    pub id: Option<uuid::Uuid>,
+    pub options: &'a TranslationOptions,
 }
 type Batch<'a> = Vec<Vec<&'a TranslationUnit>>;
 struct TranslationRun<'a, F> {
@@ -375,6 +387,7 @@ impl TranslationEngine {
         }
     }
 
+    /// Starts an independent task. Use `run_task` with a saved ID to resume refusal routing.
     pub async fn run<F>(
         &self,
         all_units: &[TranslationUnit],
@@ -387,17 +400,50 @@ impl TranslationEngine {
     where
         F: FnMut(TranslationProgress),
     {
+        self.run_task(
+            all_units,
+            providers,
+            policy,
+            TranslationTask {
+                id: Some(uuid::Uuid::new_v4()),
+                options,
+            },
+            cancellation,
+            report,
+        )
+        .await
+    }
+
+    pub async fn run_task<F>(
+        &self,
+        all_units: &[TranslationUnit],
+        providers: &[OpenAiProvider],
+        policy: &TranslationPolicy,
+        task: TranslationTask<'_>,
+        cancellation: &CancellationToken,
+        report: F,
+    ) -> Result<TranslationRunResult, ExecutionError>
+    where
+        F: FnMut(TranslationProgress),
+    {
+        let options = task.options;
         let (selected, units) = planning::select_units(all_units, providers, policy, options)?;
         let memory = TranslationMemory::load(
             self.directory.join(MEMORY_DIR),
             self.legacy_memory.as_deref(),
         )?;
         let journal_path = self.directory.join("translation-execution.json");
-        let journal = if journal_path.is_file() {
+        let mut journal = if journal_path.is_file() {
             read_json(&journal_path)?
         } else {
             ExecutionJournal::default()
         };
+        // Candidate requests have no resumable scope and can run between a pause and a resume.
+        if !options.candidate_only && journal.refusal_task_id != task.id {
+            journal.refusals.clear();
+            journal.refused_units.clear();
+            journal.refusal_task_id = task.id;
+        }
         let mut state = CommitState {
             memory,
             issues: load_issues(&self.directory),
@@ -470,7 +516,7 @@ impl TranslationEngine {
         response: TranslationResponse,
         mut state: CommitState,
     ) -> Result<(CommitState, BTreeMap<String, String>), ExecutionError> {
-        let engine = Self::new(self.directory.clone(), None);
+        let engine = self.clone();
         let units: Vec<_> = units.iter().map(|unit| (*unit).clone()).collect();
         let policy = policy.clone();
         let options = CommitOptions {
@@ -1474,6 +1520,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_task_retries_the_same_provider_after_a_refusal() {
+        let row_refusal = chat_reply(r#"{"0":null}"#);
+        let batch_refusal =
+            json!({"choices":[{"finish_reason":"stop","message":{"refusal":"unavailable"}}]});
+        for refusal in [row_refusal, batch_refusal] {
+            let server = mock_sequence(vec![
+                (200, refusal),
+                (200, chat_reply(r#"{"0":"候选译文"}"#)),
+                (200, chat_reply(r#"{"0":"你好"}"#)),
+            ]);
+            let providers = [local_provider(server.0)];
+            let directory = tempfile::tempdir().unwrap();
+            let units = [unit("hello", "Hello")];
+            let policy = TranslationPolicy::default();
+            let options = TranslationOptions::default();
+            let token = CancellationToken::new();
+
+            let engine = TranslationEngine::new(directory.path().into(), None);
+            let result = engine
+                .run(&units, &providers, &policy, &options, &token, |_| {})
+                .await
+                .unwrap();
+            assert_eq!(result.failed, 1);
+            let saved: ExecutionJournal =
+                read_json(&directory.path().join("translation-execution.json")).unwrap();
+            let task = TranslationTask {
+                id: Some(saved.refusal_task_id.unwrap()),
+                options: &options,
+            };
+            let candidate = TranslationOptions {
+                candidate_only: true,
+                ..Default::default()
+            };
+            let candidate_result = engine
+                .run(&units, &providers, &policy, &candidate, &token, |_| {})
+                .await
+                .unwrap();
+            assert_eq!(candidate_result.translations["hello"], "候选译文");
+
+            let result = engine
+                .run_task(&units, &providers, &policy, task, &token, |_| {})
+                .await
+                .unwrap();
+            assert_eq!(result.failed, 1);
+            assert_eq!(providers[0].request_count(), 2);
+
+            let result = engine
+                .run(&units, &providers, &policy, &options, &token, |_| {})
+                .await
+                .unwrap();
+            assert_eq!(result.translations["hello"], "你好");
+            assert_eq!(providers[0].request_count(), 3);
+            server.2.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_refusal_files_only_apply_when_resuming_the_legacy_task() {
+        let directory = tempfile::tempdir().unwrap();
+        let server = mock_once(200, chat_reply(r#"{"0":"你好"}"#));
+        let providers = [local_provider(server.0)];
+        let units = [unit("hello", "Hello")];
+        let policy = TranslationPolicy::default();
+        let options = TranslationOptions::default();
+        let token = CancellationToken::new();
+        let key = hash_text(&legacy_json(&json!({
+            "Provider": providers[0].identity(),
+            "Units": [{"Id":"hello", "Key":memory_key(&units[0], &policy)}]
+        })));
+        let refusal = directory
+            .path()
+            .join("responses")
+            .join(format!("{key}.refusal.json"));
+        write_json(&refusal, &json!({})).unwrap();
+
+        let engine = TranslationEngine::new(directory.path().into(), None);
+        let task = TranslationTask {
+            id: None,
+            options: &options,
+        };
+        let result = engine
+            .run_task(&units, &providers, &policy, task, &token, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(result.failed, 1);
+        assert_eq!(providers[0].request_count(), 0);
+        let result = engine
+            .run(&units, &providers, &policy, &options, &token, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(result.translations["hello"], "你好");
+        assert!(refusal.is_file());
+        server.2.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn resumed_json_refusals_skip_the_same_provider_after_regrouping() {
         let first = mock_sequence(vec![
             (200, chat_reply(r#"{"0":"你好","1":null}"#)),
@@ -1496,9 +1638,13 @@ mod tests {
             batch_size: 2,
             ..Default::default()
         };
+        let task = TranslationTask {
+            id: Some(uuid::Uuid::new_v4()),
+            options: &options,
+        };
         let cancel = CancellationToken::new();
         let stopped = engine
-            .run(&units, &providers, &policy, &options, &cancel, |progress| {
+            .run_task(&units, &providers, &policy, task, &cancel, |progress| {
                 if progress.completed == 1 {
                     cancel.cancel();
                 }
@@ -1506,12 +1652,13 @@ mod tests {
             .await;
         assert!(matches!(stopped, Err(ExecutionError::Cancelled)));
         assert_eq!(providers[1].request_count(), 0);
-        let result = engine
-            .run(
+        let reopened = TranslationEngine::new(directory.path().into(), None);
+        let result = reopened
+            .run_task(
                 &units,
                 &providers,
                 &policy,
-                &options,
+                task,
                 &CancellationToken::new(),
                 |_| {},
             )

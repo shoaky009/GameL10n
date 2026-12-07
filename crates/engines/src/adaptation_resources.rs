@@ -194,6 +194,13 @@ fn approved(state: &Session) -> Result<BTreeMap<String, String>, EngineError> {
     )?)
 }
 
+#[derive(Clone, Debug, Default)]
+pub(super) struct ResourceBindings {
+    pub root: Option<PathBuf>,
+    pub files: BTreeMap<String, PathBuf>,
+    pub excluded: BTreeSet<String>,
+}
+
 const MAX_STAGE_BATCH_FILES: usize = 256;
 
 pub(super) fn invalidate(state: &mut Session) {
@@ -308,7 +315,7 @@ pub(super) fn reconcile(
     let mut next = previous.clone();
     let mut removed = BTreeMap::new();
     let mut rebound = Vec::new();
-    let referenced = state.extra.contains_key("resourcePaths");
+    let referenced = state.resources_referenced;
     for relative in previous.keys() {
         cancelled(cancellation)?;
         resource_path(&root, relative)?;
@@ -485,13 +492,12 @@ fn bind_paths(request: &AdaptationRequest<'_>, state: &mut Session) -> Result<()
             ))
         })
         .collect::<Result<BTreeMap<_, _>, EngineError>>()?;
-    state
-        .extra
-        .insert("resourceRoot".into(), json!(request.game_directory));
-    state.extra.insert("resourcePaths".into(), json!(paths));
-    state
-        .extra
-        .insert("resourceExclusions".into(), json!(request.inputs.excluded));
+    state.bindings = ResourceBindings {
+        root: Some(request.game_directory.clone()),
+        files: paths,
+        excluded: request.inputs.excluded.clone(),
+    };
+    state.resources_referenced = true;
     Ok(())
 }
 
@@ -507,14 +513,9 @@ pub(super) fn file(
     let Some(relative) = relative.strip_prefix("resources/") else {
         return Ok(staged);
     };
-    let paths: BTreeMap<String, PathBuf> = serde_json::from_value(
-        state
-            .extra
-            .get("resourcePaths")
-            .cloned()
-            .unwrap_or_else(|| json!({})),
-    )?;
-    Ok(paths
+    Ok(state
+        .bindings
+        .files
         .iter()
         .find(|(path, _)| path_key(path) == path_key(relative))
         .map(|(_, path)| path.clone())
@@ -528,19 +529,17 @@ pub(super) fn approved_paths(
     let mut files = BTreeMap::new();
     let root = resource_path(workspace, "resources")?;
     fs::create_dir_all(&root)?;
-    let paths: BTreeMap<String, PathBuf> = serde_json::from_value(
-        state
-            .extra
-            .get("resourcePaths")
-            .cloned()
-            .unwrap_or_else(|| json!({})),
-    )?;
     for relative in approved(state)?.keys() {
         let staged = resource_path(&root, relative)?;
         let path = if staged.is_file() {
             staged
         } else {
-            paths.get(relative).cloned().unwrap_or(staged)
+            state
+                .bindings
+                .files
+                .get(relative)
+                .cloned()
+                .unwrap_or(staged)
         };
         files.insert(relative.clone(), path);
     }
@@ -599,28 +598,22 @@ pub(super) fn source(
         );
     }
     let root = state
-        .extra
-        .get("resourceRoot")
-        .and_then(Value::as_str)
-        .map(PathBuf::from)
+        .bindings
+        .root
+        .clone()
         .unwrap_or_else(|| workspace.join("resources"));
     let root = if prefix.is_empty() {
         root
     } else {
         resolve_relative(&root, prefix)?
     };
-    let excluded: BTreeSet<String> = serde_json::from_value(
-        state
-            .extra
-            .get("resourceExclusions")
-            .cloned()
-            .unwrap_or_else(|| json!([])),
-    )?;
-    let excluded = excluded
-        .into_iter()
+    let excluded = state
+        .bindings
+        .excluded
+        .iter()
         .filter_map(|path| {
             if prefix.is_empty() {
-                Some(path)
+                Some(path.clone())
             } else {
                 path.strip_prefix(&format!("{prefix}/")).map(str::to_owned)
             }
@@ -664,12 +657,12 @@ mod tests {
             limits: AdaptationLimits::default(),
             baseline_units: &[],
         };
-        let mut state = Session {
+        let mut state = Session::from(SessionRecord {
             verified_package: Some(json!({"id":"fixture"})),
             verified_fingerprint: Some("previous".into()),
             verification: Some(VerificationResult::default()),
-            ..Session::default()
-        };
+            ..Default::default()
+        });
         for key in [
             "verificationCache",
             "trialVerificationCache",
@@ -752,6 +745,62 @@ mod tests {
             .expect("repeat")
             .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn legacy_staged_copies_and_referenced_inputs_rebind_on_resume() {
+        for reference_paths in [
+            None,
+            Some(json!({})),
+            Some(json!({"text.bin":"/old/backup"})),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (mut request, workspace, _) = fixture(root.path());
+            let path = workspace.join("session.json");
+            let original = root.path().join("current-backup.bin");
+            fs::write(&original, b"original").unwrap();
+            request
+                .inputs
+                .files
+                .insert("text.bin".into(), original.clone());
+            let mut legacy = json!({
+                "resourceHashes": {"text.bin": hash_file(&original).unwrap()},
+                "resourceRoot": "/old/game",
+                "resourceExclusions": ["old.bin"],
+                "pendingCalls": [{"id":"call", "name":"write_file", "arguments":"{}"}],
+                "runningToolId": "call",
+                "domainRule": "kept"
+            });
+            let referenced = reference_paths.is_some();
+            if let Some(paths) = reference_paths {
+                legacy["resourcePaths"] = paths;
+            }
+            write_json(&path, &legacy).unwrap();
+            let mut session = load_session(&path).unwrap();
+            assert!(session.bindings.files.is_empty());
+            let token = CancellationToken::new();
+            let changes = reconcile(&request, &workspace, &mut session, &token, None).unwrap();
+            assert_eq!(changes.rebound.is_empty(), referenced);
+            assert_eq!(
+                file(&workspace, &session, "resources/text.bin").unwrap(),
+                original
+            );
+            session_store::save(&path, &mut session).await.unwrap();
+            let saved: Value = read_json(&path).unwrap();
+            for key in ["resourceRoot", "resourcePaths", "resourceExclusions"] {
+                assert!(saved.get(key).is_none());
+            }
+            assert_eq!(saved["resourcesReferenced"], true);
+            assert_eq!(saved["runningToolId"], "call");
+            assert_eq!(saved["pendingCalls"][0]["id"], "call");
+            assert_eq!(saved["domainRule"], "kept");
+            let mut resumed = load_session(&path).unwrap();
+            assert!(
+                reconcile(&request, &workspace, &mut resumed, &token, None)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 
     #[test]
@@ -869,7 +918,7 @@ mod tests {
         let root = tempfile::tempdir().expect("fixture");
         let (request, workspace, mut state) = fixture(root.path());
         fs::write(request.game_directory.join("new.bin"), b"new").expect("game");
-        let before = serde_json::to_value(&state).expect("snapshot");
+        let before = serde_json::to_value(&state.record).expect("snapshot");
         let error = stage(
             &request,
             &workspace,
@@ -881,7 +930,7 @@ mod tests {
         )
         .expect_err("missing input");
         assert!(error.to_string().contains("missing.bin"));
-        assert_eq!(serde_json::to_value(&state).expect("state"), before);
+        assert_eq!(serde_json::to_value(&state.record).expect("state"), before);
         let token = CancellationToken::new();
         token.cancel();
         assert!(matches!(
@@ -896,7 +945,7 @@ mod tests {
             ),
             Err(EngineError::Cancelled)
         ));
-        assert_eq!(serde_json::to_value(&state).expect("state"), before);
+        assert_eq!(serde_json::to_value(&state.record).expect("state"), before);
         assert_eq!(
             reconcile(
                 &request,

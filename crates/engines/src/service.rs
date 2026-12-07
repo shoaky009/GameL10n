@@ -147,7 +147,7 @@ pub struct EngineProgress {
     #[serde(default)]
     pub api_requests_estimated: bool,
     /// Refreshes the current status without adding a user-facing log entry.
-    #[serde(default)]
+    #[serde(skip)]
     pub status_only: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub progress_note: Value,

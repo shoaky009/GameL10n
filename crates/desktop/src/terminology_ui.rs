@@ -69,6 +69,18 @@ pub fn sync_affected_count(ctx: &Context, id: &str) {
     });
 }
 
+pub(super) fn load_terminology(app: &App<'_>, value: &serde_json::Value, count: usize) {
+    let text = if value.is_object() {
+        format!("{value:#}")
+    } else {
+        value.as_str().unwrap_or_default().to_owned()
+    };
+    app.set_terminology(text.into());
+    app.set_terminology_is_object(value.is_object());
+    app.set_terminology_edited(false);
+    app.set_terminology_count(count as i32);
+}
+
 pub fn apply_save_result(ctx: &Context, id: &str, saved: TerminologySaveResult) {
     let affected_count = saved.affected_unit_ids.len();
     {
@@ -83,7 +95,7 @@ pub fn apply_save_result(ctx: &Context, id: &str, saved: TerminologySaveResult) 
     }
     let project_id = id.to_owned();
     let terminology = saved.terminology;
-    let term_count = saved.term_count as i32;
+    let term_count = saved.term_count;
     let status = if affected_count > 0 {
         format!("术语表已保存（共 {term_count} 条），有 {affected_count} 条已译文本受影响")
     } else {
@@ -94,8 +106,7 @@ pub fn apply_save_result(ctx: &Context, id: &str, saved: TerminologySaveResult) 
         if app.get_project_id().as_str() != project_id {
             return;
         }
-        app.set_terminology(terminology.into());
-        app.set_terminology_count(term_count);
+        load_terminology(&app, &terminology, term_count);
         app.set_terminology_affected_count(affected_count as i32);
         app.set_status(status.into());
         if app.get_tab() == project_tab::WORKBENCH {

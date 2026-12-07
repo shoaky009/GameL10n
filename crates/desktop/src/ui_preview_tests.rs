@@ -66,6 +66,8 @@ fn render_desktop_preview_fixtures() {
     });
     app.set_ready(true);
     app.set_project_id("fixture".into());
+    app.set_settings_loaded(true);
+    app.set_loaded_settings_project_id(app.get_project_id());
     app.set_project_name("星海旅人 · 完整翻译项目".into());
     app.set_project_path("D:\\Games\\Visual Novels\\星海旅人\\Game\\资源与启动目录".into());
     app.set_project_files_path("D:\\GameL10n Data\\games\\fixture".into());
@@ -308,6 +310,7 @@ fn render_desktop_preview_fixtures() {
             }
         }
         app.set_page(crate::ui_contract::page::APIS);
+        app.set_loaded_settings_project_id(app.get_settings_project_id());
         capture(&format!("global-apis{suffix}"), 1420, 900);
         ui.window()
             .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
@@ -317,6 +320,7 @@ fn render_desktop_preview_fixtures() {
             });
         capture(&format!("global-apis-groups{suffix}"), 1420, 900);
         app.set_page(crate::ui_contract::page::PROJECT);
+        app.set_loaded_settings_project_id(app.get_settings_project_id());
         app.set_selected_texts(0);
         app.set_texts(ModelRc::new(VecModel::from(
             rows.iter()
@@ -419,6 +423,7 @@ fn render_desktop_preview_fixtures() {
         app.set_busy(false);
         app.set_activity("".into());
         app.set_page(1);
+        app.set_loaded_settings_project_id(app.get_settings_project_id());
         app.set_recognition_failure_title("资源覆盖尚未确认".into());
         app.set_recognition_failure_message(
             "主文本脚本尚未通过完整性验收。现有译文与校对数据已保留，可返回识别页查看具体原因。"
@@ -426,6 +431,7 @@ fn render_desktop_preview_fixtures() {
         );
         capture(&format!("global-failure{suffix}"), 1120, 720);
         app.set_page(0);
+        app.set_loaded_settings_project_id(app.get_settings_project_id());
         app.set_tab(0);
         app.set_can_resume_adaptation(true);
         capture(&format!("recognition-failed{suffix}"), 1120, 720);

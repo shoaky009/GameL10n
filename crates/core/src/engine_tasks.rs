@@ -27,7 +27,7 @@ use gamel10n_engines::{
     VerificationResult, VerifiedExtraction,
     adaptation::{
         AdaptationInputs, AdaptationLimits, AdaptationRequest, AdaptationResult,
-        SMALL_EXTRACTION_THRESHOLD,
+        REGULAR_EXTRACTION_MARKER, SMALL_EXTRACTION_THRESHOLD,
     },
     discovery::{ADAPTER_SRC_DIR, Inventory},
     protocol::{
@@ -287,6 +287,7 @@ fn saved_adaptation_objective(
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct SavedAdaptation {
+    #[serde(default, deserialize_with = "gamel10n_engines::adaptation::deserialize_session_status")]
     last_status: Option<gamel10n_engines::AdaptationStatus>,
     objective: Value,
     user_instruction: String,
@@ -294,18 +295,46 @@ pub(crate) struct SavedAdaptation {
     repair_patch: Option<Value>,
 }
 
+/// Older versions recorded successful recognition only in the last task slot.
+pub(crate) fn preserve_legacy_recognition(
+    directory: &Path,
+    previous_task_path: &Path,
+) -> Result<(), CoreError> {
+    let session = directory.join(ADAPTATION_SESSION_PATH);
+    if session.is_file()
+        && directory.join(NATIVE_EXTRACTION_FILE).is_file()
+        && !session.with_file_name(REGULAR_EXTRACTION_MARKER).try_exists()?
+        && let Ok(task) = read_json::<crate::TaskState>(previous_task_path)
+        && task.operation == task_op::RECOGNIZE
+        && task.succeeded == Some(true)
+        && directory.file_name().and_then(|name| name.to_str()) == Some(&task.project_id)
+    {
+        record_recognized_session(directory)?;
+    }
+    Ok(())
+}
+
+fn record_recognized_session(directory: &Path) -> Result<(), CoreError> {
+    let session = directory.join(ADAPTATION_SESSION_PATH);
+    if session.try_exists()? {
+        fs::File::create(session.with_file_name(REGULAR_EXTRACTION_MARKER))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn resumable_adaptation(
     directory: &Path,
     previous_task: Option<&crate::TaskState>,
 ) -> Result<Option<SavedAdaptation>, CoreError> {
-    // A successful regular extraction supersedes the model session left by an earlier attempt.
-    if previous_task
-        .is_some_and(|task| task.operation == task_op::RECOGNIZE && task.succeeded == Some(true))
-        && directory.join(NATIVE_EXTRACTION_FILE).is_file()
+    let session = directory.join(ADAPTATION_SESSION_PATH);
+    let recognized = previous_task
+        .is_some_and(|task| task.operation == task_op::RECOGNIZE && task.succeeded == Some(true));
+    if directory.join(NATIVE_EXTRACTION_FILE).is_file()
+        && (recognized || session.with_file_name(REGULAR_EXTRACTION_MARKER).try_exists()?)
     {
         return Ok(None);
     }
-    let saved = match read_json::<SavedAdaptation>(&directory.join(ADAPTATION_SESSION_PATH)) {
+    let saved = match read_json::<SavedAdaptation>(&session) {
         Ok(saved) => saved,
         Err(gamel10n_translation::files::FileError::Io { source, .. })
             if source.kind() == std::io::ErrorKind::NotFound =>
@@ -790,6 +819,15 @@ impl Application {
             Ok(RecognitionResult::Adapted(Box::new(result)))
         }
         .await;
+        let result = match result {
+            Ok(result @ RecognitionResult::Extracted(_)) => {
+                let directory = self.project_directory(id)?;
+                tokio::task::spawn_blocking(move || record_recognized_session(&directory))
+                    .await?
+                    .map(|()| result)
+            }
+            other => other,
+        };
         let recognition_succeeded = result.as_ref().is_ok_and(|result| match result {
             RecognitionResult::Extracted(_) => true,
             RecognitionResult::Adapted(adapted) => matches!(
@@ -1329,7 +1367,7 @@ impl Application {
             resource_files: files,
             source_hashes: hashes,
             extraction,
-            adapter: Some(adapter.clone()),
+            adapter: Some(crate::ExtractionAdapter::capture(&adapter)?),
             probe: Some(probe.clone()),
         };
         if cancellation.is_cancelled() {
@@ -1872,7 +1910,7 @@ impl Application {
             inputs.font_probe_language = Some(target_language.clone());
         }
         if objective == AdaptationObjective::Repair
-            && let Some(baseline) = baseline.as_deref()
+            && let Some(baseline) = baseline.as_ref()
             && let Some(failed) = self
                 .failed_patch_translations(
                     id,
@@ -2104,9 +2142,11 @@ impl Application {
                 .await
                 .map(|task| task.operation)
                 .unwrap_or_else(|| task_op::BUILD.into());
-            let (source, _) = self
+            let data = self.data_directory().to_owned();
+            let (adapter, source) = self
                 .run_file_task(id, &operation, move |progress| {
                     let stored = baseline.native()?;
+                    let adapter = stored.resolve_adapter(&data)?;
                     let inputs = source_inputs(
                         &root,
                         &project.game_directory,
@@ -2114,23 +2154,19 @@ impl Application {
                         &token,
                         Some(progress.clone()),
                     )?;
-                    prepare_source(
+                    let (source, _) = prepare_source(
                         &root,
                         &project.game_directory,
                         &stored.resource_files,
                         Some(&inputs),
                         &token,
                         Some(progress),
-                    )
+                    )?;
+                    Ok((adapter, source))
                 })
                 .await?;
             return Ok((
-                stored
-                    .adapter
-                    .clone()
-                    .unwrap_or_else(|| AdapterHandle::Native {
-                        format: stored.format.clone(),
-                    }),
+                adapter,
                 source,
                 stored.resource_files.clone(),
                 stored.source_hashes.clone(),
@@ -2159,8 +2195,12 @@ impl Application {
             &format!("{}/{}", probe.adapter_id, probe.adapter_version),
         )?;
         let adapter = if package.is_dir() {
-            let (manifest, runtime) = PackageManifest::load_runtime(&package)?;
-            manifest.handle(&runtime)?
+            let adapter_id = probe.adapter_id.clone();
+            let version = probe.adapter_version.clone();
+            tokio::task::spawn_blocking(move || {
+                PackageManifest::pinned_handle(&package, &adapter_id, &version)
+            })
+            .await??
         } else {
             AdapterHandle::builtin_from_id(&probe.adapter_id).ok_or_else(|| {
                 CoreError::InvalidData(format!(
@@ -2214,7 +2254,7 @@ impl Application {
         &self,
         id: &str,
         directory: &Path,
-        baseline: &CachedAnalysis,
+        baseline: &Arc<CachedAnalysis>,
         target_language: &str,
         previous_failure: Option<&str>,
     ) -> Result<Option<FailedPatchBuild>, CoreError> {
@@ -2245,17 +2285,20 @@ impl Application {
         if language != target_language || translations.is_empty() {
             return Ok(None);
         }
-        let units = &baseline.extraction().units;
+        let units = &stored.extraction.units;
         SharedTextGroups::new(units)?.expand_translations(&mut translations)?;
-        let adapter = stored.adapter.clone().unwrap_or_else(|| AdapterHandle::Native {
-            format: stored.format.clone(),
-        });
-        gamel10n_engines::vntextpatch::normalize_patch_translations(
-            &adapter,
-            stored.probe.as_ref(),
-            units,
-            &mut translations,
-        );
+        let data = self.data_directory().to_owned();
+        let snapshot = Arc::clone(baseline);
+        match tokio::task::spawn_blocking(move || snapshot.native()?.resolve_adapter(&data)).await? {
+            Ok(adapter) => {
+                gamel10n_engines::vntextpatch::normalize_patch_translations(
+                    &adapter, stored.probe.as_ref(), units, &mut translations,
+                );
+            }
+            Err(error) => {
+                self.log_task_message(id, &format!("无法用原适配器规范化旧版构建记录，保留已保存译文：{error}")).await;
+            }
+        }
         let failed = FailedPatchBuild {
             source_hashes: stored.source_hashes.clone(),
             target_language: language,
@@ -2469,8 +2512,15 @@ impl Application {
             .filter(|p| p.uses_target_language())
             .map(|_| language.clone());
         let fingerprint = {
+            let adapter_identity = match &adapter {
+                AdapterHandle::Python {
+                    package_directory: Some(_),
+                    ..
+                } => json!(crate::ExtractionAdapter::capture(&adapter)?),
+                _ => json!(&adapter),
+            };
             let mut inputs = json!({
-                "adapter": adapter,
+                "adapter": adapter_identity,
                 "sources": hashes,
                 "texts": translations,
                 "version": PATCH_FINGERPRINT_VERSION,
@@ -3971,6 +4021,127 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn moved_project_builds_with_its_exact_package_and_preserves_reviewed_edits() {
+        // The child uses an isolated data-directory preference during the public relocation.
+        const CHILD: &str = "GAMEL10N_TEST_RELOCATE_PROJECT";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "engine_tasks::tests::moved_project_builds_with_its_exact_package_and_preserves_reviewed_edits", "--nocapture"])
+                .env(CHILD, root.path())
+                .env(crate::projects::ENV_DATA_DIR, root.path().join("before"))
+                .output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let root = PathBuf::from(std::env::var_os(CHILD).unwrap());
+        let tools = crate::ToolPaths::development();
+        if !tools.python().is_file() {
+            return;
+        }
+        let old = root.join("before");
+        let new = root.join("after");
+        let game = root.join("game");
+        fs::create_dir(&game).unwrap();
+        fs::write(
+            game.join("text.json"),
+            serde_json::to_vec(&vec!["line"; SMALL_EXTRACTION_THRESHOLD]).unwrap(),
+        )
+        .unwrap();
+        let app = Application::open(old.clone(), &tools).await.unwrap();
+        app.save_execution_isolation(false).await.unwrap();
+        let id = app.add_project(&game).await.unwrap().id;
+        let script = include_str!("../../engines/tests/fixtures/json_adapter.py");
+        let package = register_json_adapter(&app, "fixture", script);
+        app.recognize(&id).await.unwrap();
+        app.save_translation_edit(&id, "0", "已校对译文".into(), true)
+            .await
+            .unwrap();
+        let original = read_json::<Value>(
+            &app.project_directory(&id)
+                .unwrap()
+                .join(NATIVE_EXTRACTION_FILE),
+        )
+        .unwrap();
+        assert_eq!(
+            original["adapter"],
+            json!({"source":"package", "id":"engine.fixture", "version":"1",
+            "manifestSha256": hash_file(&package.join("package.json")).unwrap()})
+        );
+
+        let first_build = app.generate_patch(&id, None, false).await.unwrap();
+        let moved = app.relocate(&new, true, &tools).await.unwrap();
+        drop(app);
+        fs::rename(&old, root.join("archived-old-root")).unwrap();
+        let built = moved.generate_patch(&id, None, false).await.unwrap();
+        assert_eq!(built.file_name(), first_build.file_name());
+        moved
+            .save_translation_edit(&id, "1", "迁移后的译文".into(), true)
+            .await
+            .unwrap();
+        let rebuilt = moved.generate_patch(&id, None, false).await.unwrap();
+        assert_ne!(rebuilt.file_name(), first_build.file_name());
+        let output: Vec<String> =
+            read_json(&rebuilt.join(PAYLOAD_DIRECTORY).join("text.json")).unwrap();
+        assert_eq!(&output[..2], &["已校对译文", "迁移后的译文"]);
+        let dir = moved.project_directory(&id).unwrap();
+        let local = new.join(package.strip_prefix(&old).unwrap());
+        let manifest_path = local.join("package.json");
+        let manifest = fs::read(&manifest_path).unwrap();
+        let mut replaced: Value = serde_json::from_slice(&manifest).unwrap();
+        replaced["description"] = json!("different publication with the same id and version");
+        write_json(&manifest_path, &replaced).unwrap();
+        assert!(
+            moved
+                .generate_patch(&id, None, false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("与提取时记录的清单不同")
+        );
+        fs::write(&manifest_path, &manifest).unwrap();
+        fs::write(local.join("src/adapter.py"), "# replaced payload").unwrap();
+        assert!(
+            moved
+                .generate_patch(&id, None, false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("适配器文件已变化")
+        );
+        fs::write(local.join("src/adapter.py"), script).unwrap();
+        drop(moved);
+
+        // Pre-reference snapshots may carry an absolute handle for a data root that is gone.
+        let mut legacy = original;
+        legacy["adapter"] = json!({"runtime":"python","package_directory":package,
+            "entry":package.join("src/adapter.py"),"id":"engine.fixture","version":"1"});
+        write_json(&dir.join(NATIVE_EXTRACTION_FILE), &legacy).unwrap();
+        let reopened = Application::open(new, &tools).await.unwrap();
+        let patch = reopened.generate_patch(&id, None, false).await.unwrap();
+        let rebuilt: Vec<String> =
+            read_json(&patch.join(PAYLOAD_DIRECTORY).join("text.json")).unwrap();
+        assert_eq!(rebuilt, output);
+        replaced["version"] = json!("2");
+        write_json(&manifest_path, &replaced).unwrap();
+        assert!(
+            reopened
+                .generate_patch(&id, None, false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("与提取时的适配器")
+        );
+        let row = reopened.workbench_row(&id, "0").await.unwrap();
+        assert_eq!(row.text.as_deref(), Some("已校对译文"));
+        assert!(row.reviewed);
+    }
+
+    #[tokio::test]
     async fn repaired_legacy_extraction_keeps_its_source_and_translations_after_restart() {
         let tools = crate::ToolPaths::development();
         if !tools.python().is_file() {
@@ -4027,7 +4198,7 @@ mod tests {
                     hash_file(&source.join("text.json")).unwrap(),
                 )]),
                 extraction,
-                adapter: Some(adapter.clone()),
+                adapter: Some(crate::ExtractionAdapter::capture(&adapter).unwrap()),
                 probe: Some(probe.clone()),
             },
         )
@@ -4515,6 +4686,8 @@ mod tests {
             .is_none());
         fs::remove_file(&path).unwrap();
         let adaptation = app.begin(&project.id, task_op::ADAPT, "复测失败构建").await.unwrap();
+        let missing = root.path().join("missing-package");
+        fs::rename(&package, &missing).unwrap();
         let recovered = app
             .failed_patch_translations(
                 &project.id,
@@ -4528,6 +4701,7 @@ mod tests {
             .unwrap();
         assert_eq!(recovered.translations.as_ref(), &saved.1);
         assert!(path.is_file());
+        fs::rename(&missing, &package).unwrap();
         app.finish(&project.id, task_op::ADAPT, Ok("复测记录已恢复".into())).await.unwrap();
         drop(adaptation);
         app.generate_patch(&project.id, Some(vec!["1".into()]), false).await.unwrap();
@@ -5038,6 +5212,22 @@ mod tests {
             app.recognize(&project.id).await.unwrap(),
             RecognitionResult::Extracted(4)
         ));
+        // Upgrading after successful recognition must preserve its evidence at the next task.
+        fs::remove_file(session.with_file_name(REGULAR_EXTRACTION_MARKER)).unwrap();
+        let unrelated = app
+            .begin(&project.id, task_op::TRANSLATE, "翻译")
+            .await
+            .unwrap();
+        app.finish(&project.id, task_op::TRANSLATE, Ok("完成".into()))
+            .await
+            .unwrap();
+        drop(unrelated);
+        assert!(
+            !app.project_snapshot(&project.id)
+                .await
+                .unwrap()
+                .can_resume_adaptation
+        );
         assert_eq!(
             read_json::<Value>(&session).unwrap()["lastStatus"],
             "Incomplete"
@@ -5892,6 +6082,26 @@ mod tests {
         assert!(has_unfinished_adaptation(root.path(), None).unwrap());
     }
 
+    #[test]
+    fn regular_extraction_supersedes_only_the_session_it_recovered() {
+        let root = tempfile::tempdir().unwrap();
+        let session = root.path().join(ADAPTATION_SESSION_PATH);
+        let extraction = root.path().join(NATIVE_EXTRACTION_FILE);
+        write_json(&session, &json!({"lastStatus":4})).unwrap();
+        assert!(resumable_adaptation(root.path(), None).unwrap().is_some());
+        write_json(&extraction, &json!({})).unwrap();
+        record_recognized_session(root.path()).unwrap();
+        assert!(resumable_adaptation(root.path(), None).unwrap().is_none());
+        fs::remove_file(&extraction).unwrap();
+        assert!(resumable_adaptation(root.path(), None).unwrap().is_some());
+        write_json(&extraction, &json!({})).unwrap();
+        fs::remove_file(session.with_file_name(REGULAR_EXTRACTION_MARKER)).unwrap();
+        write_json(&session, &json!({"lastStatus":4,"objective":"Repair"})).unwrap();
+        assert!(resumable_adaptation(root.path(), None).unwrap().is_some());
+        write_json(&session, &json!({"lastStatus":0})).unwrap();
+        assert!(adaptation_session_completed(root.path(), None).unwrap());
+    }
+
     #[tokio::test]
     async fn forced_smart_recognition_does_not_execute_the_regular_parser() {
         let root = tempfile::tempdir().unwrap();
@@ -6128,6 +6338,14 @@ mod tests {
             logs.lines().any(|line| line.ends_with(next_action)),
             "{logs}"
         );
+        let snapshot: Value = read_json(
+            &app.project_directory(&project.id)
+                .unwrap()
+                .join(ADAPTATION_PROGRESS_FILE),
+        )
+        .unwrap();
+        assert!(snapshot["stage"].is_string());
+        assert!(snapshot.get("statusOnly").is_none());
     }
 
     #[tokio::test]

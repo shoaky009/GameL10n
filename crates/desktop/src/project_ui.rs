@@ -957,7 +957,10 @@ async fn show_adaptation_dialog(ctx: &Context, input: &UiInput) -> Result<(), Co
     let font_reset = crate::font_feedback_ui::reset_session_state(ctx, &id, "");
     ctx.update(move |ui| {
         let app = ui.global::<App>();
-        if app.get_project_id().as_str() != id || !context.is_requested_project(&id) {
+        if app.get_page() != page::PROJECT
+            || app.get_project_id().as_str() != id
+            || !context.is_requested_project(&id)
+        {
             return;
         }
         app.set_force_intelligent(false);
@@ -1195,7 +1198,10 @@ async fn show_patch_repair_dialog(ctx: &Context, input: &UiInput) -> Result<(), 
     let font_reset = crate::font_feedback_ui::reset_session_state(ctx, &id, &initial_patch);
     ctx.update(move |ui| {
         let app = ui.global::<App>();
-        if app.get_project_id().as_str() != id || !context.is_requested_project(&id) {
+        if app.get_page() != page::PROJECT
+            || app.get_project_id().as_str() != id
+            || !context.is_requested_project(&id)
+        {
             return;
         }
         app.invoke_select_adaptation_objective(OBJECTIVE_REPAIR);
@@ -1320,6 +1326,7 @@ async fn switch_directory(ctx: &Context, input: &UiInput) -> Result<(), CoreErro
     drop(switching);
     ctx.update(move |ui| {
         let a = ui.global::<App>();
+        a.set_settings_loaded(false);
         a.set_data_directory(path.into());
         a.set_activity("保存位置已切换。".into());
         a.set_project_id("".into());
@@ -1676,7 +1683,11 @@ fn format_diff_summary(diff: &PatchTranslationDiff, against_installed: bool) -> 
 
 fn format_install_summary(status: &gamel10n_core::ProjectPatchStatus) -> (i32, String) {
     let installed = &status.installed;
-    match installed.state {
+    match &installed.state {
+        PatchInstallState::Unavailable(error) => (
+            patch_install::UNAVAILABLE,
+            format!("无法确认补丁安装状态：{error}"),
+        ),
         PatchInstallState::NotInstalled => (
             patch_install::NOT_INSTALLED,
             "当前状态：游戏目录尚未安装翻译补丁".into(),
@@ -1723,6 +1734,8 @@ fn format_install_summary(status: &gamel10n_core::ProjectPatchStatus) -> (i32, S
                     .is_some_and(|diff| diff.changed() == 0)
             {
                 parts.push("与最新译文一致".into());
+            } else if status.diff_against_installed && status.translation_diff.is_none() {
+                parts.push("暂时无法比对当前译文".into());
             }
             (code, format!("当前已安装：{}", parts.join(" · ")))
         }

@@ -169,9 +169,9 @@ fn prune_empty_parents(workspace: &Path, relative: &str, path: &Path) {
 fn record_edit(state: &mut Session, relative: &str) {
     state.verified_fingerprint = None;
     if relative.starts_with("src/") {
-        state
+        state.record
             .extra
-            .insert("lastImplementationTurn".into(), json!(state.total_turns));
+            .insert("lastImplementationTurn".into(), json!(state.record.total_turns));
     }
 }
 

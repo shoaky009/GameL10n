@@ -143,12 +143,13 @@ fn progress(state: &mut Session, milestone: u32) {
     if u64::from(milestone) > previous || milestone == MILESTONE_COMPLETE {
         if u64::from(milestone) > previous {
             state
+                .record
                 .extra
                 .insert("highestVerificationMilestone".into(), json!(milestone));
         }
-        state.extra.insert(
+        state.record.extra.insert(
             "lastVerificationProgressTurn".into(),
-            json!(state.total_turns),
+            json!(state.record.total_turns),
         );
     }
 }
@@ -733,9 +734,9 @@ fn accept(
     state
         .extra
         .insert("rustVerifiedContextFingerprint".into(), json!(context));
-    state.extra.insert(
+    state.record.extra.insert(
         "rustVerifiedCoverageFingerprint".into(),
-        json!(hash_text(&samples(&state.text_coverage).to_string())),
+        json!(hash_text(&samples(&state.record.text_coverage).to_string())),
     );
     Ok(())
 }
@@ -1121,13 +1122,16 @@ impl TestScope {
 struct TestPackage {
     implementation: String,
     directory: PathBuf,
-    path: PathBuf,
     manifest_hash: String,
     parsed: PackageManifest,
     handle: AdapterHandle,
     cached: Option<Value>,
     reused_package: bool,
     compile_ms: u128,
+}
+
+pub(super) fn build_directory(workspace: &Path, implementation: &str) -> PathBuf {
+    workspace.join("builds").join(&implementation[..20])
 }
 
 async fn prepare_test_package(
@@ -1155,15 +1159,15 @@ async fn prepare_test_package(
     let cached = state.extra.get(cache_key).cloned().filter(|cache| {
         cache["revision"] == VERIFIER_REVISION && cache["implementation"] == implementation
     });
-    let prepared = cached_test_package(service, cached.as_ref(), cancellation).await?;
+    let directory = build_directory(workspace, &implementation);
+    let package = directory.join("package");
+    let prepared = cached_test_package(service, &package, cached.as_ref(), cancellation).await?;
     let package_was_valid = prepared.is_some();
-    let directory = workspace.join("builds").join(&implementation[..20]);
     let id = &scope.id;
     let version = &implementation[..16];
-    let (package, parsed, handle) = if let Some(prepared) = prepared {
+    let (parsed, handle) = if let Some(prepared) = prepared {
         prepared
     } else {
-        let package = directory.join("package");
         if package.try_exists()? {
             fs::remove_dir_all(&package)?;
         }
@@ -1228,7 +1232,7 @@ async fn prepare_test_package(
         .map_err(file_error)?;
         let parsed = PackageManifest::load(&package)?;
         let handle = parsed.handle(&package)?;
-        (package, parsed, handle)
+        (parsed, handle)
     };
     progress(state, MILESTONE_COMPILED);
     let compile_ms = preparation_started.elapsed().as_millis();
@@ -1237,7 +1241,6 @@ async fn prepare_test_package(
         directory,
         manifest_hash: hash_file(&package.join(crate::discovery::PACKAGE_MANIFEST_FILE))
             .map_err(file_error)?,
-        path: package,
         parsed,
         handle,
         cached,
@@ -1248,25 +1251,23 @@ async fn prepare_test_package(
 
 async fn cached_test_package(
     service: &EngineService,
+    path: &Path,
     cached: Option<&Value>,
     cancellation: &CancellationToken,
-) -> Result<Option<(PathBuf, PackageManifest, AdapterHandle)>, EngineError> {
+) -> Result<Option<(PackageManifest, AdapterHandle)>, EngineError> {
     let Some(cache) = cached else {
         return Ok(None);
     };
     if let Some(error) = cache["compilationError"].as_str() {
         return Err(EngineError::Rejected(error.into()));
     }
-    let Some(path) = cache["package"]["directoryPath"].as_str().map(Path::new) else {
-        return Ok(None);
-    };
     let Ok((manifest, handle)) = checked_package(path, &cache["package"]) else {
         return Ok(None);
     };
     if service.tool_paths(Some(path), cancellation).await.is_err() {
         return Ok(None);
     }
-    Ok(Some((path.to_owned(), manifest, handle)))
+    Ok(Some((manifest, handle)))
 }
 
 pub(super) fn checked_package(
@@ -1714,7 +1715,7 @@ impl AdapterTest<'_, '_> {
             .or_else(|| probe.as_ref().map(|probe| &probe.required_files))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let mut package_info = json!({"directoryPath":package.path,"id":id,"version":version,"manifest":package.parsed,"manifestSha256":package.manifest_hash,"resourceFiles":selected,"resourceHashes":verification.as_ref().map(|result|&result.resource_hashes)});
+        let mut package_info = json!({"id":id,"version":version,"manifest":package.parsed,"manifestSha256":package.manifest_hash,"resourceFiles":selected,"resourceHashes":verification.as_ref().map(|result|&result.resource_hashes)});
         if passed && stage == "finish-ready" {
             if let Some(language) = request
                 .inputs
@@ -2073,7 +2074,7 @@ mod tests {
         assert_eq!(initial["stage"], "finish-ready", "{initial}");
 
         let mut restored: Session =
-            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+            Session::from_snapshot(serde_json::to_value(&state.record).unwrap()).unwrap();
         args["coverageSamples"] = json!([
             {"resourcePath":"text.json","locator":"0","sourceText":"原文"}
         ]);
@@ -2301,17 +2302,18 @@ mod tests {
         let backup = request.game_directory.join("text.json.bak");
         fs::rename(request.game_directory.join("text.json"), &backup).unwrap();
         fs::remove_file(workspace.join("resources/text.json")).unwrap();
-        state
-            .extra
-            .insert("resourceRoot".into(), json!(request.game_directory));
+        state.bindings.root = Some(request.game_directory.clone());
         state.extra.insert(
             "resourceHashes".into(),
             json!({"text.json":hash_file(&backup).unwrap(), "unselected.bin":"unused"}),
         );
-        state.extra.insert(
-            "resourcePaths".into(),
-            json!({"text.json":backup, "unselected.bin":request.game_directory.join("absent.bin")}),
-        );
+        state.bindings.files = BTreeMap::from([
+            ("text.json".into(), backup),
+            (
+                "unselected.bin".into(),
+                request.game_directory.join("absent.bin"),
+            ),
+        ]);
         let package: PackageManifest =
             serde_json::from_value(json!({"id":"engine.fixture","version":"1"})).unwrap();
         let adapter = AdapterHandle::Python {
@@ -2800,9 +2802,9 @@ mod tests {
         .unwrap();
         assert_eq!(stats.hashed_files, 2);
         fs::remove_file(workspace.join("resources/archive.bin")).unwrap();
-        state.extra.insert(
-            "resourcePaths".into(),
-            json!({"archive.bin":request.game_directory.join("archive.bin")}),
+        state.bindings.files.insert(
+            "archive.bin".into(),
+            request.game_directory.join("archive.bin"),
         );
         let mut stats = FingerprintStats::default();
         let referenced = fingerprint(
@@ -3118,7 +3120,7 @@ mod tests {
                 .expect("preserved extraction"),
         ));
         let mut restored: Session =
-            serde_json::from_value(serde_json::to_value(&state).expect("saved session"))
+            Session::from_snapshot(serde_json::to_value(&state.record).expect("saved session"))
                 .expect("restored session");
         let restarted = test_adapter(
             &service,
@@ -3221,10 +3223,10 @@ mod tests {
 
     #[test]
     fn fresh_complete_verification_refreshes_progress_but_repeated_partial_stages_do_not() {
-        let mut state = Session {
+        let mut state = Session::from(SessionRecord {
             total_turns: 4,
-            ..Session::default()
-        };
+            ..Default::default()
+        });
         progress(&mut state, 4);
         state.total_turns = 12;
         progress(&mut state, 3);

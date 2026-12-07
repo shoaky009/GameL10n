@@ -289,14 +289,14 @@ export component MainWindow inherits Window {
                     if App.tab == 0: Recognition {}
                     if App.tab == 1: Workbench {}
                     if App.tab == 2: PatchPage {}
-                    if App.tab == 3: ProjectSettings {}
+                    if App.tab == 3 && App.settings-ready: ProjectSettings {}
                 }
                 }
             }
-            if App.page == 1: GlobalApis {}
+            if App.page == 1 && App.settings-ready: GlobalApis {}
             if App.page == 2: EngineLibrary {}
             if App.page == 5: ConsumptionMetrics {}
-            if App.page == 3: app-settings := ScrollView {
+            if App.page == 3 && App.settings-ready: app-settings := ScrollView {
                 vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
                 content-width: self.visible-width; content-height: app-settings-content.preferred-height;
                 app-settings-content := VerticalLayout { x: 0px; y: 0px; width: min(app-settings.visible-width, 820px); height: self.preferred-height; padding-right: 12px; spacing: 16px; alignment: start;

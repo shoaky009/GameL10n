@@ -1860,7 +1860,7 @@ mod tests {
     #[test]
     fn knowledge_keys_come_from_saved_candidates_and_verified_package() {
         let mut state: Session =
-            serde_json::from_value(json!({"family":{"key":"unverified-family"}})).unwrap();
+            Session::from_snapshot(json!({"family":{"key":"unverified-family"}})).unwrap();
         state.extra.insert("builtinDiscovery".into(),json!({"candidates":[{"format":"KirikiriKs","adapterId":"engine.vntextpatch-kirikiri-ks","name":"Kirikiri / KS"}]}));
         state.verified_package =
             Some(json!({"family":{"kind":"engine","key":"verified","name":"Verified"}}));

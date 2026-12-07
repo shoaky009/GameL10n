@@ -278,12 +278,10 @@ fn stage(
             .extra
             .entry("resourceHashes".into())
             .or_insert_with(|| json!({}))[relative] = json!(hash);
-        state
-            .extra
-            .entry("resourcePaths".into())
-            .or_insert_with(|| json!({}))[relative] = json!(path);
+        state.bindings.files.insert(relative.clone(), path);
     }
-    state.extra.insert("resourceRoot".into(), json!(game));
+    state.bindings.root = Some(game.to_owned());
+    state.resources_referenced = true;
     Ok(())
 }
 
@@ -742,8 +740,7 @@ async fn try_component_sample(
 
 fn component_known_files(state: &Session, directory: &str) -> Vec<String> {
     if directory == "resources" {
-        state.extra.get("resourcePaths").and_then(Value::as_object).into_iter().flatten()
-            .map(|(file, _)| file.clone()).collect()
+        state.bindings.files.keys().cloned().collect()
     } else {
         Vec::new()
     }
@@ -1355,14 +1352,14 @@ async fn inspect_archive_samples(
             ))
         })
         .chain(
-            state.extra["builtinDiscovery"]["pfsArchives"]
+            state.record.extra["builtinDiscovery"]["pfsArchives"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|path| Some(("ArtemisAst", path.as_str()?, None))),
         )
         .chain(
-            state.extra["builtinDiscovery"]["scriptArchives"]
+            state.record.extra["builtinDiscovery"]["scriptArchives"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -2350,12 +2347,12 @@ mod tests {
             builtin_probes: vec![],
             discovery_inventory: None,
         };
-        let mut state = Session {
+        let mut state = Session::from(SessionRecord {
             game_id: request.game_id.clone(),
             game_directory: request.game_directory.clone(),
             objective: "Develop".into(),
-            ..Session::default()
-        };
+            ..Default::default()
+        });
         state.extra.insert("builtinDiscovery".into(),json!({"revision":6,"candidates":[{"format":format,"evidenceKind":"script-signature","sampleFiles":[resource]}]}));
         state.extra.insert(
             "launchInspection".into(),
@@ -2802,12 +2799,11 @@ mod tests {
             .open(&backup)
             .unwrap();
         exclusive.set_len(MAX_TRIAL_SAMPLE_BYTES + 1).unwrap();
+        state.bindings.root = Some(request.game_directory.clone());
         state
-            .extra
-            .insert("resourceRoot".into(), json!(request.game_directory));
-        state
-            .extra
-            .insert("resourcePaths".into(), json!({"scene.ks":backup}));
+            .bindings
+            .files
+            .insert("scene.ks".into(), backup.clone());
         state
             .extra
             .insert("resourceHashes".into(), json!({"scene.ks":"unused"}));
@@ -3070,7 +3066,7 @@ for name in select_script_samples({key: tree.keys() for key, tree in trees.items
         }
         let path = workspace.join("session.json");
         save_session(&path, &mut state).await.unwrap();
-        let mut restored: Session = read_json(&path).unwrap();
+        let mut restored = load_session(&path).unwrap();
         let result = inspect_samples(
             &service,
             &workspace,

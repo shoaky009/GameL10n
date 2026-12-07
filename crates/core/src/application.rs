@@ -63,6 +63,22 @@ struct StoredTaskState {
     task_summary: Option<serde_json::Value>,
 }
 
+impl StoredTaskState {
+    fn summary_matches(&self, project: &GameProject) -> bool {
+        let saved = project.extra.get("taskSummary");
+        if let Some(summary) = &self.task_summary {
+            return saved == Some(summary);
+        }
+        // Legacy task files omit adaptation details that may already be in the project summary.
+        let summary = task_summary(&self.state);
+        saved.is_some_and(|saved| {
+            summary.as_object().is_some_and(|fields| {
+                fields.iter().all(|(key, value)| saved.get(key) == Some(value))
+            })
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum AppEvent {
     ProjectsChanged,
@@ -110,8 +126,8 @@ pub struct StoredAnalysis {
     pub resource_files: Vec<String>,
     pub source_hashes: BTreeMap<String, String>,
     pub extraction: ExtractionResult,
-    #[serde(default)]
-    pub adapter: Option<gamel10n_engines::AdapterHandle>,
+    #[serde(default, deserialize_with = "crate::extraction_adapter::read_reference")]
+    pub adapter: Option<crate::ExtractionAdapter>,
     #[serde(default)]
     pub probe: Option<gamel10n_engines::protocol::ProbeResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,15 +135,45 @@ pub struct StoredAnalysis {
 }
 
 impl StoredAnalysis {
-    fn refresh_fixed_output_encoding(&mut self) -> Result<(), gamel10n_engines::EngineError> {
-        let encoding = match &self.adapter {
-            Some(adapter) => adapter.fixed_output_encoding(self.probe.as_ref())?,
-            None => gamel10n_engines::AdapterHandle::Native {
+    pub(crate) fn resolve_adapter(
+        &self,
+        data: &Path,
+    ) -> Result<gamel10n_engines::AdapterHandle, CoreError> {
+        match &self.adapter {
+            Some(reference) => reference.resolve(data),
+            None => Ok(gamel10n_engines::AdapterHandle::Native {
                 format: self.format.clone(),
+            }),
+        }
+    }
+
+    fn restore_output_encoding(&mut self, data: &Path) -> Result<(), CoreError> {
+        if self.fixed_output_encoding.is_some() {
+            return Ok(());
+        }
+        self.fixed_output_encoding = match &self.adapter {
+            // Published package snapshots with a digest already captured their encoding.
+            Some(crate::ExtractionAdapter::Package {
+                manifest_sha256: Some(_),
+                ..
+            }) => None,
+            Some(crate::ExtractionAdapter::Package { id, version, .. }) => {
+                let directory = crate::catalog::package_version_directory(
+                    &data.join(crate::catalog::EXTENSIONS_DIR),
+                    id,
+                    version,
+                )?;
+                gamel10n_engines::discovery::python_output_encoding(
+                    id,
+                    version,
+                    Some(&directory),
+                    self.probe.as_ref(),
+                )?
             }
-            .fixed_output_encoding(self.probe.as_ref())?,
+            _ => self
+                .resolve_adapter(data)?
+                .fixed_output_encoding(self.probe.as_ref())?,
         };
-        self.fixed_output_encoding = encoding;
         Ok(())
     }
 
@@ -175,8 +221,10 @@ pub(crate) fn load_analysis(
         }
         validate_units(&native.extraction.units)?;
         // The saved extraction remains browsable if its runtime package is unavailable.
-        let _ = native.refresh_fixed_output_encoding();
-        if let Some(gamel10n_engines::AdapterHandle::Native { format }) = &native.adapter {
+        if let Some(data) = directory.parent().and_then(Path::parent) {
+            let _ = native.restore_output_encoding(data);
+        }
+        if let Some(crate::ExtractionAdapter::Native { format }) = &native.adapter {
             let excluded = gamel10n_engines::vntextpatch::incompatible_resources_with(
                 format,
                 &native.resource_files,
@@ -429,7 +477,7 @@ struct TaskEntry {
     engine_progress: Option<serde_json::Value>,
     state: TaskState,
     writes_review_evidence: bool,
-    terminal_persisted: bool,
+    reusable_terminal: bool,
     summary: Option<serde_json::Value>,
     cancellation: CancellationToken,
     order: u64,
@@ -595,13 +643,21 @@ impl Application {
     pub async fn open_project(&self, id: &str) -> Result<GameProject, CoreError> {
         let _project = self.lock_project(id).await?;
         let _lifecycle = self.project_lifecycle.lock().await;
+        let mut writable = self.write_ready.initialized();
         let mut project = self.store.get(id).await?;
-        let cached = self.tasks.lock().await.get(id).and_then(|entry| {
-            (entry.visible_state().running || entry.terminal_persisted).then(|| StoredTaskState {
-                state: entry.visible_state().clone(),
-                task_summary: entry.summary.clone(),
+        let cached = {
+            let mut tasks = self.tasks.lock().await;
+            if !writable {
+                // A read-only observation may already have been superseded by the writer.
+                tasks.remove(id);
+            }
+            tasks.get(id).and_then(|entry| {
+                (entry.visible_state().running || entry.reusable_terminal).then(|| StoredTaskState {
+                    state: entry.visible_state().clone(),
+                    task_summary: entry.summary.clone(),
+                })
             })
-        });
+        };
         if cached.as_ref().is_some_and(|saved| saved.state.running) {
             return Ok(project);
         }
@@ -622,13 +678,13 @@ impl Application {
             if saved.state.project_id != id {
                 return Ok(project);
             }
-            if saved.state.running {
-                // A second read-only host must not replace the current writer's task record.
+            if !writable && (saved.state.running || !saved.summary_matches(&project)) {
+                // Any recovery write must use records read under the data-directory lease.
                 if let Err(error) = self.ensure_writable().await {
                     self.report_task_warning(id, &format!("任务恢复状态暂未保存：{error}"));
                     return Ok(project);
                 }
-                // The previous writer may have finished between the first read and lease acquisition.
+                writable = true;
                 project = self.store.get(id).await?;
                 let saved_path = path.clone();
                 saved =
@@ -637,14 +693,14 @@ impl Application {
                 if saved.state.project_id != id {
                     return Ok(project);
                 }
-                if saved.state.running {
-                    saved.state.running = false;
-                    saved.state.succeeded = None;
-                    saved.state.message = "上次任务已中断，已保存结果可继续使用。".into();
-                    saved.task_summary = Some(task_summary(&saved.state));
-                    let recovered = saved.clone();
-                    tokio::task::spawn_blocking(move || write_json(&path, &recovered)).await??;
-                }
+            }
+            if saved.state.running {
+                saved.state.running = false;
+                saved.state.succeeded = None;
+                saved.state.message = "上次任务已中断，已保存结果可继续使用。".into();
+                saved.task_summary = Some(task_summary(&saved.state));
+                let recovered = saved.clone();
+                tokio::task::spawn_blocking(move || write_json(&path, &recovered)).await??;
             }
             self.tasks.lock().await.insert(
                 id.into(),
@@ -658,7 +714,7 @@ impl Application {
                     state: saved.state.clone(),
                     writes_review_evidence: false,
                     active: None,
-                    terminal_persisted: true,
+                    reusable_terminal: writable,
                     summary: saved.task_summary.clone(),
                     cancellation: CancellationToken::new(),
                     order: 0,
@@ -666,19 +722,7 @@ impl Application {
             );
             saved
         };
-        let matches = if let Some(summary) = &saved.task_summary {
-            project.extra.get("taskSummary") == Some(summary)
-        } else {
-            let summary = task_summary(&saved.state);
-            project.extra.get("taskSummary").is_some_and(|saved| {
-                summary.as_object().is_some_and(|expected| {
-                    expected
-                        .iter()
-                        .all(|(key, value)| saved.get(key) == Some(value))
-                })
-            })
-        };
-        let recovery = if matches {
+        let recovery = if saved.summary_matches(&project) {
             Ok(())
         } else {
             async {
@@ -1441,7 +1485,7 @@ impl Application {
         let count = stored.extraction.units.len();
         let _project = self.lock_project(id).await?;
         let mut project = self.store.get(id).await?;
-        stored.refresh_fixed_output_encoding()?;
+        stored.restore_output_encoding(self.data_directory())?;
         let encoding_warning =
             stored.output_encoding_warning(&crate::workbench::policy(&project.settings).target_language);
         if let Some(warning) = &encoding_warning
@@ -1590,7 +1634,12 @@ impl Application {
         let project_directory = self.project_directory(id)?;
         let path = project_directory.join(TASK_STATE_FILENAME);
         let saved = state.clone();
-        tokio::task::spawn_blocking(move || write_json(&path, &saved)).await??;
+        tokio::task::spawn_blocking(move || -> Result<(), CoreError> {
+            crate::engine_tasks::preserve_legacy_recognition(&project_directory, &path)?;
+            write_json(&path, &saved)?;
+            Ok(())
+        })
+        .await??;
         let order = self.next_task_order.fetch_add(1, Ordering::Relaxed);
         let mut tasks = self.tasks.lock().await;
         let (translation, preview_translation_target, auto_install_after_adaptation) =
@@ -1642,7 +1691,7 @@ impl Application {
                 engine_progress: None,
                 state: state.clone(),
                 writes_review_evidence,
-                terminal_persisted: false,
+                reusable_terminal: false,
                 summary: None,
                 cancellation: cancellation.clone(),
                 order,
@@ -1761,7 +1810,7 @@ impl Application {
             entry.clear_preview(&self.events);
             entry.active = None;
             entry.state = state.clone();
-            entry.terminal_persisted = persisted.is_ok();
+            entry.reusable_terminal = persisted.is_ok();
             entry.summary = Some(summary.clone());
         }
         let _ = self.events.send(AppEvent::TaskChanged(state.clone()));
@@ -2112,6 +2161,37 @@ mod tests {
             "finished"
         );
         assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn reopening_a_read_only_project_keeps_the_previous_writers_latest_task() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let game = root.path().join("game");
+        fs::create_dir(&game).unwrap();
+        let tools = ToolPaths::new("missing");
+        let writer = Application::open(data.clone(), &tools).await.unwrap();
+        let id = writer.add_project(&game).await.unwrap().id;
+        writer
+            .cleanup_materials(&id, &[crate::cleanup::CleanupCategory::SourceResources], None)
+            .await
+            .unwrap();
+        let reader = Application::open(data.clone(), &tools).await.unwrap();
+        assert_eq!(
+            reader.open_project(&id).await.unwrap().extra["taskSummary"]["operation"],
+            task_op::CLEANUP
+        );
+
+        assert!(writer.install_patch(&id).await.is_err());
+        let latest = writer.open_project(&id).await.unwrap().extra["taskSummary"].clone();
+        assert_eq!(latest["operation"], task_op::INSTALL);
+        drop(writer);
+
+        assert_eq!(reader.open_project(&id).await.unwrap().extra["taskSummary"], latest);
+        assert_eq!(reader.task_state(&id).await.unwrap().operation, task_op::INSTALL);
+        let reopened = Application::open(data, &tools).await.unwrap();
+        assert_eq!(reopened.list_projects("").await[0].extra["taskSummary"], latest);
+        assert_eq!(reopened.store.get(&id).await.unwrap().extra["taskSummary"], latest);
     }
 
     #[tokio::test]
