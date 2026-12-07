@@ -19,7 +19,7 @@ use crate::{
 mod kirikiri;
 mod resource_routes;
 
-pub(crate) const DISCOVERY_REVISION: u64 = 26;
+pub(crate) const DISCOVERY_REVISION: u64 = 27;
 const CONTAINERS: &[&str] = &[
     "xp3", "rpa", "rpyc", "pack", "pak", "arc", "ypf", "int", "pfs",
 ];
@@ -719,7 +719,9 @@ fn inspect_builtin_files(
             pfs_archives.push(path.clone());
         }
         let archive_format =
-            if head.starts_with(b"PackFile    ") || head.starts_with(b"BURIKO ARC20") {
+            if let Some(format) = crate::adaptation_assets::archive_index_format(&head) {
+                Some(format)
+            } else if head.starts_with(b"PackFile    ") || head.starts_with(b"BURIKO ARC20") {
                 Some("Ethornell")
             } else if head.starts_with(b"KIF\0") {
                 Some("CatSystem")

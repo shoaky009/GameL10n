@@ -56,7 +56,9 @@
 
 Hxv4 适配器若已确认成员 ID、SCN 字段及原卷的追加写入方式，可用 `xp3-hxv4-scn` 只解析选中的场景。组件复用适配器的提取规则与封包写入函数，回读修改后的场景并核对原卷字节与索引。位置失效时执行完整处理。伴随文件及同卷的其他修改仍由适配器负责。[Hxv4 局部回填接口](../../adapters/components/kirikiri/xp3_hxv4_patch.py)
 
-排查缺字时，`xp3-member-index` 的 `list_members` 可以按通配符搜索完整 XP3 索引中的字体、注册脚本和配置，只读取索引。按游戏的注册关系找到该样式实际使用的字体，用试译或全量译文检查字符覆盖。成员名称只用于定位，读取和回填仍使用该封包已验证的过滤器。
+`xp3-member-index` 的 `inspect_index` 只读取有界 XP3 索引，统计顶层与 File 子记录、名称字段布局及保护标志。陌生布局可先复用统计结果识别辅助记录，再结合实际成员确定解析路径。`read_index_data` 和 `iter_records` 供分析脚本逐条遍历原始索引记录，未知记录的标记、字节及相对偏移可原样保留。[索引诊断接口](../../adapters/components/kirikiri/xp3_member_index.py)
+
+排查缺字时，`list_members` 可以按通配符搜索索引中的字体、注册脚本和配置。按游戏的注册关系找到该样式实际使用的字体，用试译或全量译文检查字符覆盖。成员名称只用于定位，读取和回填仍使用该封包已验证的过滤器。
 
 CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应覆盖译文及未修改原文，并沿用已有槽位。复提通过后仍须确认运行时按同一路径读到字形。[编码助手](../../adapters/components/shared/gamel10n_host.py) · [VNTextProxy 准备](components/vntextproxy-runtime.md)
 

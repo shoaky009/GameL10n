@@ -39,7 +39,56 @@ def archive_bytes(members, *, trailer=b'', info_size=None, checksum=None):
     return bytes(data)
 
 
+def index_archive(index):
+    return xp3_adler.MAGIC + struct.pack('<Q', 19) + b'\0' + struct.pack('<Q', len(index)) + index
+
+
 class Xp3Test(unittest.TestCase):
+    def test_inspect_index_summarizes_auxiliary_records_and_terminated_names(self):
+        data = archive_bytes([('scene.ks', b'Hello'), ('font.otf', b'font')], trailer=b'\0\0')
+        report = xp3_member_index.inspect_index(io.BytesIO(data))
+        self.assertEqual(report['layout'], 'auxiliary')
+        self.assertEqual(report['entries'], 2)
+        self.assertEqual(report['topLevelRecords'], 3)
+        self.assertEqual(report['fileRecords'], 8)
+        self.assertEqual({item['tag']: item['count'] for item in report['topLevelTags']},
+                         {'File': 2, 'extr': 1})
+        self.assertEqual({item['tag']: item['count'] for item in report['fileTags']},
+                         {'info': 2, 'segm': 2, 'adlr': 2, 'extr': 2})
+        self.assertEqual(report['nameStatus']['valid'], 2)
+        self.assertEqual(report['infoFlags'], [dict(flags=0, count=2)])
+        self.assertEqual(report['nameTailBytes'], [dict(bytes=2, count=2)])
+        self.assertEqual(report['issues'], [])
+
+    def test_inspect_index_distinguishes_standard_and_unrecognized_layouts(self):
+        info = struct.pack('<IQQH', 0, 0, 0, 1) + 'a'.encode('utf-16le')
+        body = chunk(b'info', info) + chunk(b'segm', bytes(28)) + chunk(b'adlr', bytes(4))
+        report = xp3_member_index.inspect_index(io.BytesIO(index_archive(chunk(b'File', body))))
+        self.assertEqual(report['layout'], 'standard')
+        self.assertEqual(report['nameTailBytes'], [dict(bytes=0, count=1)])
+        bad_name = chunk(b'info', info + b'x') + chunk(b'segm', bytes(28)) + chunk(b'adlr', bytes(4))
+        records = chunk(b'File', bad_name) + chunk(b'File', body + chunk(b'info', info))
+        report = xp3_member_index.inspect_index(io.BytesIO(index_archive(records)))
+        self.assertEqual(report['layout'], 'unrecognized')
+        self.assertEqual(report['nameStatus']['unsupportedTail'], 1)
+        self.assertEqual(report['nameStatus']['duplicateInfo'], 1)
+        self.assertEqual(len(report['issues']), 2)
+
+    def test_inspect_index_bounds_report_cardinality_and_preserves_opaque_records(self):
+        records = b''.join(chunk(b'File', b'') for _ in range(12))
+        records += b''.join(chunk(struct.pack('<I', number), b'data') for number in range(30))
+        report = xp3_member_index.inspect_index(io.BytesIO(index_archive(records)))
+        self.assertEqual(report['topLevelRecords'], 42)
+        self.assertEqual(report['nameStatus']['missingInfo'], 12)
+        self.assertEqual(len(report['issues']), 8)
+        self.assertEqual(len(report['topLevelTags']), 16)
+        self.assertEqual(report['overflow']['topLevelTags'], 15)
+        opaque = chunk(b'aux!', b'abc') + chunk(b'File', b'defg')
+        self.assertEqual(list(xp3_member_index.iter_records(opaque)),
+                         [(0, b'aux!', b'abc'), (15, b'File', b'defg')])
+        with self.assertRaises(ValueError):
+            list(xp3_member_index.iter_records(opaque[:-1]))
+
     def test_complete_name_index_finds_font_assets_without_decoding_script_or_media(self):
         data = archive_bytes([("scene/intro.scn", b"text"), ("ui/Body.OTF", b"font"),
                               ("scripts/fontList.tjs", b"config")], info_size=123)

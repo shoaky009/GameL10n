@@ -568,6 +568,45 @@ pub(super) async fn check_sample(
         .await
 }
 
+pub(super) async fn inspect_archive_index(
+    service: &EngineService,
+    inspection: &crate::adaptation_assets::ArchiveIndexInspection,
+    archive: &Path,
+    cancellation: &CancellationToken,
+) -> Result<Value, EngineError> {
+    let directory = tempfile::Builder::new().prefix("archive-index-").tempdir()?;
+    for (name, content) in archive_index_sources(inspection)? {
+        fs::write(directory.path().join(name), content)?;
+    }
+    let entry = directory.path().join(inspection.entry);
+    let driver = "import pathlib,runpy,sys;sys.path.insert(0,str(pathlib.Path(sys.argv[1]).parent));runpy.run_path(sys.argv[1],run_name='__main__')";
+    crate::ToolProcess::new(service.tools.python())
+        .with_arguments(crate::python::PYTHON_BASE_ARGS.into_iter().map(OsString::from).chain([
+            OsString::from("-c"), OsString::from(driver), entry.into_os_string(),
+        ]))
+        .with_timeout(super::COMPONENT_PROBE_TIMEOUT)
+        .with_maximum_output_bytes(64 * 1024)
+        .with_failure_response()
+        .execute(&json!({"operation":"inspect_index","input":archive}), cancellation)
+        .await
+}
+
+fn archive_index_sources(inspection: &crate::adaptation_assets::ArchiveIndexInspection) -> Result<Vec<(String, &'static [u8])>, EngineError> {
+    let component = catalog()?.into_iter().find(|component| component.id == inspection.component)
+        .ok_or_else(|| EngineError::Protocol("未登记索引检查组件。".into()))?;
+    let sources = component.files.into_iter().filter(|file| !file.binary && file.name.ends_with(".py"))
+        .map(|file| Ok((file.name.clone(), source(&file.name)?)))
+        .collect::<Result<Vec<_>, EngineError>>()?;
+    if !sources.iter().any(|(name, _)| name == inspection.entry) {
+        return Err(EngineError::Protocol("索引检查入口未登记为组件源码。".into()));
+    }
+    Ok(sources)
+}
+
+pub(super) fn archive_index_version(inspection: &crate::adaptation_assets::ArchiveIndexInspection) -> Result<Value, EngineError> {
+    Ok(json!(archive_index_sources(inspection)?.into_iter().map(|(name, bytes)| (name, hash_bytes(bytes))).collect::<BTreeMap<_, _>>()))
+}
+
 fn describe(component: &Component, service: &EngineService) -> Value {
     let mut description = json!({
         "id":component.id,"version":VERSION,"name":component.name,"scope":component.scope,

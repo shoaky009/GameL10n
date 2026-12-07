@@ -1309,14 +1309,34 @@ pub(super) async fn inspect_archives(
     cancellation: &CancellationToken,
 ) -> Result<(), EngineError> {
     let qlie = qlie::inspect(service, request, inventory, workspace, state, cancellation).await?;
-    let mut reports = if state.total_turns == 0 && state.pending_calls.is_empty() {
-        inspect_archive_samples(service, request, inventory, workspace, state, cancellation).await?
-    } else if let Some(Value::Array(mut saved)) = state.extra.remove("automaticArchiveTrials") {
-        saved.retain(|report| report["format"] != qlie::FORMAT);
+    let first_preparation = state.total_turns == 0 && state.pending_calls.is_empty();
+    let mut reports = if let Some(Value::Array(mut saved)) = state.extra.remove("automaticArchiveTrials") {
+        saved.retain(|report| {
+            if report["format"] == qlie::FORMAT {
+                return false;
+            }
+            if report.get("inspectionComponent").is_none() {
+                return !first_preparation;
+            }
+            let Some(archive) = report["archive"].as_str() else {
+                return false;
+            };
+            let Some(inspection) = report["format"].as_str().and_then(crate::adaptation_assets::archive_index_inspection) else {
+                return false;
+            };
+            if request.inputs.excludes(archive) {
+                return false;
+            }
+            request.inputs.file(&request.game_directory, archive)
+                .and_then(|path| archive_index_source_identity(&path, inspection))
+                .is_ok_and(|identity| report["indexSourceIdentity"] == identity)
+        });
         saved
     } else {
         Vec::new()
     };
+    let inspected = inspect_archive_samples(service, request, inventory, workspace, state, cancellation, !first_preparation, &reports).await?;
+    reports.extend(inspected);
     if let Some(report) = qlie {
         reports.insert(0, report);
     }
@@ -1330,6 +1350,12 @@ pub(super) async fn inspect_archives(
     Ok(())
 }
 
+fn archive_index_source_identity(path: &Path, inspection: &crate::adaptation_assets::ArchiveIndexInspection) -> Result<String, EngineError> {
+    let metadata = path.metadata()?;
+    // An index report is a diagnostic clue. File identity avoids reading an entire archive on resume.
+    Ok(hash_text(&json!([path, metadata.len(), metadata.modified()?, crate::adaptation_context::DISCOVERY_REVISION, components::archive_index_version(inspection)?]).to_string()))
+}
+
 async fn inspect_archive_samples(
     service: &EngineService,
     request: &AdaptationRequest<'_>,
@@ -1337,6 +1363,8 @@ async fn inspect_archive_samples(
     workspace: &Path,
     state: &mut Session,
     cancellation: &CancellationToken,
+    index_only: bool,
+    previous_reports: &[Value],
 ) -> Result<Vec<Value>, EngineError> {
     let eagls = candidates(state)
         .into_iter()
@@ -1371,6 +1399,16 @@ async fn inspect_archive_samples(
                     ))
                 }),
         )
+        .filter(|(format, archive, _)| {
+            let inspection = crate::adaptation_assets::archive_index_inspection(format);
+            (!index_only || inspection.is_some())
+                && !previous_reports.iter().any(|report| {
+                    inspection.is_some()
+                        && report["format"] == *format
+                        && report["archive"] == *archive
+                        && report.get("indexInspection").is_some()
+                })
+        })
         .filter(|(format, archive, index)| {
             let code = if service
                 .disabled_families
@@ -1414,6 +1452,21 @@ async fn inspect_archive_samples(
                 .chain(index.as_deref().map(|index| ("index", index)))
                 .map(|(role, path)| Ok((role.to_owned(), request.inputs.file(&request.game_directory, path)?)))
                 .collect::<Result<BTreeMap<_, _>, EngineError>>()?;
+            let _inputs = crate::source::lock_inputs(&paths, token)?;
+            if let Some(inspection) = crate::adaptation_assets::archive_index_inspection(format) {
+                let identity = archive_index_source_identity(&paths["archive"], inspection)?;
+                let evidence = components::inspect_archive_index(service, inspection, &paths["archive"], token).await?;
+                if archive_index_source_identity(&paths["archive"], inspection)? != identity {
+                    return Err(reject("索引检查期间输入发生变化，结果未保存。"));
+                }
+                return Ok(json!({
+                    "status":if evidence["success"] == true {"index-inspected"} else {"index-unavailable"},
+                    "indexInspection":evidence,
+                    "inspectionComponent":inspection.component,
+                    "indexSourceIdentity":identity,
+                    "scope":"仅记录封包索引结构。成员内容、过滤器、脚本解析和运行兼容性仍待验证。"
+                }));
+            }
             let mut executables = if sample_spec.scan_sibling_executables {
                 let parent = Path::new(&archive).parent();
                 inventory
@@ -1434,7 +1487,6 @@ async fn inspect_archive_samples(
             } else {
                 BTreeMap::new()
             };
-            let _inputs = crate::source::lock_inputs(&paths, token)?;
             let _executables = match crate::source::lock_inputs(&executables, token) {
                 Ok(handles) => handles,
                 Err(error @ EngineError::Cancelled) => return Err(error),
@@ -1559,6 +1611,9 @@ async fn inspect_archive_samples(
         report["format"] = json!(format);
         report["archive"] = json!(archive);
         report["runtimeStatus"] = json!("not-tested");
+        if let Some(inspection) = crate::adaptation_assets::archive_index_inspection(format) {
+            report["inspectionComponent"] = json!(inspection.component);
+        }
         if let Some(index) = index {
             report["index"] = json!(index);
         }

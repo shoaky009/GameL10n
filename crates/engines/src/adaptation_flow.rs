@@ -3110,6 +3110,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn archive_index_diagnosis_reaches_the_model_before_adapter_validation() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, mut request, workspace, _) = fixture(root.path());
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let service = EngineService::new(&repo, crate::ToolPaths::development());
+        if !service.tools.python().is_file() {
+            return;
+        }
+        // An index-only fixture containing one incomplete File record.
+        let mut archive = b"XP3\r\n \n\x1a\x8bg\x01".to_vec();
+        archive.extend(19_u64.to_le_bytes());
+        archive.push(0);
+        archive.extend(12_u64.to_le_bytes());
+        archive.extend(b"File");
+        archive.extend(0_u64.to_le_bytes());
+        let input = request.game_directory.join("sample.xp3");
+        fs::write(&input, &archive).unwrap();
+        request.require_model_analysis = true;
+        request.limits.maximum_tokens = RESPONSE_TOKENS;
+        let (provider, server) = model(vec![budgeted_response(summary_response("stop"))]);
+        let result = service.adapt(&request, &provider, &CancellationToken::new(), None).await.unwrap();
+        assert_eq!(result.status, AdaptationStatus::BudgetExhausted);
+        let mut state = load_session(&workspace.join("session.json")).unwrap();
+        let report = &state.extra["automaticArchiveTrials"][0];
+        assert_eq!(report["archive"], "sample.xp3");
+        assert_eq!(report["status"], "index-inspected", "{report}");
+        assert_eq!(report["indexInspection"]["layout"], "unrecognized");
+        assert_eq!(report["indexInspection"]["nameStatus"]["missingInfo"], 1);
+        assert!(!crate::adaptation_context::archive_sample_passed(report));
+        assert!(state.verified_package.is_none());
+        assert_eq!(fs::read(input).unwrap(), archive);
+        let requests = server.join().unwrap();
+        assert!(requests[0].to_string().contains("index-inspected"));
+        assert!(requests[0].to_string().contains("missingInfo"));
+
+        // An unfinished session created before index inspection can obtain the same evidence.
+        state.extra.remove("automaticArchiveTrials");
+        state.extra.insert("builtinDiscovery".into(), json!({"revision":26,"candidates":[]}));
+        assert!(state.total_turns > 0);
+        let cancellation = CancellationToken::new();
+        assert!(crate::adaptation_context::ensure_builtin_discovery(&request.game_directory, &mut state, &cancellation).unwrap());
+        let inventory = Inventory::scan(&request.game_directory).unwrap();
+        automatic::inspect_archives(&service, &request, &inventory, &workspace, &mut state, &cancellation).await.unwrap();
+        let report = state.extra["automaticArchiveTrials"][0].clone();
+        assert_eq!(report["status"], "index-inspected");
+        let without_python = EngineService::new(&repo, crate::ToolPaths::new(root.path().join("missing-tools")));
+        automatic::inspect_archives(&without_python, &request, &inventory, &workspace, &mut state, &cancellation).await.unwrap();
+        assert_eq!(state.extra["automaticArchiveTrials"][0], report);
+    }
+
+    #[tokio::test]
     async fn qlie_archive_trial_reaches_first_and_compacted_model_requests() {
         let root = tempfile::tempdir().unwrap();
         let (_, mut request, workspace, _) = fixture(root.path());

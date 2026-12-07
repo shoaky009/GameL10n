@@ -148,6 +148,28 @@ pub(crate) struct ArchiveSampleSpec {
     pub(crate) passed_next_action: Option<&'static str>,
 }
 
+pub(crate) struct ArchiveIndexInspection {
+    pub(crate) format: &'static str,
+    pub(crate) signature: &'static [u8],
+    pub(crate) component: &'static str,
+    pub(crate) entry: &'static str,
+}
+
+const ARCHIVE_INDEX_INSPECTIONS: &[ArchiveIndexInspection] = &[ArchiveIndexInspection {
+    format: "KirikiriKs",
+    signature: b"XP3\r\n \n\x1a\x8bg\x01",
+    component: "xp3-member-index",
+    entry: "xp3_member_index.py",
+}];
+
+pub(crate) fn archive_index_inspection(format: &str) -> Option<&'static ArchiveIndexInspection> {
+    ARCHIVE_INDEX_INSPECTIONS.iter().find(|inspection| inspection.format == format)
+}
+
+pub(crate) fn archive_index_format(header: &[u8]) -> Option<&'static str> {
+    ARCHIVE_INDEX_INSPECTIONS.iter().find(|inspection| header.starts_with(inspection.signature)).map(|inspection| inspection.format)
+}
+
 const DEFAULT_ARCHIVE_SAMPLE_SPEC: ArchiveSampleSpec = ArchiveSampleSpec {
     format: "",
     scan_sibling_executables: false,

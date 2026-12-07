@@ -49,6 +49,8 @@
 
 首次调用模型前，宿主用已有资源清单挑选少量封包，按需读取脚本和伴随文件。EAGLS SCPACK、Artemis PFS v8、BGI、KIF、受支持的 YPF 和 NEKOPACK4A 的小样可检查提取、原文往返及译文回读。CatSystem2 加密 KIF 需要可由同目录 EXE 和成员签名交叉验证的命名密钥。YSTB 试验需要同目录的 `ysc.ybn`。格式、编码或依赖不符时，后续调查可复用已通过的小样结果。[封包组件](templates.md#封包组件) · [EAGLS 脚本](engines/eagls-scpack.md) · [Artemis PFS](engines/artemis-pfs.md) · [NekoSDK](engines/nekosdk.md)
 
+XP3 候选具有独立封包签名时，自动准备阶段会提供有界索引诊断，统计 File 和辅助记录、成员名称布局及保护标志。模型可复用这些结构证据选择适用的解析组件，成员提取与回填仍需单独验收。[XP3 索引组件](components.md)
+
 NekoSDK 或 QLIE 封包小样通过后，宿主可在请求模型前组装适配器，验收提取、整卷原文回填和译文回读。QLIE 3.1 小样需要通过改写成员的回包和回读。索引、关键配置、小样封包及所用组件和参考库一致时，可复用已通过的小样。已有符合样本的中文回填配方时优先复用。需要处理译文编码、补充文字覆盖或确认游戏显示时，分析模型可以沿用已有实现和验收结果。[NekoSDK 适用范围](engines/nekosdk.md) · [QLIE 适用范围](engines/qlie-filepack3-systemfont.md#封包脚本模板)
 
 System4 AIN 的 AI2 封装和 MSG1 结构通过检查后，宿主可在请求模型前组合对话适配器，并按原文编码做资源验收。已有读写结果会交给模型继续处理字库、运行编码和对话表之外的文字覆盖。[AIN 适用范围](engines/system4-ain14-msg1-fnl.md)

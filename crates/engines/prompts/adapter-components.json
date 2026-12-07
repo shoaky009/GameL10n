@@ -311,11 +311,13 @@
   },
   {
     "id": "xp3-member-index",
-    "name": "XP3 完整索引成员查询",
-    "scope": "按通配符查找标准 XP3 的 File 索引，可在成员过滤器未知或适配器只列剧情时定位字体、配置和脚本。KiriKiri 首次试译（含 Puppet SNR）的对白字体覆盖与回退检查，见 inspect_builtin_adapter(format='KirikiriKs', path='reference/Kirikiri_text_encoding.md')。",
+    "name": "XP3 索引布局诊断与成员查询",
+    "scope": "读取有界 XP3 索引并统计顶层与 File 子记录布局、名称字段和保护标志，定位未知辅助记录。按通配符查找索引中的字体、配置和脚本。KiriKiri 首次试译（含 Puppet SNR）的对白字体覆盖与回退检查，见 inspect_builtin_adapter(format='KirikiriKs', path='reference/Kirikiri_text_encoding.md')。",
     "origin": "内置 XP3 索引读取器。诊断文件复制到 work/。",
-    "api": "run_engine_python(script='work/xp3_member_index.py', stdin=JSON)。请求含 operation='list_members'、input 和 patterns（1..16 个忽略大小写的 glob）。返回 entries、matched、names、truncated。结果截断时可缩小匹配范围。实际加载绑定、成员内容与哈希需另行验证。",
-    "example": "copy_adapter_components(ids=[\"xp3-member-index\"])\nrun_engine_python(script=\"work/xp3_member_index.py\", stdin='{\"operation\":\"list_members\",\"input\":\"resources/data.xp3\",\"patterns\":[\"*.ttf\",\"*.ttc\",\"*.otf\",\"*.tft\",\"*font*\",\"*config*\"]}')",
+    "api": "run_engine_python(script='work/xp3_member_index.py', stdin=JSON)。operation='inspect_index' 和 input 返回索引边界、顶层及子记录统计、名称布局和保护标志。operation='list_members' 另需 patterns（1..16 个忽略大小写的 glob），返回 entries、matched、names、truncated。供分析脚本复用的 read_index_data(stream) 和 iter_records(data) 可逐条读取原始索引记录的偏移、标记和记录体。未知记录按原始字节处理，实际加载绑定、成员内容与哈希需验证。",
+    "example": "copy_adapter_components(ids=[\"xp3-member-index\"])\nrun_engine_python(script=\"work/xp3_member_index.py\", stdin='{\"operation\":\"inspect_index\",\"input\":\"resources/data.xp3\"}')\nrun_engine_python(script=\"work/xp3_member_index.py\", stdin='{\"operation\":\"list_members\",\"input\":\"resources/data.xp3\",\"patterns\":[\"*.ttf\",\"*.ttc\",\"*.otf\",\"*.tft\",\"*font*\",\"*config*\"]}')",
+    "probeCall": {"tool":"run_engine_python","arguments":{"script":"work/xp3_member_index.py","stdin":"{\"operation\":\"inspect_index\",\"input\":\"resources/data.xp3\"}"},"inputs":"input 取实际 XP3 文件。优先复用自动识别或上次诊断已返回的布局统计。"},
+    "searchAliases": ["XP3 index", "File", "hnfn", "unknown index record", "XP3 member name", "辅助索引", "封包布局"],
     "files": [
       {
         "name": "xp3_member_index.py",
