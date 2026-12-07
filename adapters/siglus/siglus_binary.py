@@ -106,8 +106,11 @@ def replace_members(package, members):
 
 def read_sources(package):
     result = {}
-    for item in pck._iter_pck_original_source_items(package):
-        if len(item['raw']) > 4 * 1024 * 1024:
+    if not pck.looks_like_siglus_pck(package):
+        return result
+    header = common.parse_i32_header(package, const.PACK_HDR_FIELDS, const.PACK_HDR_SIZE)
+    for name, _, _, raw in pck._pck_original_source_entries(package, header):
+        if len(raw) > 4 * 1024 * 1024:
             raise ValueError('内嵌源码异常过大。')
-        result[item['name']] = common.decode_text_auto(item['raw'])[0]
+        result[name] = common.decode_text_auto(raw)[0]
     return result

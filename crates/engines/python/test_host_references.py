@@ -281,7 +281,8 @@ assert cipher.transform(cipher.transform(payload, 12345), 12345) == payload
         release = self.call(query='CSTL', **parameters)['registrations'][0]
         self.assertIn('Import', release['operations'])
         self.assertEqual(release['localPath'], 'sources/msg-tool.md')
-        self.assertIn('dcc8a295', release['citation'])
+        msg_tool = next(project for project in source_projects if project['id'] == 'msg-tool')
+        self.assertTrue(release['citation'].startswith(msg_tool['citation'] + '#L'))
         custom = self.call(query='kirikiri-tjs-ns0', **parameters)['registrations'][0]
         self.assertIn('Custom Import', custom['operations'])
         self.assertNotIn('Import', custom['operations'])

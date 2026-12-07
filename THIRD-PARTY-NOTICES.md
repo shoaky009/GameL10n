@@ -110,7 +110,7 @@ shared runtime when processing resources. Distribution hashes are recorded in
 
 The built-in script parsers include adapted source from
 https://github.com/rafael-vasconcellos/VNTextPatch-net8,
-commit `e68e174f3db6181e03fc7fabfa7570e1b293d148`, originally developed in
+commit `c173e4d6aa73090fef9da66229a1eee06eed675f`, originally developed in
 https://github.com/arcusmaximus/VNTranslationTools.
 Source and local modification notes are in `third_party/VNTextPatch`.
 
@@ -195,7 +195,8 @@ Pinned artifact hashes and repository license: `third_party/Capstone/README.md` 
 
 ## SiglusSceneScriptUtility
 
-Siglus support bundles the official Windows x64 wheel of SiglusSceneScriptUtility 0.5.7.
+Siglus support bundles the official Windows x64 wheel of SiglusSceneScriptUtility 0.5.9.
+The previous 0.5.7 library archives remain available for existing pinned adapters.
 Source: https://github.com/Jirehlov/SiglusSceneScriptUtility
 License: Unlicense OR 0BSD (the distribution below uses the 0BSD grant).
 Local bridge modifications add ZIP import support and expose string references from the existing argument stack.

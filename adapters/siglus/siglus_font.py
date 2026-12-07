@@ -164,7 +164,7 @@ def decode_page(data):
         blk = unp[pos:pos+length]
         if g00._type2_cut_header(blk) != {'center': (0,0), 'canvas': (CELL,CELL)}:
             raise ValueError('字库单元几何信息与模板不符。')
-        g00._parse_cut_block(blk, strict=True)
+        g00._render_cut_canvas(blk)
         blocks[i] = blk
     return off, unp, cuts, blocks
 
@@ -186,7 +186,7 @@ def fill_pages(source, characters, font):
             off, unp, cuts, blocks = decode_page(data)
             missing = [ch for ch in sorted(chars) if not any(g00._render_cut_canvas(blocks[ord(ch) % PAGE_SIZE])[0][3::4])]
             glyph_cache.update(render_many(font, (ch for ch in missing if ch not in glyph_cache)))
-            replacements = {ord(ch) % PAGE_SIZE: g00._rebuild_type2_cut_block(blocks[ord(ch) % PAGE_SIZE], glyph_cache[ch])
+            replacements = {ord(ch) % PAGE_SIZE: g00._rebuild_type2_cut_block(blocks[ord(ch) % PAGE_SIZE], glyph_cache[ch], CELL, CELL)
                             for ch in missing}
             if not replacements: continue
             out = bytearray(unp[:4+PAGE_SIZE*8]); cursor = len(out)

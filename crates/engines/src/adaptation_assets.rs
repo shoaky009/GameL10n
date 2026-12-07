@@ -835,7 +835,7 @@ pub(crate) fn engine_components() -> Vec<Value> {
 }
 
 pub(crate) fn siglus_description() -> Value {
-    json!({"id":crate::discovery::SIGLUS.id,"version":crate::discovery::SIGLUS.version,"name":crate::discovery::SIGLUS.name,"upstream":"SiglusSceneScriptUtility 0.5.7 (Unlicense OR 0BSD)",
+    json!({"id":crate::discovery::SIGLUS.id,"version":crate::discovery::SIGLUS.version,"name":crate::discovery::SIGLUS.name,"upstream":"SiglusSceneScriptUtility 0.5.9 (Unlicense OR 0BSD)",
         "capabilities":["Scene.pck 解包及重封包","内嵌源码查询","字节码参数字符串引用","变长 UTF-16 回填","GDI 字体检查及 FKDS 图片字库补字","独立中文启动入口"],
         "templates":["标准 CD_TEXT/CD_NAME","FKDS 气泡对白"],
         "sources":["gamel10n_siglus.py","siglus_binary.py","siglus_font.py","siglus_ssu/pck.py","siglus_ssu/dat.py","siglus_ssu/g00.py","siglus_ssu/disam.py","siglus_ssu/GEI.py"],
@@ -1090,7 +1090,7 @@ pub(crate) async fn inspect_builtin(
         "from tools.gamel10n_host import parser, write_response\n# Implement bounded probe separately; this full parser handles extract/build/validate.\nresponse = parser(request, \"{key}\", sourceDirectory=unpacked_scripts_directory,\n                  resourceFiles=script_relative_paths, responseFile=None)\n# Build also needs outputDirectory and translationsFile (or translations).\n# Repack into the game's resource format and return final resource paths before write_response."
     );
     Ok(
-        json!({"format":key,"name":format.name,"parserType":parser_type,"upstreamCommit":"e68e174f3db6181e03fc7fabfa7570e1b293d148","extensions":catalog["extensions"],"companionFileNames":catalog["companions"],"operations":["extract","build","validate"],"binaryAvailable":binary.is_file(),"sourceAvailable":source.is_ok(),"sourceBundleIssue":issue,"sourceFiles":files,"limitations":limitations,"usage":usage,"example":example,"engineGuidance":guidance}),
+        json!({"format":key,"name":format.name,"parserType":parser_type,"upstreamCommit":"c173e4d6aa73090fef9da66229a1eee06eed675f","extensions":catalog["extensions"],"companionFileNames":catalog["companions"],"operations":["extract","build","validate"],"binaryAvailable":binary.is_file(),"sourceAvailable":source.is_ok(),"sourceBundleIssue":issue,"sourceFiles":files,"limitations":limitations,"usage":usage,"example":example,"engineGuidance":guidance}),
     )
 }
 

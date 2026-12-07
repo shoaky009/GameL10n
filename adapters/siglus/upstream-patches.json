@@ -6,8 +6,10 @@
     ["with open(__file__, \"rb\") as _source_file:\n    CONST_SHA512 = file_digest(_source_file, \"sha512\").hexdigest()", "from io import BytesIO as _BytesIO\nfrom pkgutil import get_data as _get_data\nCONST_SHA512 = file_digest(_BytesIO(_get_data(__package__, 'const.py')), 'sha512').hexdigest()"]
   ],
   "siglus_ssu/disam.py": [
-    ["    def _pop_arg_value(arg_info):", "    def _pop_arg_ref(arg_info):\n        form = arg_info['form']\n        if form == fm_list:\n            return expr_state.pop_arg_list(arg_info['sub'], _pop_arg_ref)\n        if form in expr_state.scalar_forms:\n            item = _pop_stack_top() if stack else {}\n            return item.get('val') if form == fm_str and item.get('form') == fm_str else None\n        _consume_element()\n        return None\n\n    def _pop_arg_value(arg_info):"],
-    ["                arg_values = _peek_arg_list(arg_forms, _pop_arg_value)", "                arg_values = _peek_arg_list(arg_forms, _pop_arg_value)\n                arg_refs = _peek_arg_list(arg_forms, _pop_arg_ref)"],
-    ["                    \"_arg_values\": list(arg_values or []),", "                    \"_arg_values\": list(arg_values or []),\n                    \"_arg_string_ids\": list(arg_refs or []),"]
+    ["    def _arg_value(item, form):", "    def _arg_ref(item, form):\n        if item is not None and form == fm_str and item['form'] == fm_str:\n            return item['val']\n        return None\n\n    def _arg_value(item, form):"],
+    ["            if with_trace and koe_trace:\n                arg_values = _peek_arg_list(arg_forms, _arg_value)", "            if with_trace and (trace_profile is None or koe_trace):\n                arg_values = _peek_arg_list(arg_forms, _arg_value)\n                cmd_fields[\"_arg_string_ids\"] = _peek_arg_list(arg_forms, _arg_ref)"]
+  ],
+  "siglus_ssu/dat.py": [
+    ["        result = disassemble_scn_bytes_native(\n            parameters, annotation_budget, parse_status\n        )", "        # GameL10n's default trace needs the patched string-reference fields.\n        result = (disassemble_scn_bytes_native(parameters, annotation_budget, parse_status)\n                  if trace_profile is not None else None)"]
   ]
 }

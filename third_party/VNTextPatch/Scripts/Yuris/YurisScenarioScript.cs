@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -10,15 +10,6 @@ namespace VNTextPatch.Shared.Scripts.Yuris
 {
     public class YurisScenarioScript : IScript
     {
-        private static class ExpressionOpcodes
-        {
-            public const byte PerformVarIndexation = 0x29;
-            public const byte Add = 0x2B;
-            public const byte PushString = 0x4D;
-            public const byte PrepareVarIndexation = 0x56;
-            public const byte PushInt16 = 0x57;
-        }
-
         private string? _lastFolderPath;
         private YurisCommandList? _commandList;
         private byte _wordCommandId;
@@ -166,7 +157,8 @@ namespace VNTextPatch.Shared.Scripts.Yuris
                         }
                         else
                         {
-                            newData = Array.Empty<byte>();
+                            // Empty expressions must still be valid engine values.
+                            newData = SerializeAttributeValue(attrs[i], "");
                         }
 
                         patcher.PatchInt32(attrs[i].DescriptorOffset + 4, newData.Length);
@@ -378,91 +370,15 @@ namespace VNTextPatch.Shared.Scripts.Yuris
 
                 case YurisAttributeType.Expression:
                 {
-                    return EvaluatePushStringExpression(attr, encoding) ??
-                           EvaluateChrExpression(attr);
+                    return YurisExpressionInterpreter.TryEvaluate(
+                        _data, attr.ValueOffset, attr.ValueLength, encoding, out string? value)
+                        ? value
+                        : null;
                 }
 
                 default:
                     return null;
             }
-        }
-
-        private string? EvaluatePushStringExpression(in YurisAttribute attr, Encoding encoding)
-        {
-            // We expect expression bytecode of the form:
-            // 4D           pushstring opcode
-            // XX XX        argument length
-            // 22 ... 22    quoted string (could also be 27 ... 27)
-            if (attr.ValueLength < 3)
-                return null;
-
-            byte opcode = _data[attr.ValueOffset];
-            if (opcode != ExpressionOpcodes.PushString)
-                return null;
-
-            int argLength = BitConverter.ToUInt16(_data, attr.ValueOffset + 1);
-            if (3 + argLength != attr.ValueLength)
-                return null;
-
-            string str = encoding.GetString(_data, attr.ValueOffset + 3, argLength);
-            str = UnquoteString(str);
-            str = Regex.Replace(str, @"(?<!\r)\n", "\r\n");
-            return str;
-        }
-
-        private string? EvaluateChrExpression(in YurisAttribute attr)
-        {
-            // Expecting the following bytecode:
-            // 56 03 00 24 XX XX        preparevarindexation $_CHR
-            // 57 02 00 EF 00           pushint16 0xEF
-            // 29 01 00 00              performvarindexation
-            // 
-            // 56 03 00 24 XX XX        preparevarindexation $_CHR
-            // 57 02 00 XX XX           pushint16 0xXX
-            // 29 01 00 00              performvarindexation
-            // 
-            // 2B 00 00                 add
-            // ... (potentially further indexations/adds, always in pairs [0xEF 0xXX] where 0xEF indicates a control code)
-
-            const int indexationSize = 15;
-            const int addSize = 3;
-            if (attr.ValueLength < indexationSize * 2 + addSize || (attr.ValueLength - indexationSize) % ((indexationSize + addSize) * 2) != indexationSize + addSize)
-                return null;
-
-            byte[] controlCodes = new byte[1 + (attr.ValueLength - indexationSize) / (indexationSize + addSize)];
-            int offset = attr.ValueOffset;
-            short chrVarIdx = BitConverter.ToInt16(_data, offset + 4);
-            for (int i = 0; i < controlCodes.Length; i++)
-            {
-                ushort? codepoint = GetExpressionIndex(offset, chrVarIdx);
-                if (codepoint == null || codepoint > 0xFF || (i % 2 == 0 && codepoint != 0xEF))
-                    return null;
-
-                controlCodes[i] = (byte)codepoint;
-                offset += indexationSize;
-                if (i > 0)
-                {
-                    if (_data[offset] != ExpressionOpcodes.Add)
-                        return null;
-
-                    offset += addSize;
-                }
-            }
-
-            YurisControlCodesToStandard(controlCodes, 0, controlCodes.Length);
-            return StringUtil.SjisEncoding.GetString(controlCodes);
-        }
-
-        private ushort? GetExpressionIndex(int offset, short expectedVarIdx)
-        {
-            if (_data[offset + 0] == ExpressionOpcodes.PrepareVarIndexation &&
-                BitConverter.ToInt16(_data, offset + 4) == expectedVarIdx &&
-                _data[offset + 6] == ExpressionOpcodes.PushInt16 &&
-                _data[offset + 11] == ExpressionOpcodes.PerformVarIndexation)
-            {
-                return BitConverter.ToUInt16(_data, offset + 9);
-            }
-            return null;
         }
 
         private byte[] SerializeAttributeValue(in YurisAttribute attr, string value)
@@ -478,6 +394,23 @@ namespace VNTextPatch.Shared.Scripts.Yuris
 
                 case YurisAttributeType.Expression:
                 {
+                    // Some YU-RIS text expressions are built from constant
+                    // indexes into $_CHR rather than a pushstring. Preserve
+                    // that representation when patching so engine control
+                    // codes remain byte values in the character-byte stream.
+                    if (value.Length > 0 &&
+                        YurisExpressionInterpreter.TryEvaluate(
+                            _data, attr.ValueOffset, attr.ValueLength, _readEncoding,
+                            out _, out byte variableType, out ushort variableId,
+                            out bool isCharacterBytes) &&
+                        isCharacterBytes)
+                    {
+                        byte[] characterBytes = _writeEncoding.GetBytes(value);
+                        StandardControlCodesToYuris(characterBytes, 0, characterBytes.Length);
+                        return BuildCharacterBytesExpression(
+                            variableType, variableId, characterBytes);
+                    }
+
                     value = value.Replace("\r", "");
                     value = QuoteString(value);
 
@@ -497,6 +430,55 @@ namespace VNTextPatch.Shared.Scripts.Yuris
             }
         }
 
+        private static byte[] BuildCharacterBytesExpression(
+            byte variableType, ushort variableId, byte[] bytes)
+        {
+            if (bytes.Length == 0)
+                throw new ArgumentException(
+                    "A character-byte expression must contain at least one byte.",
+                    nameof(bytes));
+
+            // Each byte is represented by three instructions:
+            // preparevarindexation (6 bytes), pushint16 (5 bytes), and
+            // performvarindexation (4 bytes). Subsequent values add a
+            // three-byte add instruction.
+            const int byteExpressionSize = 6 + 5 + 4;
+            const int addInstructionSize = 3;
+            int length = checked(bytes.Length * byteExpressionSize +
+                                 (bytes.Length - 1) * addInstructionSize);
+
+            using MemoryStream stream = new MemoryStream(length);
+            using BinaryWriter writer = new BinaryWriter(stream);
+
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                // preparevarindexation: $_CHR
+                writer.Write((byte)0x56);
+                writer.Write((ushort)3);
+                writer.Write(variableType);
+                writer.Write(variableId);
+
+                // pushint16: byte value used as the character-table index
+                writer.Write((byte)0x57);
+                writer.Write((ushort)2);
+                writer.Write((short)bytes[i]);
+
+                // performvarindexation
+                writer.Write((byte)0x29);
+                writer.Write((ushort)1);
+                writer.Write((byte)0);
+
+                if (i > 0)
+                {
+                    // add: concatenate the character bytes
+                    writer.Write((byte)0x2B);
+                    writer.Write((ushort)0);
+                }
+            }
+
+            return stream.ToArray();
+        }
+
         private static string QuoteString(string str)
         {
             // In YU-RIS, strings can normally only be delimited with double or single quotes.
@@ -511,12 +493,6 @@ namespace VNTextPatch.Shared.Scripts.Yuris
             // Escape literal backslashes before encoding control characters such as newlines.
             str = StringUtil.EscapeC(str.Replace("\\", "\\\\"));
             return $"`{str}`";
-        }
-
-        private static string UnquoteString(string str)
-        {
-            str = str.Substring(1, str.Length - 2);
-            return StringUtil.UnescapeC(str);
         }
 
         private static void YurisControlCodesToStandard(byte[] str, int offset, int length)

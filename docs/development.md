@@ -43,6 +43,24 @@ Linux 使用 glibc，Linux 和 macOS 均按 x86_64 或 arm64 选择依赖。工�
 
 Unix 可用 `GAMEL10N_SIMSUN_FONT` 指定由游戏使用的宋体 TTF/TTC 文件，以检查 Siglus 普通对白的字形覆盖。位图字库生成使用随工具准备的 Noto Serif SC。[字形检查与渲染](adapters/components/glyph-rasterizer.md)
 
+## 更新引擎参考库
+
+```powershell
+python scripts/sync_engine_references.py
+```
+
+此命令从 `crates/engines/references/adaptation-sources.json` 集中查询主引用和补充引用的上游 Git 提交或 PyPI 版本。发现更新时，在 `target/reference-updates/` 准备固定版本的 Git 对象、变更摘要或匹配现有平台的 PyPI wheel（核对 SHA-256），并生成版本清单。仅检查版本时加 `--check`。
+
+维护时按实际使用方式同步变更：
+
+- 仅引用上游源码的条目，核对引用路径和相关格式说明后更新固定链接。GalTransl 内嵌的第三方登记保留其原始来源版本。
+- msg-tool 使用上游 README 和许可证，`third_party/msg-tool` 中的兼容样本另有来源声明。
+- VNTextPatch 同步 `third_party/VNTextPatch` 所使用的解析器和辅助类，按 `NOTICE.md` 保留 GameL10n 的修改，并重建 NativeAOT 工具。
+- GalTransl 更新固定上游提交和源归档摘要，再用 `scripts/package_galtransl.py` 生成共享库，核对适配器测试和新库哈希。
+- SiglusSSU 更新固定 wheel 和 Python 协议适配后，运行 `python scripts/package_siglus.py` 生成共享库及版本清单，保留旧适配器正在引用的库版本。
+
+完成依赖更新后运行相关解析器及参考资料查询测试，并通过工具准备和正式打包生成可运行的发行产物。
+
 ## 检查
 
 ```powershell

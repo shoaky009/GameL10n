@@ -40,6 +40,13 @@ def expression(text, ident=0):
     return ident, 3, b'M' + struct.pack('<H', len(value)) + value
 
 
+def byte_expression(data):
+    return b''.join(
+        b'\x56\x03\x00\x24\x01\x00\x57\x02\x00' + struct.pack('<h', value)
+        + b'\x29\x01\x00\x00' + (b'\x2b\x00\x00' if index else b'')
+        for index, value in enumerate(data))
+
+
 def scenario(commands):
     instructions, descriptors, values = bytearray(), bytearray(), bytearray()
     for name, attributes in commands:
@@ -161,6 +168,46 @@ class YurisTests(unittest.TestCase):
         value = attribute_values((output / 'scene.ybn').read_bytes())[1]
         self.assertEqual(value[3:], ('\x60選択\\\\n\\\\表\\n末尾\\\\\x60').encode('cp932'))
 
+    def test_constant_expression_and_character_bytes_are_editable(self):
+        script = self.source / 'scene.ybn'
+        left = expression('元の')[2]
+        right = expression('文章')[2]
+        original = '最初'.encode('cp932') + b'\xef\xf0' + '末尾'.encode('cp932')
+        script.write_bytes(scenario([
+            ('DIALOG', [(0, 3, left + right + b'\x2b\x00\x00')]),
+            ('_', [(0, 3, byte_expression(original))]),
+        ]))
+        units = self.units()
+        self.assertEqual([unit['sourceText'] for unit in units], ['元の文章', '最初\r\n末尾'])
+        translated = ['書き換え', '新規\r\n文章']
+        output = self.root / 'out'
+        self.invoke('build', outputDirectory=str(output),
+                    translations={unit['id']: text for unit, text in zip(units, translated)})
+        self.assertEqual([unit['sourceText'] for unit in self.units(source=output)], translated)
+        self.assertEqual(attribute_values((output / 'scene.ybn').read_bytes())[1],
+                         byte_expression('新規'.encode('cp932') + b'\xef\xf0' + '文章'.encode('cp932')))
+
+    def test_yscf_legacy_and_stale_caption_lengths(self):
+        caption = 'ウィンドウ'.encode('cp932')
+        legacy = bytearray(66)
+        legacy[:8] = b'YSCF' + struct.pack('<I', 466)
+        struct.pack_into('<H', legacy, 64, len(caption))
+        (self.source / 'legacy.ybn').write_bytes(legacy + caption)
+        stale = config(caption)
+        struct.pack_into('<H', stale, 76, 2)
+        (self.source / 'stale.ybn').write_bytes(stale)
+        units = self.units()
+        self.assertEqual([unit['sourceText'] for unit in units], ['ウィンドウ', 'ウィンドウ'])
+        output = self.root / 'out'
+        translated = '新しい窓'
+        self.invoke('build', outputDirectory=str(output),
+                    translations={unit['id']: translated for unit in units})
+        self.assertEqual([unit['sourceText'] for unit in self.units(source=output)], [translated, translated])
+        expected = translated.encode('cp932')
+        struct.pack_into('<H', legacy, 64, len(expected))
+        self.assertEqual((output / 'legacy.ybn').read_bytes(), legacy + expected)
+        self.assertEqual((output / 'stale.ybn').read_bytes(), config(expected))
+
     def test_mismatch_reports_two_bounded_locators(self):
         (self.source / 'scene.ybn').write_bytes(scenario([('WORD', [raw('元の文')])]))
         unit = self.units()[0]
@@ -222,7 +269,7 @@ class YurisTests(unittest.TestCase):
                          [(unit['yurisSource']['groupIndex'], unit['yurisSource']['role']) for unit in before])
         values, original = attribute_values((output / 'scene.ybn').read_bytes()), attribute_values(data)
         self.assertEqual(values[0], tunnel.encode('主角「这是一段中文台词」'))
-        self.assertEqual(values[1], b'')  # Existing WORD + _ groups consolidate into their first field.
+        self.assertEqual(values[1], b'M\x02\x00``')  # Keep a valid empty expression in the remaining field.
         self.assertEqual(values[4], b'M' + struct.pack('<H', len(tunnel.encode('`游戏选项`')))
                          + tunnel.encode('`游戏选项`'))
         for index in (2, 3, 5, 6):

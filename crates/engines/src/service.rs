@@ -3041,29 +3041,31 @@ with open(r['responseFile'],'w',encoding='utf-8') as output:
         }
         let shared = root.path().join("references");
         let pins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/engine-tools");
-        let previous: Value = read_json(&pins.join("siglus-legacy.json")).unwrap();
         let current: Value = read_json(&pins.join("siglus.json")).unwrap();
-        assert_ne!(previous["revision"], current["revision"]);
-        let revision = previous["revision"].as_str().unwrap();
-        let relative = Path::new("references").join(revision).join("library.zip");
-        let archive = shared.join(&relative);
-        fs::create_dir_all(archive.parent().unwrap()).unwrap();
-        fs::copy(pins.join(relative), &archive).unwrap();
-        let service = EngineService::new(root.path(), tools).with_shared_directory(shared);
+        let service = EngineService::new(root.path(), tools).with_shared_directory(shared.clone());
         let cancel = CancellationToken::new();
-        let prepared = service
-            .siglus_checked(Some(&previous), true, &cancel)
-            .await
-            .unwrap();
-        assert_eq!(prepared["librarySha256"], previous["librarySha256"]);
-        assert_eq!(prepared["library"], json!(archive));
-        fs::write(&archive, b"edited").unwrap();
-        assert!(
-            service
+        for pin in ["siglus-legacy.json", "siglus-0.5.7.json"] {
+            let previous: Value = read_json(&pins.join(pin)).unwrap();
+            assert_ne!(previous["revision"], current["revision"]);
+            let revision = previous["revision"].as_str().unwrap();
+            let relative = Path::new("references").join(revision).join("library.zip");
+            let archive = shared.join(&relative);
+            fs::create_dir_all(archive.parent().unwrap()).unwrap();
+            fs::copy(pins.join(relative), &archive).unwrap();
+            let prepared = service
                 .siglus_checked(Some(&previous), true, &cancel)
                 .await
-                .is_err()
-        );
+                .unwrap();
+            assert_eq!(prepared["librarySha256"], previous["librarySha256"]);
+            assert_eq!(prepared["library"], json!(archive));
+            fs::write(&archive, b"edited").unwrap();
+            assert!(
+                service
+                    .siglus_checked(Some(&previous), true, &cancel)
+                    .await
+                    .is_err()
+            );
+        }
     }
 
     #[tokio::test]

@@ -57,7 +57,7 @@
 
 ### msg-tool
 
-固定版本的完整格式表可用 search_engine_references 按脚本类型检索，列出上游声明的普通导入、custom 导入、创建与封包能力。选定格式后，用固定的 Rust CLI 对单脚本或工作副本中的小样调用 `export` / `import`。使用 `--exit-code` 和 `--exit-code-all-failed` 明确返回失败，核对结构化输出和生成文件。其 `unpack` 以整包输出为主，适合有界的工作副本或确需整包处理的情况。构建时只启用实际需要的格式特性，选择性读成员有明显收益时可复用对应的 Rust 核心。正式采用前验证导出结构、回填身份、编码和 GPL-3.0-or-later 条款。[固定版本文档](https://github.com/lifegpc/msg-tool/blob/v0.4.0-alpha.3/README.md) · [解包接口](https://github.com/lifegpc/msg-tool/blob/v0.4.0-alpha.3/src/args.rs) · [构建特性和许可](https://github.com/lifegpc/msg-tool/blob/v0.4.0-alpha.3/Cargo.toml)
+固定版本的完整格式表可用 search_engine_references 按脚本类型检索，列出上游声明的普通导入、custom 导入、创建与封包能力。选定格式后，用固定的 Rust CLI 对单脚本或工作副本中的小样调用 `export` / `import`。使用 `--exit-code` 和 `--exit-code-all-failed` 明确返回失败，核对结构化输出和生成文件。其 `unpack` 以整包输出为主，适合有界的工作副本或确需整包处理的情况。构建时只启用实际需要的格式特性，选择性读成员有明显收益时可复用对应的 Rust 核心。正式采用前验证导出结构、回填身份、编码和 GPL-3.0-or-later 条款。[固定版本文档](https://github.com/lifegpc/msg-tool/blob/fccfc9c3ad6ea4c97e3230138cbc4bb0df763642/README.md) · [解包接口](https://github.com/lifegpc/msg-tool/blob/fccfc9c3ad6ea4c97e3230138cbc4bb0df763642/src/args.rs) · [构建特性和许可](https://github.com/lifegpc/msg-tool/blob/fccfc9c3ad6ea4c97e3230138cbc4bb0df763642/Cargo.toml)
 
 ### SExtractor
 

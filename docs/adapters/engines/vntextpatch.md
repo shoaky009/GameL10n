@@ -1,6 +1,6 @@
 # VNTextPatch 游戏脚本
 
-内置 29 个脚本解析器，覆盖 22 个引擎系列。来源为 MIT 许可的 [VNTextPatch-net8 固定版本](https://github.com/rafael-vasconcellos/VNTextPatch-net8/tree/e68e174f3db6181e03fc7fabfa7570e1b293d148)。
+内置 29 个脚本解析器，覆盖 22 个引擎系列。来源为 MIT 许可的 [VNTextPatch-net8 固定版本](https://github.com/rafael-vasconcellos/VNTextPatch-net8/tree/c173e4d6aa73090fef9da66229a1eee06eed675f)。
 
 ## 资源与运行条件
 

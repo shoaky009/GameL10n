@@ -1,14 +1,14 @@
 # VNTextPatch parser sources
 
 Vendored from [VNTextPatch-net8](https://github.com/rafael-vasconcellos/VNTextPatch-net8),
-commit `e68e174f3db6181e03fc7fabfa7570e1b293d148` (MIT; see LICENSE).
+commit `c173e4d6aa73090fef9da66229a1eee06eed675f` (MIT; see LICENSE).
 Original project: [VNTranslationTools](https://github.com/arcusmaximus/VNTranslationTools).
 
 The 29 registered game script parsers and their required helpers are built directly
 into `tools/GameL10n.VnTextPatch`. No checkout under `target` is required.
 Spreadsheet/cloud integrations, translation interchange formats, font measurement,
-application settings, command-line orchestration and disabled Kirikiri SCN support
-are omitted. No upstream NuGet dependency is required.
+application settings, command-line orchestration, structured YU-RIS project editors,
+YU-RIS executable patching and disabled Kirikiri SCN support are omitted. No upstream NuGet dependency is required.
 
 Local changes disable automatic line wrapping and implicit Shift-JIS tunneling,
 use strict encoders, preserve untouched plain-text ranges and Kirikiri comments,
@@ -20,7 +20,11 @@ quotation. Artemis TXT flushes messages before commands and at EOF. Hiro text
 lengths are validated before reading or writing, and SystemNNN does not alter quote styles.
 YU-RIS preserves attribute-free scripts and unchanged attribute groups; decoding
 control codes does not mutate the source buffer. Optional extraction metadata
-reports command/attribute origins without changing default text identities.
+reports command/attribute origins without changing default text identities. The updated
+YU-RIS command metadata parser accepts command-only tables. Its expression interpreter
+uses request-local codecs and preserves character-byte expressions. YSCF V2 and V5
+caption layouts are supported, including stale nonzero caption lengths. Existing
+projects may need text identity reconciliation for newly recognized static expressions.
 Named-message edits retain the original grouping, including parenthesized thoughts.
 Majiro tracks literal arguments in menu and ruby calls. Partial edits preserve
 runtime expressions, untouched instruction ranges and the original V1/X1 format.

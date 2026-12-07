@@ -12,7 +12,7 @@
     "scope":"FNL 文件分字体和字号保存点阵，根据实际写入的单字节或双字节 SJIS 码值定位字槽。",
     "reuse":"system4-fnl-glyph 可列出字号，回读成品并按预期单色位图核对占用原字槽的补字。",
     "limits":"对白字体、字号和运行时码位由适配器确定；已有非空位图仍可能属于另一字。",
-    "citation":"https://github.com/nunuhara/libsys4/blob/20560d4d6d41a7196bd6b8409bcbb974f9de4af0/src/fnl.c",
+    "citation":"https://github.com/nunuhara/libsys4/blob/b14839f23af0963abbdb17f7cac57a36fd8e9bd2/src/fnl.c",
     "references":["https://github.com/nunuhara/alice-tools/blob/f05d332bb9c9db14af6690fcd822de063d580dba/src/cli/fnl_dump.c"]
   },
   {
@@ -20,7 +20,7 @@
     "scope": "ArchiveFormat 注册含 tag、扩展名、签名、TryOpen、OpenEntry 与 CanWrite。先按头部和伴随文件缩小候选，再用索引区间、解压长度与成员内容验证。单个魔数可对应多个打开器。",
     "reuse": "查询 catalog/formats.json 的注册和 engines/garbro/ 下的对应说明。已有 archive.bgi、archive.kif、archive.ypf、PFS、QLIE 等读包能力可从 list_adapters 按格式查找。",
     "limits": "读取、选择性解包、原布局回填和补丁覆盖顺序各有独立条件。CanWrite 是上游声明。私有过滤、外置参数和加密写回应逐项核实。",
-    "citation": "https://github.com/nanami5270/GARbro-Mod/tree/bc26d991ef5cdc0e1ecb32122ee9a48c3375750c/ArcFormats"
+    "citation": "https://github.com/nanami5270/GARbro-Mod/tree/e9b2d072e6c51b766aa38bad745079d22df51f54/ArcFormats"
   },
   {
     "id": "msg-tool", "aliases": ["msg-tool", "msg_tool", "lifegpc/msg-tool"], "topics": ["RiddleCxCrypt", "RiddleJoker", "Yuzusoft"],
@@ -28,7 +28,7 @@
     "scope": "Rust 注册表可按脚本类型、别名、feature、格式描述和 builder 查询。export/import 处理脚本，pack/unpack 处理整卷，部分模块仅提供 custom 结构化导入导出。构建 feature 决定二进制实际能力。",
     "reuse": "固定 Python 库包含 BGI DSC、Escu:de ESCR、CatSystem2 CST、KiriKiri SCN 等模块。Yuz CX 的 yuz: 名称块与 RiddleCxCrypt 场景可直接 inspect_adapter_component(id='xp3-yuz-cx')。SCN 用 kirikiri-scn-text。",
     "limits": "SCN 解密后核对 Adler32，再解析 PSB。v0.4.0-alpha.3 的 RiddleCxCrypt 可能返回退出码 0 而前八字节错误。ESCR 默认导入会重新编码未改字符串。CSTL 多语言表与 CST 分开；CLI 的功能登记和本地可调用模块分开核对。",
-    "citation": "https://github.com/lifegpc/msg-tool/blob/dcc8a29512a7025577f395d93b89e6666b23f8e6/README.md"
+    "citation": "https://github.com/lifegpc/msg-tool/blob/fccfc9c3ad6ea4c97e3230138cbc4bb0df763642/README.md"
   },
   {
     "id": "sextractor", "aliases": ["SExtractor", "satan53x/SExtractor"],
@@ -45,7 +45,7 @@
     "scope": "按具体脚本与伴随文件选解析器，查看指令和可见文本字段，区分原文往返、修改回读与游戏端编码。上游固定注册表标出启用状态和实现源码位置。",
     "reuse": "本地 29 种解析器用 list_adapters(query=格式)、inspect_builtin_adapter 和 try_builtin_adapter。小样通过后 copy_adapter。YU-RIS、Majiro 和 AdvHD 的解析器支持传入固定 SJIS 隧道映射。",
     "limits": "上游注册表和本地 NativeAOT 编译清单有版本差异，以本地可调用格式为准。KiriKiri PSB/SCN 走 kirikiri-scn-text。封包过滤、字体及游戏加载仍需对应组件。",
-    "citation": "https://github.com/rafael-vasconcellos/VNTextPatch-net8/tree/e68e174f3db6181e03fc7fabfa7570e1b293d148"
+    "citation": "https://github.com/rafael-vasconcellos/VNTextPatch-net8/tree/c173e4d6aa73090fef9da66229a1eee06eed675f"
   },
   {
     "id": "vntextproxy", "aliases": ["VNTextProxy", "VNTranslationTools", "SJIS tunnel", "sjis_ext.bin"],
@@ -105,10 +105,10 @@
   {
     "id": "siglussu", "aliases": ["SiglusSSU", "SiglusSceneScriptUtility", "SiglusEngine", "Siglus", "Scene.pck"],
     "manual": "sources/siglus.md",
-    "scope": "固定 0.5.7 解析器提供场景指令和参数栈字符串引用。按显示调用选择对白、角色名及相应槽位，独立确认自定义界面。",
+    "scope": "固定 0.5.9 解析器提供场景指令和参数栈字符串引用。按显示调用选择对白、角色名及相应槽位，独立确认自定义界面。",
     "reuse": "inspect_siglus_game 核对头部、EXE 密钥和指令引用；copy_adapter 选择 engine.siglus。内置适配器保留未改场景和指令，并处理已确认的 FKDS 字库。",
     "limits": "CPython 3.14 x64 wheel 含原生压缩模块。当前支持范围和伴随文件见随附引擎指南。其他布局用实际资源验证。",
-    "citation": "https://pypi.org/project/siglus-ssu/0.5.7/"
+    "citation": "https://pypi.org/project/siglus-ssu/0.5.9/"
   },
   {
     "id": "galtransl", "aliases": ["GalTransl", "GalTransl-GalGameReverse-Skill"], "topics": ["UnityFS", "CatSystem2 KIF"],

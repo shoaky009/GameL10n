@@ -23,4 +23,4 @@ FKDS 只为已有页中的空槽补字。Windows 使用宋体，Linux 和 macOS 
 
 `tools/siglus-rules.json` 定义显示命令、从零开始的文本参数位置及类型，语义须由内嵌源码或字节码证据确认。
 
-依赖固定 SiglusSceneScriptUtility 0.5.7、共享 Python。Windows x64 可使用随包加速模块，其他宿主使用上游 Python 实现。工具版本由发行包或 `extensions/engine-tools` 提供，准备见[开发文档](../../development.md#工具准备)。
+依赖固定 SiglusSceneScriptUtility 0.5.9、共享 Python。Windows x64 可使用随包加速模块，其他宿主使用上游 Python 实现。已有扩展仍按发布时的版本固定工具。工具版本由发行包或 `extensions/engine-tools` 提供，准备见[开发文档](../../development.md#工具准备)。

@@ -730,11 +730,10 @@ def builtin_sources(request):
                     content=encoded[2*offset:2*end].decode('utf-16-le', errors='replace'))
 
 
-def prepare_siglus(request):
-    assets = Path(request['assets'])
-    wheel = assets / 'third_party/SiglusSSU/siglus_ssu-0.5.7-cp314-cp314-win_amd64.whl'
+def siglus_library_files(assets):
+    wheel = assets / 'third_party/SiglusSSU/siglus_ssu-0.5.9-cp314-cp314-win_amd64.whl'
     wheel_hash = hashlib.sha256(wheel.read_bytes()).hexdigest()
-    if wheel_hash != '709752e8048400d326824729dddb167b21005cd3a7878c5827b370dfae2df23e':
+    if wheel_hash != '94b9140ab21d44b2523c885d48ff1896ec7c42df40df698746f2cf4216386f9e':
         raise ValueError('内置 Siglus 上游工具哈希不一致。')
     patches = json.loads((assets / 'adapters/siglus/upstream-patches.json').read_text(encoding='utf-8-sig'))
     files = {}
@@ -754,6 +753,11 @@ def prepare_siglus(request):
     files['glyph_rasterizer.py'] = (assets / 'adapters/components/shared/glyph_rasterizer.py').read_bytes()
     for name in ('gamel10n_siglus.py', 'siglus_binary.py', 'siglus_font.py'):
         files[name] = (assets / 'adapters/siglus' / name).read_bytes()
+    return wheel_hash, files
+
+
+def prepare_siglus(request):
+    wheel_hash, files = siglus_library_files(Path(request['assets']))
     identity = hashlib.sha256(''.join(name + ':' + hashlib.sha256(data).hexdigest() + '\n' for name, data in sorted(files.items())).encode()).hexdigest()
     root = Path(request['shared']) / 'siglus' / identity[:20]
     for name, data in files.items():

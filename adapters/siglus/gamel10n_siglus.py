@@ -9,7 +9,7 @@ import sys
 import traceback
 
 from siglus_ssu import common, const, dat, pck, textmap, GEI, patch
-from siglus_ssu.native_ops import lzss_pack
+from siglus_ssu.native_ops import lzss_pack, xor_cycle_inplace
 from siglus_binary import package_header, read_sources, replace_strings, replace_members
 from siglus_font import create_font, PREFIXES, fkds_template, fill_pages, validate_pages
 
@@ -87,8 +87,8 @@ def load(root, selected, rules, disassemble=True, strict=True, inputs=None):
             raise ValueError('文本类型规则无效。')
     config=''; offsets=[]
     try:
-        info, config = GEI.read_gameexe_dat(str(input_path(root,selected['config'],inputs)), key)
-        if not info['ini_ok'] or not re.search(r'^\s*#CONFIG\.FONT\.NAME\s*=',config,re.M|re.I):
+        config = decode_config(input_path(root,selected['config'],inputs).read_bytes(), key)
+        if not re.search(r'^\s*#CONFIG\.FONT\.NAME\s*=',config,re.M|re.I):
             raise ValueError('Gameexe.dat 字体配置无法可靠解析。')
         offsets = patch._find_charset_slot_offsets(input_path(root,selected['exe'],inputs).read_bytes())
         if not offsets: raise ValueError('当前 Siglus EXE 的字体筛选规则尚未适配。')
@@ -98,7 +98,7 @@ def load(root, selected, rules, disassemble=True, strict=True, inputs=None):
                   config=config,charsetOffsets=offsets,scenes=[],units=[],calls=Counter(),unresolved=0,limitations=limitations)
     if not disassemble: return result
     names = set()
-    for item in pck.iter_pck_scene_dat_items(package,scene_exe_el=key,require_exe=True):
+    for item in pck.iter_pck_scene_dat_items(package,scene_exe_el=key):
         name = item['scene_name']
         if name in names: raise ValueError('场景名称重复，无法建立稳定文本标识。')
         names.add(name)
@@ -164,13 +164,26 @@ def probe(root, req, selected, rules):
                 originalExecutable=selected['exe'])
 
 
+def decode_config(original, key):
+    if len(original) < 8:
+        raise ValueError('Gameexe.dat 文件头不完整。')
+    encrypted = bool(struct.unpack_from('<i', original, 4)[0])
+    if encrypted and len(key) != 16:
+        raise ValueError('未能从当前 EXE 获取 Gameexe.dat 密钥。')
+    payload = bytearray(original[8:])
+    if const.GAMEEXE_DAT_ANGOU_CODE:
+        xor_cycle_inplace(payload, const.GAMEEXE_DAT_ANGOU_CODE)
+    # Use only the key from the selected executable and the staged config bytes.
+    return GEI._decode_gameexe_payload(payload, key if encrypted else b'')[1]
+
+
 def edited_config(original, text, key):
     changed, a = re.subn(r'(^\s*#CONFIG\.FONT\.NAME\s*=\s*)"[^"\r\n]*"',r'\g<1>"SimSun"',text,flags=re.M|re.I)
     changed, b = re.subn(r'(^\s*#CONFIG\.FONT\.TYPE\s*=\s*)\d+',r'\g<1>3',changed,flags=re.M|re.I)
     if a != 1 or b != 1: raise ValueError('Gameexe.dat 字体设置不唯一。')
     payload = bytearray(lzss_pack(changed.encode('utf-16le')))
-    GEI.xor_cycle_inplace(payload,const.GAMEEXE_DAT_ANGOU_CODE)
-    if struct.unpack_from('<i',original,4)[0]: GEI.xor_cycle_inplace(payload,key)
+    xor_cycle_inplace(payload,const.GAMEEXE_DAT_ANGOU_CODE)
+    if struct.unpack_from('<i',original,4)[0]: xor_cycle_inplace(payload,key)
     return original[:8]+payload
 
 
@@ -203,10 +216,10 @@ def build(root,out,selected,data,translations,compact,paths=None):
             pos,size=struct.unpack_from('<II',data['package'],h['scn_data_index_list_ofs']+i*8)
             raw=data['package'][h['scn_data_list_ofs']+pos:h['scn_data_list_ofs']+pos+size]
             enc={'lzss':True,'easy':True,'exe':bool(h['scn_data_exe_angou_mod'])}
-            if pck._decode_scene_blob(raw,h,data['key'],require_exe=True) != item['blob']:
+            if pck._decode_scene_blob(raw,h,data['key']) != item['blob']:
                 raise ValueError('场景压缩或编码配置不匹配。')
             encoded=textmap._encode_scn_dat(blob,enc,data['key'])
-            if pck._decode_scene_blob(encoded,h,data['key'],require_exe=True)!=blob:
+            if pck._decode_scene_blob(encoded,h,data['key'])!=blob:
                 raise ValueError('回填场景重新解码失败。')
             edits[i]=encoded
     write(selected['pck'],replace_members(data['package'],edits))
@@ -242,7 +255,7 @@ def validate(root,out,selected,data,rules,paths=None):
     original_scenes={item['scene_no']:item for item in data['scenes']}
     if read_sources(package)!=data['sources']: raise ValueError('回填修改了内嵌原始源码。')
     chars=set(); seen=set(); replacements={}; any_changes=False
-    for item in pck.iter_pck_scene_dat_items(package,scene_exe_el=data['key'],require_exe=True):
+    for item in pck.iter_pck_scene_dat_items(package,scene_exe_el=data['key']):
         original=original_scenes[item['scene_no']]; seen.add(item['scene_no'])
         if item['scene_name']!=original['scene_name']: raise ValueError('场景名称发生变化。')
         strings,_=textmap._parse_scn_dat(item['blob'])
