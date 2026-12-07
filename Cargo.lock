@@ -1633,6 +1633,7 @@ dependencies = [
  "i-slint-backend-testing",
  "i-slint-backend-winit",
  "i-slint-core",
+ "regex",
  "rfd",
  "serde",
  "serde_json",

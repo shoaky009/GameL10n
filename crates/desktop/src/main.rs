@@ -693,6 +693,7 @@ fn install_actions(ui: &MainWindow, context: &Context) {
     ui.global::<App>()
         .set_can_add_app_bundle(cfg!(target_os = "macos"));
     font_feedback_ui::install_callbacks(ui, context);
+    log_ui::install_callbacks(ui);
     let ctx = context.clone();
     ui.global::<App>().on_action(move |action, argument| {
         if ctx.switching.load(Ordering::Acquire) {

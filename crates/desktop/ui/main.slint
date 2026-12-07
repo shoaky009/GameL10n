@@ -7,16 +7,34 @@ import { EngineLibrary } from "catalog.slint";
 import { DialogLayer } from "dialogs.slint";
 import { ConsumptionMetrics } from "metrics.slint";
 import { About } from "about.slint";
-export { App, ProjectRow, TextRow, NamedRow, EngineRow, TermRow, TokenDisplay, CleanupRow, SelectOption, MetricGroupRow, ConsumptionRow, TokenPoint, TokenSegment, MetricTick } from "state.slint";
+import { LogPanel } from "log-panel.slint";
+export { App, ProjectRow, TextRow, NamedRow, EngineRow, TermRow, TokenDisplay, CleanupRow, SelectOption, MetricGroupRow, ConsumptionRow, TokenPoint, TokenSegment, MetricTick, LogMatch } from "state.slint";
 
-export component MainWindow inherits Window {
-    title: "GameL10n"; preferred-width: 1420px; preferred-height: 900px; min-width: 1120px; min-height: 720px;
-    icon: @image-url("../assets/GameL10n.png");
-    in property <string> interface-font;
-    default-font-family: root.interface-font; default-font-size: 14px; background: Theme.background;
+component MainContent inherits FocusScope {
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
     private property <bool> logs-expanded: true;
+    private property <bool> log-panel-visible: App.page == 0 && App.project-id != "";
+    private property <bool> log-search-open;
+    private property <int> log-search-request;
+    changed log-panel-visible => { if !root.log-panel-visible { root.log-search-open = false; } }
+    capture-key-pressed(event) => {
+        if root.log-panel-visible && App.modal == "" {
+            if event.modifiers.control && (event.text == "f" || event.text == "F") {
+                root.log-search-open = true;
+                root.log-search-request += 1;
+                return accept;
+            }
+            if root.log-search-open && event.text == Key.Escape {
+                root.log-search-open = false;
+                root.log-search-request += 1;
+                return accept;
+            }
+        }
+        return reject;
+    }
     clipboard := ClipboardBuffer {}
-    HorizontalLayout { padding: 16px; spacing: 20px;
+    HorizontalLayout { width: parent.width; height: parent.height; padding: 16px; spacing: 20px;
         VerticalLayout { width: 244px; spacing: 8px;
             HorizontalLayout { spacing: 4px; alignment: start;
                 Heading { text: "游戏项目"; font-size: 18px; vertical-alignment: center; horizontal-stretch: 1; }
@@ -361,58 +379,21 @@ export component MainWindow inherits Window {
             }
             if App.page == 4: About {}
             if App.busy || App.review-running || App.activity != "" || App.error != "" || App.recognition-failure-message != "": TaskFeedback {}
-            if App.page == 0 && App.project-id != "": VerticalLayout { spacing: root.logs-expanded ? 6px : 0px; vertical-stretch: 0;
-                Divider {}
-                HorizontalLayout { spacing: 8px; padding-top: 4px; height: 32px;
-                    ActionButton {
-                        text: root.logs-expanded ? "收起日志" : "项目日志";
-                        icon: root.logs-expanded ? "chevron-down" : "chevron-up";
-                        subtle: true; compact: true;
-                        tooltip: root.logs-expanded ? "收起项目日志面板" : "展开项目日志面板";
-                        clicked => { root.logs-expanded = !root.logs-expanded; }
-                    }
-                    if !root.logs-expanded && App.log-text != "": Caption {
-                        text: App.concise-text(App.log-text);
-                        font-size: 12px; color: Theme.muted;
-                        horizontal-stretch: 1; min-width: 0px; vertical-alignment: center;
-                        overflow: elide; wrap: no-wrap;
-                    }
-                    if root.logs-expanded || App.log-text == "": Rectangle { horizontal-stretch: 1; }
-                    if root.logs-expanded: ActionButton {
-                        text: "回到最新"; icon: "arrow-down-to-line"; subtle: true; compact: true;
-                        enabled: !logs.follow-tail;
-                        clicked => { logs.follow-tail = true; logs.scroll-to-end(); }
-                    }
-                    IconButton {
-                        icon: "folder-open"; button-size: 28px; icon-size: 15px;
-                        tooltip: "打开日志目录";
-                        enabled: App.project-id != "";
-                        clicked => { App.action("open", "logs"); }
-                    }
-                }
-                Rectangle { visible: root.logs-expanded; height: root.logs-expanded ? 136px : 0px; background: Theme.surface; border-color: Theme.line; border-width: root.logs-expanded ? 1px : 0px; border-radius: 5px;
-                    logs := ScrollView {
-                        property <bool> follow-tail: true;
-                        property <string> project-key: App.project-id;
-                        content-width: self.visible-width;
-                        content-height: max(self.visible-height, log-content.height + 20px);
-                        horizontal-scrollbar-policy: always-off;
-                        function scroll-to-end() { self.content-y = min(0px, self.visible-height - self.content-height); }
-                        init => { self.scroll-to-end(); }
-                        changed content-y => { self.follow-tail = self.content-y <= self.visible-height - self.content-height + 2px; }
-                        changed project-key => { self.follow-tail = true; self.scroll-to-end(); }
-                        changed content-height => { if self.follow-tail { self.scroll-to-end(); } }
-                        changed visible-height => { if self.follow-tail { self.scroll-to-end(); } }
-                        log-content := ReportText {
-                            x: 12px; y: 10px; width: logs.visible-width - 32px; height: self.preferred-height;
-                            text: App.log-text; color: Theme.secondary; font-size: 13px; line-height-factor: 1.25; wrap: word-wrap;
-                            horizontal-alignment: left; vertical-alignment: top;
-                            changed text => { if logs.follow-tail { logs.scroll-to-end(); } }
-                        }
-                    }
-                }
+            if root.log-panel-visible: LogPanel {
+                expanded <=> root.logs-expanded;
+                search-open <=> root.log-search-open;
+                search-request: root.log-search-request;
             }
         }
     }
+}
+
+export component MainWindow inherits Window {
+    title: "GameL10n"; preferred-width: 1420px; preferred-height: 900px; min-width: 1120px; min-height: 720px;
+    icon: @image-url("../assets/GameL10n.png");
+    in property <string> interface-font;
+    default-font-family: root.interface-font; default-font-size: 14px; background: Theme.background;
+    forward-focus: main-content;
+    main-content := MainContent { width: parent.width; height: parent.height; }
     if App.modal != "": DialogLayer {}
 }

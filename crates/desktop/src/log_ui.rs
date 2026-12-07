@@ -1,11 +1,67 @@
-//! Replaces the displayed log with the latest complete project snapshot.
+//! Project log snapshots and search within the displayed log.
 
-use crate::{Context, view::App};
+use crate::{
+    Context,
+    view::{App, LogMatch, MainWindow},
+};
 use gamel10n_core::CoreError;
-use slint::ComponentHandle;
+use regex::{Regex, RegexBuilder};
+use slint::{ComponentHandle, SharedString};
 use std::{sync::atomic::Ordering, time::Duration};
 
 const LOG_REFRESH_DEBOUNCE: Duration = Duration::from_millis(25);
+
+pub fn install_callbacks(ui: &MainWindow) {
+    let mut search = LogSearch::default();
+    ui.global::<App>()
+        .on_find_log(move |text, query, index| search.find(text, query, index));
+}
+
+#[derive(Default)]
+pub(crate) struct LogSearch {
+    query: SharedString,
+    matcher: Option<Regex>,
+}
+
+impl LogSearch {
+    pub(crate) fn find(&mut self, text: SharedString, query: SharedString, index: i32) -> LogMatch {
+        if self.query != query {
+            self.matcher = if query.is_empty() {
+                None
+            } else {
+                RegexBuilder::new(&regex::escape(&query))
+                    .case_insensitive(true)
+                    .build()
+                    .ok()
+            };
+            self.query = query;
+        }
+        self.matcher
+            .as_ref()
+            .map_or_else(LogMatch::default, |matcher| {
+                find_match(&text, matcher, index)
+            })
+    }
+}
+
+fn find_match(text: &str, matcher: &Regex, requested: i32) -> LogMatch {
+    // Core bounds the displayed log to a small tail. Scanning it avoids storing a
+    // range per occurrence, even for queries that match almost every character.
+    let count = matcher.find_iter(text).count() as i32;
+    if count == 0 {
+        return LogMatch::default();
+    }
+    let index = requested.rem_euclid(count);
+    let Some(found) = matcher.find_iter(text).nth(index as usize) else {
+        return LogMatch::default();
+    };
+    LogMatch {
+        count,
+        index,
+        start: found.start() as i32,
+        end: found.end() as i32,
+    }
+}
 
 pub async fn refresh(ctx: &Context, id: &str) -> Result<(), CoreError> {
     let epoch = ctx.root_generation.load(Ordering::Acquire);

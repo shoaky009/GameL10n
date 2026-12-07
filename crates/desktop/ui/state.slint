@@ -21,6 +21,7 @@ export struct EngineRow { id: string, name: string, detail: string, enabled: boo
 export struct TermRow { source: string, target: string }
 export struct TermCandidateRow { source: string, target: string, category: string, count: int, existing: string, selected: bool }
 export struct TokenDisplay { text: string, exact: string }
+export struct LogMatch { count: int, index: int, start: int, end: int }
 export struct CleanupRow { id: string, title: string, description: string, size: string, selected: bool }
 export struct CrashStageOption { id: int, label: string, tooltip: string, description: string }
 export struct FontSymptomRow { id: string, label: string, tooltip: string, selected: bool }
@@ -270,6 +271,7 @@ export global App {
     in-out property <string> error;
     in-out property <float> progress;
     in-out property <string> log-text;
+    callback find-log(string, string, int) -> LogMatch;
     in-out property <string> recognition;
     in-out property <string> recognition-engine;
     in-out property <string> recognition-adapter;

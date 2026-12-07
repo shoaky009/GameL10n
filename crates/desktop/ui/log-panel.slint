@@ -1,0 +1,175 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { App, Theme, LogMatch, Caption, ReportText, Divider, IconButton, ActionButton } from "state.slint";
+
+export component LogPanel inherits VerticalLayout {
+    in-out property <bool> expanded: true;
+    in property <int> search-request;
+    private property <string> project-key: App.project-id;
+    in-out property <bool> search-open;
+    private property <LogMatch> match-result;
+    private property <bool> revealing-match;
+
+    spacing: root.expanded ? 6px : 0px;
+    vertical-stretch: 0;
+
+    function find-match(index: int, reveal: bool) {
+        let previous = root.match-result;
+        root.match-result = log-search-input.text == "" ? { count: 0, index: 0, start: 0, end: 0 } : App.find-log(log-content.text, log-search-input.text, index);
+        if root.match-result.count == 0 {
+            log-content.clear-selection();
+        } else if reveal || previous.start != root.match-result.start || previous.end != root.match-result.end || previous.count == 0 {
+            root.revealing-match = reveal || !logs.follow-tail;
+            if root.revealing-match { logs.follow-tail = false; }
+            log-content.set-selection-offsets(root.match-result.end, root.match-result.start);
+            root.revealing-match = false;
+        }
+    }
+
+    function open-search() {
+        root.expanded = true;
+        root.search-open = true;
+        log-search-input.focus();
+        log-search-input.select-all();
+        if log-search-input.text != "" { root.find-match(root.match-result.index, true); }
+    }
+
+    function close-search() {
+        root.search-open = false;
+        log-content.clear-selection();
+        root.match-result = { count: 0, index: 0, start: 0, end: 0 };
+        log-content.focus();
+    }
+
+    changed search-request => {
+        if root.search-open { root.open-search(); }
+        else { root.close-search(); }
+    }
+    changed project-key => {
+        root.search-open = false;
+        log-search-input.text = "";
+        root.match-result = { count: 0, index: 0, start: 0, end: 0 };
+        log-content.clear-selection();
+        logs.follow-tail = true;
+        logs.scroll-to-end();
+    }
+
+    Divider {}
+    HorizontalLayout { spacing: 8px; padding-top: 4px; height: 32px;
+        ActionButton {
+            text: root.expanded ? "收起日志" : "项目日志";
+            icon: root.expanded ? "chevron-down" : "chevron-up";
+            subtle: true; compact: true;
+            tooltip: root.expanded ? "收起项目日志面板" : "展开项目日志面板";
+            clicked => {
+                if root.expanded && root.search-open { root.close-search(); }
+                root.expanded = !root.expanded;
+            }
+        }
+        if !root.expanded && App.log-text != "": Caption {
+            text: App.concise-text(App.log-text);
+            font-size: 12px; color: Theme.muted;
+            horizontal-stretch: 1; min-width: 0px; vertical-alignment: center;
+            overflow: elide; wrap: no-wrap;
+        }
+        if root.expanded || App.log-text == "": Rectangle { horizontal-stretch: 1; }
+        if root.expanded: ActionButton {
+            text: "回到最新"; icon: "arrow-down-to-line"; subtle: true; compact: true;
+            enabled: !logs.follow-tail;
+            clicked => { logs.follow-tail = true; logs.scroll-to-end(); }
+        }
+        IconButton {
+            icon: "folder-open"; button-size: 28px; icon-size: 15px;
+            tooltip: "打开日志目录";
+            enabled: App.project-id != "";
+            clicked => { App.action("open", "logs"); }
+        }
+    }
+    Rectangle {
+        visible: root.expanded;
+        height: root.expanded ? (root.search-open ? 172px : 136px) : 0px;
+        background: Theme.surface; border-color: Theme.line; border-width: root.expanded ? 1px : 0px; border-radius: 5px;
+        VerticalLayout { spacing: 0px;
+            Rectangle {
+                visible: root.search-open;
+                height: root.search-open ? 36px : 0px;
+                clip: true;
+                HorizontalLayout { padding: 4px; padding-left: 12px; padding-right: 12px; spacing: 4px;
+                    log-search-input := LineEdit {
+                        enabled: root.search-open;
+                        placeholder-text: "搜索日志";
+                        accessible-label: "搜索日志";
+                        horizontal-stretch: 1; min-width: 100px;
+                        edited => { root.find-match(0, true); }
+                        key-pressed(event) => {
+                            if event.text == Key.Return {
+                                if root.match-result.count > 0 { root.find-match(root.match-result.index + (event.modifiers.shift ? -1 : 1), true); }
+                                return accept;
+                            }
+                            if event.text == Key.Escape { root.close-search(); return accept; }
+                            return reject;
+                        }
+                    }
+                    log-search-count := Caption {
+                        text: log-search-input.text == "" ? "" : (root.match-result.count == 0 ? "0 / 0" : "\{root.match-result.index + 1} / \{root.match-result.count}");
+                        color: log-search-input.text != "" && root.match-result.count == 0 ? Theme.error : Theme.muted;
+                        width: 90px;
+                        vertical-alignment: center; horizontal-alignment: center; wrap: no-wrap;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+                    log-search-previous := IconButton {
+                        icon: "chevron-up"; tooltip: "上一个匹配";
+                        enabled: root.search-open && root.match-result.count > 0;
+                        clicked => { root.find-match(root.match-result.index - 1, true); }
+                    }
+                    log-search-next := IconButton {
+                        icon: "chevron-down"; tooltip: "下一个匹配";
+                        enabled: root.search-open && root.match-result.count > 0;
+                        clicked => { root.find-match(root.match-result.index + 1, true); }
+                    }
+                    log-search-close := IconButton {
+                        icon: "close"; tooltip: "关闭日志搜索";
+                        enabled: root.search-open;
+                        clicked => { root.close-search(); }
+                    }
+                }
+            }
+            logs := ScrollView {
+                property <bool> follow-tail: true;
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, log-content.height + 20px);
+                horizontal-scrollbar-policy: always-off;
+                function scroll-to-end() { self.content-y = min(0px, self.visible-height - self.content-height); }
+                init => { self.scroll-to-end(); }
+                changed content-y => {
+                    if !root.search-open || self.follow-tail {
+                        self.follow-tail = self.content-y <= self.visible-height - self.content-height + 2px;
+                    }
+                }
+                scrolled => { self.follow-tail = self.content-y <= self.visible-height - self.content-height + 2px; }
+                changed content-height => { if self.follow-tail { self.scroll-to-end(); } }
+                changed visible-height => { if self.follow-tail { self.scroll-to-end(); } }
+                log-content := ReportText {
+                    x: 12px; y: 10px; width: logs.visible-width - 32px; height: self.preferred-height;
+                    text: App.log-text; color: Theme.secondary; font-size: 13px; line-height-factor: 1.25; wrap: word-wrap;
+                    horizontal-alignment: left; vertical-alignment: top;
+                    accessible-label: "项目日志";
+                    cursor-position-changed(position) => {
+                        if root.revealing-match {
+                            logs.content-y = min(0px, max(logs.visible-height - logs.content-height, logs.visible-height / 2 - position.y - self.y));
+                        }
+                    }
+                    changed text => {
+                        if root.search-open && log-search-input.text != "" { root.find-match(root.match-result.index, false); }
+                        if logs.follow-tail { logs.scroll-to-end(); }
+                    }
+                    key-pressed(event) => {
+                        if root.search-open && event.text == Key.Escape { root.close-search(); return accept; }
+                        return reject;
+                    }
+                }
+            }
+        }
+    }
+}

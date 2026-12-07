@@ -572,3 +572,123 @@ fn render_desktop_preview_fixtures() {
         app.set_page(0);
     }
 }
+
+#[test]
+fn log_search_keyboard_navigation_tracks_live_log_and_closes_on_project_change() {
+    use crate::{log_ui::LogSearch, view::LogMatch};
+    use i_slint_backend_testing::ElementHandle;
+    use slint::{
+        SharedString,
+        platform::{Key, WindowEvent},
+    };
+    use std::cell::RefCell;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = MainWindow::new().unwrap();
+    let app = ui.global::<App>();
+    let results = Rc::new(RefCell::new(Vec::<(SharedString, LogMatch)>::new()));
+    let mut search = LogSearch::default();
+    let observed = results.clone();
+    app.on_find_log(move |text, query, index| {
+        let result = search.find(text, query.clone(), index);
+        observed.borrow_mut().push((query, result.clone()));
+        result
+    });
+    app.set_ready(true);
+    app.set_project_id("first".into());
+    let log = format!(
+        "识别开始\nERROR first\n{}\nerror second",
+        "处理中\n".repeat(30)
+    );
+    app.set_log_text(log.clone().into());
+    ui.show().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1420, 900));
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let settle = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+    settle();
+
+    let key = |text: SharedString| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        settle();
+    };
+    let modified_key = |modifier: Key, text: SharedString| {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: modifier.into(),
+        });
+        key(text);
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: modifier.into(),
+        });
+        settle();
+    };
+    let type_query = || {
+        for ch in "error".chars() {
+            key(ch.into());
+        }
+    };
+    let assert_result = |count: i32, index: i32| {
+        let results = results.borrow();
+        let (query, result) = results.last().expect("search should have run");
+        assert_eq!(query.as_str(), "error");
+        assert_eq!((result.count, result.index), (count, index));
+        let text = app.get_log_text();
+        assert_eq!(
+            text[result.start as usize..result.end as usize].to_ascii_lowercase(),
+            "error"
+        );
+        if option_env!("SLINT_EMIT_DEBUG_INFO").is_some() {
+            let count_label = ElementHandle::find_by_element_id(&ui, "LogPanel::log-search-count")
+                .next()
+                .expect("search result count");
+            assert_eq!(
+                count_label.accessible_label().unwrap().as_str(),
+                format!("{} / {}", index + 1, count)
+            );
+        }
+    };
+
+    // The shortcut works before any mouse click or Tab navigation in the project window.
+    modified_key(Key::Control, "f".into());
+    type_query();
+    assert_result(2, 0);
+    key(Key::Return.into());
+    assert_result(2, 1);
+    key(Key::Return.into());
+    assert_result(2, 0);
+    modified_key(Key::Shift, Key::Return.into());
+    assert_result(2, 1);
+
+    app.set_log_text(format!("{log}\nERROR third").into());
+    settle();
+    assert_result(3, 1);
+    key(Key::Return.into());
+    assert_result(3, 2);
+
+    key(Key::Escape.into());
+    let calls = results.borrow().len();
+    app.set_log_text(format!("{log}\nERROR after close").into());
+    settle();
+    assert_eq!(
+        results.borrow().len(),
+        calls,
+        "closed search must stay idle"
+    );
+
+    modified_key(Key::Control, "f".into());
+    type_query();
+    assert_result(3, 0);
+    app.set_project_id("second".into());
+    settle();
+    let calls = results.borrow().len();
+    app.set_log_text("Error new project".into());
+    settle();
+    assert_eq!(
+        results.borrow().len(),
+        calls,
+        "project change must close search"
+    );
+}
