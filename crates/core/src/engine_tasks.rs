@@ -1875,8 +1875,7 @@ impl Application {
         }
         if objective == AdaptationObjective::Repair
             && let Some(baseline) = baseline.as_deref()
-        {
-            if let Some(failed) = self
+            && let Some(failed) = self
                 .failed_patch_translations(
                     id,
                     &directory,
@@ -1885,19 +1884,21 @@ impl Application {
                     start.previous_build_failure.as_deref(),
                 )
                 .await?
-            {
-                self.log_task_message(
-                    id,
-                    &format!("本次智能修复将复测上次构建失败时的 {} 条译文。", failed.translations.len()),
-                )
-                .await;
-                inputs.failed_build_diagnostic = Some(format!(
-                    "{}: {}",
-                    failed.stage,
-                    failed.diagnostic.chars().take(MAX_DIAGNOSTIC_CHARS).collect::<String>()
-                ));
-                inputs.failed_build_translations = Some(failed.translations);
-            }
+        {
+            self.log_task_message(
+                id,
+                &format!(
+                    "本次智能修复将复测上次构建失败时的 {} 条译文。",
+                    failed.translations.len()
+                ),
+            )
+            .await;
+            inputs.failed_build_diagnostic = Some(format!(
+                "{}: {}",
+                failed.stage,
+                failed.diagnostic.chars().take(MAX_DIAGNOSTIC_CHARS).collect::<String>()
+            ));
+            inputs.failed_build_translations = Some(failed.translations);
         }
         inputs.target_language = Some(target_language);
         let request = AdaptationRequest {

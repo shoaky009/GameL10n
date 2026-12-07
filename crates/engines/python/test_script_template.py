@@ -19,18 +19,40 @@ sys.modules[SPEC.name] = TEMPLATE
 SPEC.loader.exec_module(TEMPLATE)
 
 
-def rpa_file(path, members):
+def rpa_file(path, members, protocol=3):
     data, entries = bytearray(b' ' * 34), {}
     for name, content in members.items():
         entries[name] = [(len(data), len(content))]
         data.extend(content)
     offset = len(data)
-    data.extend(zlib.compress(pickle.dumps(entries, protocol=3)))
+    data.extend(zlib.compress(pickle.dumps(entries, protocol=protocol)))
     data[:34] = f'RPA-3.0 {offset:016x} 00000000\n'.encode('ascii')
     path.write_bytes(data)
 
 
 class ScriptTemplateTest(unittest.TestCase):
+    def test_rpa_streaming_rebuild_retains_the_original_pickle_protocol(self):
+        pin = json.loads((ROOT / 'third_party/engine-tools/current.json').read_bytes())
+        sys.path.insert(0, str(ROOT / 'third_party/engine-tools/references' / pin['revision'] / 'library.zip'))
+        self.addCleanup(sys.path.pop, 0)
+        from python.archives import rpa
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            replacement = root / 'new.rpy'
+            replacement.write_bytes(b'a longer story')
+            for protocol in (0, 1, 2, 4, 5):
+                with self.subTest(protocol=protocol):
+                    source, output = root / 'archive.rpa', root / f'patch-{protocol}.rpa'
+                    rpa_file(source, {'story.rpy': b'original', 'sound.ogg': b'audio'}, protocol)
+                    TEMPLATE.archive.execute(dict(protocolVersion=1, component='archive.rpa3',
+                                                  operation='rebuild', archive=str(source), outputFile=str(output),
+                                                  replacements={'story.rpy': str(replacement)}))
+                    with output.open('rb') as stream:
+                        index = rpa.read_index(stream)
+                        self.assertEqual(index.protocol, protocol)
+                        self.assertEqual([rpa.read_entry(stream, entry) for entry in index.entries],
+                                         [replacement.read_bytes(), b'audio'])
+
     def test_validate_reuses_host_extractions_and_falls_back_without_context(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

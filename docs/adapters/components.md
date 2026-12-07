@@ -4,7 +4,8 @@
 
 | 需要 | 组件或入口 |
 | --- | --- |
-| EAGLS 脚本、KaGuYa 表格、Unity 容器 | `eagls-script`、`kaguya-tblstr`、`kaguya-uf01`、`kaguya-wfl1`、`unity-serialized-file` |
+| EAGLS 脚本、KaGuYa 表格 | `eagls-script`、`kaguya-tblstr`、`kaguya-uf01`、`kaguya-wfl1` |
+| Unity 封包与序列化资源 | `unityfs-bundle` 按节点读取与重建封包，`unity-serialized-file` 读写小端 v22 TextAsset。[UnityFS 与 SerializedFile](engines/unity-serialized-text.md) |
 | AliceSoft System4 消息表 | `system4-ain` 检查 AI2 封装的 MSG1，按槽位变长回填 |
 | 局部回填 | `patch-locations` 按资源分组本次译文的原始文本位置 |
 | XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理 SMIL 映射，`xp3-yuz-cx` 读取和局部回填已确认配置的 Yuz CX 场景，`xp3-sen-readback` 校验 `sen:` 追加式回填 |

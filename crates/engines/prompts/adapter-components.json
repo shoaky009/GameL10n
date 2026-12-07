@@ -40,7 +40,7 @@
     "name": "EAGLS / ALIS 脚本文本",
     "scope": "完整、已解包的源文本脚本成员；复用固定库解析对白、选项和字面姓名，保留变量引用、标签表与尾标。默认按标签区线索有界核对 EAGLS v1/v2 与文本起点，其他密钥或标签布局须显式提供 Profile。界面赋值、封包连接和中文运行支持另行确认。",
     "origin": "连接固定共享库 python.engines.eagls_text 的解析、manifest 和回填；不复制解密、标签修复或封包算法。",
-    "api": "from tools.eagls_script import ScriptText。ScriptText(encrypted_bytes, profile=None).fields 为 (locator,text,kind)，build({locator:translation}) 返回完整加密成员。locator 使用指令 ID 和同类序号，不能使用可变字节偏移；speaker_refs 为字面姓名字段的 locator 或冒号变量引用，不能把翻译后的姓名直接当作稳定 speaker 身份。已有项目须保留原 ID 并执行基线兼容验收。",
+    "api": "from tools.eagls_script import ScriptText, protected_tokens。ScriptText(encrypted_bytes, profile=None).fields 为 (locator,text,kind)。新文本单元用 protected_tokens(text) 声明内联控制与变量，build({locator:translation}) 核对标记顺序并返回完整加密成员。locator 使用指令 ID 和同类序号，不能使用可变字节偏移；speaker_refs 为字面姓名字段的 locator 或冒号变量引用，不能把翻译后的姓名直接当作稳定 speaker 身份。已有项目须保留原 ID 并执行基线兼容验收。",
     "example": "# IDX/PAK: use python.archives.eagls.read_index/pack_archive; replacements are complete encrypted members. Read only selected members by offset.\n# Save one complete encrypted member under work/, then:\ntry_builtin_adapter(format=\"eagls-script\", directory=\"work\", files=[\"sample.dat\"])\n# Or copy_adapter_components(ids=[\"eagls-script\"]), then:\nrun_engine_python(script=\"src/tools/eagls_script.py\", stdin='{\"operation\":\"verify\",\"input\":\"work/sample.dat\"}')\n# Optional profile uses shared Profile fields: text_offset, version, label_size, key, encoding, source_characters, target_characters.\n# resourcePath remains the outer PAK; locator/context identify the member. Strict CP932 rejection does not disprove script parsing; reuse an independently confirmed encoding/runtime route.",
     "sampleCheck": "eagls_script.py",
     "files": [{"name": "eagls_script.py", "path": "src/tools/eagls_script.py", "binary": false}],
@@ -72,9 +72,22 @@
     "engineFamilies": ["willplus", "will", "wsc", "advhd"]
   },
   {
+    "id": "catsystem2-kif",
+    "name": "CatSystem2 KIF / INT 原卷回填",
+    "scope": "普通连续 KIF，以及可从游戏 EXE 确认成员名的连续或带索引记录副本的加密脚本卷。",
+    "origin": "复用固定 CatSystem2 索引和密码算法，按原始记录重建 GalTransl 已确认的成员布局。",
+    "api": "tools.engine_archive.execute(request) 的 archive.kif 支持 inspect、extract、rebuild。以原成员名提交解密后的完整 CST。加密卷传入 keyExecutable。输出保留原索引顺序与加密方式，并核对变更成员明文和其余成员存储字节。",
+    "example": "run_engine_component(id=\"archive.kif\", operation=\"rebuild\", archive=\"resources/scene.int\", keyExecutable=\"resources/game.exe\", output=\"work/rebuilt\", replacements={\"opening.cst\":\"work/translated/opening.cst\"})",
+    "files": [
+      {"name": "engine_archive.py", "path": "src/tools/engine_archive.py", "binary": false},
+      {"name": "catsystem2_kif.py", "path": "src/tools/catsystem2_kif.py", "binary": false}
+    ],
+    "engineFamilies": ["catsystem", "catsystem2"]
+  },
+  {
     "id": "yuris-ypf474",
-    "name": "YU-RIS YPF 466/474/481/482 封包",
-    "scope": "FF 异或文件名；466/474 使用 32 位偏移、CRC32 和 Adler32，481/482 使用 64 位偏移和 Murmur2。支持按成员读取及 raw/zlib 回填。",
+    "name": "YU-RIS YPF 466/474/481/482/487 封包",
+    "scope": "文件名使用 FF 异或。466/474 使用 32 位偏移、CRC32 和 Adler32，481/482/487 使用 64 位偏移和 Murmur2。支持按成员读取及 raw/zlib 回填。",
     "origin": "复用固定 YU-RIS 参考库，对照 GARbro 和 ypf-repacker 的目录布局与校验规则。",
     "api": "tools.engine_archive.execute(request) 的 archive.ypf 支持 inspect、extract、rebuild。按原成员名传入解码后的完整替换文件，YSTB 与同目录 ysc.ybn 交给内置 Yuris 解析器。",
     "example": "run_engine_component(id=\"archive.ypf\", operation=\"inspect\", archive=\"resources/script.ypf\", output=\"work/index\")",
@@ -130,6 +143,21 @@
     "probeCall": {"tool":"run_engine_python","arguments":{"script":"src/tools/unreal_locres.py","stdin":"{\"input\":\"resources/Content/Localization/Game/en/Game.locres\"}"},"inputs":"传实际源语言文件，或已解到 work/ 的 LocRes 成员。定位补丁时核对游戏实际启用的 culture 及挂载的目标路径。"},
     "files": [{"name":"unreal_locres.py","path":"src/tools/unreal_locres.py","binary":false}],
     "engineFamilies": ["unreal","ue4","ue5"]
+  },
+  {
+    "id": "unityfs-bundle",
+    "name": "UnityFS 封包节点读写",
+    "scope": "UnityFS 6–8，支持无压缩、LZMA、LZ4、LZ4HC 块和带前缀的封包。按节点读取，变长回填后复验全部节点。",
+    "origin": "GalTransl-GalGameReverse-Skill 的 UnityFS 模块，固定版本 d94f9e1，GPL-3.0-only。",
+    "api": "execute(request) 和 JSON 入口共用参数。inspect 按 offset、limit 分页返回节点路径、长度和标志。extract 以 node 选择一个节点，output 为新文件。rebuild 的 replacements 为节点路径到完整替换文件的映射，output 为新封包。无改动返回原字节；有改动时只接受零数据哈希，输出无压缩块。整包内存重建预算 64 MiB。Addressables 的 catalog、外部校验和游戏加载需要单独确认。",
+    "probeCall": {"tool":"run_engine_python","arguments":{"script":"src/tools/unityfs_bundle.py","stdin":"{\"operation\":\"inspect\",\"input\":\"resources/scenario.bundle\"}"},"inputs":"input 取识别到的实际封包路径。按节点 flags 和内容找 SerializedFile，再按其版本选择脚本工具。"},
+    "example": "copy_adapter_components(ids=[\"unityfs-bundle\"])\nrun_engine_python(script=\"src/tools/unityfs_bundle.py\", stdin='{\"operation\":\"extract\",\"input\":\"resources/scenario.bundle\",\"node\":\"CAB-scene\",\"output\":\"work/scene.assets\"}')",
+    "files": [
+      {"name":"unityfs_bundle.py","path":"src/tools/unityfs_bundle.py","binary":false},
+      {"name":"unityfs.py","path":"src/tools/unityfs.py","binary":false},
+      {"name":"unityfs-LICENSE.txt","path":"src/tools/unityfs-LICENSE.txt","binary":false}
+    ],
+    "engineFamilies": ["unity"]
   },
   {
     "id": "unity-serialized-file",

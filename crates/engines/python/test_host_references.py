@@ -130,7 +130,7 @@ class ReferenceToolsTest(unittest.TestCase):
         self.assertEqual(result['path'], 'engines/alicesoft.md')
         self.assertEqual(result['content'], guide)
         self.assertEqual(result['publicSymbols']['python/engines/alicesoft.py'],
-                         ['AinText', 'AinTable', 'cipher', 'read_ain', 'rewrite_ain'])
+                         ['AinText', 'AinTable', 'cipher', 'read_ain', 'known_text_tags', 'rewrite_ain'])
         self.assertEqual(result['pythonModules'], ['python/archives/ain.py', 'python/engines/alicesoft.py'])
         self.assertEqual(result['revision'], self.revision)
         self.assertFalse(result['more'])
@@ -182,11 +182,61 @@ print('standalone patches verified')
         self.assertTrue(result['success'], result['stderr'])
         self.assertIn('standalone patches verified', result['stdout'])
 
+    def test_detector_reads_engine_pages_from_the_pinned_library(self):
+        game = self.directory / 'detector-game'
+        game.mkdir()
+        (game / 'scene.ast').write_text('astver = 2.0\nast = {\n}\n', encoding='utf-8')
+        result = self.call('run', workspace=str(self.directory), module='python.detect', arguments=[str(game)])
+        self.assertTrue(result['success'], result['stderr'])
+        steps = json.loads(result['stdout'])['next_steps']
+        artemis = next(step for step in steps if step['engine'] == 'artemis')
+        self.assertEqual(artemis['engine_page'], 'engines/artemis.md')
+        guide = self.call('inspect_engine_reference', path=artemis['engine_page'])
+        self.assertIn('artemis-ast.md', guide['content'])
+
+    def test_python_probes_can_load_bundled_format_and_encoding_data(self):
+        result = self.call('run', workspace=str(self.directory), script='work/bundled-data.py', content='''
+from python import detect
+from python.archives.kirikiri_senren import default_cipher
+from python.common.jis_substitution import JisSubstitution
+from python.engines.yuris_ydg_workflow import _mapping
+assert detect._catalog_index()
+unknown = {'candidate_stats': {'unknown': {'matched_files': 1, 'by_strength': {'extension': 1}}}}
+assert detect.next_steps(unknown)[0]['engine_page'] is None
+codec = JisSubstitution()
+codec.plan(['简'])
+encoded = codec.encode('简').decode('cp932')
+assert codec.display(encoded) == '简' and _mapping(None, True)['简'] == encoded
+assert 'uif_config.json' in dict(codec.artifacts(include_hook=False))
+cipher = default_cipher()
+payload = b'packaged format resource'
+assert cipher.transform(cipher.transform(payload, 12345), 12345) == payload
+''')
+        self.assertTrue(result['success'], result['stderr'])
+
     def test_pagination_rejects_invalid_bounds_and_types(self):
         for args in [dict(offset=-1), dict(offset=99999999), dict(length=0), dict(length=16001),
                      dict(length='16'), dict(length=True), dict(offset=1.5), dict(query='x' * 257)]:
             with self.subTest(args=args), self.assertRaises(ValueError):
                 self.call('inspect_engine_reference', engine='alicesoft', **args)
+
+    def test_topic_guides_modules_and_templates_are_discoverable_and_readable(self):
+        for query, path in [('TMP fonts', 'engines/unity/tmp-fonts.md'),
+                            ('回填身份', 'guides/roundtrip-contract.md'),
+                            ('line layout', 'python/common/line_layout.py'),
+                            ('translation state', 'templates/translation-state.md')]:
+            with self.subTest(query=query):
+                matches = self.call(query=query)['referenceFiles']
+                self.assertIn(path, [item['path'] for item in matches])
+                page = self.call('inspect_engine_reference', path=path, length=160)
+                self.assertTrue(page['content'])
+        inspected = self.call('inspect_engine_reference', engine='unity', length=1)
+        listing = self.call('inspect_engine_reference', path=inspected['guideDirectory'])
+        self.assertTrue(listing['directory'])
+        self.assertIn('engines/unity/locating-text.md', listing['content'].splitlines())
+        modules = self.call('inspect_engine_reference', path='python', length=12)
+        next_page = self.call('inspect_engine_reference', path='python', offset=modules['nextOffset'])
+        self.assertIn('python/common', (modules['content'] + next_page['content']).splitlines())
 
     def test_explicit_paths_are_bounded_and_validated(self):
         result = self.call('inspect_engine_reference', engine='alicesoft', path='python/archives/ain.py', length=20)
@@ -265,6 +315,16 @@ print('standalone patches verified')
         self.assertEqual(unavailable['error'], 'offline')
         self.assertEqual(unavailable['matches'], [])
         self.assertIsNone(unavailable['contentSha256'])
+
+    def test_previous_pin_reads_original_format_rows_and_engine_apis(self):
+        tools = ROOT / 'third_party/engine-tools'
+        pin = json.loads((tools / 'galtransl-442ae2f.json').read_bytes())
+        args = dict(library=str(tools / 'references' / pin['revision'] / 'library.zip'), revision=pin['revision'])
+        match = EXECUTE(dict(args, operation='search_engine_references', query='5850330d'))
+        self.assertEqual(match['registrations'][0]['tag'], 'XP3')
+        engine = EXECUTE(dict(args, operation='inspect_engine_reference', engine='alicesoft', length=1))
+        self.assertEqual(engine['publicSymbols']['python/engines/alicesoft.py'],
+                         ['AinText', 'AinTable', 'cipher', 'read_ain', 'rewrite_ain'])
 
 
 class BuiltinSourcesTest(unittest.TestCase):

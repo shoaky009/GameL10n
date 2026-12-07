@@ -42,7 +42,7 @@
 | EAGLS SCPACK、Artemis PFS v8 | 已有首轮小样，Artemis 有覆盖卷参考 | 新接入复用已有小样和候选。Artemis 核对部分回填的小样复测和多卷覆盖条件 |
 | QLIE PACK 3.0、NEKOPACK4A | 已确认的小样可触发模板组装和整卷原文验收 | 继续确认实机中文编码、显示及脚本以外的文字覆盖 |
 | BGI PackFile / BURIKO ARC20 → Ethornell | 选择性读包、DSC 处理、Ethornell 小样、原布局保留的 V1 脚本重建 | 整卷模板需确认完整脚本范围、重名和变体，以及译文显示与补丁加载 |
-| CatSystem2 KIF / INT → CST | 普通 KIF 和可从 PE 资源确认密钥的加密脚本卷可按成员提取并试用 CST | 分别确认写回加密包或通过覆盖加载的条件。GARbro 的写入器产生普通 KIF，msg-tool 当前提供读取 |
+| CatSystem2 KIF / INT → CST | 普通连续卷、可从 EXE 确认成员名的连续或带索引记录副本的加密卷可按原布局变长回填，保留原 seed 和未改成员 | 用 CST 小样确认文本与编码。存在多个同名成员来源时须确认生效卷。采用独立更新包时仍需验证加载优先级。[布局依据](https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/blob/d94f9e13efc4d5300f3715c4c69dbb78495823c0/engines/catsystem2.md#int-写出) |
 | YU-RIS YPF → YBN | 固定库提供选择性读取及特定版本写入，VNTextPatch 已有 YBN 解析器及 SJIS 隧道支持 | 核对封包版本、同目录命令表、补丁加载和映射稳定性 |
 
 [现有封包组件](../docs/adapters/templates.md) · [内置脚本解析器](../docs/adapters/engines/vntextpatch.md) · [KIF 写入器](https://github.com/morkt/GARbro/blob/b09ee4570ccb1daf6ac56710ee8934dc0b8baeb0/ArcFormats/CatSystem/ArcINT.cs#L287) · [YU-RIS 运行条件](../docs/adapters/engines/yuris.md)
@@ -85,8 +85,9 @@
 
 | 来源 | 识别和适配可使用的能力 | 进一步采用的条件 |
 | --- | --- | --- |
+| GalTransl-GalGameReverse-Skill | 固定库提供全部 101 个引擎和格式条目的资料与 Python 接口。按实际文件选取模块。UnityFS 节点读写、CatSystem2 原卷回填、YU-RIS 487 脚本卷和 EAGLS 控制符校验有 GameL10n 组件入口。[完整目录与依赖范围](../docs/adapters/galtransl-reference.md) | 上游登记、样本读写和游戏实机分别核验。确认显示字段、未改资源及加载路径后验收当前适配器。 |
 | GARbro | BGI、KIF 和 PFS v8 的选择性索引及成员读取。BGI 可用组件重建原布局可复现的 V1 脚本卷。符合条件的 QLIE 封包可直接组装模板 | 加密 KIF、XP3 私有过滤和各类补丁加载方式需要各自的样本与运行证据 |
-| GARbro、ypf-repacker | [YU-RIS](../docs/adapters/engines/yuris.md) 的 YPF 466、474、481、482 支持按成员读取及流式回填 | 其他目录布局、脚本字段和游戏的加载路径按实际资源确认 |
+| GARbro、ypf-repacker、GalTransl | [YU-RIS](../docs/adapters/engines/yuris.md) 的 YPF 466、474、481、482、487 支持按成员读取及流式回填。487 封包可从 488 版 YSTL 清单定位剧情小样 | 其他目录布局、脚本字段和游戏的加载路径按实际资源确认 |
 | libsys4、alice-tools | [System4 FNL](../docs/adapters/engines/system4-ain14-msg1-fnl.md) 按字号检查成品字槽，支持与预期补字位图比对 | 使用适配器确认的字体、字号和实际编码，码位分配与字库写入由适配器负责 |
 | msg-tool | 可按格式查固定发布版的操作表、源码注册与构建开关。固定库有 BGI、CST、ESCR 等模块；xp3-yuz-cx 选择性读取校验通过的场景，再用 kirikiri-scn-text 解析。 | BGI V0、BP 及其他脚本格式按新增文字覆盖、回填结果和收益选用 |
 | SExtractor | Artemis PFS 模板利用 AST 字段结构提取与回填。固定库也提供 Ikura 等格式的调查入口 | 正则预设或独立解析器需有基于原字节的回填和复提证据，优先解决已观察到的高消耗案例 |

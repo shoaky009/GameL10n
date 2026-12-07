@@ -168,7 +168,7 @@ def hash_stream(stream, offset, length, *hashers):
             hasher.update(data)
 
 
-def open_kif(stream, executables):
+def kif_index(stream, executables):
     from python.archives import catsystem2_int as kif
 
     limits = dict(max_index_size=MAX_INDEX, max_entries=MAX_ENTRIES)
@@ -198,6 +198,14 @@ def open_kif(stream, executables):
         if len(matches) != 1:
             raise ValueError("encrypted KIF needs one filename key verified against named CatScene members")
         key_executable, index = matches[0]
+
+    return index, key_executable
+
+
+def open_kif(stream, executables):
+    from python.archives import catsystem2_int as kif
+
+    index, key_executable = kif_index(stream, executables)
 
     def read(entry, maximum):
         return kif.read_member(stream, entry, index.cipher, max_member=maximum)
@@ -245,7 +253,10 @@ def open_index(component, stream, *, key_executable=None):
     elif component == "archive.ypf482":
         # Published adapters can use this reader with only engine_archive.py and library.zip.
         from python.archives import yuris_482 as ypf
-        _, entries, _ = ypf.read_index(stream, **limits)
+        directory, entries, _ = ypf.read_index(stream, **limits)
+        version, = struct.unpack_from("<I", directory, 4)
+        if version != 482:
+            raise ValueError(f"expected a YPF 482 archive, found {version}")
 
         def read(entry, maximum):
             if entry.size > maximum:
@@ -253,7 +264,6 @@ def open_index(component, stream, *, key_executable=None):
             return ypf.decode_member(b"".join(chunks(stream, entry.offset, entry.size)),
                                      entry, max_output=maximum)
 
-        version = 482
     elif component == "archive.pfs8":
         from python.archives import pfs
         index = pfs8_index(stream)
@@ -864,7 +874,10 @@ def rpa_rebuild(request, source, stream, module, index):
                 offset = target.tell()
                 # Serialize only data reconstructed from the shared safe reader.
                 ordered = {entry.raw_name: mapping[entry.raw_name] for entry in index.entries}
-                packed = zlib.compress(pickle.dumps(ordered, protocol=3))
+                # Newer fixed libraries retain Python 2 string types in legacy RPA indexes.
+                payload = (module._dump_index(ordered, index.protocol) if hasattr(index, "protocol")
+                           else pickle.dumps(ordered, protocol=3))
+                packed = zlib.compress(payload)
                 if offset + len(packed) > RPA_MAX_ARCHIVE:
                     raise ValueError("rebuilt RPA size limit exceeded")
                 target.write(packed)
@@ -1169,6 +1182,9 @@ def execute(request):
         return execute_whale(request, source)
     if component == "archive.bgi" and operation == "rebuild":
         return rebuild_bgi(request, source)
+    if component == "archive.kif" and operation == "rebuild":
+        kif = importlib.import_module(f"{__package__}.catsystem2_kif" if __package__ else "catsystem2_kif")
+        return kif.rebuild(request, source)
     if component == "archive.pfs8" and operation == "rebuild":
         return rebuild_pfs8_request(request, source)
     if component in SCRIPT_VOLUMES and operation == "rebuild":

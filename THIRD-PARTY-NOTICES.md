@@ -79,14 +79,24 @@ distinct family names and include the upstream copyright notices and licenses.
 
 The intelligent adaptation tools can query documentation and source links from
 https://github.com/GalTransl/GalTransl-GalGameReverse-Skill.
-The complete engine-tool integration uses a commit-pinned source archive containing Python
-implementations, catalog, engine guides, LICENSE and provenance notices in
-`third_party/engine-tools`. The application package includes these pinned libraries under
+The localization library includes the upstream Python package and its data,
+catalogs, engine and workflow guides, template, license and provenance notices.
+GameL10n adapts four modules to read bundled data through Python ZIP imports
+and includes an expanded view of the format catalog. The maintenance script rebuilds the
+library from the Git revision and source archive digest in the current pin.
+[Library pin](third_party/engine-tools/current.json) · [Packaging script](scripts/package_galtransl.py)
+
+The application package includes the current and previous fixed libraries under
 `tools/engine-tools`. Previously installed versions may remain in the data
 directory's shared `extensions/engine-tools` library. These materials retain
 their upstream licenses, including GPLv3 and file-specific third-party notices.
 Adapters referring to this library must meet the corresponding source and distribution
 obligations. UIF binaries, fonts and hook DLLs are not installed by this integration.
+
+The optional UnityFS component includes a standalone adaptation of the UnityFS
+reader and writer at revision `d94f9e13efc4d5300f3715c4c69dbb78495823c0`.
+It carries its Python source and GPL-3.0-only license into adapters that use it.
+[Upstream source](https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/blob/d94f9e13efc4d5300f3715c4c69dbb78495823c0/python/archives/unityfs.py) · [Format references](third_party/GalGameReverse/unity-containers.json)
 
 The shared interpreter uses CPython 3.14.10. Windows packages use the official
 [x64 embeddable distribution](https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip).

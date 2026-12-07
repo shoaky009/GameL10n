@@ -1861,47 +1861,15 @@ fn empty_family(family: AdapterFamily) -> IndexFamily {
 }
 
 fn add_builtins(index: &mut LibraryIndex) {
-    for format in gamel10n_engines::vntextpatch::FORMATS {
-        let name = match *format {
-            "AdvHd" => "WillPlus AdvHD / WS2",
-            "Age" => "ArcGameEngine / BIN",
-            "ArtemisAsb" => "Artemis / ASB",
-            "ArtemisAst" => "Artemis / AST",
-            "ArtemisTxt" => "Artemis / text",
-            "CatSystem" => "CatSystem2 / CST",
-            "CSystem" => "Cyberworks C,system / A0",
-            "Ethornell" => "Ethornell / BGI",
-            "Kaguya" => "KaGuYa / message.dat",
-            "KirikiriKs" => "Kirikiri / KS",
-            "KirikiriSoc" => "Kirikiri / SOC",
-            "KirikiriTjs" => "Kirikiri / compiled TJS",
-            "Majiro" => "Majiro / MJO",
-            "Musica" => "Musica / SC",
-            "Mware" => "Mware / NUT",
-            "Propeller" => "Propeller / Stuff Script Engine / MSC",
-            "Qlie" => "QLIE / S",
-            "RealLive" => "RealLive / scenario",
-            "Renpy" => "Ren'Py / RPY",
-            "ShSystem" => "ShSystem / HST",
-            "SilkysMap" => "Silky's / AI6WIN / MAP",
-            "SilkysMes" => "Silky's / AI6WIN / MES",
-            "Softpal" => "Softpal / SRC + DAT",
-            "SystemNnnDev" => "SystemNNN / NNN",
-            "SystemNnnRelease" => "SystemNNN / SPT",
-            "TmrHiroAdvSystemCode" => "TmrHiroAdvSystem / SRP",
-            "TmrHiroAdvSystemText" => "TmrHiroAdvSystem / text table",
-            "Whale" => "Whale / text",
-            "Yuris" => "YU-RIS / YBN",
-            _ => format,
-        };
+    for (key, name) in gamel10n_engines::vntextpatch::adapter_families() {
         insert_builtin(
             index,
             AdapterFamily {
                 kind: "engine".into(),
-                key: format!("vntextpatch-{}", format.to_lowercase()),
+                key,
                 name: name.into(),
             },
-            "1.0.1",
+            gamel10n_engines::vntextpatch::ADAPTER_VERSION,
         );
     }
     insert_builtin(

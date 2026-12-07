@@ -52,6 +52,8 @@ const HOST_HELPER_FILE: &str = "rust-host-v1.py";
 const READONLY_INPUTS_FILE: &str = "readonly_inputs.py";
 const ISOLATION_FILE: &str = "isolation.py";
 const ENGINE_TOOLS_DIR: &str = "engine-tools";
+pub(crate) const ENGINE_REFERENCE_PIN: &str = "tools/engine-reference.json";
+
 const ADAPTER_ENTRY_FILE: &str = "adapter.py";
 const WORK_DIR: &str = "work";
 const HELPER_TIMEOUT_GRACE_SECS: u64 = 10;
@@ -60,6 +62,17 @@ const PROBE_MAX_ROUNDS: usize = 4;
 const PROBE_MAX_RANGES: usize = 64;
 const PROBE_MAX_RANGE_BYTES: u64 = 1024 * 1024;
 const PROBE_MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+
+pub(crate) fn read_engine_reference_pin(path: &Path) -> Result<Option<Value>, EngineError> {
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let pin: Value = read_json(path).map_err(|error| EngineError::Protocol(error.to_string()))?;
+    if !pin["reference"].is_object() {
+        return Err(EngineError::Protocol("依赖缺少 reference。".into()));
+    }
+    Ok(Some(pin))
+}
 
 fn canonical_output(path: &Path) -> Result<PathBuf, EngineError> {
     let path = std::path::absolute(path)?;
@@ -811,7 +824,10 @@ impl EngineService {
         package: Option<&Path>,
         cancellation: &CancellationToken,
     ) -> Result<Value, EngineError> {
-        self.tool_paths_checked(package, false, cancellation).await
+        let (paths, _) = self
+            .tool_paths_checked(package, false, cancellation)
+            .await?;
+        Ok(paths)
     }
 
     fn host_tool_paths(&self) -> Value {
@@ -831,13 +847,14 @@ impl EngineService {
         paths
     }
 
-    async fn tool_paths_checked(
+    pub(crate) async fn tool_paths_checked(
         &self,
         package: Option<&Path>,
         force_rehash: bool,
         cancellation: &CancellationToken,
-    ) -> Result<Value, EngineError> {
+    ) -> Result<(Value, Option<Value>), EngineError> {
         let mut paths = self.host_tool_paths();
+        let mut bound_reference = None;
         let mut native = Some(self.tools.vntextpatch());
         if let Some(package) = package {
             let native_pin = package.join(crate::native_tools::PIN_PATH);
@@ -847,10 +864,7 @@ impl EngineService {
                     .map_err(|error| EngineError::Protocol(error.to_string()))?;
                 native = Some(self.resolve_native_tools(&pin)?);
             }
-            let dependency = package.join("tools/engine-reference.json");
-            if dependency.is_file() {
-                let pin: Value = read_json(&dependency)
-                    .map_err(|error| EngineError::Protocol(error.to_string()))?;
+            if let Some(mut pin) = read_engine_reference_pin(&package.join(ENGINE_REFERENCE_PIN))? {
                 if pin["nativePinRequired"] == true && !has_native_pin {
                     native = None;
                 }
@@ -884,12 +898,10 @@ impl EngineService {
                     .await
                     .map_err(|error| EngineError::Protocol(error.to_string()))??;
                 }
-                let reference = pin
-                    .get("reference")
-                    .ok_or_else(|| EngineError::Protocol("依赖缺少 reference。".into()))?;
+                let reference = pin["reference"].take();
                 let library = if reference.get("kind").and_then(Value::as_str) == Some("siglus") {
                     let prepared = self
-                        .siglus_checked(Some(reference), force_rehash, cancellation)
+                        .siglus_checked(Some(&reference), force_rehash, cancellation)
                         .await?;
                     PathBuf::from(
                         prepared["library"]
@@ -897,10 +909,11 @@ impl EngineService {
                             .ok_or_else(|| EngineError::Protocol("Siglus 工具路径无效。".into()))?,
                     )
                 } else {
-                    self.reference_library_checked(reference, force_rehash)
+                    self.reference_library_checked(&reference, force_rehash)
                         .await?
                 };
                 paths["engineLibrary"] = json!(library);
+                bound_reference = Some(reference);
             }
         }
         if let Some(executable) = native {
@@ -908,7 +921,7 @@ impl EngineService {
             paths["vnTextPatchCommand"] = json!([executable]);
             paths["hostCommand"] = json!([executable]);
         }
-        Ok(paths)
+        Ok((paths, bound_reference))
     }
 
     pub async fn execute(

@@ -1,6 +1,6 @@
 # YU-RIS 脚本与编码
 
-支持 YPF 466、474、481、482 的脚本卷。首次识别读取封包目录并取少量场景及同目录命令表。有受支持的 YSTL 源脚本清单时，在原有样本名额中优先选一个剧情脚本。
+支持 YPF 466、474、481、482、487 的脚本卷。首次识别读取封包目录并取少量场景及同目录命令表。若 YSTL 编译清单将场景对应到 `userscript` 或 `story` 目录中的源脚本，会在原有样本名额中优先选一个剧情脚本。YPF 487 可搭配 488 版编译清单，清单缺失或结构不符时按成员大小选样。[YPF 487 与 YSTL 488 格式说明](https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/blob/d94f9e13efc4d5300f3715c4c69dbb78495823c0/engines/yuris.md)
 
 使用 `archive.ypf` 按成员提取或回填，正式适配器可复制 `yuris-ypf474` 组件复用同一实现。目录布局、文件名校验和成员校验均须匹配。传给重建器的替换文件是解压后的完整成员；其余成员保留原存储内容。[封包组件](../templates.md#封包组件) · [YPF 索引与校验参考](https://github.com/dreamsavior/ypf-repacker/blob/bc414b8fb15ecceda8ed0d1bf6229195db25ee8e/ypf-repacker/YPF/YPFHeader.cs)
 

@@ -632,7 +632,10 @@ fn parser_reuse(workspace: &Path, format: &str, result: &mut Value) {
             "保留当前适配器入口与固定依赖，通过 tools.gamel10n_host.parser 复用已通过的解析步骤；按各阶段结果补齐回填、编码等缺口，仍须完整 test_adapter。"
         );
     } else {
-        result["reuseCall"] = json!({"tool":"copy_adapter","arguments":{"id":format!("engine.vntextpatch-{}",format.to_ascii_lowercase()),"version":"1.0.1"}});
+        result["reuseCall"] = json!({"tool":"copy_adapter","arguments":{
+            "id":crate::vntextpatch::adapter_id(format),
+            "version":crate::vntextpatch::ADAPTER_VERSION
+        }});
     }
 }
 
@@ -664,18 +667,31 @@ pub(super) fn remember_trial(
     state.extra.insert("builtinTrials".into(), json!(trials));
 }
 
-fn component_paths(
-    format: &str,
+struct ComponentSample<'a> {
+    format: &'a str,
+    paths: BTreeMap<String, (String, PathBuf)>,
+}
+
+impl ComponentSample<'_> {
+    fn size_bytes(&self) -> Result<u64, EngineError> {
+        self.paths.values().try_fold(0_u64, |sum, (_, path)| {
+            Ok(sum.saturating_add(path.metadata()?.len()))
+        })
+    }
+}
+
+fn resolve_component_sample<'a>(
+    format: &'a str,
     file: &str,
     root: &Path,
     known_files: &[String],
     resolve: impl Fn(&str) -> Result<PathBuf, EngineError>,
-) -> Result<BTreeMap<String, (String, PathBuf)>, EngineError> {
+) -> Result<ComponentSample<'a>, EngineError> {
     let files = match components::sample_discovery(format)? {
         Some(discovery) => discovery.paths(file),
         None => BTreeMap::from([("input".into(), file.to_owned())]),
     };
-    files.into_iter().map(|(role, mut relative)| {
+    let paths = files.into_iter().map(|(role, mut relative)| {
         if role != "input" {
             if let Some(known) = known_files.iter().find(|known| known.eq_ignore_ascii_case(&relative)) {
                 relative = known.clone();
@@ -703,13 +719,8 @@ fn component_paths(
             return Err(reject(format!("小样缺少必需资源：{relative}")));
         }
         Ok((role, (relative, path)))
-    }).collect()
-}
-
-fn component_sample_bytes(paths: &BTreeMap<String, (String, PathBuf)>) -> Result<u64, EngineError> {
-    paths.values().try_fold(0_u64, |sum, (_, path)| {
-        Ok(sum.saturating_add(path.metadata()?.len()))
-    })
+    }).collect::<Result<_, EngineError>>()?;
+    Ok(ComponentSample { format, paths })
 }
 
 async fn try_component_sample(
@@ -723,10 +734,10 @@ async fn try_component_sample(
 ) -> Result<Value, EngineError> {
     let (directory, relative) = file.split_once('/').ok_or_else(|| reject("小样路径无效。"))?;
     let known_files = component_known_files(state, directory);
-    let paths = component_paths(format, relative, &workspace.join(directory), &known_files, |relative| {
+    let sample = resolve_component_sample(format, relative, &workspace.join(directory), &known_files, |relative| {
         resources::file(workspace, state, &format!("{directory}/{relative}"))
     })?;
-    try_component_paths(service, workspace, state, format, directory, &paths, checks, token).await
+    check_component_sample(service, workspace, state, directory, &sample, checks, token).await
 }
 
 fn component_known_files(state: &Session, directory: &str) -> Vec<String> {
@@ -738,16 +749,17 @@ fn component_known_files(state: &Session, directory: &str) -> Vec<String> {
     }
 }
 
-async fn try_component_paths(
+async fn check_component_sample(
     service: &EngineService,
     workspace: &Path,
     state: &mut Session,
-    format: &str,
     directory: &str,
-    paths: &BTreeMap<String, (String, PathBuf)>,
+    sample: &ComponentSample<'_>,
     checks: (bool, bool),
     token: &CancellationToken,
 ) -> Result<Value, EngineError> {
+    let format = sample.format;
+    let paths = &sample.paths;
     let source = components::sample_source(format)?
         .ok_or_else(|| reject("该组件未提供小样检查入口。"))?;
     let inputs: BTreeMap<_, _> = paths.values().cloned().collect();
@@ -842,16 +854,16 @@ pub(super) async fn component_trials(
         .filter(|file| !discovery.as_ref().is_some_and(|discovery| discovery.is_companion(file)))
         .map(|file| {
             let (directory, relative) = file.split_once('/').ok_or_else(|| reject("小样路径无效。"))?;
-            let paths = component_paths(format, relative, &workspace.join(directory), &known_files, |relative| {
+            let sample = resolve_component_sample(format, relative, &workspace.join(directory), &known_files, |relative| {
                 resources::file(workspace, state, &format!("{directory}/{relative}"))
             })?;
-            Ok((directory, paths))
+            Ok((directory, sample))
         })
         .collect::<Result<Vec<_>, EngineError>>()?;
-    let total = groups.iter().try_fold(0_u64, |sum, (_, paths)| {
-        Ok::<_, EngineError>(sum.saturating_add(component_sample_bytes(paths)?))
+    let total = groups.iter().try_fold(0_u64, |sum, (_, sample)| {
+        Ok::<_, EngineError>(sum.saturating_add(sample.size_bytes()?))
     })?;
-    if groups.is_empty() || groups.iter().map(|(_, paths)| paths.len()).sum::<usize>() > MAX_TRIAL_FILES
+    if groups.is_empty() || groups.iter().map(|(_, sample)| sample.paths.len()).sum::<usize>() > MAX_TRIAL_FILES
         || total > MAX_TRIAL_SAMPLE_BYTES
     {
         return Err(reject("请选择完整的主样本及伴随资源，合计不得超过 12 文件／64 MiB。"));
@@ -862,15 +874,14 @@ pub(super) async fn component_trials(
     );
     let budget = Budget::new(cancellation, AUTOMATIC_PHASE_BUDGET);
     let mut trials = Vec::new();
-    for (directory, paths) in groups {
+    for (directory, sample) in groups {
         trials.push(
-            try_component_paths(
+            check_component_sample(
                 service,
                 workspace,
                 state,
-                format,
                 directory,
-                &paths,
+                &sample,
                 checks,
                 &budget.token,
             )
@@ -1176,18 +1187,18 @@ pub(super) async fn inspect_samples(
                     continue;
                 };
                 let known_files = component_known_files(state, directory);
-                let paths = match component_paths(id, relative, &workspace.join(directory), &known_files, |relative| {
+                let sample = match resolve_component_sample(id, relative, &workspace.join(directory), &known_files, |relative| {
                     bindings.file(workspace, &format!("{directory}/{relative}"))
                 }) {
-                    Ok(paths) => paths,
+                    Ok(sample) => sample,
                     Err(_) => continue,
                 };
-                let size = component_sample_bytes(&paths)?;
+                let size = sample.size_bytes()?;
                 if selected_bytes.saturating_add(size) > MAX_TRIAL_SAMPLE_BYTES {
                     continue;
                 }
                 selected_bytes += size;
-                let trial = try_component_paths(service, workspace, state, id, directory, &paths, (true,true), token).await?;
+                let trial = check_component_sample(service, workspace, state, directory, &sample, (true, true), token).await?;
                 result["trials"]
                     .as_array_mut()
                     .ok_or_else(|| reject("试用结果列表无效。"))?
@@ -1364,10 +1375,10 @@ async fn inspect_archive_samples(
                 }),
         )
         .filter(|(format, archive, index)| {
-            let code = if service.disabled_families.contains(&format!(
-                "engine.vntextpatch-{}",
-                format.to_ascii_lowercase()
-            )) {
+            let code = if service
+                .disabled_families
+                .contains(&crate::vntextpatch::adapter_id(format))
+            {
                 "family-disabled"
             } else if request.inputs.excludes(archive)
                 || index.is_some_and(|path| request.inputs.excludes(path))
@@ -1633,13 +1644,13 @@ pub(super) async fn run_trials(
                 }
                 cancelled(token)?;
                 let known_files = request.inputs.files.keys().cloned().collect::<Vec<_>>();
-                let paths = match component_paths(id, file, &request.game_directory, &known_files, |relative| {
+                let sample = match resolve_component_sample(id, file, &request.game_directory, &known_files, |relative| {
                     request.inputs.file(&request.game_directory, relative)
                 }) {
-                    Ok(paths) => paths,
+                    Ok(sample) => sample,
                     Err(_) => continue,
                 };
-                let bytes = match component_sample_bytes(&paths) {
+                let bytes = match sample.size_bytes() {
                     Ok(bytes) => bytes,
                     Err(_) => continue,
                 };
@@ -1648,10 +1659,10 @@ pub(super) async fn run_trials(
                 }
                 selected_bytes += bytes;
                 attempted += 1;
-                EngineService::report(progress, "自动试用内置组件", format!("正在检查 {id} 的 {} 个配套资源。", paths.len()));
+                EngineService::report(progress, "自动试用内置组件", format!("正在检查 {id} 的 {} 个配套资源。", sample.paths.len()));
                 let trial_budget = Budget::new(token, COMPONENT_PROBE_TIMEOUT);
-                match try_component_paths(
-                    service, workspace, state, id, "game", &paths, (true, true), &trial_budget.token,
+                match check_component_sample(
+                    service, workspace, state, "game", &sample, (true, true), &trial_budget.token,
                 ).await {
                     Ok(trial) => {
                         reused += u32::from(trial["cached"] == true);
@@ -1963,7 +1974,7 @@ pub(super) async fn run_template(
             .unwrap();
         report["templateId"] = json!(id);
         let format = text(&template, "format")?;
-        let parser_id = format!("engine.vntextpatch-{}", format.to_ascii_lowercase());
+        let parser_id = crate::vntextpatch::adapter_id(format);
         let has_bundle_archives = bundle.as_ref().is_some_and(script_bundles::BundlePlan::has_archives);
         if !has_bundle_archives && service.disabled_families.contains(&format!("template.{id}"))
             || archive_template.is_none() && service.disabled_families.contains(&parser_id)

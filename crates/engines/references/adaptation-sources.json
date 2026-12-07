@@ -2,9 +2,10 @@
   {
     "id":"ypf-repacker", "aliases":["ypf-repacker","dreamsavior/ypf-repacker"], "topics":["YU-RIS","Yuris","YPF"], "manual":"sources/yuris.md",
     "scope":"YPF 目录的偏移宽度、名称校验和存储数据校验随布局变化。文件名变换须与实际目录匹配。",
-    "reuse":"archive.ypf 检查并读写 466、474、481、482 的已支持布局。YSTB 成员与同目录 ysc.ybn 交给内置 Yuris 解析器。",
+    "reuse":"archive.ypf 检查并读写 466、474、481、482、487 的已支持布局。487 封包可按 488 版 YSTL 清单选取剧情小样，YSTB 成员与同目录 ysc.ybn 交给内置 Yuris 解析器。",
     "limits":"其他版本的长度表、文件名变换和实际资源加载方式需另验。",
-    "citation":"https://github.com/dreamsavior/ypf-repacker/blob/bc414b8fb15ecceda8ed0d1bf6229195db25ee8e/ypf-repacker/YPF/YPFHeader.cs"
+    "citation":"https://github.com/dreamsavior/ypf-repacker/blob/bc414b8fb15ecceda8ed0d1bf6229195db25ee8e/ypf-repacker/YPF/YPFHeader.cs",
+    "references":["https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/blob/d94f9e13efc4d5300f3715c4c69dbb78495823c0/engines/yuris.md"]
   },
   {
     "id":"libsys4", "aliases":["libsys4","nunuhara/libsys4","alice-tools","nunuhara/alice-tools"], "topics":["System4","FNL"], "manual":"sources/system4-fnl.md",
@@ -110,10 +111,11 @@
     "citation": "https://pypi.org/project/siglus-ssu/0.5.7/"
   },
   {
-    "id": "galtransl", "aliases": ["GalTransl", "GalTransl-GalGameReverse-Skill"],
+    "id": "galtransl", "aliases": ["GalTransl", "GalTransl-GalGameReverse-Skill"], "topics": ["UnityFS", "CatSystem2 KIF"],
     "scope": "按引擎名、别名、扩展名和模块查询固定库，指南与 Python 接口按来源修订取用。目录同时保留 GARbro、msg-tool、VNTextPatch 和 SExtractor 的源码登记。固定库的来源与模块许可可查 provenance/sources.json 和 provenance/NOTICE.md。",
-    "reuse": "inspect_engine_reference 读本地指南、源码和 publicSymbols，run_engine_python 做样本验证，use_engine_reference 给发布的适配器绑定相同版本。",
+    "reuse": "inspect_engine_reference 读固定库的指南、源码和 publicSymbols，use_engine_reference 给适配器绑定该版本。UnityFS 6–8 的节点读写另用 unityfs-bundle，CatSystem2 原卷回填用 catsystem2-kif。两者均可通过 copy_adapter_components 取得。",
+    "references": ["https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/blob/d94f9e13efc4d5300f3715c4c69dbb78495823c0/engines/unity.md", "https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/blob/d94f9e13efc4d5300f3715c4c69dbb78495823c0/engines/catsystem2.md"],
     "limits": "各模块所支持的读写阶段、格式版本、许可和运行依赖以该版本文件头与指南为准。当前游戏的验收单独记录。",
-    "citation": "https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/tree/442ae2ff5a8a2bdad43e9e99a10b4c224593221a"
+    "citation": "https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/tree/d94f9e13efc4d5300f3715c4c69dbb78495823c0"
   }
 ]

@@ -109,7 +109,7 @@ use crate::{
     },
     native_tools,
     protocol::{AdapterRequest, OP_BUILD, OP_EXTRACT},
-    service::{ADAPTER_COMPONENTS_DIR, hashes},
+    service::{ADAPTER_COMPONENTS_DIR, ENGINE_REFERENCE_PIN, hashes, read_engine_reference_pin},
 };
 use gamel10n_translation::provider::ESTIMATED_BYTES_PER_TOKEN;
 
@@ -1548,21 +1548,30 @@ impl EngineService {
         workspace: &Path,
         state: &Session,
     ) -> Result<Value, EngineError> {
-        if let Some(reference) = state
+        let path = resolve_relative(workspace, &workspace_file(ENGINE_REFERENCE_PIN))?;
+        let pin = read_engine_reference_pin(&path)?;
+        // General reference tools always need the GalTransl catalog, including in Siglus workspaces.
+        let bound = pin
+            .as_ref()
+            .map(|pin| &pin["reference"])
+            .filter(|r| r["kind"] != "siglus");
+        self.select_adaptation_reference(bound, state)
+    }
+
+    fn select_adaptation_reference(
+        &self,
+        bound: Option<&Value>,
+        state: &Session,
+    ) -> Result<Value, EngineError> {
+        // GalTransl pins historically omitted kind. A Siglus runtime is chosen by its adapter manifest.
+        let recorded = state
             .extra
             .get("engineReference")
-            .filter(|reference| reference["kind"].as_str() == Some("galtransl"))
-        {
-            return Ok(reference.clone());
+            .filter(|r| r["kind"] != "siglus");
+        match bound.or(recorded) {
+            Some(reference) => Ok(reference.clone()),
+            None => self.current_reference(),
         }
-        let path = workspace.join("src/tools/engine-reference.json");
-        if path.is_file() {
-            let dependency: Value = read_json(&path).map_err(file_error)?;
-            if dependency["reference"]["kind"].as_str() != Some("siglus") {
-                return Ok(dependency["reference"].clone());
-            }
-        }
-        self.current_reference()
     }
 
     fn adapter_list(
@@ -1776,17 +1785,14 @@ impl EngineService {
         require_native: bool,
         cancellation: &CancellationToken,
     ) -> Result<Value, EngineError> {
-        let reference_path = resolve_relative(workspace, "src/tools/engine-reference.json")?;
-        let existing = reference_path
-            .try_exists()?
-            .then(|| read_json::<Value>(&reference_path).map_err(file_error))
-            .transpose()?;
+        let reference_path = resolve_relative(workspace, &workspace_file(ENGINE_REFERENCE_PIN))?;
+        let existing = read_engine_reference_pin(&reference_path)?;
         let reference = match reference {
             Some(value) => value,
-            None => match &existing {
-                Some(pin) => pin["reference"].clone(),
-                None => self.current_reference()?,
-            },
+            None => self.select_adaptation_reference(
+                existing.as_ref().map(|pin| &pin["reference"]),
+                state,
+            )?,
         };
         if reference.get("kind").and_then(Value::as_str) != Some("siglus") {
             self.reference_library(&reference)?;
@@ -1826,10 +1832,7 @@ impl EngineService {
         preflight_unmodified(&helper_path, &helper_content)?;
         let mut selection = state.release_files.clone();
         for (path, purpose) in [
-            (
-                "tools/engine-reference.json",
-                "固定共享 Python 与引擎工具版本。",
-            ),
+            (ENGINE_REFERENCE_PIN, "固定共享 Python 与引擎工具版本。"),
             (
                 "tools/gamel10n_host.py",
                 "调用宿主原生解析器的 Python 协议桥。",
@@ -1917,16 +1920,15 @@ impl EngineService {
                 json!({"success":true,"id":id,"nextAction":"可在 src/tools/siglus-rules.json 增补已证实显示调用；完成后 test_adapter。"}),
             );
         }
-        let format = id
-            .strip_prefix("engine.vntextpatch-")
-            .and_then(|key| {
+        if !scoped
+            && version == crate::vntextpatch::ADAPTER_VERSION
+            && let Some(format) = id.strip_prefix("engine.vntextpatch-").and_then(|key| {
                 crate::vntextpatch::FORMATS
                     .iter()
                     .copied()
-                    .find(|format| format.to_lowercase() == key)
+                    .find(|format| format.to_ascii_lowercase() == key)
             })
-            .unwrap_or("");
-        if !scoped && crate::vntextpatch::FORMATS.contains(&format) && version == "1.0.1" {
+        {
             let entry = format!(
                 "import json\nimport sys\nfrom tools.gamel10n_host import parser, write_response\nrequest=json.load(sys.stdin)\nwrite_response(request,parser(request,{format:?}))\n"
             );
@@ -3935,6 +3937,150 @@ fn tool_group_context() -> &'static str {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn resumed_probe_catalog_and_binding_keep_the_recorded_galtransl_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        if !service.tools.python().is_file() {
+            return;
+        }
+        let pins = service.asset_root.join("third_party/engine-tools");
+        let old: Value = read_json(&pins.join("galtransl-442ae2f.json")).unwrap();
+        let mut current = service.current_reference().unwrap();
+        let cancel = CancellationToken::new();
+        let query = json!({"engine":"artemis","length":32});
+        let probe = json!({"script":"work/version.py","content":"from python.archives import pfs\nprint(pfs.__file__)"});
+
+        assert!(old.get("kind").is_none());
+        state.extra.insert("engineReference".into(), old.clone());
+        let page = tools::query_engine_reference(
+            &service,
+            &workspace,
+            &state,
+            "inspect_engine_reference",
+            &query,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page["revision"], old["revision"]);
+        let result =
+            tools::run_engine_python(&service, &request, &workspace, &mut state, &probe, &cancel)
+                .await
+                .unwrap();
+        assert_eq!(result["success"], true, "{result}");
+        assert!(
+            result["stdout"]
+                .as_str()
+                .unwrap()
+                .contains(old["revision"].as_str().unwrap())
+        );
+        let pin = service
+            .bind_reference(&workspace, &mut state, None, false, &cancel)
+            .unwrap();
+        assert_eq!(pin["dependency"]["reference"], old);
+
+        current["kind"] = json!("galtransl");
+        assert_ne!(current["revision"], old["revision"]);
+        state.extra.insert("engineReference".into(), current);
+        let page = tools::query_engine_reference(
+            &service,
+            &workspace,
+            &state,
+            "inspect_engine_reference",
+            &query,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page["revision"], old["revision"]);
+        let result =
+            tools::run_engine_python(&service, &request, &workspace, &mut state, &probe, &cancel)
+                .await
+                .unwrap();
+        assert_eq!(result["success"], true, "{result}");
+        assert!(
+            result["stdout"]
+                .as_str()
+                .unwrap()
+                .contains(old["revision"].as_str().unwrap())
+        );
+        assert_eq!(state.extra["engineReference"], old);
+    }
+
+    #[tokio::test]
+    async fn siglus_probe_uses_the_bound_archive_and_looks_up_galtransl_guides() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        if !service.tools.python().is_file() {
+            return;
+        }
+        let old: Value = read_json(
+            &service
+                .asset_root
+                .join("third_party/engine-tools/siglus-legacy.json"),
+        )
+        .unwrap();
+        let current = service.current_reference().unwrap();
+        let cancel = CancellationToken::new();
+        service
+            .bind_reference(&workspace, &mut state, Some(old.clone()), false, &cancel)
+            .unwrap();
+        let probe = json!({"script":"work/version.py","content":"import siglus_ssu\nprint(siglus_ssu.__file__)"});
+        let result =
+            tools::run_engine_python(&service, &request, &workspace, &mut state, &probe, &cancel)
+                .await
+                .unwrap();
+        assert_eq!(result["success"], true, "{result}");
+        assert!(
+            result["stdout"]
+                .as_str()
+                .unwrap()
+                .contains(old["revision"].as_str().unwrap())
+        );
+        assert_eq!(state.extra["engineReference"], old);
+        let page = tools::query_engine_reference(
+            &service,
+            &workspace,
+            &state,
+            "inspect_engine_reference",
+            &json!({"engine":"artemis","length":32}),
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page["revision"], current["revision"]);
+    }
+
+    #[test]
+    fn invalid_reference_cannot_switch_a_resumed_workspace_to_the_current_library() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, _, workspace, mut state) = fixture(root.path());
+        let mut old: Value = read_json(
+            &service
+                .asset_root
+                .join("third_party/engine-tools/galtransl-442ae2f.json"),
+        )
+        .unwrap();
+        old["librarySha256"] = json!("0".repeat(64));
+        state.extra.insert("engineReference".into(), old);
+        let path = workspace.join(workspace_file(ENGINE_REFERENCE_PIN));
+        assert!(
+            service
+                .bind_reference(
+                    &workspace,
+                    &mut state,
+                    None,
+                    false,
+                    &CancellationToken::new()
+                )
+                .is_err()
+        );
+        assert!(!path.exists());
+        fs::write(path, b"{}").unwrap();
+        assert!(service.adaptation_reference(&workspace, &state).is_err());
+    }
+
     fn cache_reference(
         service: &EngineService,
         url: &str,
@@ -4752,6 +4898,103 @@ mod tests {
         );
         assert!(!workspace.join("src/adapter.py").exists());
         assert!(!workspace.join("src/tools").exists());
+    }
+
+    #[tokio::test]
+    async fn repository_search_returns_new_guides_for_a_previously_seen_engine() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        let cancellation = CancellationToken::new();
+        let url = "https://api.github.com/search/repositories?per_page=8&q=unity";
+        cache_reference(&service, url, br#"{"items":[]}"#, "application/json");
+        let first = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "search_engine_references",
+                &json!({"query":"unityfs"}),
+                &cancellation,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(first["matches"][0]["id"], "unity");
+        assert!(first["referenceFiles"].is_null());
+
+        let args = json!({"query":"unity","localGap":"Locate text inside this bundle variant."});
+        let local = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "search_repositories",
+                &args,
+                &cancellation,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(local["networkUsed"], false);
+        assert!(
+            local["referenceFiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|file| file["path"] == "engines/unity/locating-text.md")
+        );
+    }
+
+    #[tokio::test]
+    async fn repository_search_uses_topic_guides_before_external_research() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        let cancellation = CancellationToken::new();
+        let url = "https://api.github.com/search/repositories?per_page=8&q=line+layout";
+        cache_reference(&service, url, br#"{"items":[]}"#, "application/json");
+
+        let args = json!({"query":"line layout","localGap":"Check a layout variant"});
+        let local = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "search_repositories",
+                &args,
+                &cancellation,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(local["networkUsed"], false);
+        let path = &local["referenceFiles"][0]["path"];
+        assert_eq!(path, "python/common/line_layout.py");
+        let page = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "inspect_engine_reference",
+                &json!({"path":path,"length":120}),
+                &cancellation,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!page["content"].as_str().unwrap().is_empty());
+        let external = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "search_repositories",
+                &args,
+                &cancellation,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(external["repositories"], json!([]));
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-"""Artemis AST 2.0 display fields in PFS v8 volumes."""
+"""Japanese display fields in named-block and positional Artemis AST scripts inside PFS v8."""
 from dataclasses import dataclass
 import hashlib
 import io
@@ -116,7 +116,7 @@ def probe(root, request, files):
                 probe=dict(engineId="artemis", adapterId=f"template.{TEMPLATE_ID}", adapterVersion="1",
                            description="PFS v8 中的 Artemis AST 日文显示字段",
                            requiredFiles=selected,
-                           warnings=["脚本范围限日文 AST 2.0，其他脚本和游戏内显示需另行核对"]))
+                           warnings=["模板提取受支持 AST 结构的日文显示字段，其他脚本和游戏内显示需另行核对"]))
 
 
 def mask_comments(text):
@@ -150,12 +150,16 @@ class Field:
     unit: dict
     groups: list
     anchors: list
+    display_name_unit: object = None
 
     def edits(self, value):
         if value == self.unit["sourceText"]:
             return []
         if not value.strip() or "\0" in value or ANCHOR.findall(value) != self.anchors:
             raise ValueError(f"translation changed a required AST field or command anchor: {self.unit['locator']}")
+        if self.display_name_unit is not None:
+            names, keys = ast._names_for(self.display_name_unit, {"name": value})
+            return [ast._render_name_edit(self.display_name_unit, names, keys, True)]
         fragments = ANCHOR.split(value)
         edits = []
         for group, fragment in zip(self.groups, fragments):
@@ -183,7 +187,7 @@ def text_groups(box):
     return [group for group in groups if group]
 
 
-def field(relative, member, unit, slot, kind, groups):
+def field(relative, member, unit, slot, kind, groups, *, display_name_unit=None):
     parts = ["".join(literal.text for literal in group) for group in groups]
     if not any(part.strip() for part in parts):
         return None
@@ -195,31 +199,56 @@ def field(relative, member, unit, slot, kind, groups):
                          ensure_ascii=False, separators=(",", ":"))
     identity = hashlib.sha256(f"{relative}\0{locator}".encode("utf-8")).hexdigest()
     return Field(dict(id=identity, resourcePath=relative, locator=locator, sourceText=text,
-                      context=unit.block, kind=kind, protectedTokens=anchors or None), groups, anchors)
+                      context=unit.block, kind=kind, protectedTokens=anchors or None), groups, anchors, display_name_unit)
+
+
+def message_boxes(doc):
+    """Resolve parsed message bodies by source span in either AST table layout."""
+    wanted = {unit.span for unit in doc.units
+              if unit.kind == "message" and not getattr(unit, "boxless", False)}
+    boxes, pending = {}, [doc.ast]
+    while pending:
+        node = pending.pop()
+        span = (node.start + 1, node.end - 1)
+        if span in wanted:
+            boxes[span] = node
+            continue
+        for item in node.items:
+            child = item.value if item.kind == "pair" else item
+            if child.kind == "table":
+                pending.append(child)
+    if len(boxes) != len(wanted):
+        raise ValueError("AST message span differs from its parsed box")
+    return boxes
 
 
 def script_fields(data, relative, member):
     original = data.decode("utf-8-sig")
     doc = ast.read_ast(mask_comments(original).encode("utf-8"), path=member, encoding="utf-8",
                        language="ja", lenient_escapes=True, max_bytes=MAX_SCRIPT)
-    if doc.astver != "2.0":
+    positional = getattr(doc, "layout", None) == "positional"
+    if doc.astver != "2.0" and not (positional and doc.astver is None):
         raise ValueError(f"unsupported AST version: {doc.astver}")
-    blocks = {entry.key.text: entry.value for entry in doc.ast.pairs()}
-    if len(blocks) != len(doc.ast.items):
+    if not hasattr(doc, "layout") and len({entry.key.text for entry in doc.ast.pairs()}) != len(doc.ast.items):
         raise ValueError("duplicate Artemis AST block")
+    boxes = message_boxes(doc)
     fields = []
     for unit in doc.units:
-        block = blocks[unit.block]
         if unit.kind == "message":
-            box = block.get("text").get("ja").items[unit.index]
-            if names := box.get("name"):
+            box = boxes.get(unit.span)
+            if positional or getattr(unit, "name_outer", False):
+                if unit.name_policy == "writable":
+                    literal = ast.Value("str", *unit.name_spans[unit.name_display], text=unit.display_name)
+                    fields.append(field(relative, member, unit, "displayName", "name", [[literal]],
+                                        display_name_unit=unit))
+            elif names := box.get("name"):
                 for index, item in enumerate(names.items):
                     literal = item.value if item.kind == "pair" else item
                     fields.append(field(relative, member, unit, f"name{index}", "name", [[literal]]))
-            fields.append(field(relative, member, unit, "text", "dialogue", text_groups(box)))
+            if box is not None:
+                fields.append(field(relative, member, unit, "text", "dialogue", text_groups(box)))
         else:
-            literal = (block.get("select").get("ja").items[unit.index] if unit.kind == "choice"
-                       else block.find_tag("savetitle").get("text"))
+            literal = ast.Value("str", *unit.span, text=unit.message)
             fields.append(field(relative, member, unit, "text", unit.kind, [[literal]]))
     return original, [entry for entry in fields if entry is not None]
 

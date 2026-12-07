@@ -68,11 +68,11 @@ RPYC2 编译脚本优先使用 `loose-renpy-rpyc` 或 `rpa3-renpy-rpyc`，直接
 
 `search_engine_references` 按项目名、引擎、脚本格式或文件头查询随包资料，返回可调用组件、固定版本的格式登记、引擎指南及公开接口。按 source 与 sourceOffset 翻页，按 localPath 或 manual 读取原条目。索引条目不代表本工具已支持该引擎，也不代表该游戏验证通过。
 
-`inspect_engine_reference` 按精确引擎 ID 读取指南，支持按路径、关键词和字符范围读取所需 API。发行包附带固定 commit 的工具库，将 Python 源码、目录、指南和许可文件保留在一个共享 ZIP 中。`run_engine_python` 自动提供便携 Python，直接运行 `work/*.py` 或 `src/tools/*.py` 连接脚本，复用 `python.archives` / `python.engines`，无需将已有算法重新实现为 C#。不同引擎和版本的函数接口不统一，仍需按指南选择并用样本验证。
+`inspect_engine_reference` 按精确引擎 ID 读取指南。搜索结果的 `referenceFiles` 指向专题文档或模块，`guideDirectory` 可列出同一引擎的子主题。指南给出提取或回写命令时，用 `run_engine_python(module=..., arguments=[...])` 直接对样本运行。仅提供函数时，从 `work/*.py` 调用固定库的接口。用成品包复提译文，并核对姓名、选项、控制符和未改成员。[GalTransl 固定库及可选依赖](../docs/adapters/galtransl-reference.md)
 
 `use_engine_reference` 将依赖记录与 Python 辅助模块写入适配器源码。通过 `parser(request, format)` 或 `component(...)` 直接调用预编译宿主时，使用 `nativeTools: true` 声明 VNTextPatch 依赖。内置模板和复制的组件会登记所需工具。实现 `src/adapter.py` 的 JSON 协议、资源选择及确实缺失的版本处理，再执行 `test_adapter`。发布后的适配器使用当前安装的原生工具，常规提取与回填无需模型。继续适配保留现有源码，VNTextPatch 更新后可按已有验收配置复验。缺失工具应从完整发行包或共享工具恢复。
 
-可按文件头或具体操作查本地格式卡、上游注册和版本手册。工具返回本地候选时先试相应接口；遇到未覆盖的布局、操作或版本差异时，在 localGap 中说明剩余问题再联网。`fetch_url` 支持 `query` 关键词定位及 `offset` / `length` 字符分页，大型目录在本地搜索，只将相关片段交给模型；读取完整条目后再判断能力。GitHub 仓库搜索只查仓库元数据，不查源码正文。Bishop 的 GSC 资料与 BSScript Rev.6 等不同格式不能因厂商相同而直接混用。
+可按文件头或具体操作查本地格式卡、上游注册和版本手册。先试用本地候选的接口。仓库搜索仅命中本地专题时，按 `referenceFiles[].path` 读取文档或源码。遇到未覆盖的布局、操作或版本差异时，在 `localGap` 中说明剩余问题再联网。`fetch_url` 支持 `query` 关键词定位及 `offset` / `length` 字符分页，大型目录在本地搜索，只将相关片段交给模型；读取完整条目后再判断能力。GitHub 仓库搜索只查仓库元数据，不查源码正文。Bishop 的 GSC 资料与 BSScript Rev.6 等不同格式不能因厂商相同而直接混用。
 
 先复用发行包与项目固定的依赖。额外工具使用 `download_tool`，默认复用共享缓存；只有确需更新时才显式传 `refresh=true`，更新后重新验收。修改过的本地文件不会被默认覆盖。资料用 `fetch_url` 分页读取，并核对返回的获取时间与 `stale`；缓存位置见[共享下载缓存](../docs/adapters/artifacts.md#共享下载缓存)。
 
@@ -93,6 +93,8 @@ RPYC2 编译脚本优先使用 `loose-renpy-rpyc` 或 `rpa3-renpy-rpyc`，直接
 `argument` 从 0 开始。必须从源码或已验证的字节码语义确认参数；只增加提取规则不能解决新字体或新显示系统的问题。`inspect_builtin_adapter(format="Siglus")` 提供工具源码索引。修改后仍须通过 `test_adapter`，才能发布。
 
 ### Unity
+
+遇到 UnityFS 封包时，复制 `unityfs-bundle` 并用其 `probeCall` 列节点。取出实际的 SerializedFile 后再选择对象解析器；确认是小端 v22 TextAsset 时，`unity-serialized-file` 可按对象 ID 改写脚本，再将完整节点交回封包组件。[Unity 资源与读写范围](../docs/adapters/engines/unity-serialized-text.md)
 
 用 `inspect_unity_schema` 查询 IL2CPP v31 元数据或托管/dummy DLL 的字段、父类、关联结构与文本方法线索。字段声明不等同于资源中的序列化布局，方法名称也不证明实际显示用途；用独立资源样本确认偏移及文本语义。
 

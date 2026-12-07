@@ -511,20 +511,15 @@ pub(super) async fn run_engine_python(
     {
         params["questionId"] = json!(problem.id);
     }
-    params["toolPaths"] = service
-        .tool_paths(Some(&workspace.join("src")), cancellation)
+    let (paths, bound) = service
+        .tool_paths_checked(Some(&workspace.join("src")), false, cancellation)
         .await?;
-    let reference =
-        if let Ok(pin) = read_json::<Value>(&workspace.join("src/tools/engine-reference.json")) {
-            pin["reference"].clone()
-        } else {
-            service.adaptation_reference(workspace, state)?
-        };
-    params["library"] = if reference["kind"].as_str() == Some("siglus") {
-        service.siglus(cancellation).await?["library"].clone()
-    } else {
-        json!(service.reference_library(&reference)?)
+    let reference = service.select_adaptation_reference(bound.as_ref(), state)?;
+    params["library"] = match paths.get("engineLibrary") {
+        Some(library) => library.clone(),
+        None => json!(service.reference_library(&reference)?),
     };
+    params["toolPaths"] = paths;
     state
         .extra
         .insert("engineReference".into(), reference.clone());
@@ -681,18 +676,27 @@ pub(super) fn copy_engine_knowledge_tools(
     )
 }
 
-pub(super) fn remember_reference_sources(state: &mut Session, result: &Value) -> bool {
+/// A lookup with no local sources can go straight to external research.
+/// With local hits, report whether the session has already seen all of them.
+pub(super) fn remember_reference_sources(state: &mut Session, result: &Value) -> Option<bool> {
     let mut sources = BTreeSet::new();
-    for (key, prefix) in [
-        ("projects", "project"),
-        ("matches", "engine"),
-        ("components", "component"),
+    for (key, field, prefix) in [
+        ("projects", "id", "project"),
+        ("matches", "id", "engine"),
+        ("components", "id", "component"),
+        ("referenceFiles", "path", "file"),
     ] {
         for item in result[key].as_array().into_iter().flatten() {
-            if let Some(id) = item["id"].as_str() {
+            if let Some(id) = item[field].as_str() {
                 sources.insert(format!("{prefix}/{id}"));
             }
         }
+    }
+    if let Some(id) = result["capability"]["id"].as_str() {
+        sources.insert(format!("component/{id}"));
+    }
+    if let Some(path) = result["path"].as_str() {
+        sources.insert(format!("file/{path}"));
     }
     for row in result["registrations"].as_array().into_iter().flatten() {
         if let Some(id) = row["source"]["repository"]
@@ -703,17 +707,17 @@ pub(super) fn remember_reference_sources(state: &mut Session, result: &Value) ->
         }
     }
     if sources.is_empty() {
-        return false;
+        return None;
     }
     let checked = state
         .extra
         .entry(String::from("checkedReferenceSources"))
         .or_insert_with(|| json!({}));
-    let already_checked = sources.iter().any(|source| checked[source] == true);
+    let already_checked = sources.iter().all(|source| checked[source] == true);
     for source in sources {
         checked[source] = json!(true);
     }
-    already_checked
+    Some(already_checked)
 }
 
 async fn local_research(
@@ -749,7 +753,9 @@ async fn local_research(
         cancellation,
     )
     .await?;
-    let already_checked = remember_reference_sources(state, &result);
+    let Some(already_checked) = remember_reference_sources(state, &result) else {
+        return Ok(None);
+    };
     if already_checked
         && args["localGap"]
             .as_str()
@@ -763,20 +769,12 @@ async fn local_research(
         .flatten()
         .filter_map(|item| item["id"].as_str())
         .collect();
-    if engine_ids.is_empty()
-        && result["capability"].is_null()
-        && ["projects", "registrations", "components"]
-            .iter()
-            .all(|key| result[key].as_array().is_none_or(Vec::is_empty))
-    {
-        return Ok(None);
-    }
     Ok(Some(
         json!({"status":"local-first","networkUsed":false,"query":query,
         "projects":result["projects"],"registrations":result["registrations"],
         "nextSourceOffset":result["nextSourceOffset"],"engines":engine_ids,
-        "components":result["components"],"capability":result["capability"],
-        "nextAction":"用 inspect_adapter_component(id) 查看组件，或用 inspect_engine_reference(engine 或 path=manual/localPath) 读取固定资料。仍缺少具体操作、布局或版本时，在外部工具参数 localGap 中说明缺口。"}),
+        "components":result["components"],"capability":result["capability"],"referenceFiles":result["referenceFiles"],
+        "nextAction":"用 inspect_adapter_component(id) 查看组件，或用 inspect_engine_reference 按引擎 ID、manual、localPath 或 referenceFiles 中的 path 读取资料。仍缺少具体操作、布局或版本时，在外部工具参数 localGap 中说明缺口。"}),
     ))
 }
 

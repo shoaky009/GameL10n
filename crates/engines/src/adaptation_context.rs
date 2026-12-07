@@ -13,13 +13,13 @@ use crate::{
     AdaptationRequest, CancellationToken, EngineError, EngineService, ProgressCallback,
     adaptation::Session,
     discovery::{is_documentation_file, is_link, resolve_relative},
-    vntextpatch::{BUILTIN_FORMATS, BuiltinFormat},
+    vntextpatch::{ADAPTER_VERSION, BUILTIN_FORMATS, BuiltinFormat, adapter_id},
 };
 
 mod kirikiri;
 mod resource_routes;
 
-pub(crate) const DISCOVERY_REVISION: u64 = 25;
+pub(crate) const DISCOVERY_REVISION: u64 = 26;
 const CONTAINERS: &[&str] = &[
     "xp3", "rpa", "rpyc", "pack", "pak", "arc", "ypf", "int", "pfs",
 ];
@@ -79,17 +79,13 @@ pub(crate) fn annotate_font_imports(result: &mut Value) {
     result["fontRendering"] = guidance;
 }
 
-fn adapter_id(format: &BuiltinFormat) -> String {
-    format!("engine.vntextpatch-{}", format.key.to_ascii_lowercase())
-}
-
 pub(crate) fn builtin_catalog() -> Vec<Value> {
     BUILTIN_FORMATS.iter().map(|format| {
         let companions = format.companions();
         let extensions: Vec<_> = format.extensions.iter().map(|extension| {
             if extension.is_empty() {String::new()} else {format!(".{extension}")}
         }).collect();
-        json!({"id":adapter_id(format),"version":"1.0.1","format":format.key,"name":format.name,"extensions":extensions,"companions":companions})
+        json!({"id":adapter_id(format.key),"version":ADAPTER_VERSION,"format":format.key,"name":format.name,"extensions":extensions,"companions":companions})
     }).collect()
 }
 
@@ -237,7 +233,7 @@ impl Candidate {
         if self.compiled || self.container && self.format.key == "Renpy" {
             missing.push("待确认：源码／编译脚本与加载顺序；RPYC2 可走固定模板，未知槽、对象结构或混用资源仍需调查。");
         }
-        json!({"format":self.format.key,"adapterId":adapter_id(self.format),"name":self.format.name,"evidenceKind":self.evidence[0].kind,
+        json!({"format":self.format.key,"adapterId":adapter_id(self.format.key),"name":self.format.name,"evidenceKind":self.evidence[0].kind,
             "evidence":self.evidence.iter().map(|item|format!("{}：{}",item.path,item.detail)).collect::<Vec<_>>(),
             "sampleFiles":self.evidence.iter().map(|item|&item.path).collect::<Vec<_>>(),"missingCapabilities":missing})
     }
@@ -671,7 +667,7 @@ fn inspect_builtin_files(
         let read = || -> Result<(Vec<u8>, Vec<u8>, u64), EngineError> {
             let mut stream = File::open(inputs.file(root, path)?)?;
             let length = stream.metadata()?.len();
-            let mut head = vec![0; length.min(258) as usize];
+            let mut head = vec![0; length.min(resource_routes::head_size(&ext) as u64) as usize];
             stream.read_exact(&mut head)?;
             let mut tail = vec![0; length.min(resource_routes::tail_size(&ext) as u64) as usize];
             stream.seek(SeekFrom::End(-(tail.len() as i64)))?;
@@ -1092,7 +1088,7 @@ pub(crate) fn engine_root(value: &str) -> Option<String> {
             .iter()
             .find(|format| {
                 format.key.eq_ignore_ascii_case(value)
-                    || adapter_id(format).eq_ignore_ascii_case(value)
+                    || adapter_id(format.key).eq_ignore_ascii_case(value)
                     || format.name.eq_ignore_ascii_case(value)
             })
             .map(|format| normalized(format.name.split('/').next().unwrap_or("")))
@@ -1146,7 +1142,7 @@ pub(crate) fn knowledge_match_score(entry: &Value, candidate_keys: &[String]) ->
     for format in BUILTIN_FORMATS {
         let aliases = [
             format.key.to_lowercase(),
-            adapter_id(format),
+            adapter_id(format.key),
             format.name.to_lowercase(),
         ];
         if aliases.iter().any(|alias| keys.contains(alias)) {
@@ -1463,7 +1459,7 @@ mod tests {
     #[test]
     fn ypf_script_volume_precedes_media_in_bounded_discovery() {
         let dir = tempfile::tempdir().unwrap();
-        for version in [466_u32, 474, 481, 482] {
+        for version in [466_u32, 474, 481, 482, 487] {
             let scenario = "zz.ypf";
             let mut header = [0; 32];
             header[..4].copy_from_slice(b"YPF\0");
@@ -1503,6 +1499,35 @@ mod tests {
         fs::write(dir.path().join("index.utoc"), b"-==--==--==--==-").unwrap();
         fs::write(dir.path().join("text.locres"), b"\x0e\x14\x74\x75\x67\x4a\x03\xfc\x4a\x15\x90\x9d\xc3\x37\x7f\x1b\x03").unwrap();
         fs::write(dir.path().join("ui.bundle"), b"UnityFS\0").unwrap();
+        let bundle = |prefix: usize, player: &[u8], engine: &[u8]| {
+            let mut bytes = vec![0xab; prefix];
+            bytes.extend_from_slice(b"UnityFS\0\0\0\0\x08");
+            bytes.extend_from_slice(player);
+            bytes.push(0);
+            bytes.extend_from_slice(engine);
+            bytes.push(0);
+            bytes.extend_from_slice(&160_u64.to_be_bytes());
+            bytes.extend_from_slice(&24_u32.to_be_bytes());
+            bytes.extend_from_slice(&24_u32.to_be_bytes());
+            bytes.extend_from_slice(&0x40_u32.to_be_bytes());
+            bytes.resize(prefix + 160, 0);
+            bytes
+        };
+        let mut wrapped = bundle(4096, &[b'P'; 32], &[b'E'; 64]);
+        fs::write(dir.path().join("wrapped.bundle"), &wrapped).unwrap();
+        fs::write(dir.path().join("a-other.assets"), &wrapped).unwrap();
+        fs::write(
+            dir.path().join("a-truncated.bundle"),
+            &wrapped[..wrapped.len() - 1],
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("a-outside.bundle"),
+            bundle(4097, b"5.x.x", b"2022.3.1f1"),
+        )
+        .unwrap();
+        wrapped[4096 + 11] = 9;
+        fs::write(dir.path().join("a-unknown.bundle"), wrapped).unwrap();
         let mut asset = [0; 128];
         asset[11] = 22;
         asset[23] = 16;
@@ -1523,7 +1548,14 @@ mod tests {
         assert_eq!(named("Pak")["sampleFiles"], json!(["valid.pak"]));
         assert_eq!(named("IoStore")["sampleFiles"], json!(["index.utoc"]));
         assert_eq!(named("LocRes")["inspectCall"]["arguments"]["id"], "unreal-locres");
-        assert_eq!(named("UnityFS")["sampleFiles"], json!(["ui.bundle"]));
+        assert_eq!(
+            named("UnityFS")["sampleFiles"],
+            json!(["ui.bundle", "wrapped.bundle"])
+        );
+        assert_eq!(
+            named("UnityFS")["inspectCall"]["arguments"]["id"],
+            "unityfs-bundle"
+        );
         assert_eq!(named("SerializedFile v22")["sampleFiles"], json!(["main.assets"]));
         assert_eq!(named("SerializedFile v20")["sampleFiles"], json!(["level0"]));
         assert_eq!(named("FNL 点阵字库")["sampleFiles"], json!(["font.fnl"]));
@@ -1695,7 +1727,7 @@ mod tests {
         let mut state = Session::default();
         state.extra.insert(
             "builtinDiscovery".into(),
-            json!({"revision":8,"candidates":[{"format":"Yuris","sampleFiles":["ReAdMe.TxT"]}]}),
+            json!({"revision":25,"candidates":[{"format":"Yuris","sampleFiles":["ReAdMe.TxT"]}]}),
         );
         assert!(ensure_builtin_discovery(directory.path(), &mut state, &token).unwrap());
         assert_eq!(state.extra["builtinDiscovery"]["candidates"], json!([]));

@@ -1,6 +1,41 @@
 use super::*;
 
 #[tokio::test]
+async fn category_filters_match_stored_adapter_kinds() {
+    use gamel10n_translation::files::{read_json, write_json};
+    let (_root, app, id, _) = fixture().await;
+    let source = app
+        .project_directory(&id)
+        .unwrap()
+        .join("extraction/native.json");
+    let mut analysis: crate::StoredAnalysis = read_json(&source).unwrap();
+    analysis.extraction.units[0].kind = "prompt".into();
+    analysis.extraction.units[1].kind = "system".into();
+    for (id, kind) in [("4", "narration"), ("5", "menu")] {
+        analysis.extraction.units.push(TranslationUnit {
+            id: id.into(),
+            locator: id.into(),
+            kind: kind.into(),
+            ..analysis.extraction.units[0].clone()
+        });
+    }
+    write_json(&source, &analysis).unwrap();
+    for (kind, expected) in [
+        ("system", vec!["1", "2"]),
+        ("prompt", vec!["1"]),
+        ("choice", vec!["3"]),
+        ("dialogue", vec!["4"]),
+        ("ui", vec!["5"]),
+    ] {
+        let filter = WorkbenchFilter {
+            kind: kind.into(),
+            ..Default::default()
+        };
+        assert_eq!(app.matching_text_ids(&id, &filter).await.unwrap(), expected);
+    }
+}
+
+#[tokio::test]
 async fn filtered_pages_keep_extraction_order_across_edits_and_index_recovery() {
     use gamel10n_translation::files::{read_json, write_json};
     use std::fs;

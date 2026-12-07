@@ -604,6 +604,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
             "../../../adapters/components/nekosdk_script.py"
         )),
         "ai5v_mes.py" => Ok(include_bytes!("../../../adapters/components/ai5v_mes.py")),
+        "catsystem2_kif.py" => Ok(include_bytes!(
+            "../../../adapters/components/catsystem2_kif.py"
+        )),
         "yuris_ypf474.py" => Ok(include_bytes!(
             "../../../adapters/components/yuris_ypf474.py"
         )),
@@ -616,6 +619,13 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "whale_dat.py" => Ok(include_bytes!("../../../adapters/components/whale_dat.py")),
         "whale_script.py" => Ok(include_bytes!(
             "../../../adapters/components/whale_script.py"
+        )),
+        "unityfs_bundle.py" => Ok(include_bytes!("../../../adapters/unity/bundle.py")),
+        "unityfs.py" => Ok(include_bytes!(
+            "../../../third_party/GalGameReverse/unityfs.py"
+        )),
+        "unityfs-LICENSE.txt" => Ok(include_bytes!(
+            "../../../third_party/GalGameReverse/LICENSE"
         )),
         "unity_serialized_file.py" => {
             Ok(include_bytes!("../../../adapters/unity/serialized_file.py"))
@@ -1524,7 +1534,7 @@ mod tests {
     }
 
     #[test]
-    fn unity_component_is_discoverable_and_copies_the_existing_container_reader() {
+    fn unity_components_copy_the_serialized_reader_and_licensed_bundle_reader() {
         let root = tempfile::tempdir().expect("fixture");
         let service = service(root.path());
         assert!(
@@ -1542,11 +1552,11 @@ mod tests {
         let workspace = root.path().join("workspace");
         fs::create_dir_all(&workspace).expect("workspace");
         let mut state = Session::default();
-        copy(
+        let copied = copy(
             &service,
             &workspace,
             &mut state,
-            &json!({"ids":["unity-serialized-file"]}),
+            &json!({"ids":["unity-serialized-file","unityfs-bundle"]}),
         )
         .expect("copy");
         let path = "src/tools/unity_serialized_file.py";
@@ -1562,6 +1572,17 @@ mod tests {
         assert_eq!(
             state.release_files[0].path,
             "tools/unity_serialized_file.py"
+        );
+        let entry = copied["components"][1]["probeCall"]["arguments"]["script"]
+            .as_str()
+            .unwrap();
+        assert!(workspace.join(entry).is_file());
+        assert!(workspace.join("src/tools/unityfs.py").is_file());
+        assert!(
+            state
+                .release_files
+                .iter()
+                .any(|file| file.role == "license" && file.path == "tools/unityfs-LICENSE.txt")
         );
     }
 

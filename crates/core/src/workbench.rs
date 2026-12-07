@@ -46,6 +46,24 @@ pub struct WorkbenchFilter {
     pub resource_path: Option<String>,
     pub selected_ids: Option<Vec<String>>,
 }
+
+/// Workbench category used for display and filtering of a stored adapter kind.
+pub fn kind_category(kind: &str) -> &str {
+    match kind {
+        "narration" => "dialogue",
+        "menu" => "ui",
+        "prompt" => "system",
+        other => other,
+    }
+}
+
+impl WorkbenchFilter {
+    fn matches_kind(&self, kind: &str) -> bool {
+        let selected = self.kind.as_str();
+        matches!(selected, "" | FILTER_ALL) || selected == kind || selected == kind_category(kind)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbenchRow {
@@ -568,7 +586,7 @@ fn matches_filter(
         .resource_path
         .as_ref()
         .is_some_and(|path| *path != unit.resource_path)
-        || !matches!(filter.kind.as_str(), "" | FILTER_ALL) && filter.kind != unit.kind
+        || !filter.matches_kind(&unit.kind)
         || selected.is_some_and(|ids| !ids.contains(unit.id.as_str()))
     {
         return false;

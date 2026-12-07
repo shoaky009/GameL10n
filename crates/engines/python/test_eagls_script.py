@@ -10,9 +10,8 @@ ROOT = Path(__file__).resolve().parents[3]
 PIN = json.loads((ROOT / 'third_party/engine-tools/current.json').read_text('utf-8'))
 sys.path[:0] = [str(ROOT / 'adapters/components'),
                str(ROOT / 'third_party/engine-tools/references' / PIN['revision'] / 'library.zip')]
-from eagls_script import ScriptText, main
+from eagls_script import Profile, ScriptText, main, protected_tokens
 from python.engines.eagls import crypt_script
-from python.engines.eagls_text import Profile
 
 
 def member(text, version=2, text_offset=3600):
@@ -22,6 +21,25 @@ def member(text, version=2, text_offset=3600):
 
 
 class EaglsScriptTest(unittest.TestCase):
+    def test_glued_labels_shift_with_edits_and_explicit_character_map(self):
+        profile = Profile(text_offset=3600, source_characters='愛', target_characters='爱')
+        text = '43("a",0)$Start\n&1"愛の声"$End\n&2"後半"\r\n'.encode('cp932')
+        table = b''.join(name.ljust(32, b'\0') + struct.pack('<I', text.index(b'$' + name))
+                         for name in (b'Start', b'End'))
+        raw = crypt_script(table.ljust(3600, b'\0') + text + b'\x83\x83',
+                           text_offset=3600, key=profile.key, version=2)
+        scene = ScriptText(raw, profile)
+        self.assertEqual(scene.fields[0][:2], ('dialogue|1|0', '爱の声'))
+        self.assertEqual(scene.manifest['settings']['source_characters'], '愛')
+        self.assertEqual(scene.manifest['settings']['target_characters'], '爱')
+        self.assertEqual(scene.build({}), raw)
+        changed = scene.build({'dialogue|1|0': '爱の長い文章'})
+        before, after = scene.fields, ScriptText(changed, profile).fields
+        self.assertEqual(after[0][:2], (before[0][0], '爱の長い文章'))
+        self.assertEqual(after[1], before[1])
+        plain = crypt_script(changed, text_offset=3600, key=profile.key, version=2)
+        self.assertEqual(struct.unpack_from('<I', plain, 68)[0], plain.index(b'$End', 3600) - 3600)
+
     def test_label_padding_hint_supports_other_text_offsets_without_accepting_damaged_tables(self):
         for text_offset in (1000, 7200):
             for version in (1, 2):
@@ -63,6 +81,25 @@ class EaglsScriptTest(unittest.TestCase):
                         {'dialogue|1|0': ''}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 scene.build(changes)
+
+    def test_build_keeps_inline_controls_and_variables_in_names_dialogue_and_choices(self):
+        body = '待って(e)、:Playerさん(y=よみ)(f=2)(e)'
+        raw = member(f'#花子(r)&1"{body}"\r\n52("_SelStr1","進む(e)")\r\n')
+        scene = ScriptText(raw)
+        self.assertEqual(protected_tokens(body), ['(e)', ':Player', '(y=よみ)', '(f=2)', '(e)'])
+        valid = {'dialogue|1|0': '(A)少々(e):Player殿(y=よみ)(f=2)(e)(普通)',
+                 'dialogue|1|0|name': '太郎(r)', 'choice|1|0': 'mailto:staff(e)'}
+        fields = ScriptText(scene.build(valid)).fields
+        self.assertEqual({path: text for path, text, _ in fields}, valid)
+        for path, value in (('dialogue|1|0', body.replace('(e)', '', 1)),
+                            ('dialogue|1|0', body.replace(':Player', ':Hero')),
+                            ('dialogue|1|0', body.replace('(f=2)', '(f=3)')),
+                            ('dialogue|1|0', body.replace('(e)、:Player', ':Player、(e)')),
+                            ('dialogue|1|0|name', '太郎'), ('choice|1|0', '進む(e)(r)')):
+            with self.subTest(path=path, value=value):
+                with self.assertRaises(ValueError) as error:
+                    scene.build({path: value})
+                self.assertIn(path, str(error.exception))
 
     def test_cp932_limits_leave_parse_and_original_roundtrip_evidence_available(self):
         with tempfile.TemporaryDirectory() as directory:

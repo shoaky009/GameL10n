@@ -2,6 +2,8 @@
 
 先确认资源格式和加载条件。同名引擎可能使用不同的封包、脚本和字体，兼容性以当前游戏的资源验收和运行结果为准。
 
+智能适配还可按需调用固定的 GalTransl Python 工具库，查看全部 101 个引擎与格式条目的能力边界。[GalTransl 参考库与完整引擎目录](galtransl-reference.md)
+
 ## 引擎与格式能力表
 
 | 引擎或格式 | 可用能力 | 适用条件 |
@@ -17,10 +19,10 @@
 | [EAGLS / ALIS SCPACK](engines/eagls-scpack.md) | 脚本组件 | 完整成员的解析与回填，封包和中文运行另行确认 |
 | [Flash AVM1](engines/flash-avm1.md) | 脚本组件与组合模板 | FWS/CWS 顶层动作的 UTF-8 常量池，支持变长回填和分支重定位 |
 | [Unreal Engine 本地化资源](engines/unreal-locres.md) | 语言文件读写、封包识别 | 标准 LocRes v0–v3，以及 Pak 与 IoStore 索引特征 |
-| [Unity SerializedFile](engines/unity-serialized-text.md) | 容器组件与资源识别 | v22 TextAsset 读写与本地化对象定位，v20 Utage 可按布局复用随包工具 |
+| [UnityFS 与 SerializedFile](engines/unity-serialized-text.md) | 容器组件与资源识别 | UnityFS 节点提取与重建、v22 TextAsset 读写与本地化对象定位，v20 Utage 可按布局复用随包工具 |
 | [QLIE 封包适配、字体与启动](engines/qlie-filepack3-systemfont.md) | 脚本组合模板、中文字体补丁和启动组件 | ImoScripter FormatType=1，带外部密钥的 PACK 3.0 与 Hash 1.3，带内置密钥的 PACK 3.1 与 Hash 1.4。支持系统字体布局及配套的 Locale Emulator 启动入口 |
 | [AliceSoft System4 AIN 与 FNL](engines/system4-ain14-msg1-fnl.md) | 脚本组件、组合模板和字形组件 | AI2 封装的 MSG1 对话支持变长回填。FNL 按原字形尺寸补字，运行字库路径按游戏确认 |
-| [Artemis PFS](engines/artemis-pfs.md) | AST 组合模板与覆盖卷参考 | PFS v8、UTF-8 AST 2.0，覆盖加载按游戏确认 |
+| [Artemis PFS](engines/artemis-pfs.md) | AST 组合模板与覆盖卷参考 | PFS v8、UTF-8 AST 2.0 或无版本声明的位置表，覆盖加载按游戏确认 |
 | [NekoSDK / ADVSCRIPT2](engines/nekosdk.md) | 封包与脚本组件、组合模板 | NEKOPACK4A 和已确认的 CP932 对白记录 |
 | [AI5V / SILV MES](engines/ai5v-mes.md) | 脚本组件 | 已解包的 0x80 字表式 MES，按已知指令读写 CP932 内联文本 |
 | [Whale DAT v2](engines/whale-dat.md) | 封包与脚本组件 | CRC64 索引，已确认原始标题的脚本卷及可匹配文件名的媒体成员 |

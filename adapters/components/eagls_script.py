@@ -3,12 +3,46 @@
 Archive indexing, encryption and label repair belong to the shared library.
 Only established message, choice and literal name syntax is exposed here.
 """
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from functools import cached_property
 import json
 from pathlib import Path
+import re
 import sys
 
-from python.engines.eagls_text import Profile, export_script, parse_script, rebuild_script
+from python.engines import eagls
+from python.engines.eagls_text import Profile as BaseProfile, export_script, parse_script, rebuild_script
+
+
+@dataclass(frozen=True)
+class Profile(BaseProfile):
+    """An explicit character map can describe an already configured game font."""
+    source_characters: str = ''
+    target_characters: str = ''
+
+    def __post_init__(self):
+        source, target = self.source_characters, self.target_characters
+        if len(source) != len(target) or len(set(source)) != len(source) or len(set(target)) != len(target):
+            raise ValueError('character substitution must be a bijective table')
+
+    def display(self, text):
+        return text.translate(str.maketrans(self.source_characters, self.target_characters))
+
+    def encode(self, text):
+        stored = text.translate(str.maketrans(self.target_characters, self.source_characters))
+        raw = stored.encode(self.encoding, 'strict')
+        if self.display(raw.decode(self.encoding, 'strict')) != text:
+            raise ValueError('translation cannot round-trip through the selected character map')
+        return raw
+
+    def settings(self):
+        return dict(super().settings(), source_characters=self.source_characters,
+                    target_characters=self.target_characters)
+
+
+def protected_tokens(text):
+    """Known EAGLS display commands and standalone variable references, in source order."""
+    return re.findall(r'\([er]\)|\([fy]=[^()\r\n]*\)|(?<![A-Za-z0-9_]):[A-Za-z_][A-Za-z0-9_]*', text)
 
 
 def _profiles(data):
@@ -44,16 +78,15 @@ class ScriptText:
         matches, failures = [], []
         for candidate in candidates:
             try:
-                _, rows, locators = parse_script(data, candidate)
-                matches.append((candidate, rows, locators))
+                plain, rows, locators = parse_script(data, candidate)
+                matches.append((candidate, plain, rows, locators))
             except (ValueError, UnicodeError) as error:
                 failures.append(str(error)[:180])
         if len(matches) != 1:
             raise ValueError('script profile is ambiguous' if matches else
                              'no supported script profile: ' + '; '.join(failures))
-        self.profile, self.rows, self.locators = matches[0]
+        self.profile, self.plain, self.rows, self.locators = matches[0]
         self.data = data
-        _, self.manifest = export_script(data, self.profile)
         self.fields = []
         self._targets = {}
         self.speaker_refs = {}
@@ -76,19 +109,50 @@ class ScriptText:
             elif name:
                 self.speaker_refs[path] = name
 
+    @cached_property
+    def manifest(self):
+        return export_script(self.data, self.profile)[1]
+
     def build(self, translations):
         """Rebuild selected fields; shared checks preserve labels and untouched rows."""
         if not isinstance(translations, dict) or translations.keys() - self._targets.keys():
             raise ValueError('translation references an unknown field')
-        rows = [dict(row) for row in self.rows]
+        edits = []
         for path, value in translations.items():
             index, field = self._targets[path]
             if not isinstance(value, str) or not value:
                 raise ValueError('translation must be a nonempty string')
             if field == 'name' and value.startswith(':'):
                 raise ValueError('literal name cannot become a variable reference')
-            rows[index][field] = value
-        result = rebuild_script(self.data, rows, self.manifest, self.profile)
+            before = self.rows[index][field]
+            expected_tokens = protected_tokens(before)
+            if protected_tokens(value) != expected_tokens:
+                raise ValueError(f'{path}: changed EAGLS inline controls or variables; expected {expected_tokens!r}')
+            if value == before:
+                continue
+            if any(char == '"' or ord(char) < 32 for char in value):
+                raise ValueError(f'{path}: control character or quote in translation')
+            if field == 'name' and re.search(r'[,&#=0-9]', value):
+                raise ValueError(f'{path}: name contains command delimiters')
+            syntax = r'[\\%{}\[\]#&$]'
+            if field == 'message' and re.findall(syntax, value) != re.findall(syntax, before):
+                raise ValueError(f'{path}: changed EAGLS control sequence')
+            start, end = self.locators[index][field]
+            edits.append((start, end, self.profile.encode(value)))
+        if not edits:
+            return self.data
+        if hasattr(eagls, 'apply_edits_with_labels'):
+            profile = self.profile
+            plain = eagls.apply_edits_with_labels(self.plain, edits, text_offset=profile.text_offset,
+                                                  version=profile.version, label_size=profile.label_size)
+            result = eagls.crypt_script(plain, text_offset=profile.text_offset, key=profile.key, version=profile.version)
+        else:
+            # Published adapters can still bind the older line-label writer.
+            rows = [dict(row) for row in self.rows]
+            for path, value in translations.items():
+                index, field = self._targets[path]
+                rows[index][field] = value
+            result = rebuild_script(self.data, rows, self.manifest, self.profile)
         after = ScriptText(result, self.profile)
         expected = {path: text for path, text, _ in self.fields} | translations
         if {path: text for path, text, _ in after.fields} != expected or after.speaker_refs != self.speaker_refs:

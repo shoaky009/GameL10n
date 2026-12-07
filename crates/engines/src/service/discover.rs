@@ -561,9 +561,7 @@ impl Discovery<'_> {
                 _ => None,
             };
             let family = match &adapter {
-                AdapterHandle::Native { format } => {
-                    format!("engine.vntextpatch-{}", format.to_lowercase())
-                }
+                AdapterHandle::Native { format } => crate::vntextpatch::adapter_id(format),
                 _ => adapter.id().to_string(),
             };
             if self.service.disabled_families.contains(&family)

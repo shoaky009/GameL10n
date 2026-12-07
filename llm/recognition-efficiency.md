@@ -18,7 +18,7 @@
 ## 引擎试点
 
 - **Ren’Py 作为对照。** 项目已有 RPA3 和混合脚本模板。固定样例能从一个松散编译脚本和一个包内编译脚本共提取 8 条文本，完成中文回填与验证；同名冲突和不明加载根有独立样例。用它比较从识别到可试译的总耗时，核对原文、文本 ID 和已有译文，再判断新的自动步骤是否值得推广。[混合资源样例](../crates/engines/tests/fixtures/check_renpy_rpyc_adapter.py)
-- **Artemis PFS v8。** AST 2.0 的固定模板可从索引选卷并走完整回填验收，优先比较从识别到可试译的耗时和用量。未满足模板条件时，用样本和验收诊断定位具体差异。已有适配器的部分试译仅改变说话人时，宿主可重放相关成员。多卷覆盖以游戏侧证据为准。[模板范围](../docs/adapters/engines/artemis-pfs.md) · [验收](../crates/engines/src/adaptation_verification.rs)
+- **Artemis PFS v8。** 固定模板可从索引选卷，处理 UTF-8 AST 2.0 或无版本声明的位置表，并走完整回填验收。优先比较从识别到可试译的耗时和用量。未满足模板条件时，用样本和验收诊断定位具体差异。已有适配器的部分试译仅改变说话人时，宿主可重放相关成员。多卷覆盖以游戏侧证据为准。[模板范围](../docs/adapters/engines/artemis-pfs.md) · [验收](../crates/engines/src/adaptation_verification.rs)
 - **EAGLS SCPACK。** 比较首次定位可用脚本布局与中文回读限制所需的模型请求数。CP932 可用的脚本仍需为简体译文确认解码和字体方案。[EAGLS 脚本](../docs/adapters/engines/eagls-scpack.md)
 
 ## 衡量结果

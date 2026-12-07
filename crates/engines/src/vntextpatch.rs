@@ -52,38 +52,34 @@ pub fn normalize_patch_translations(
     changed
 }
 
-/// Keys match the existing native parser catalog; they are not game identities.
-pub const FORMATS: &[&str] = &[
-    "AdvHd",
-    "ArtemisAsb",
-    "ArtemisAst",
-    "ArtemisTxt",
-    "Age",
-    "CatSystem",
-    "CSystem",
-    "Ethornell",
-    "Kaguya",
-    "KirikiriKs",
-    "KirikiriSoc",
-    "KirikiriTjs",
-    "Majiro",
-    "Musica",
-    "Mware",
-    "Propeller",
-    "Qlie",
-    "RealLive",
-    "Renpy",
-    "ShSystem",
-    "SilkysMap",
-    "SilkysMes",
-    "Softpal",
-    "SystemNnnDev",
-    "SystemNnnRelease",
-    "TmrHiroAdvSystemCode",
-    "TmrHiroAdvSystemText",
-    "Whale",
-    "Yuris",
-];
+/// Version shared by the built-in VNTextPatch adapter families.
+pub const ADAPTER_VERSION: &str = "1.0.1";
+
+/// Native parser keys in discovery order, also exposed by the CLI.
+pub const FORMATS: &[&str] = &{
+    let mut keys = [""; BUILTIN_FORMATS.len()];
+    let mut index = 0;
+    while index < keys.len() {
+        keys[index] = BUILTIN_FORMATS[index].key;
+        index += 1;
+    }
+    keys
+};
+
+fn family_key(format: &str) -> String {
+    format!("vntextpatch-{}", format.to_ascii_lowercase())
+}
+
+pub(crate) fn adapter_id(format: &str) -> String {
+    format!("engine.{}", family_key(format))
+}
+
+/// Family keys and display names for the application's adapter catalog.
+pub fn adapter_families() -> impl Iterator<Item = (String, &'static str)> {
+    BUILTIN_FORMATS
+        .iter()
+        .map(|format| (family_key(format.key), format.name))
+}
 
 pub(crate) struct BuiltinFormat {
     pub key: &'static str,
@@ -99,11 +95,6 @@ pub(crate) const BUILTIN_FORMATS: &[BuiltinFormat] = &[
         extensions: &["ws2"],
     },
     BuiltinFormat {
-        key: "Age",
-        name: "ArcGameEngine / BIN",
-        extensions: &["bin"],
-    },
-    BuiltinFormat {
         key: "ArtemisAsb",
         name: "Artemis / ASB",
         extensions: &["asb"],
@@ -117,6 +108,11 @@ pub(crate) const BUILTIN_FORMATS: &[BuiltinFormat] = &[
         key: "ArtemisTxt",
         name: "Artemis / text",
         extensions: &["art", "txt"],
+    },
+    BuiltinFormat {
+        key: "Age",
+        name: "ArcGameEngine / BIN",
+        extensions: &["bin"],
     },
     BuiltinFormat {
         key: "CatSystem",

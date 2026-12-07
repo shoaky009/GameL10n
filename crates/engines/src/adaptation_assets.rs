@@ -40,7 +40,7 @@ pub(crate) const XP3_KIRIKIRI_KS_TEMPLATE: &str = "xp3-kirikiri-ks";
 pub(crate) const ARCHIVE_RPA3_COMPONENT: &str = "archive.rpa3";
 pub(crate) const ARCHIVE_XP3_COMPONENT: &str = "archive.xp3";
 pub(crate) const ARCHIVE_PFS8_COMPONENT: &str = "archive.pfs8";
-pub(crate) const YPF_VERSIONS: &[u32] = &[466, 474, 481, 482];
+pub(crate) const YPF_VERSIONS: &[u32] = &[466, 474, 481, 482, 487];
 pub(crate) const ARCHIVE_NEKOPACK4A_COMPONENT: &str = "archive.nekopack4a";
 pub(crate) const QLIE_KEY_FILE: &str = "DLL/key.fkey";
 pub(crate) const QLIE_LAUNCHER_COMPONENT: &str = "qlie-japanese-font-launcher";
@@ -172,7 +172,9 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         fallback_sample_name: "sample.dat",
         sample_component: None,
         passed_versions: &[],
-        passed_next_action: None,
+        passed_next_action: Some(
+            "复制 catsystem2-kif 组件，按原成员名将完整 CST 回填到原卷。用内置 CatSystem 解析器检查脚本回读及编码。",
+        ),
     },
     ArchiveSampleSpec {
         format: "eagls-script",
@@ -482,7 +484,7 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         archive_component: Some(ARCHIVE_PFS8_COMPONENT),
         extensions: &[".ast"],
         patterns: &["**/*.pfs", "**/*.pfs.*"],
-        name: "Artemis PFS v8 + AST 2.0",
+        name: "Artemis PFS v8 + AST",
         module: "artemis_pfs_adapter",
         pass_template_id_to_main: false,
         bind_vntextpatch_reference: false,
@@ -499,7 +501,7 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         extra_runtime_checks: &[],
         prepared_next_action: DEFAULT_PREPARED_NEXT_ACTION,
         distinct_volume_names: false,
-        limitations: "UTF-8 AST 2.0 的日文显示字段，完整重建含脚本的 PFS v8 卷。存在重名脚本、未知布局或需覆盖其他脚本时继续调查。游戏内加载与显示需要试译确认",
+        limitations: "支持 UTF-8 AST 2.0 的命名块和位置表，位置表也可省略版本声明。提取日文显示字段并完整重建含脚本的 PFS v8 卷。存在重名脚本、未知布局或需覆盖其他脚本时继续调查。游戏内加载与显示需要试译确认",
     },
     ArchiveTemplate {
         id: "nekopack4a-advscript2",
@@ -821,8 +823,8 @@ pub(crate) fn engine_components() -> Vec<Value> {
         json!({"id":"archive.rpa3","version":2,"format":"RPA/ARC 3.0 single-chunk","module":"python.archives.rpa","operations":["inspect","extract","rebuild"],"limitations":["RPA 2/4, multi-chunk entries and scrambled archives are unsupported; compiled scripts require the RPYC2 template.","Only a data-only pickle index is accepted; executable pickle operations are rejected."]}),
         json!({"id":"archive.xp3","version":1,"format":"Standard XP3 v1, filter=none","module":"python.archives.xp3","operations":["inspect","extract","rebuild"],"standaloneBuild":{"call":"python.archives.xp3.build([(name, bytes), ...], filter_name='none')","condition":"Use only with established unfiltered loading and override precedence; the writer does not establish either. Call the pinned API from Python, not run_engine_component.","fallback":"Keep replace output when these facts are unavailable; no extra research solely for patch size."},"limitations":["Explicit filter=none is required from independent engine evidence; zero flags do not establish this.","Encrypted/filtered, chained, obfuscated and executable-overlay XP3 are unsupported.","Changed archives use standard v1 layout; game patch precedence and runtime compatibility require verification."]}),
         json!({"id":"archive.bgi","version":1,"format":"PackFile / BURIKO ARC20","module":"python.archives.bgi","operations":["inspect","extract","rebuild"],"limitations":["Extract decodes raw and DSC members.", "Rebuild accepts decoded headered BGI V1 script replacements in archives up to 64 MiB with a byte-reproducible layout and preserves the original raw/DSC mode.", "Pass selected .bgi or extensionless scripts to Ethornell; confirm CP932 and runtime separately."]}),
-        json!({"id":"archive.kif","version":1,"format":"CatSystem2 KIF / INT","module":"python.archives.catsystem2_int","operations":["inspect","extract"],"limitations":["Encrypted script volumes require a staged keyExecutable with a filename key verified against CatScene members.", "Selected .cst members can be tried with CatSystem."]}),
-        json!({"id":"archive.ypf","version":1,"format":"YU-RIS YPF 466/474/481/482 with FF name XOR","module":"engine_archive","operations":["inspect","extract","rebuild"],"limitations":["Select complete decoded replacement members. Pair each YSTB scene with the ysc.ybn in the same directory. The archive format does not determine script encoding or font support."]}),
+        json!({"id":"archive.kif","version":2,"format":"CatSystem2 KIF / INT","module":"engine_archive","operations":["inspect","extract","rebuild"],"limitations":["Encrypted script volumes require a staged keyExecutable with a filename key verified against CatScene members.", "Rebuild replaces complete decoded members in the original contiguous or record-prefixed layout. Use catsystem2-kif in adapters. Try selected CST members with CatSystem."]}),
+        json!({"id":"archive.ypf","version":1,"format":"YU-RIS YPF 466/474/481/482/487 with FF name XOR","module":"engine_archive","operations":["inspect","extract","rebuild"],"limitations":["Select complete decoded replacement members. Pair each YSTB scene with the ysc.ybn in the same directory. The archive format does not determine script encoding or font support."]}),
         json!({"id":"archive.ypf474","version":2,"format":"YU-RIS YPF 474, 32-bit offsets, FF name XOR, CRC32 names and Adler32 payloads","module":"engine_archive","operations":["inspect","extract","rebuild"],"limitations":["Version-specific entry point. Use archive.ypf across supported versions."]}),
         json!({"id":"archive.ypf482","version":1,"format":"YU-RIS YPF 482 with Murmur2 and FF name XOR","module":"python.archives.yuris_482","operations":["inspect","extract"],"limitations":["Use a proven scheme for other YPF versions or layouts.", "Pass YSTB scripts with their same-directory ysc.ybn; encrypted YBN needs separate evidence."]}),
         json!({"id":"archive.will-v1","version":1,"format":"Will ARC v1, extension groups with 13-byte base names","module":"engine_archive","operations":["inspect","extract","rebuild"],"limitations":["Member payloads retain their stored rotation. Use willplus-wsc on complete stored WSC members. Rebuild volumes up to 64 MiB."]}),
@@ -1401,7 +1403,7 @@ mod tests {
             archive_sample_spec("willplus-wsc").sample_component,
             Some("willplus-wsc")
         );
-        for version in [466, 474, 481, 482] {
+        for version in [466, 474, 481, 482, 487] {
             assert!(
                 archive_sample_next_action("Yuris", &json!({"version":version}), true)
                     .unwrap()

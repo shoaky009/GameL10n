@@ -363,12 +363,51 @@ def reference_text(source, path):
     return source.read(entry).decode('utf-8-sig', errors='replace')
 
 
+REFERENCE_DIRECTORIES = {'engines', 'guides', 'catalog', 'python', 'provenance', 'templates', 'assets'}
+
+
+def reference_page(source, path, request):
+    if path.split('/')[0] not in REFERENCE_DIRECTORIES and path not in ('README.md', 'SKILL.md', 'LICENSE'):
+        raise ValueError('请读取本地参考库的文档或模块。')
+    if path not in source.NameToInfo:
+        prefix = path + '/'
+        children = {name[len(prefix):].split('/')[0] for name in source.NameToInfo if name.startswith(prefix)}
+        if children:
+            listing = '\n'.join(prefix + name for name in sorted(children))
+            return dict(directory=True, **page(listing, request))
+    return page(reference_text(source, path), request)
+
+
 def reference_catalog(source):
     index = json.loads(reference_text(source, REFERENCE_CATALOG_PATH))
     engines = index.get('engines') if isinstance(index, dict) else None
     if not isinstance(engines, list) or any(not isinstance(item, dict) for item in engines):
         raise ValueError('引擎参考索引结构已变化。')
     return engines
+
+
+def related_reference_files(source, engines, query):
+    """Find topic guides and helper modules outside the main engine index."""
+    terms = reference_terms(query)
+    if not terms:
+        return []
+    registered = {item.get('document') for item in engines}
+    registered.update(path for item in engines for path in reference_strings(item, 'python_references'))
+    hits = []
+    for path in source.NameToInfo:
+        if path in registered or path.startswith('engines/garbro/') or path.endswith('/__init__.py'):
+            continue
+        if path.startswith('python/') and path.endswith('.py'):
+            title = path.rsplit('/', 1)[-1][:-3]
+        elif path.startswith(('guides/', 'engines/', 'templates/')) and path.endswith('.md'):
+            with source.open(path) as stream:
+                title = stream.readline(512).decode('utf-8-sig', errors='replace').lstrip('# ').strip()
+        else:
+            continue
+        words = set(reference_terms(path)) | set(reference_terms(title))
+        if all(term in words or term in title.casefold() for term in terms):
+            hits.append((reference_key(title) != reference_key(query), path, title))
+    return [dict(path=path, title=title) for _, path, title in sorted(hits)[:6]]
 
 
 def reference_strings(item, name):
@@ -449,7 +488,8 @@ def registry_rows(archive):
                         scope=row.get('support_claim') or row.get('capability') or row.get('kind_hint') or row.get('capabilities'),
                         **{k: row[k] for k in ('module_source', 'feature_gate', 'settings_raw', 'aliases') if row.get(k)},
                         extension=row.get('extension', {}).get('value'))
-    path = 'catalog/formats.json'
+    path = ('catalog/expanded-formats.json' if 'catalog/expanded-formats.json' in archive.NameToInfo
+            else 'catalog/formats.json')
     if path not in archive.NameToInfo:
         return
     info = archive.getinfo(path)
@@ -569,18 +609,19 @@ def search_engine_references(request):
         root = root.replace('/main/', '/' + request['revision'] + '/')
     url = root + REFERENCE_CATALOG_PATH
     error, content_hash, retrieved_at = None, None, None
-    matches, total = [], 0
+    matches, files, total = [], [], 0
     try:
         if request.get('referenceIndexError'):
             raise OSError(request['referenceIndexError'])
         with zipfile.ZipFile(request['library']) as source:
             content = reference_text(source, REFERENCE_CATALOG_PATH)
-        content_hash = hashlib.sha256(content.encode('utf-8')).hexdigest()
-        retrieved_at = datetime.now(timezone.utc).isoformat()
-        index = json.loads(content)
-        engines = index.get('engines') if isinstance(index, dict) else None
-        if not isinstance(engines, list) or any(not isinstance(item, dict) for item in engines):
-            raise ValueError('引擎参考索引结构已变化。')
+            content_hash = hashlib.sha256(content.encode('utf-8')).hexdigest()
+            retrieved_at = datetime.now(timezone.utc).isoformat()
+            index = json.loads(content)
+            engines = index.get('engines') if isinstance(index, dict) else None
+            if not isinstance(engines, list) or any(not isinstance(item, dict) for item in engines):
+                raise ValueError('引擎参考索引结构已变化。')
+            files = related_reference_files(source, engines, query)
         ranked = [(reference_rank(item, key, terms), item) for item in engines]
         ranked = [(rank, item) for rank, item in ranked if rank[0] or rank[1]]
         ranked.sort(key=lambda pair: (*(-value for value in pair[0]), pair[1]['id']))
@@ -589,6 +630,8 @@ def search_engine_references(request):
     except (OSError, zipfile.BadZipFile, KeyError, ValueError) as exception:
         error = reference_limit(str(exception), 500)
     sources = local_sources(request, query)
+    if files:
+        sources['referenceFiles'] = files
     if request.get('localComponents'):
         sources['components'] = request['localComponents']
     return dict(query=query, status='queried' if error is None else 'unavailable', error=error, **sources,
@@ -597,7 +640,8 @@ def search_engine_references(request):
                 totalMatches=total, matches=matches, more=total > len(matches),
                 hint='请改用具体引擎名、别名或格式标识；archive、engine 等泛词不作为检索依据。未命中不代表不支持。' if error is None and total == 0 and not sources else None,
                 guidance=reference_guidance(key),
-                furtherResearch=dict(formatNotes='catalog/format-research.md', provenance='provenance/NOTICE.md'),
+                furtherResearch=dict(engines='engines', guides='guides', modules='python',
+                                     formatNotes='catalog/format-research.md', provenance='provenance/NOTICE.md'),
                 usage=REFERENCE_SEARCH_USAGE)
 
 
@@ -628,10 +672,8 @@ def inspect_engine_reference(request):
         return dict(path=request['path'], **page(request['sourceDocument'], request))
     if 'engine' not in request and 'path' in request:
         path = reference_path(request['path'])
-        if not path.startswith(('engines/', 'python/', 'guides/', 'provenance/', 'catalog/')):
-            raise ValueError('请读取本地参考库的文档或模块。')
         with zipfile.ZipFile(request['library']) as source:
-            return dict(path=path, revision=request.get('revision'), **page(reference_text(source, path), request))
+            return dict(path=path, revision=request.get('revision'), **reference_page(source, path, request))
     engine = reference_argument(request, 'engine')
     with zipfile.ZipFile(request['library']) as source:
         selected = next((item for item in reference_catalog(source)
@@ -639,9 +681,10 @@ def inspect_engine_reference(request):
         if selected is None:
             raise ValueError('请使用 search_engine_references 返回的精确引擎 ID。')
         path = reference_path(reference_argument(request, 'path', reference_argument(selected, 'document')))
-        if not path.startswith(('python/', 'engines/', 'guides/', 'catalog/', 'provenance/', 'LICENSE')):
-            raise ValueError('请读取工具库中的指南、目录或 Python 源码。')
-        result = dict(path=path, revision=request.get('revision'), **page(reference_text(source, path), request))
+        result = dict(path=path, revision=request.get('revision'), **reference_page(source, path, request))
+        directory = selected['document'].removesuffix('.md')
+        if any(name.startswith(directory + '/') for name in source.NameToInfo):
+            result['guideDirectory'] = directory
         result.update(engine=engine, publicSymbols=selected.get('public_symbols'),
                       pythonModules=reference_strings(selected, 'python_references'),
                       readySupport=kirikiri_scn_support() if engine == 'kirikiri' else None,
@@ -953,7 +996,8 @@ def run(request):
             path.write_text(request['content'], encoding='utf-8', newline='\n')
         target = [str(path)]
     else:
-        if not re.fullmatch(r'(?:python\.(?:engines|archives)|siglus_ssu)\.[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*', module):
+        if (module not in ('python.detect', 'python.common.jis_workflow')
+                and not re.fullmatch(r'(?:python\.(?:engines|archives)|siglus_ssu)\.[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*', module)):
             raise ValueError('只能调用已固定的引擎库模块。')
         target = ['-m', module]
     extra = [str(workspace / 'src'), str(workspace), request.get('library', '')]

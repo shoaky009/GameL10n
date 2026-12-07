@@ -912,7 +912,7 @@
       "type": "function",
       "function": {
         "name": "search_engine_references",
-        "description": "Search the bundled guides, components, source registrations and format tables by project, engine, signature or extension. Read returned local paths and sample-test component APIs. Source-only rows describe upstream capability. source and sourceOffset narrow or page registrations. No network.",
+        "description": "Search bundled engine guides, topic guides, modules, components and format registrations by project, engine, signature, extension or topic. Pass referenceFiles paths to inspect_engine_reference. source and sourceOffset narrow or page source registrations. No network.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -933,7 +933,7 @@
       "type": "function",
       "function": {
         "name": "inspect_engine_reference",
-        "description": "Read one engine guide or a bounded source slice from the shared GalTransl Python toolkit. Uses the fixed source bundled with the app or already installed locally; no automatic download. Returns public function names, module paths and reuse instructions. Supply an exact engine ID or a returned local manual, guide or module path. Optional query/offset/length locate a relevant section. retryDownload retries local preparation after missing tool files are restored. Can share a batch of up to 6 independent reads with known arguments.",
+        "description": "Read a pinned engine guide, module source or local manual. Supply an exact engine ID or path. A directory path such as guides, engines/unity or python/common lists its entries. Engine results include registered module paths and public symbols. Optional query/offset/length locate a relevant section. retryDownload retries local preparation after missing files are restored. Supports a batch of up to 6 independent reads.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -982,7 +982,7 @@
             },
             "module": {
               "type": "string",
-              "description": "Exact pinned module, e.g. python.engines.kirikiri_hxv4_text; mutually exclusive with script/content."
+              "description": "Exact pinned module such as python.engines.tyrano_extract, python.detect (bounded directory survey), or python.common.jis_workflow (encoding preflight). Mutually exclusive with script/content."
             },
             "arguments": {
               "type": "array",

@@ -20,7 +20,7 @@ use serde_json::Value;
 use crate::{
     EngineError,
     protocol::{PROTOCOL_VERSION, ProbeResult},
-    vntextpatch::{BUILTIN_FORMATS, FORMATS},
+    vntextpatch::BUILTIN_FORMATS,
 };
 
 mod filter;
@@ -956,14 +956,13 @@ pub(crate) fn native_candidates(
     }
 
     let tyrano = crate::tyrano::TyranoData::from_inventory(inventory, &files_by_extension["ks"]);
-    FORMATS.iter().filter_map(move |&key| {
-        let format = BUILTIN_FORMATS.iter().find(|format| format.key == key)?;
+    BUILTIN_FORMATS.iter().filter_map(move |format| {
         let mut resources: Vec<_> = format
             .extensions
             .iter()
             .flat_map(|&extension| files_by_extension[extension].iter().copied())
             .collect();
-        if key == "KirikiriKs" {
+        if format.key == "KirikiriKs" {
             resources.retain(|path| !tyrano.contains(path));
         }
         if resources.is_empty() {
@@ -990,7 +989,7 @@ pub(crate) fn native_candidates(
         }
         resources.sort_unstable();
         resources.dedup();
-        Some((key, resources))
+        Some((format.key, resources))
     })
 }
 

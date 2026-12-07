@@ -3,19 +3,70 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const LOCRES: &[u8] = b"\x0e\x14\x74\x75\x67\x4a\x03\xfc\x4a\x15\x90\x9d\xc3\x37\x7f\x1b";
+const UNITYFS_EXTENSIONS: &[&str] = &["bundle", "assetbundle", "unity3d", "ab"];
+const UNITYFS_SIGNATURE: &[u8] = b"UnityFS\0";
+const UNITYFS_MAX_PREFIX: usize = 4096;
+const UNITYFS_VERSION_LIMITS: [usize; 2] = [32, 64];
 
 pub(super) fn wants_file(name: &str, extension: &str) -> bool {
-    matches!(
-        extension,
-        "locres" | "utoc" | "assets" | "bundle" | "assetbundle" | "unity3d" | "ab" | "fnl"
-    ) || name == "globalgamemanagers"
+    UNITYFS_EXTENSIONS.contains(&extension)
+        || matches!(extension, "locres" | "utoc" | "assets" | "fnl")
+        || name == "globalgamemanagers"
         || name
             .strip_prefix("level")
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
 }
 
+pub(super) fn head_size(extension: &str) -> usize {
+    if UNITYFS_EXTENSIONS.contains(&extension) {
+        // Include the format version, both terminated version strings and the declared length.
+        UNITYFS_MAX_PREFIX
+            + UNITYFS_SIGNATURE.len()
+            + 4
+            + UNITYFS_VERSION_LIMITS.iter().sum::<usize>()
+            + 2
+            + 8
+    } else {
+        258
+    }
+}
+
 pub(super) fn tail_size(extension: &str) -> usize {
     if extension == "pak" { 222 } else { 64 }
+}
+
+fn unityfs(head: &[u8], length: u64) -> bool {
+    if head.starts_with(UNITYFS_SIGNATURE) {
+        return true;
+    }
+    // A signature inside another resource can be a string literal. A prefixed
+    // bundle declares its own size from the signature through end of file.
+    let Some(start) = head
+        .windows(UNITYFS_SIGNATURE.len())
+        .take(UNITYFS_MAX_PREFIX + 1)
+        .position(|window| window == UNITYFS_SIGNATURE)
+    else {
+        return false;
+    };
+    let Some(([0, 0, 0, 6..=8], header)) =
+        head[start + UNITYFS_SIGNATURE.len()..].split_first_chunk::<4>()
+    else {
+        return false;
+    };
+    let mut fields = header.splitn(3, |&byte| byte == 0);
+    for limit in UNITYFS_VERSION_LIMITS {
+        if !fields.next().is_some_and(|version| {
+            version.len() <= limit && version.iter().all(|byte| (32..127).contains(byte))
+        }) {
+            return false;
+        }
+    }
+    fields
+        .next()
+        .and_then(|fields| fields.first_chunk::<8>())
+        .is_some_and(|declared| {
+            u64::from_be_bytes(*declared).checked_add(start as u64) == Some(length)
+        })
 }
 
 fn unreal_pak(tail: &[u8], length: u64) -> bool {
@@ -96,7 +147,7 @@ impl Route {
         if ext == "pak" && unreal_pak(tail, length) {
             return Some(Self::Pak);
         }
-        if head.starts_with(b"UnityFS\0") {
+        if unityfs(head, length) {
             return Some(Self::UnityBundle);
         }
         let version = head.get(8..12)?;
@@ -166,7 +217,7 @@ impl Route {
             Self::UnityBundle => (
                 "Unity",
                 "UnityFS",
-                "先读 AssetBundle 成员目录，按需取出 SerializedFile，再按其版本选择读写器。Addressables 游戏同时核对 catalog 引用。",
+                "用 unityfs-bundle 分页列出节点，取出需要的 SerializedFile，再按其版本选择读写器。Addressables 游戏同时核对 catalog 引用。",
             ),
         }
     }
@@ -207,6 +258,7 @@ impl Routes {
             let component = match route {
                 Route::Locres | Route::LegacyLocresHint => Some("unreal-locres"),
                 Route::Unity22 => Some("unity-serialized-file"),
+                Route::UnityBundle => Some("unityfs-bundle"),
                 Route::System4Fnl => Some("system4-fnl-glyph"),
                 _ => None,
             };

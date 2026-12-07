@@ -22,7 +22,7 @@ class Layout:
 
 YPF32 = Layout(struct.Struct("<BBIIII"), struct.Struct("<I"), zlib.crc32, zlib.adler32)
 YPF64 = Layout(struct.Struct("<BBIIQI"), struct.Struct("<Q"), yuris_482.murmur2, yuris_482.murmur2)
-LAYOUTS = {466: YPF32, 474: YPF32, 481: YPF64, 482: YPF64}
+LAYOUTS = {466: YPF32, 474: YPF32, 481: YPF64, 482: YPF64, 487: YPF64}
 
 
 def read_index(stream, *, max_entries, max_index_size, record_offsets=None):
@@ -112,11 +112,12 @@ def prioritize_script_sample(eligible, by_name, read, version, target_size):
     try:
         data = read(catalog, limit)
         signature, revision, count = struct.unpack_from("<4sII", data)
+        expected_revision = 488 if version == 487 else version
         tail = 16 if version == 466 else 20
-        if signature != b"YSTL" or revision != version or not 0 < count <= (len(data) - 12) // (9 + tail):
+        if signature != b"YSTL" or revision != expected_revision or not 0 < count <= (len(data) - 12) // (9 + tail):
             return
         position, ids, scripts = 12, set(), set()
-        for _ in range(count):
+        for ordinal in range(count):
             number, length = struct.unpack_from("<II", data, position)
             start = position + 8
             position = start + length + tail
@@ -124,7 +125,9 @@ def prioritize_script_sample(eligible, by_name, read, version, target_size):
                 return
             ids.add(number)
             path = data[start:start + length].decode("cp932").replace("\\", "/").casefold()
-            if "userscript" in path.split("/")[:-1] and path.endswith(".txt"):
+            if revision == 488 and (number != ordinal or any(ord(char) < 32 for char in path)):
+                return
+            if path.endswith(".txt") and {"userscript", "story"}.intersection(path.split("/")[:-1]):
                 scripts.add(directory + f"yst{number:05d}.ybn")
         if position != len(data):
             return

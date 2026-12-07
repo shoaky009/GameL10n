@@ -8,7 +8,7 @@ use crate::{
 use gamel10n_core::{
     Application, CoreError, DEFAULT_PAGE_SIZE as PAGE_SIZE,
     settings::project_settings_keys,
-    workbench::{FILTER_ALL, WorkbenchFilter, WorkbenchRow, parse_terminology},
+    workbench::{FILTER_ALL, WorkbenchFilter, WorkbenchRow, kind_category, parse_terminology},
 };
 use gamel10n_translation::{
     execution::{RETRANSLATION_ID_HEX_LEN, TranslationOptions},
@@ -362,11 +362,11 @@ fn origin_code(row: &WorkbenchRow) -> i32 {
 }
 
 fn row_metadata(row: &WorkbenchRow) -> String {
-    let kind = match row.unit.kind.as_str() {
-        "dialogue" | "narration" => "对白 / 旁白",
+    let kind = match kind_category(&row.unit.kind) {
+        "dialogue" => "对白 / 旁白",
         "name" => "角色名",
         "choice" => "选项",
-        "ui" | "menu" => "菜单 / 界面",
+        "ui" => "菜单 / 界面",
         "item" => "物品 / 装备",
         "skill" => "技能 / 天赋",
         "system" => "提示 / 说明",

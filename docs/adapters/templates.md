@@ -9,8 +9,8 @@
 | `archive.rpa3` | `inspect`、`extract`、`rebuild` | 单分块 RPA/ARC 3.0，使用纯数据 Pickle 索引。 |
 | `archive.xp3` | `inspect`、`extract`、`rebuild` | 标准 XP3 v1，需先独立确认无过滤器并声明 `filter: "none"`。 |
 | `archive.bgi` | `inspect`、`extract`、`rebuild` | PackFile 与 BURIKO ARC20，支持原始成员和 DSC 解码。带头 V1 脚本可回填到布局能逐字节复现的原卷。 |
-| `archive.kif` | `inspect`、`extract` | CatSystem2 普通 KIF 和可由游戏 EXE 确认成员名的加密脚本卷。加密卷用 `keyExecutable` 指定已暂存的 EXE。 |
-| `archive.ypf` | `inspect`、`extract`、`rebuild` | YPF 466/474 的 32 位布局及 481/482 的 64 位布局，按成员读写并保留未改内容。[YU-RIS](engines/yuris.md) |
+| `archive.kif` | `inspect`、`extract`、`rebuild` | CatSystem2 普通 KIF 和可由游戏 EXE 确认成员名的加密脚本卷。按原成员名传入完整 CST 可变长回填连续布局及带记录副本的加密布局。加密卷用 `keyExecutable` 指定已暂存的 EXE。正式适配器可复制 `catsystem2-kif`。 |
+| `archive.ypf` | `inspect`、`extract`、`rebuild` | YPF 466/474 的 32 位布局及 481/482/487 的 64 位布局，按成员读写并保留未改内容。[YU-RIS](engines/yuris.md) |
 | `archive.ypf474`、`archive.ypf482` | 474 读写、482 只读 | 已有适配器使用的版本专用入口。 |
 | `archive.will-v1` | `inspect`、`extract`、`rebuild` | 按扩展名分组、13 字节基础名。保留成员的存储字节，最多 64 MiB 的卷可回填。 |
 | `archive.pfs8` | `inspect`、`extract`、`rebuild` | Artemis PFS v8，使用索引派生的密钥流式读取和重建成员，受 32 位封包地址空间约束。 |
@@ -34,7 +34,7 @@ BGI 重建接受按原成员名提交的已解码 V1 脚本。输入和输出封
 | `rpa3-renpy-rpyc` | RPA3 中的 RPYC2 |
 | `renpy-mixed` | 同一加载根下的 `.rpy`、RPYC2 与 RPA3 |
 | `xp3-kirikiri-ks` | 无过滤器 XP3 中的 `.ks` |
-| `artemis-pfs8-ast` | PFS v8 中无跨卷路径冲突的 UTF-8 AST 2.0 |
+| `artemis-pfs8-ast` | PFS v8 中无跨卷路径冲突的 UTF-8 AST，支持 2.0 命名块、位置表及无版本声明的位置表 |
 | `nekopack4a-advscript2` | NEKOPACK4A 中无跨卷同名脚本的 CP932 ADVSCRIPT2 |
 | `flash-avm1-pool` | [Flash AVM1 顶层动作的 UTF-8 常量池](engines/flash-avm1.md) |
 | `system4-ain-msg1` | [AI2 封装内通过消息表和编码检查的 System4 AIN](engines/system4-ain14-msg1-fnl.md) |

@@ -153,6 +153,58 @@ class IndexedArchivesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "verified against named CatScene"):
             self.run_component("archive.kif", "inspect", keyExecutable=str(executable))
 
+    def test_plain_kif_keeps_directory_width_and_relocates_following_member(self):
+        for width in (32, 64):
+            def volume(data):
+                offset = 8 + 2 * (width + 8)
+                first = b"scene.cst".ljust(width, b"\0") + struct.pack("<II", offset, len(data))
+                second = b"media.bin".ljust(width, b"\0") + struct.pack("<II", offset + len(data), 4)
+                return b"KIF\0" + struct.pack("<I", 2) + first + second + data + b"keep"
+
+            with self.subTest(width=width):
+                self.source.write_bytes(volume(b"CatScene"))
+                replacement = self.root / "scene.cst"
+                replacement.write_bytes(b"CatScene extended")
+                output = self.root / f"rebuilt-{width}.int"
+                report = self.run_component("archive.kif", "rebuild", outputFile=str(output),
+                                            replacements={"scene.cst": str(replacement)})
+                self.assertEqual(report["changedCount"], 1)
+                self.assertEqual(output.read_bytes(), volume(replacement.read_bytes()))
+
+    def test_encrypted_kif_rebuild_matches_independent_writer_and_rejects_bad_record_copy(self):
+        # Stored records, payloads and expected changed hashes from the upstream INT writer.
+        key_slot = b"__key__.dat".ljust(64, b"\0") + struct.pack("<II", 456, 123456)
+        encrypted_script = bytes.fromhex("89764c828eb6332bc84fb4d4483f53666c2e")
+        media = bytes.fromhex("0216500e1943ba73caff063ecb03d941")
+        exe = self.root / "game.exe"
+        exe.touch()
+        replacement = self.root / "opening.cst"
+        replacement.write_bytes(b"CatScene\0" + "变长回填后重新读取".encode())
+        options = {"keyExecutable": str(exe), "replacements": {"opening.cst": str(replacement)}}
+        for prefixed, first, second, expected in (
+            (False, "32fde007ebe3bfff", "93ef6d7e89914858", "6438e812450fd7e17da107be10ffc0cd4346d1a2ebeb6cab631e0d2c5c38b10c"),
+            (True, "81b3c512c11c02ab", "c2ea25e7f9a9503e", "63a8458679101c1577891fca0f988b1aadcb8406a147e07544cf95799a581345"),
+        ):
+            script_record = b"vtDtxrx.zig".ljust(64, b"\0") + bytes.fromhex(first)
+            media_record = b"UbbVc.ZRL".ljust(64, b"\0") + bytes.fromhex(second)
+            header = struct.pack("<4sI", b"KIF\0", 3) + key_slot + script_record + media_record
+            payload = key_slot + encrypted_script + script_record + media if prefixed else encrypted_script + media
+            self.source.write_bytes(header + payload)
+            with self.subTest(prefixed=prefixed), patch("python.archives.catsystem2_int.extract_exe_password",
+                                                        return_value="verified-password"):
+                original = self.root / f"original-{prefixed}.int"
+                self.run_component("archive.kif", "rebuild", keyExecutable=str(exe), outputFile=str(original))
+                self.assertEqual(original.read_bytes(), header + payload)
+                output = self.root / f"rebuilt-{prefixed}.int"
+                report = self.run_component("archive.kif", "rebuild", outputFile=str(output), **options)
+                self.assertEqual(report["outputSha256"], expected)
+                if prefixed:
+                    self.source.write_bytes(header + bytes(len(key_slot)) + payload[len(key_slot):])
+                    rejected = self.root / "rejected.int"
+                    with self.assertRaisesRegex(ValueError, "prefix"):
+                        self.run_component("archive.kif", "rebuild", outputFile=str(rejected), **options)
+                    self.assertFalse(rejected.exists())
+
     def test_ypf_samples_keep_same_directory_command_table(self):
         script = (r"scenario\scene.ybn", b"YSTB" + bytes(28))
         companion = (r"scenario\YSC.YBN", b"command table")
@@ -169,10 +221,17 @@ class IndexedArchivesTest(unittest.TestCase):
         system = b"YSTB" + bytes(65532)
         members = [(f"scene/yst{number:05}.ybn", system) for number in range(3)]
         members.extend([("scene/yst00003.ybn", system * 3), ("scene/ysc.ybn", b"commands")])
-        for version, tail in ((466, 16), (482, 20)):
-            path = b"project\\script\\userscript\\story.txt"
-            catalog = struct.pack("<4sIIII", b"YSTL", version, 1, 3, len(path)) + path + bytes(tail)
-            for label, manifest, first in (("valid", catalog, 3), ("truncated", catalog[:-1], 0)):
+        for version, revision, tail, story_dir in ((466, 466, 16, "userscript"), (482, 482, 20, "userscript"),
+                                                  (487, 488, 20, "story")):
+            paths = [b"system.txt"] * 3 + [f"project\\script\\{story_dir}\\opening.txt".encode()]
+            catalog = struct.pack("<4sII", b"YSTL", revision, len(paths))
+            for index, path in enumerate(paths):
+                catalog += struct.pack("<II", index, len(path)) + path + bytes(tail)
+            cases = [("valid", catalog, 3), ("truncated", catalog[:-1], 0)]
+            if version == 487:
+                cases.append(("wrong-revision", catalog[:4] + struct.pack("<I", 487) + catalog[8:], 0))
+                cases.append(("wrong-index", catalog[:12] + struct.pack("<I", 9) + catalog[16:], 0))
+            for label, manifest, first in cases:
                 with self.subTest(version=version, catalog=label):
                     self.source.write_bytes(ypf(version, members + [("scene/yst_list.ybn", manifest)]))
                     result = archive.script_samples("Yuris", self.source, self.root / f"{version}-{label}")
@@ -184,7 +243,7 @@ class IndexedArchivesTest(unittest.TestCase):
         members = [(name, original) for name in ("a.ybn", "b.ybn", "c.ybn")]
         replacement = self.root / "replacement"
         replacement.write_bytes(updated)
-        for version in (466, 474, 481, 482):
+        for version in (466, 474, 481, 482, 487):
             with self.subTest(version=version):
                 data = ypf(version, members, packed=True, aliases={"b.ybn": "a.ybn", "c.ybn": "a.ybn"})
                 self.source.write_bytes(data)
@@ -214,6 +273,11 @@ class IndexedArchivesTest(unittest.TestCase):
         with patch.object(archive, "script_volume_index", side_effect=AssertionError("needs an extra module")):
             result = self.run_component("archive.ypf482", "inspect", verifyContents=True)
             self.assertEqual(result["verifiedEntries"], 1)
+            self.assertEqual(result["formatVersion"], 482)
+        self.source.write_bytes(ypf(487, [("a.ybn", b"a")]))
+        with self.assertRaises(ValueError):
+            self.run_component("archive.ypf482", "inspect")
+        self.assertEqual(self.run_component("archive.ypf", "inspect")["formatVersion"], 487)
         self.source.write_bytes(ypf(466, [("a.ybn", b"a"), ("b.ybn", b"b")], aliases={"b.ybn": "a.ybn"}))
         with self.assertRaisesRegex(ValueError, "overlapping YPF members"):
             self.run_component("archive.ypf", "inspect")
