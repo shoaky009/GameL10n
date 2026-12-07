@@ -4,13 +4,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gamel10n_translation::files::{FileError, hash_text, read_json, write_json};
+use gamel10n_translation::files::{
+    FileError, hash_text, persist_temp, read_json, stage_json_compact, write_json,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 use crate::{
     CoreError,
+    application::{NATIVE_EXTRACTION_FILE, StoredAnalysis},
     settings::project_settings_keys::{INDEXED_API_SETTINGS, RECOGNITION_GOAL},
     task_op,
 };
@@ -91,7 +95,7 @@ pub(crate) fn recognition_completed(summary: &Value) -> bool {
         }
 }
 
-/// Lightweight project list data. Opening the list never opens extraction payloads.
+/// Lightweight project list data. Extraction payloads are consulted only for interrupted commits.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectSummary {
@@ -144,6 +148,68 @@ struct ProjectIndex {
     extra: BTreeMap<String, Value>,
 }
 
+impl ProjectIndex {
+    fn update(&mut self, project: &GameProject) {
+        self.projects.retain(|entry| entry.id != project.id);
+        if !project.is_removed {
+            self.projects.push(ProjectSummary::from(project));
+        }
+    }
+}
+
+/// Only present in game.json between preparing an extraction and saving its summary.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingExtraction {
+    commit_id: Uuid,
+    next_extra: BTreeMap<String, Value>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectFile {
+    pending_extraction: Option<PendingExtraction>,
+    #[serde(flatten)]
+    project: GameProject,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtractionFile<'a> {
+    extraction_commit_id: Uuid,
+    #[serde(flatten)]
+    analysis: &'a StoredAnalysis,
+}
+
+fn read_project(path: &Path, repair: bool) -> Result<GameProject, FileError> {
+    let ProjectFile {
+        mut project,
+        pending_extraction,
+    } = read_json(path)?;
+    if let Some(pending) = pending_extraction {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ExtractionHeader {
+            extraction_commit_id: Option<Uuid>,
+        }
+        let native = path.with_file_name(NATIVE_EXTRACTION_FILE);
+        let committed = match read_json::<ExtractionHeader>(&native) {
+            Ok(header) => header.extraction_commit_id,
+            Err(FileError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        if committed == Some(pending.commit_id) {
+            project.extra = pending.next_extra;
+        }
+        if repair {
+            write_json(path, &project)?;
+        }
+    }
+    Ok(project)
+}
+
 pub(crate) struct ProjectStore {
     root: PathBuf,
     index: Mutex<ProjectIndex>,
@@ -154,7 +220,7 @@ impl ProjectStore {
     pub async fn open(root: PathBuf) -> Result<Self, CoreError> {
         let root = std::path::absolute(root)?;
         let index_root = root.clone();
-        let index = tokio::task::spawn_blocking(move || load_index(&index_root)).await??;
+        let index = tokio::task::spawn_blocking(move || load_index(&index_root, false)).await??;
         Ok(Self {
             root,
             index: Mutex::new(index),
@@ -168,7 +234,8 @@ impl ProjectStore {
 
     pub async fn reload(&self) -> Result<(), CoreError> {
         let root = self.root.clone();
-        *self.index.lock().await = tokio::task::spawn_blocking(move || load_index(&root)).await??;
+        *self.index.lock().await =
+            tokio::task::spawn_blocking(move || load_index(&root, false)).await??;
         Ok(())
     }
 
@@ -203,7 +270,7 @@ impl ProjectStore {
                 file.try_lock().map_err(|error| {
                     CoreError::InvalidData(format!("无法取得数据目录写入锁：{error}"))
                 })?;
-                let index = load_index(&root)?;
+                let index = load_index(&root, true)?;
                 if root.join(INDEX_PENDING_FILE).exists() {
                     persist_index(&root, &index, &pending_index_ids(&root)?)?;
                 }
@@ -261,16 +328,59 @@ impl ProjectStore {
         self.save_locked(project, &mut index).await
     }
 
+    /// The caller holds the project lock until the new summary and index are saved.
+    pub(crate) async fn write_extraction(
+        &self,
+        previous: GameProject,
+        project: &GameProject,
+        stored: StoredAnalysis,
+    ) -> Result<StoredAnalysis, CoreError> {
+        self.ensure_writable().await?;
+        let directory = self.directory(&project.id)?;
+        let root = self.root.clone();
+        let metadata = directory.join(GAME_METADATA_FILENAME);
+        let native = directory.join(NATIVE_EXTRACTION_FILE);
+        let commit_id = Uuid::new_v4();
+        let pending = PendingExtraction {
+            commit_id,
+            next_extra: project.extra.clone(),
+        };
+        let (stored, staged, native) =
+            tokio::task::spawn_blocking(move || -> Result<_, CoreError> {
+                let staged = stage_json_compact(
+                    &native,
+                    &ExtractionFile {
+                        extraction_commit_id: commit_id,
+                        analysis: &stored,
+                    },
+                )?;
+                Ok((stored, staged, native))
+            })
+            .await??;
+        let mut index = self.index.lock().await;
+        tokio::task::spawn_blocking(move || -> Result<(), CoreError> {
+            mark_index_pending(&root, &previous.id)?;
+            write_json(
+                &metadata,
+                &ProjectFile {
+                    project: previous,
+                    pending_extraction: Some(pending),
+                },
+            )?;
+            persist_temp(staged, &native)?;
+            Ok(())
+        })
+        .await??;
+        // The payload has committed even if saving game.json or the index now fails.
+        index.update(project);
+        Ok(stored)
+    }
+
     async fn save_locked(
         &self,
         project: &GameProject,
         index: &mut ProjectIndex,
     ) -> Result<(), CoreError> {
-        let mut next = index.clone();
-        next.projects.retain(|p| p.id != project.id);
-        if !project.is_removed {
-            next.projects.push(ProjectSummary::from(project));
-        }
         let path = self.directory(&project.id)?.join(GAME_METADATA_FILENAME);
         let root = self.root.clone();
         let saved = project.clone();
@@ -281,7 +391,7 @@ impl ProjectStore {
         })
         .await??;
         // game.json is authoritative, including when the derived index cannot be replaced.
-        *index = next;
+        index.update(project);
         let root = self.root.clone();
         let committed = index.clone();
         let committed_ids = vec![project.id.clone()];
@@ -339,7 +449,7 @@ impl ProjectStore {
 
     pub async fn get(&self, id: &str) -> Result<GameProject, CoreError> {
         let path = self.directory(id)?.join(GAME_METADATA_FILENAME);
-        match tokio::task::spawn_blocking(move || read_json::<GameProject>(&path)).await? {
+        match tokio::task::spawn_blocking(move || read_project(&path, false)).await? {
             Ok(project) => {
                 validate_project(&project, id)?;
                 Ok(project)
@@ -391,7 +501,7 @@ impl ProjectStore {
         let id = project_id(&directory)?;
         let game_path = self.directory(&id)?.join(GAME_METADATA_FILENAME);
         let mut project = if game_path.exists() {
-            let existing: GameProject = read_json(&game_path)?;
+            let existing = read_project(&game_path, false)?;
             validate_project(&existing, &id)?;
             existing
         } else {
@@ -416,7 +526,7 @@ impl ProjectStore {
     }
 }
 
-fn load_index(root: &Path) -> Result<ProjectIndex, CoreError> {
+fn load_index(root: &Path, repair: bool) -> Result<ProjectIndex, CoreError> {
     let path = root.join(INDEX_FILE);
     let pending = pending_index_ids(root)?;
     let mut index = if path.exists() {
@@ -442,7 +552,7 @@ fn load_index(root: &Path) -> Result<ProjectIndex, CoreError> {
                 if !path.is_file() {
                     continue;
                 }
-                let project: GameProject = read_json(&path)?;
+                let project = read_project(&path, repair)?;
                 validate_project(&project, &name)?;
                 if !project.is_removed {
                     projects.push(ProjectSummary::from(&project));
@@ -460,7 +570,7 @@ fn load_index(root: &Path) -> Result<ProjectIndex, CoreError> {
         index.projects.retain(|project| project.id != id);
         let path = root.join(GAMES_DIR).join(&id).join(GAME_METADATA_FILENAME);
         if path.exists() {
-            let project: GameProject = read_json(&path)?;
+            let project = read_project(&path, repair)?;
             validate_project(&project, &id)?;
             if !project.is_removed {
                 index.projects.push(ProjectSummary::from(&project));
@@ -485,9 +595,10 @@ fn pending_index_ids(root: &Path) -> Result<Vec<String>, CoreError> {
 
 fn mark_index_pending(root: &Path, id: &str) -> Result<(), CoreError> {
     let mut ids = pending_index_ids(root)?;
-    if !ids.iter().any(|pending| pending == id) {
-        ids.push(id.into());
+    if ids.iter().any(|pending| pending == id) {
+        return Ok(());
     }
+    ids.push(id.into());
     write_json(&root.join(INDEX_PENDING_FILE), &ids)?;
     Ok(())
 }
@@ -656,6 +767,91 @@ mod tests {
         drop(store);
         let recovered = ProjectStore::open(data).await.unwrap();
         assert_eq!(recovered.list("").await[0].name, "Updated");
+    }
+
+    #[tokio::test]
+    async fn interrupted_extraction_uses_the_summary_of_the_published_payload() {
+        for published in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let game = root.path().join("game");
+            fs::create_dir(&game).unwrap();
+            let data = root.path().join("data");
+            let store = ProjectStore::open(data.clone()).await.unwrap();
+            let mut previous = store.add(&game).await.unwrap();
+            previous.settings = json!({"targetLanguage": "ja"});
+            previous.extra.insert(
+                "analysis".into(),
+                json!({"unitCount": 2, "coveragePending": true}),
+            );
+            previous.extra.insert("materialsCleanup".into(), json!({}));
+            store.save(&previous).await.unwrap();
+            let mut next = previous.clone();
+            next.extra.insert(
+                "analysis".into(),
+                json!({"unitCount": 1, "coveragePending": false}),
+            );
+            next.extra.remove("materialsCleanup");
+            next.extra.insert("adapterVersion".into(), json!("2"));
+            let directory = store.directory(&previous.id).unwrap();
+            let native = directory.join(NATIVE_EXTRACTION_FILE);
+            let stored = StoredAnalysis {
+                schema_version: crate::application::ANALYSIS_SCHEMA_REFERENCE,
+                coverage_pending: false,
+                format: "fixture".into(),
+                source_directory: game,
+                resource_files: vec!["scene".into()],
+                source_hashes: BTreeMap::new(),
+                extraction: gamel10n_engines::protocol::ExtractionResult {
+                    units: vec![
+                        serde_json::from_value(json!({
+                            "id": "u1", "resourcePath": "scene", "locator": "1",
+                            "sourceText": "原文", "context": ""
+                        }))
+                        .unwrap(),
+                    ],
+                    warnings: vec![],
+                },
+                adapter: None,
+                probe: None,
+                fixed_output_encoding: None,
+            };
+            let mut older = serde_json::to_value(&stored).unwrap();
+            older["coveragePending"] = json!(true);
+            let mut second = older["extraction"]["units"][0].clone();
+            second["id"] = json!("u2");
+            second["locator"] = json!("2");
+            older["extraction"]["units"]
+                .as_array_mut()
+                .unwrap()
+                .push(second);
+            store
+                .write_extraction(previous.clone(), &next, stored)
+                .await
+                .unwrap();
+            if !published {
+                // An older schema had no commit ID. It remains on disk if publication is interrupted.
+                write_json(&native, &older).unwrap();
+            }
+            drop(store);
+            let expected = if published { &next } else { &previous };
+            let reopened = ProjectStore::open(data.clone()).await.unwrap();
+            assert_eq!(
+                reopened.list("").await[0].extra["analysis"],
+                expected.extra["analysis"]
+            );
+            assert_eq!(reopened.get(&next.id).await.unwrap().extra, expected.extra);
+            let extraction: StoredAnalysis = read_json(&native).unwrap();
+            assert_eq!(
+                extraction.extraction.units.len(),
+                expected.extra["analysis"]["unitCount"]
+            );
+            assert!(data.join(INDEX_PENDING_FILE).exists());
+            reopened.ensure_writable().await.unwrap();
+            let repaired: GameProject = read_json(&directory.join(GAME_METADATA_FILENAME)).unwrap();
+            assert_eq!(repaired.extra, expected.extra);
+            assert_eq!(repaired.settings, expected.settings);
+            assert!(!data.join(INDEX_PENDING_FILE).exists());
+        }
     }
 
     #[tokio::test]

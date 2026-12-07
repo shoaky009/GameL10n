@@ -1035,13 +1035,13 @@ impl EngineCatalog {
         let releases = releases
             .as_array_mut()
             .ok_or_else(|| invalid("引擎发布记录无效。"))?;
-        let published_at = chrono::Utc::now().to_rfc3339();
-        if !releases
-            .iter()
-            .any(|release| release.get("version").and_then(Value::as_str) == Some(version))
-        {
-            releases.push(json!({"id":id,"version":version,"activatedAt":published_at,"gameId":game.as_ref().map(|game| &game.game_id)}));
-        }
+        let published_at = if let Some(release) = find_release(releases, version) {
+            publication_date(Some(release), package_directory)
+        } else {
+            let activated_at = chrono::Utc::now().to_rfc3339();
+            releases.push(json!({"id":id,"version":version,"activatedAt":activated_at,"gameId":game.as_ref().map(|game| &game.game_id)}));
+            Some(activated_at)
+        };
         if let Some(excluded) = setting
             .get_mut("excludedVersions")
             .and_then(Value::as_array_mut)
@@ -1081,7 +1081,7 @@ impl EngineCatalog {
                 version: version.into(),
                 source: SOURCE_EXTERNAL,
                 exists: true,
-                published_at: Some(published_at),
+                published_at,
                 is_candidate: lifecycle.can_reuse(),
                 extra,
             },
@@ -1139,13 +1139,10 @@ impl EngineCatalog {
                 let releases = releases
                     .as_array_mut()
                     .ok_or_else(|| invalid("引擎发布记录无效。"))?;
-                let release = releases
-                    .iter()
-                    .find(|release| {
-                        property(release, "version").and_then(Value::as_str) == Some(version)
-                    })
+                let release = find_release(releases, version)
                     .cloned()
                     .unwrap_or_else(|| activation.clone());
+                let published_at = publication_date(Some(&release), &package);
                 releases.retain(|release| {
                     property(release, "version").and_then(Value::as_str) != Some(version)
                 });
@@ -1179,12 +1176,11 @@ impl EngineCatalog {
                         version: version.into(),
                         source: SOURCE_EXTERNAL,
                         exists: true,
-                        published_at: property(&activation, "activatedAt")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
+                        published_at: None,
                         is_candidate: false,
                         extra: BTreeMap::new(),
                     });
+                entry.published_at = published_at;
                 if entry.source == SOURCE_HISTORY {
                     entry.source = SOURCE_EXTERNAL;
                     entry.exists = true;
@@ -1563,11 +1559,12 @@ fn load_index(root: &Path) -> Result<LibraryIndex, CoreError> {
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                let released: HashSet<_> = setting["releases"]
+                let releases: std::collections::HashMap<_, _> = setting["releases"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|v| v["version"].as_str())
+                    .rev() // The first recorded release owns the publication date.
+                    .filter_map(|release| Some((property(release, "version")?.as_str()?, release)))
                     .collect();
                 let excluded: HashSet<_> = setting["excludedVersions"]
                     .as_array()
@@ -1576,13 +1573,18 @@ fn load_index(root: &Path) -> Result<LibraryIndex, CoreError> {
                     .filter_map(Value::as_str)
                     .collect();
                 for (version, entry) in &mut family.versions {
+                    let release = releases.get(version.as_str()).copied();
+                    if let Some(release) = release {
+                        let package = root.join(PACKAGES_DIR).join(id).join(version);
+                        entry.published_at = publication_date(Some(release), &package);
+                    }
                     let lifecycle = lifecycle(setting, version)?;
                     if setting
                         .get("versionLifecycle")
                         .and_then(|values| values.get(version))
                         .is_some()
                     {
-                        entry.is_candidate = released.contains(version.as_str())
+                        entry.is_candidate = release.is_some()
                             && !excluded.contains(version.as_str())
                             && lifecycle.can_reuse();
                         entry.extra.insert("lifecycle".into(), json!(lifecycle));
@@ -1619,6 +1621,25 @@ fn validate_index(index: &LibraryIndex) -> Result<(), CoreError> {
         }
     }
     Ok(())
+}
+
+fn find_release<'a>(releases: &'a [Value], version: &str) -> Option<&'a Value> {
+    releases
+        .iter()
+        .find(|release| property(release, "version").and_then(Value::as_str) == Some(version))
+}
+
+/// Legacy packages may only retain the verification timestamp.
+fn publication_date(release: Option<&Value>, package: &Path) -> Option<String> {
+    release
+        .and_then(|release| property(release, "activatedAt"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            let path = safe_path(package, "verification.json").ok().filter(|path| path.is_file())?;
+            let verification: Value = read_bounded_json(&path, MAX_VERIFICATION_JSON_BYTES).ok()?;
+            Some(property(&verification, "verifiedAt")?.as_str()?.to_owned())
+        })
 }
 
 fn rebuild_index(root: &Path) -> Result<LibraryIndex, CoreError> {
@@ -1736,32 +1757,18 @@ fn rebuild_index(root: &Path) -> Result<LibraryIndex, CoreError> {
                 continue;
             }
             let setting = state.get("families").and_then(|families| families.get(id));
-            let candidate = setting
+            let release = setting
                 .and_then(|setting| setting.get("releases"))
                 .and_then(Value::as_array)
-                .is_some_and(|releases| {
-                    releases.iter().any(|release| {
-                        release.get("version").and_then(Value::as_str) == Some(version)
-                    })
-                })
+                .and_then(|releases| find_release(releases, version));
+            let candidate = release.is_some()
                 && !setting
                     .and_then(|setting| setting.get("excludedVersions"))
                     .and_then(Value::as_array)
                     .is_some_and(|excluded| {
                         excluded.iter().any(|item| item.as_str() == Some(version))
                     });
-            let published_at = safe_path(&directory, "verification.json")
-                .ok()
-                .filter(|path| path.is_file())
-                .and_then(|path| {
-                    read_bounded_json::<Value>(&path, MAX_VERIFICATION_JSON_BYTES).ok()
-                })
-                .and_then(|value| {
-                    value
-                        .get("verifiedAt")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                });
+            let published_at = publication_date(release, &directory);
             let stored = index
                 .families
                 .entry(id.into())
@@ -2299,6 +2306,51 @@ mod tests {
     }
 
     #[test]
+    fn registered_release_keeps_its_publication_date_after_reuse_and_rebuild() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = EngineCatalog::from_extensions_root(root.path()).unwrap();
+        let package = root.path().join("packages/engine.fixture/v1");
+        fs::create_dir_all(&package).unwrap();
+        write_json(
+            &package.join(PACKAGE_MANIFEST_FILE),
+            &json!({
+                "id":"engine.fixture", "version":"v1",
+                "family":{"kind":"engine","key":"fixture","name":"Fixture"}
+            }),
+        )
+        .unwrap();
+        catalog.register_package(&package, None).unwrap();
+        let date = || {
+            catalog.family("engine.fixture").unwrap().versions[0]
+                .published_at
+                .clone()
+        };
+        let first = date().unwrap();
+        catalog.register_package(&package, None).unwrap();
+        assert_eq!(date().as_deref(), Some(first.as_str()));
+        fs::remove_file(root.path().join(LIBRARY_INDEX_FILE)).unwrap();
+        catalog.refresh().unwrap();
+        assert_eq!(date().as_deref(), Some(first.as_str()));
+
+        let legacy_date = "2026-01-01T00:00:00Z";
+        let mut state = load_state(root.path()).unwrap();
+        state["families"]["engine.fixture"]["releases"][0]
+            .as_object_mut().unwrap().remove("activatedAt");
+        write_json(&root.path().join(LIBRARY_STATE_FILE), &state).unwrap();
+        write_json(&package.join("verification.json"), &json!({"verifiedAt":legacy_date})).unwrap();
+        catalog.refresh().unwrap();
+        assert_eq!(date().as_deref(), Some(legacy_date));
+        catalog.register_package(&package, None).unwrap();
+        assert_eq!(date().as_deref(), Some(legacy_date));
+        fs::remove_file(root.path().join(LIBRARY_INDEX_FILE)).unwrap();
+        catalog.refresh().unwrap();
+        assert_eq!(date().as_deref(), Some(legacy_date));
+        fs::remove_file(package.join("verification.json")).unwrap();
+        catalog.register_package(&package, None).unwrap();
+        assert_eq!(date(), None);
+    }
+
+    #[test]
     fn trial_history_preserves_source_reuse_and_runtime_matching_policy() {
         let root = tempfile::tempdir().unwrap();
         let package = root.path().join("packages/engine.fixture/v1");
@@ -2528,6 +2580,10 @@ mod tests {
 
         catalog.forget_game(game_id).unwrap();
 
+        assert_eq!(
+            catalog.family(id).unwrap().versions[0].published_at.as_deref(),
+            activation["activatedAt"].as_str()
+        );
         assert!(!pin_directory.exists());
         assert!(unrelated_pin.is_file());
         assert_eq!(
@@ -2542,12 +2598,11 @@ mod tests {
         let state = load_state(root.path()).unwrap();
         assert_eq!(state["families"][id]["releases"], json!([activation]));
         fs::remove_file(index_path).unwrap();
+        let rebuilt = EngineCatalog::from_extensions_root(root.path()).unwrap();
+        assert_eq!(rebuilt.candidate_package_directories().unwrap(), [package]);
         assert_eq!(
-            EngineCatalog::from_extensions_root(root.path())
-                .unwrap()
-                .candidate_package_directories()
-                .unwrap(),
-            [package]
+            rebuilt.family(id).unwrap().versions[0].published_at.as_deref(),
+            activation["activatedAt"].as_str()
         );
     }
 

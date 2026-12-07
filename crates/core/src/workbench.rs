@@ -1144,8 +1144,9 @@ impl Application {
     pub(crate) async fn current_workbench_summary(
         &self,
         id: &str,
+        project: Arc<tokio::sync::OwnedMutexGuard<()>>,
     ) -> Result<Option<WorkbenchSummary>, CoreError> {
-        if let Some(summary) = self.disk_summary(id).await? {
+        if let Some(summary) = self.disk_summary(id, project).await? {
             return Ok(Some(summary));
         }
         let Some(analysis) = self.cached_analysis(id).await? else {
@@ -1159,11 +1160,11 @@ impl Application {
     pub(crate) async fn diff_workbench_against_patch(
         &self,
         id: &str,
-        mut baseline: HashMap<String, String>,
-        ignored_missing: HashSet<String>,
+        baseline: Arc<crate::library::PatchBaseline>,
+        project: Arc<tokio::sync::OwnedMutexGuard<()>>,
     ) -> Result<Option<(WorkbenchSummary, crate::library::PatchTranslationDiff)>, CoreError> {
         if let Some(result) = self
-            .disk_diff_against_patch(id, baseline.clone(), ignored_missing.clone())
+            .disk_diff_against_patch(id, Arc::clone(&baseline), project)
             .await?
         {
             return Ok(Some(result));
@@ -1174,24 +1175,15 @@ impl Application {
         let (analysis, workbench) = self.workbench_for(id, Some(analysis)).await?;
         let wb = workbench.lock().await;
         let units = &analysis.extraction().units;
-        let mut diff = crate::library::PatchTranslationDiff::default();
+        let mut diff = baseline.start_diff();
         for (index, unit) in units.iter().enumerate() {
             let row = wb.rows.get(&index);
             if row.is_some_and(|r| !r.issues.is_empty()) {
                 diff.invalid_units += 1;
             }
             let current = row.and_then(RowState::text);
-            match (current, baseline.remove(&unit.id)) {
-                (Some(curr), Some(old)) if curr != old => diff.modified += 1,
-                (Some(_), None) => diff.added += 1,
-                (None, Some(_)) if !ignored_missing.contains(&unit.id) => diff.removed += 1,
-                _ => {}
-            }
+            baseline.compare(&mut diff, &unit.id, &unit.source_text, current);
         }
-        diff.removed += baseline
-            .keys()
-            .filter(|id| !ignored_missing.contains(id.as_str()))
-            .count();
         Ok(Some((wb.summary(units.len()), diff)))
     }
 

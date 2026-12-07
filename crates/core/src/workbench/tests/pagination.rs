@@ -1,6 +1,65 @@
 use super::*;
 
 #[tokio::test]
+async fn patch_diff_compares_effective_text_for_current_and_legacy_majiro_builds() {
+    use gamel10n_translation::files::write_json;
+    let (_root, app, id, _) = fixture().await;
+    let directory = app.project_directory(&id).unwrap();
+    let build = "patches/majiro";
+    std::fs::create_dir_all(directory.join(build)).unwrap();
+    write_json(
+        &directory.join(format!(
+            "{build}{}",
+            crate::engine_tasks::PATCH_TEXTS_SUFFIX
+        )),
+        &serde_json::json!({"1":"你好[name]", "2":"再见"}),
+    )
+    .unwrap();
+    app.save_translation_edit(&id, "2", " 再见 ".into(), false)
+        .await
+        .unwrap();
+    let latest = directory.join(crate::engine_tasks::LATEST_PATCH_RESULT_FILE);
+    let mut record = serde_json::json!({
+        "patchDirectory": build,
+        "adapterVersionRef": {"adapterId":"vntextpatch-majiro","version":"1"}
+    });
+    for (policy, expected) in [
+        (None, 0),
+        (Some("verbatim"), 1),
+        (Some("sourceBoundedWhitespace"), 0),
+    ] {
+        if let Some(policy) = policy {
+            record["textPolicy"] = policy.into();
+        }
+        write_json(&latest, &record).unwrap();
+        let diff = app
+            .project_patch_status(&id)
+            .await
+            .unwrap()
+            .translation_diff
+            .unwrap();
+        assert_eq!(diff.modified, expected);
+    }
+    let _task = app
+        .begin(&id, crate::task_op::TRANSLATE, "翻译中")
+        .await
+        .unwrap();
+    assert_eq!(
+        app.project_patch_status(&id)
+            .await
+            .unwrap()
+            .translation_diff
+            .unwrap()
+            .changed(),
+        0
+    );
+    assert_eq!(
+        app.workbench_row(&id, "2").await.unwrap().text.as_deref(),
+        Some(" 再见 ")
+    );
+}
+
+#[tokio::test]
 async fn category_filters_match_stored_adapter_kinds() {
     use gamel10n_translation::files::{read_json, write_json};
     let (_root, app, id, _) = fixture().await;

@@ -309,6 +309,13 @@ struct CommitState {
     memory: TranslationMemory,
     issues: Vec<RecordedIssue>,
 }
+#[derive(Default)]
+struct CommittedResponse {
+    // Receipt settlement follows the paid result, even when a draft overrides the visible text.
+    settled_keys: HashSet<String>,
+    effective: BTreeMap<String, String>,
+}
+
 struct CommitOptions {
     candidate_only: bool,
     retranslation_id: Option<String>,
@@ -515,7 +522,7 @@ impl TranslationEngine {
         intent: TranslationIntent,
         response: TranslationResponse,
         mut state: CommitState,
-    ) -> Result<(CommitState, BTreeMap<String, String>), ExecutionError> {
+    ) -> Result<(CommitState, CommittedResponse), ExecutionError> {
         let engine = self.clone();
         let units: Vec<_> = units.iter().map(|unit| (*unit).clone()).collect();
         let policy = policy.clone();
@@ -541,9 +548,9 @@ impl TranslationEngine {
         intent: &TranslationIntent,
         response: &TranslationResponse,
         state: &mut CommitState,
-    ) -> Result<BTreeMap<String, String>, ExecutionError> {
+    ) -> Result<CommittedResponse, ExecutionError> {
         let CommitState { memory, issues } = state;
-        let mut completed = BTreeMap::new();
+        let mut committed = CommittedResponse::default();
         let translations: HashMap<_, _> = intent
             .units
             .iter()
@@ -559,33 +566,50 @@ impl TranslationEngine {
         store.update(|edits| -> Result<_, ExecutionError> {
             let mut changes = EditChanges::default();
             for unit in units {
-                // A resumed retranslation preserves edits already saved by the same task.
-                if options.retranslation_id.is_some()
-                    && let Some(edit) = edits
-                        .find(unit, &policy.target_language)
-                        .filter(|edit| edit.retranslation_id == options.retranslation_id)
-                {
-                    completed.insert(unit.id.clone(), edit.text.clone());
-                    continue;
-                }
                 let key = memory_key(unit, policy);
-                let Some(text) = translations.get(key.as_str()) else {
+                let response_text = translations.get(key.as_str()).copied();
+                let validation =
+                    response_text.map_or_else(Vec::new, |text| text::validate(unit, text));
+                if response_text.is_some() && validation.is_empty() {
+                    committed.settled_keys.insert(key.clone());
+                }
+                let ordinary = !options.candidate_only && options.retranslation_id.is_none();
+                if ordinary
+                    && validation.is_empty()
+                    && let Some(text) = response_text
+                {
+                    entries.insert(
+                        key.clone(),
+                        MemoryEntry {
+                            key: None,
+                            source_text: unit.source_text.clone(),
+                            context: unit.context.clone(),
+                            translation: text.clone(),
+                            provider: intent.provider.clone(),
+                            created_at: now(),
+                        },
+                    );
+                }
+                // Preserve drafts saved during a request and edits already committed by a resumed retranslation.
+                let saved_edit = edits.find(unit, &policy.target_language).filter(|edit| {
+                    !options.candidate_only
+                        && (ordinary || edit.retranslation_id == options.retranslation_id)
+                });
+                let (text, validation) = if let Some(edit) = saved_edit {
+                    (&edit.text, text::validate(unit, &edit.text))
+                } else if let Some(text) = response_text {
+                    (text, validation)
+                } else {
                     continue;
                 };
-                let validation = text::validate(unit, text);
                 issues.retain(|issue| issue.unit_id.as_deref() != Some(&unit.id));
                 if !validation.is_empty() {
-                    issues.extend(validation.into_iter().map(|issue| RecordedIssue {
-                        code: issue.code,
-                        message: issue.message,
-                        unit_id: Some(unit.id.clone()),
-                        memory_key: Some(key.clone()),
-                    }));
+                    issues.extend(record_validation_issues(validation, &key));
                     continue;
                 }
-                if options.candidate_only || options.retranslation_id.is_some() {
+                if !ordinary && saved_edit.is_none() {
                     let mut edit =
-                        TranslationEdit::new(unit, &policy.target_language, (*text).clone(), false);
+                        TranslationEdit::new(unit, &policy.target_language, text.clone(), false);
                     edit.is_generated = true;
                     edit.origin = crate::storage::TranslationOrigin::Automatic;
                     if options.candidate_only {
@@ -595,26 +619,17 @@ impl TranslationEngine {
                         changes.entries.insert(unit.id.clone(), Some(edit));
                         changes.candidates.insert(unit.id.clone(), None);
                     }
-                } else {
-                    entries.insert(
-                        key,
-                        MemoryEntry {
-                            key: None,
-                            source_text: unit.source_text.clone(),
-                            context: unit.context.clone(),
-                            translation: (*text).clone(),
-                            provider: intent.provider.clone(),
-                            created_at: now(),
-                        },
-                    );
                 }
-                completed.insert(unit.id.clone(), (*text).clone());
+                if options.retranslation_id.is_some() && saved_edit.is_some() {
+                    committed.settled_keys.insert(key);
+                }
+                committed.effective.insert(unit.id.clone(), text.clone());
             }
             Ok(((), changes))
         })?;
         memory.store_batch(entries.into_iter().collect())?;
         write_json(&self.directory.join(TRANSLATION_ERRORS_FILE), issues)?;
-        Ok(completed)
+        Ok(committed)
     }
 
     fn import_legacy_receipts(&self, journal: &mut ExecutionJournal) -> Result<(), ExecutionError> {
@@ -740,6 +755,27 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         )?)
     }
 
+    /// An ordinary translation respects the user's draft even when it needs correction.
+    fn reuse_saved_edit(
+        &mut self,
+        unit: &TranslationUnit,
+        edit: &TranslationEdit,
+        issues: &mut Vec<RecordedIssue>,
+    ) -> Result<(), ExecutionError> {
+        let validation = text::validate(unit, &edit.text);
+        if validation.is_empty() {
+            self.completed.insert(&unit.id, &edit.text)?;
+            self.cache_hits += 1;
+        } else {
+            self.failed.insert(unit.id.clone());
+            issues.extend(record_validation_issues(
+                validation,
+                &memory_key(unit, self.policy),
+            ));
+        }
+        Ok(())
+    }
+
     fn resolve_manual_edits(
         &mut self,
         units: &[&TranslationUnit],
@@ -805,6 +841,18 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             translations,
         })
     }
+}
+
+fn record_validation_issues(
+    validation: Vec<crate::ValidationIssue>,
+    key: &str,
+) -> impl Iterator<Item = RecordedIssue> {
+    validation.into_iter().map(move |issue| RecordedIssue {
+        code: issue.code,
+        message: issue.message,
+        unit_id: issue.unit_id,
+        memory_key: Some(key.to_owned()),
+    })
 }
 
 fn mark_failed(
@@ -939,6 +987,147 @@ mod tests {
             max_concurrency: None,
         })
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn invalid_drafts_block_cache_hits_and_requests_until_corrected() {
+        let directory = tempfile::tempdir().unwrap();
+        let units = [
+            unit("first", "Hello {name}"),
+            unit("second", "Goodbye {name}"),
+        ];
+        let policy = TranslationPolicy::default();
+        let store = EditStore::open(directory.path()).unwrap();
+        let save = |unit: &TranslationUnit, text: &str| {
+            store
+                .update::<_, StorageError>(|_| {
+                    Ok((
+                        (),
+                        EditChanges {
+                            entries: BTreeMap::from([(
+                                unit.id.clone(),
+                                Some(TranslationEdit::new(
+                                    unit,
+                                    &policy.target_language,
+                                    text.into(),
+                                    false,
+                                )),
+                            )]),
+                            ..Default::default()
+                        },
+                    ))
+                })
+                .unwrap();
+        };
+        save(&units[0], "您好");
+        let provider = provider();
+        let engine = TranslationEngine::new(directory.path().into(), None);
+        let result = engine
+            .run(
+                &units,
+                std::slice::from_ref(&provider),
+                &policy,
+                &Default::default(),
+                &CancellationToken::new(),
+                |progress| {
+                    if progress.stage == STAGE_CACHE_LOOKUP
+                        && progress.message.starts_with("已加载")
+                    {
+                        save(&units[1], "再见");
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (result.completed, result.failed, result.cache_hits),
+            (0, 2, 0)
+        );
+        assert_eq!(provider.request_count(), 0);
+        let issues = load_issues(directory.path());
+        assert_eq!(issues.len(), 2);
+        assert!(
+            issues
+                .iter()
+                .all(|issue| issue.code == "placeholder-mismatch")
+        );
+        assert_eq!(
+            TranslationEdits::load(directory.path()).unwrap().entries["first"].text,
+            "您好"
+        );
+
+        save(&units[0], "您好 {name}");
+        let next = engine
+            .run(
+                &units,
+                std::slice::from_ref(&provider),
+                &policy,
+                &Default::default(),
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!((next.completed, next.failed, next.cache_hits), (1, 1, 1));
+        assert_eq!(provider.request_count(), 0);
+        assert_eq!(
+            load_issues(directory.path())[0].unit_id.as_deref(),
+            Some("second")
+        );
+    }
+
+    #[tokio::test]
+    async fn draft_saved_during_a_request_keeps_the_paid_model_result_in_memory() {
+        let directory = tempfile::tempdir().unwrap();
+        let units = [unit("line", "Hello")];
+        let policy = TranslationPolicy::default();
+        let store = EditStore::open(directory.path()).unwrap();
+        let server = mock_once(
+            200,
+            json!({"choices":[{"finish_reason":"stop","message":{"content":"{\"0\":\"你好\"}"}}]}),
+        );
+        let result = TranslationEngine::new(directory.path().into(), None)
+            .run(
+                &units,
+                &[local_provider(server.0)],
+                &policy,
+                &Default::default(),
+                &CancellationToken::new(),
+                |progress| {
+                    if progress.stage == STAGE_TRANSLATING
+                        && progress.message.starts_with("正在使用")
+                    {
+                        let draft = TranslationEdit::new(
+                            &units[0],
+                            &policy.target_language,
+                            String::new(),
+                            false,
+                        );
+                        store
+                            .update::<_, StorageError>(|_| {
+                                Ok((
+                                    (),
+                                    EditChanges {
+                                        entries: BTreeMap::from([("line".into(), Some(draft))]),
+                                        ..Default::default()
+                                    },
+                                ))
+                            })
+                            .unwrap();
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        server.2.join().unwrap();
+        assert_eq!((result.completed, result.failed), (0, 1));
+        assert_eq!(load_issues(directory.path())[0].code, "empty-translation");
+        let mut memory = TranslationMemory::load(directory.path().join(MEMORY_DIR), None).unwrap();
+        assert_eq!(memory.find(&units[0], &policy).unwrap(), Some("你好"));
+        assert_eq!(
+            TranslationEdits::load(directory.path()).unwrap().entries["line"].text,
+            ""
+        );
     }
 
     #[tokio::test]

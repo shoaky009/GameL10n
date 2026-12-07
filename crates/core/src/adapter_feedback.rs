@@ -59,7 +59,12 @@ impl Application {
         let game = self.store.get(id).await?.game_directory;
         let journal = PatchInstaller::new(self.project_directory(id)?).read_journal(&game)?;
         match journal.confirmed_installation() {
-            Some(receipt) => self.patch_by_id(id, &receipt.patch_id),
+            Some(receipt) => Ok(self.patch_by_id(id, &receipt.patch_id)?.map(|mut patch| {
+                if let Some(is_trial) = receipt.is_trial {
+                    patch.is_trial = is_trial;
+                }
+                patch
+            })),
             None => Ok(None),
         }
     }
@@ -215,7 +220,15 @@ impl Application {
         }
         self.log(id, &message).await?;
         drop(_project);
-        let _ = self.sync_project_library_state(id, None, None).await;
+        if let Err(error) = self
+            .sync_project_library_state(id, crate::library::LibraryRefresh::Metadata)
+            .await
+        {
+            self.report_task_warning(
+                id,
+                &format!("运行反馈已保存，项目列表摘要暂未刷新：{error}"),
+            );
+        }
         if registered
             && is_current
             && status == TEST_STATUS_PASSED

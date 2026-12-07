@@ -94,7 +94,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         && keys.contains(memory_key(unit, policy).as_str())
                 })
                 .collect();
-            let (committed, updates) = self
+            let (committed, outcome) = self
                 .engine
                 .commit_response(
                     &recovery_units,
@@ -106,16 +106,6 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                 )
                 .await?;
             state = committed;
-            let successful: HashSet<_> = recovery_units
-                .iter()
-                .filter(|unit| updates.contains_key(&unit.id))
-                .map(|unit| memory_key(unit, policy))
-                .collect();
-            for (id, text) in updates {
-                if selected.is_none_or(|ids| ids.contains(id.as_str())) {
-                    self.completed.insert(&id, &text)?;
-                }
-            }
             let compatible: HashSet<_> = recovery_units
                 .iter()
                 .map(|unit| memory_key(unit, policy))
@@ -131,13 +121,13 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         .request
                         .units
                         .iter()
-                        .all(|unit| successful.contains(&unit.memory_key))
+                        .all(|unit| outcome.settled_keys.contains(&unit.memory_key))
                 {
                     let mut unresolved = receipt.clone();
                     unresolved
                         .request
                         .units
-                        .retain(|unit| !successful.contains(&unit.memory_key));
+                        .retain(|unit| !outcome.settled_keys.contains(&unit.memory_key));
                     unresolved.response = None;
                     unresolved_receipts.push((receipt_key.clone(), unresolved));
                 } else {
@@ -170,12 +160,15 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
     ) -> Result<(), ExecutionError> {
         let options = self.options;
         let policy = self.policy;
+        let mut draft_issues = Vec::new();
         let history_units = edit_store.read(|edits| -> Result<Vec<_>, ExecutionError> {
             let mut history_units = Vec::new();
             for unit in units {
                 cancelled(self.cancellation)?;
                 if options.candidate_only {
-                    if let Some(candidate) = edits.candidate(unit, &policy.target_language) {
+                    if let Some(candidate) = edits.candidate(unit, &policy.target_language)
+                        && text::validate(unit, &candidate.text).is_empty()
+                    {
                         self.completed.insert(&unit.id, &candidate.text)?;
                         self.cache_hits += 1;
                     }
@@ -188,8 +181,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     continue;
                 }
                 if let Some(edit) = edit {
-                    self.completed.insert(&unit.id, &edit.text)?;
-                    self.cache_hits += 1;
+                    self.reuse_saved_edit(unit, edit, &mut draft_issues)?;
                 } else {
                     history_units.push(*unit);
                 }
@@ -216,8 +208,9 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             issue
                 .unit_id
                 .as_ref()
-                .is_none_or(|id| !self.completed.contains_key(id))
+                .is_none_or(|id| !self.completed.contains_key(id) && !self.failed.contains(id))
         });
+        state.issues.extend(draft_issues);
         self.save_issues(&state.issues)
     }
 
@@ -230,10 +223,9 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         let options = self.options;
         let mut groups = Vec::<Vec<&TranslationUnit>>::new();
         let mut by_key = HashMap::<String, usize>::new();
-        for unit in units
-            .iter()
-            .filter(|unit| !self.completed.contains_key(&unit.id))
-        {
+        for unit in units.iter().filter(|unit| {
+            !self.completed.contains_key(&unit.id) && !self.failed.contains(&unit.id)
+        }) {
             let key = memory_key(unit, policy);
             let index = *by_key.entry(key).or_insert_with(|| {
                 let index = groups.len();

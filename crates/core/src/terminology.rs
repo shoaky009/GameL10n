@@ -373,7 +373,7 @@ impl Application {
             id,
             &project.settings,
             json!({project_settings_keys::TERMINOLOGY: merged}),
-            &guard,
+            guard,
         )
         .await
     }
@@ -391,7 +391,7 @@ impl Application {
             id,
             &project.settings,
             json!({project_settings_keys::TERMINOLOGY: terminology}),
-            &guard,
+            guard,
         )
         .await
     }
@@ -409,7 +409,7 @@ impl Application {
         let guard = self.lock_project(id).await?;
         self.ensure_writable().await?;
         let project = self.store.get(id).await?;
-        self.save_with_terminology(id, &project.settings, updates, &guard)
+        self.save_with_terminology(id, &project.settings, updates, guard)
             .await
             .map(Some)
     }
@@ -419,7 +419,7 @@ impl Application {
         id: &str,
         settings: &Value,
         updates: Value,
-        guard: &tokio::sync::OwnedMutexGuard<()>,
+        guard: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<TerminologySaveResult, CoreError> {
         let terminology = updates[project_settings_keys::TERMINOLOGY].clone();
         let before = parse_terminology(&settings[project_settings_keys::TERMINOLOGY]);

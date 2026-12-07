@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use gamel10n_translation::{TranslationUnit, ValidationResult, text::FixedOutputEncoding};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::EngineError;
 
@@ -66,14 +67,7 @@ impl AdapterRequest {
     }
 
     pub fn set_probe_context(&mut self, probe: &ProbeResult) {
-        self.extra.insert(
-            "originalExecutable".into(),
-            serde_json::json!(probe.original_executable),
-        );
-        if !probe.build_hints.is_empty() {
-            self.extra
-                .insert("buildHints".into(), serde_json::json!(probe.build_hints));
-        }
+        self.extra.extend(probe.request_context());
     }
 
     /// Attaches a complete partial selection from a source-bound extraction with unique IDs.
@@ -116,6 +110,19 @@ pub struct ProbeResult {
 }
 
 impl ProbeResult {
+    /// Protocol fields from bounded discovery that affect subsequent adapter requests.
+    pub fn request_context(&self) -> BTreeMap<String, Value> {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "originalExecutable".into(),
+            serde_json::json!(self.original_executable),
+        );
+        if !self.build_hints.is_empty() {
+            fields.insert("buildHints".into(), serde_json::json!(self.build_hints));
+        }
+        fields
+    }
+
     /// The input translations must be representable in this encoding before patch generation.
     pub fn fixed_output_encoding(&self) -> Result<Option<FixedOutputEncoding>, EngineError> {
         self.build_hints

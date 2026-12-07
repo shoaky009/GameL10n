@@ -1,5 +1,6 @@
 //! Durable proofreading operations shared by committed pages and live translation previews.
 use super::*;
+use crate::library::{EditedText, LibraryRefresh};
 use gamel10n_translation::edits::EditStore;
 
 pub(super) enum Edit {
@@ -10,6 +11,12 @@ pub(super) enum Edit {
     Discard,
 }
 pub(super) type EditableRow = (usize, TranslationUnit, RowState);
+
+pub(super) struct CommittedEdit {
+    entries: usize,
+    changed_text: Option<EditedText>,
+}
+
 impl Edit {
     pub(super) fn commit(
         &self,
@@ -17,13 +24,14 @@ impl Edit {
         language: &str,
         encoding: Option<FixedOutputEncoding>,
         rows: &[EditableRow],
-    ) -> Result<usize, CoreError> {
+    ) -> Result<CommittedEdit, CoreError> {
         store.update(|saved| {
             let mut changes = EditChanges::default();
+            let mut changed_text = None;
             for (_, unit, base) in rows {
                 let mut row = base.clone();
                 row.read_edits(saved, unit, language, encoding);
-                match self {
+                let entry = match self {
                     Self::Save(text, reviewed) => {
                         if *reviewed && !validate_text(unit, text, encoding).is_empty() {
                             return Err(CoreError::InvalidData(
@@ -38,7 +46,7 @@ impl Edit {
                         edit.retranslation_id = saved
                             .find(unit, language)
                             .and_then(|e| e.retranslation_id.clone());
-                        changes.entries.insert(unit.id.clone(), Some(edit));
+                        Some(edit)
                     }
                     Self::Review(reviewed) => {
                         let Some(text) = row.text() else { continue };
@@ -54,7 +62,7 @@ impl Edit {
                         edit.origin = row.origin();
                         edit.is_generated = false;
                         edit.updated_at = gamel10n_translation::storage::now();
-                        changes.entries.insert(unit.id.clone(), Some(edit));
+                        Some(edit)
                     }
                     Self::Adopt => {
                         let mut candidate =
@@ -66,18 +74,37 @@ impl Edit {
                         candidate.retranslation_id = saved
                             .find(unit, language)
                             .and_then(|e| e.retranslation_id.clone());
-                        changes.entries.insert(unit.id.clone(), Some(candidate));
                         changes.candidates.insert(unit.id.clone(), None);
+                        Some(candidate)
                     }
                     Self::Undo | Self::Discard => {
-                        if matches!(self, Self::Undo) {
-                            changes.entries.insert(unit.id.clone(), None);
-                        }
                         changes.candidates.insert(unit.id.clone(), None);
+                        if matches!(self, Self::Discard) {
+                            continue;
+                        }
+                        None
                     }
+                };
+                let new_text = entry
+                    .as_ref()
+                    .map(|edit| edit.text.as_str())
+                    .or(row.model.as_deref());
+                if changed_text.is_none() && new_text != row.text() {
+                    changed_text = Some(EditedText {
+                        id: unit.id.clone(),
+                        source: unit.source_text.clone(),
+                        text: new_text.map(str::to_owned),
+                    });
                 }
+                changes.entries.insert(unit.id.clone(), entry);
             }
-            Ok((changes.entries.len(), changes))
+            Ok((
+                CommittedEdit {
+                    entries: changes.entries.len(),
+                    changed_text,
+                },
+                changes,
+            ))
         })
     }
 }
@@ -100,42 +127,47 @@ impl Application {
             .cloned()
             .collect::<Vec<_>>();
         let operation = Arc::new(operation);
-        if let Some((count, summary)) = self
+        let (committed, summary) = if let Some(result) = self
             .disk_edit(id, guard.clone(), keys.clone(), Arc::clone(&operation))
             .await?
         {
             self.workbenches.lock().await.remove(id);
-            drop(guard);
-            let _ = self
-                .sync_project_library_state(id, Some(&summary), None)
-                .await;
-            return Ok(count);
+            result
+        } else {
+            let (analysis, workbench) = self.workbench(id).await?;
+            tokio::task::spawn_blocking(move || {
+                let mut wb = workbench.blocking_lock();
+                let units = &analysis.extraction().units;
+                let mut rows = Vec::with_capacity(keys.len());
+                for id in keys {
+                    let i = wb.selected_index(units, &id)?;
+                    rows.push((i, units[i].clone(), wb.state(i).clone()));
+                }
+                let committed = operation.commit(
+                    &wb.edits,
+                    &wb.policy.target_language,
+                    wb.fixed_output_encoding,
+                    &rows,
+                )?;
+                for (i, unit, _) in rows {
+                    wb.refresh_row(i, &unit)?;
+                }
+                Ok::<_, CoreError>((committed, wb.summary(units.len())))
+            })
+            .await??
+        };
+        let refresh = committed
+            .changed_text
+            .map_or(LibraryRefresh::Metadata, LibraryRefresh::EditedText);
+        if let Err(error) = self
+            .refresh_library(id, guard, Some(summary), refresh)
+            .await
+        {
+            self.report_task_warning(
+                id,
+                &format!("校对记录已保存，项目列表摘要暂未更新：{error}"),
+            );
         }
-        let (analysis, workbench) = self.workbench(id).await?;
-        let (count, summary) = tokio::task::spawn_blocking(move || {
-            let mut wb = workbench.blocking_lock();
-            let units = &analysis.extraction().units;
-            let mut rows = Vec::with_capacity(keys.len());
-            for id in keys {
-                let i = wb.selected_index(units, &id)?;
-                rows.push((i, units[i].clone(), wb.state(i).clone()));
-            }
-            let count = operation.commit(
-                &wb.edits,
-                &wb.policy.target_language,
-                wb.fixed_output_encoding,
-                &rows,
-            )?;
-            for (i, unit, _) in rows {
-                wb.refresh_row(i, &unit)?;
-            }
-            Ok::<_, CoreError>((count, wb.summary(units.len())))
-        })
-        .await??;
-        drop(guard);
-        let _ = self
-            .sync_project_library_state(id, Some(&summary), None)
-            .await;
-        Ok(count)
+        Ok(committed.entries)
     }
 }

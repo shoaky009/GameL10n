@@ -207,11 +207,10 @@ impl Session {
     }
     fn diff_against_patch(
         &mut self,
-        baseline: &mut HashMap<String, String>,
-        ignored_missing: &HashSet<String>,
+        baseline: &crate::library::PatchBaseline,
     ) -> Result<(WorkbenchSummary, crate::library::PatchTranslationDiff), CoreError> {
         let edits = Arc::clone(&self.edits);
-        let mut diff = crate::library::PatchTranslationDiff::default();
+        let mut diff = baseline.start_diff();
         let blocks = self.pages.directory.blocks.len();
         edits.read(|saved| -> Result<(), CoreError> {
             for p in 0..blocks {
@@ -231,21 +230,12 @@ impl Session {
                         }
                         _ => r.has_model.then_some(r.model.raw),
                     };
-                    match (current, baseline.remove(r.id)) {
-                        (Some(curr), Some(old)) if curr != old => diff.modified += 1,
-                        (Some(_), None) => diff.added += 1,
-                        (None, Some(_)) if !ignored_missing.contains(r.id) => diff.removed += 1,
-                        _ => {}
-                    }
+                    baseline.compare(&mut diff, r.id, r.source.raw, current);
                     i += 1;
                 }
             }
             Ok(())
         })??;
-        diff.removed += baseline
-            .keys()
-            .filter(|id| !ignored_missing.contains(id.as_str()))
-            .count();
         Ok((self.summary.clone(), diff))
     }
     fn row(&mut self, id: &str) -> Result<WorkbenchRow, CoreError> {
@@ -507,7 +497,7 @@ impl Application {
         project: Arc<tokio::sync::OwnedMutexGuard<()>>,
         keys: Vec<String>,
         edit: Arc<editing::Edit>,
-    ) -> Result<Option<(usize, WorkbenchSummary)>, CoreError> {
+    ) -> Result<Option<(editing::CommittedEdit, WorkbenchSummary)>, CoreError> {
         self.paged(id, project, move |s| {
             let mut rows = Vec::with_capacity(keys.len());
             let positions = s.positions(&keys, true)?;
@@ -522,7 +512,7 @@ impl Application {
                 rows.push((i, unit.clone(), state.clone()));
             }
             let store = Arc::clone(&s.edits);
-            let count = edit.commit(
+            let committed = edit.commit(
                 &store,
                 &s.policy.target_language,
                 s.pages.fixed_output_encoding,
@@ -535,7 +525,7 @@ impl Application {
                 s.matches = None;
                 s.revision = saved.revision;
             })?;
-            Ok((count, s.summary.clone()))
+            Ok((committed, s.summary.clone()))
         })
         .await
     }
@@ -617,22 +607,18 @@ impl Application {
     pub(crate) async fn disk_summary(
         &self,
         id: &str,
+        project: Arc<tokio::sync::OwnedMutexGuard<()>>,
     ) -> Result<Option<WorkbenchSummary>, CoreError> {
-        self.paged(id, Arc::new(self.lock_project(id).await?), |s| {
-            Ok(s.summary.clone())
-        })
-        .await
+        self.paged(id, project, |s| Ok(s.summary.clone())).await
     }
     pub(crate) async fn disk_diff_against_patch(
         &self,
         id: &str,
-        mut baseline: HashMap<String, String>,
-        ignored_missing: HashSet<String>,
+        baseline: Arc<crate::library::PatchBaseline>,
+        project: Arc<tokio::sync::OwnedMutexGuard<()>>,
     ) -> Result<Option<(WorkbenchSummary, crate::library::PatchTranslationDiff)>, CoreError> {
-        self.paged(id, Arc::new(self.lock_project(id).await?), move |s| {
-            s.diff_against_patch(&mut baseline, &ignored_missing)
-        })
-        .await
+        self.paged(id, project, move |s| s.diff_against_patch(&baseline))
+            .await
     }
     pub(super) async fn disk_adjacent(
         &self,

@@ -102,13 +102,25 @@ async fn automatic_recognition_verifies_pfs_replacement_before_model_calls() {
     assert_eq!(result.api_requests.unwrap_or(0), 0);
     assert_eq!(result.usage.input_tokens + result.usage.output_tokens, 0);
     assert!(!result.pending_runtime_checks.is_empty());
+    let adapter = result.adapter.as_ref().expect("published adapter");
+    let probe = service
+        .probe_bounded(
+            adapter,
+            &game,
+            &["story.pfs".into(), "story.pfs.000".into()],
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("probe published adapter")
+        .expect("matching game");
     let extraction = result
         .verified_extraction
         .expect("verified extraction")
         .into_matching_extraction(
             &service,
-            result.adapter.as_ref().expect("published adapter"),
+            adapter,
             &BTreeMap::from([("story.pfs".into(), originals[0].clone())]),
+            &probe,
         )
         .expect("check extraction fingerprint")
         .expect("matching extraction");

@@ -118,6 +118,9 @@ pub struct InstallationJournal {
 pub struct InstalledPatch {
     pub patch_id: String,
     pub installed_at: DateTime<Utc>,
+    /// Selection used for this installation, when supplied by the project build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_trial: Option<bool>,
 }
 
 impl InstallationJournal {
@@ -140,7 +143,13 @@ impl InstallationJournal {
             return serde_json::json!({"status":"incomplete"});
         }
         if let Some(receipt) = &self.installed_patch {
-            return serde_json::json!({"status":"recorded","patchId":receipt.patch_id,"installedAt":receipt.installed_at});
+            let mut evidence = serde_json::json!({
+                "status": "recorded", "patchId": receipt.patch_id, "installedAt": receipt.installed_at,
+            });
+            if let Some(is_trial) = receipt.is_trial {
+                evidence["isTrial"] = Value::Bool(is_trial);
+            }
+            return evidence;
         }
         // Legacy journals identify installed file content but lack a build ID and timestamp.
         if !self.entries.is_empty()
@@ -288,7 +297,7 @@ impl PatchInstaller {
         game_directory: &Path,
         patch_directory: &Path,
     ) -> Result<PatchInstallResult, CoreError> {
-        self.install_with_options(game_directory, patch_directory, false)
+        self.install_with_options(game_directory, patch_directory, false, None)
     }
 
     pub fn install_overwriting_modified(
@@ -296,14 +305,15 @@ impl PatchInstaller {
         game_directory: &Path,
         patch_directory: &Path,
     ) -> Result<PatchInstallResult, CoreError> {
-        self.install_with_options(game_directory, patch_directory, true)
+        self.install_with_options(game_directory, patch_directory, true, None)
     }
 
-    fn install_with_options(
+    pub(crate) fn install_with_options(
         &self,
         game_directory: &Path,
         patch_directory: &Path,
         overwrite_modified: bool,
+        is_trial: Option<bool>,
     ) -> Result<PatchInstallResult, CoreError> {
         let game = directory_root(game_directory)?;
         let patch = directory_root(patch_directory)?;
@@ -669,6 +679,7 @@ impl PatchInstaller {
                 .map(|id| InstalledPatch {
                     patch_id: id.to_owned(),
                     installed_at: Utc::now(),
+                    is_trial,
                 });
         self.save_journal(&game, &journal)?;
         Ok(result)

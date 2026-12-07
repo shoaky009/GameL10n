@@ -92,16 +92,28 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, FileError> {
 
 /// Flushes a temporary file in the target directory, then atomically replaces the target.
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), FileError> {
-    write_json_with(path, value, true)
+    persist_temp(stage_json(path, value, true)?, path)
 }
 
 /// Flushes compact JSON to a temporary file in the target directory, then atomically replaces the target.
 /// Use for large data payloads (extractions, translation memory, edit snapshots) where indentation wastes space and I/O.
 pub fn write_json_compact<T: Serialize>(path: &Path, value: &T) -> Result<(), FileError> {
-    write_json_with(path, value, false)
+    persist_temp(stage_json_compact(path, value)?, path)
 }
 
-fn write_json_with<T: Serialize>(path: &Path, value: &T, pretty: bool) -> Result<(), FileError> {
+/// Flushes compact JSON beside its destination for later publication with `persist_temp`.
+pub fn stage_json_compact<T: Serialize>(
+    path: &Path,
+    value: &T,
+) -> Result<NamedTempFile, FileError> {
+    stage_json(path, value, false)
+}
+
+fn stage_json<T: Serialize>(
+    path: &Path,
+    value: &T,
+    pretty: bool,
+) -> Result<NamedTempFile, FileError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
     let mut temp = NamedTempFile::new_in(parent).map_err(|error| io_error(parent, error))?;
@@ -121,7 +133,7 @@ fn write_json_with<T: Serialize>(path: &Path, value: &T, pretty: bool) -> Result
     temp.as_file()
         .sync_all()
         .map_err(|error| io_error(path, error))?;
-    persist_temp(temp, path)
+    Ok(temp)
 }
 
 /// A newline commits one record. An interrupted final record is ignored; complete bad records fail.

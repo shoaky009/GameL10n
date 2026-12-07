@@ -156,7 +156,9 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                 let Some(mut next) = next_item else {
                     break;
                 };
-                if let Err(err) = self.apply_manual_edits(&mut next.groups, edit_store) {
+                if let Err(err) =
+                    self.apply_manual_edits(&mut next.groups, edit_store, &mut state.issues)
+                {
                     stopping_error = Some(err);
                     run_cancel.cancel();
                     break;
@@ -615,17 +617,22 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         &mut self,
         batch: &mut Batch<'_>,
         edit_store: &EditStore,
+        issues: &mut Vec<RecordedIssue>,
     ) -> Result<(), ExecutionError> {
         if self.options.candidate_only || self.options.retranslation_id.is_some() {
             return Ok(());
         }
+        let mut edited_ids = HashSet::new();
+        let mut draft_issues = Vec::new();
         edit_store.read(|edits| -> Result<(), ExecutionError> {
             for group in &mut *batch {
                 let mut remaining = Vec::new();
                 for &unit in group.iter() {
                     if let Some(edit) = edits.find(unit, &self.policy.target_language) {
-                        self.completed.insert(&unit.id, &edit.text)?;
-                        self.cache_hits += 1;
+                        if !issues.is_empty() {
+                            edited_ids.insert(unit.id.as_str());
+                        }
+                        self.reuse_saved_edit(unit, edit, &mut draft_issues)?;
                     } else {
                         remaining.push(unit);
                     }
@@ -634,6 +641,19 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             }
             Ok(())
         })??;
+        let previous_count = issues.len();
+        if !edited_ids.is_empty() {
+            issues.retain(|issue| {
+                issue
+                    .unit_id
+                    .as_deref()
+                    .is_none_or(|id| !edited_ids.contains(id))
+            });
+        }
+        if previous_count != issues.len() || !draft_issues.is_empty() {
+            issues.extend(draft_issues);
+            self.save_issues(issues)?;
+        }
         batch.retain(|group| !group.is_empty());
         Ok(())
     }
@@ -707,10 +727,11 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         }
         let units: Vec<_> = groups.iter().flatten().copied().collect();
         let unresolved_request = prior_outcome_unknown.then(|| request.clone());
-        let (mut state, updates) = self
+        let (mut state, outcome) = self
             .engine
             .commit_response(&units, self.policy, self.options, request, response, state)
             .await?;
+        let updates = outcome.effective;
         let before_completed = self.completed.len();
         self.completed.extend(&updates)?;
         if let Some(index) = provider_index {
@@ -721,28 +742,30 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             }
         }
         for group in &groups {
-            if self.completed.contains_key(&group[0].id) {
-                self.cache_hits += group.len() - 1;
-            }
+            let mut completed = 0usize;
             for unit in group {
                 if self.completed.contains_key(&unit.id) {
+                    completed += 1;
                     self.failed.remove(&unit.id);
                 } else {
                     self.failed.insert(unit.id.clone());
                 }
             }
+            self.cache_hits += completed.saturating_sub(1);
         }
         if let Some(mut request) = unresolved_request {
             let unresolved: Vec<_> = units
                 .iter()
                 .copied()
-                .filter(|unit| !self.completed.contains_key(&unit.id))
+                .filter(|unit| {
+                    !outcome
+                        .settled_keys
+                        .contains(&memory_key(unit, self.policy))
+                })
                 .collect();
-            let keys: HashSet<_> = unresolved
-                .iter()
-                .map(|unit| memory_key(unit, self.policy))
-                .collect();
-            request.units.retain(|unit| keys.contains(&unit.memory_key));
+            request
+                .units
+                .retain(|unit| !outcome.settled_keys.contains(&unit.memory_key));
             if !request.units.is_empty() {
                 mark_failed(
                     &unresolved,

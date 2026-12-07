@@ -36,6 +36,7 @@ use gamel10n_engines::{
     },
     review::ADAPTATION_SESSION_PATH,
     service::GeneratedAdapterReuseFailure,
+    vntextpatch::PatchTextPolicy,
 };
 use gamel10n_translation::{
     SharedTextGroups, ValidationIssue,
@@ -91,6 +92,8 @@ pub struct PatchResult {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub source_fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_policy: Option<PatchTextPolicy>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1226,7 +1229,7 @@ impl Application {
         }
         let service = self.engine_service()?;
         let verified = verified_extraction
-            .map(|verified| verified.into_matching_extraction(&service, &adapter, &hashes))
+            .map(|verified| verified.into_matching_extraction(&service, &adapter, &hashes, &probe))
             .transpose()?
             .flatten();
         let mut extraction = if let Some(extraction) = verified {
@@ -2471,12 +2474,8 @@ impl Application {
             shared_unit_ids.extend(expand(&mut translations)?);
         }
         copied_unit_ids.extend(shared_unit_ids.iter().cloned());
-        let normalized_count = gamel10n_engines::vntextpatch::normalize_patch_translations(
-            &adapter,
-            probe.as_ref(),
-            units,
-            &mut translations,
-        );
+        let text_policy = PatchTextPolicy::for_adapter(&adapter, probe.as_ref());
+        let normalized_count = text_policy.apply(units, &mut translations);
         let translations = Arc::new(translations);
         let adapter_version = match &adapter {
             AdapterHandle::Python { id, version, .. } => Some(AdapterVersion {
@@ -2525,6 +2524,12 @@ impl Application {
                 "texts": translations,
                 "version": PATCH_FINGERPRINT_VERSION,
             });
+            if let Some(builder) = service
+                .patch_builder_fingerprint(&adapter, cancellation)
+                .await?
+            {
+                inputs["builder"] = json!(builder);
+            }
             if copy_count != 0 {
                 inputs["additionalTextCopies"] = json!(copy_count);
             }
@@ -2534,10 +2539,15 @@ impl Application {
             if let Some(language) = &target_language {
                 inputs["targetLanguage"] = json!(language);
             }
-            if let Some(probe) = &probe
-                && !probe.build_hints.is_empty()
-            {
-                inputs["buildHints"] = json!(probe.build_hints);
+            if files.len() > 1 {
+                inputs["resourceOrder"] = json!(files);
+            }
+            if let Some(probe) = &probe {
+                for (field, value) in probe.request_context() {
+                    if !value.is_null() {
+                        inputs[field] = value;
+                    }
+                }
             }
             hash_text(
                 &serde_json::to_string(&inputs)
@@ -2566,10 +2576,12 @@ impl Application {
                 return Err(gamel10n_engines::EngineError::Cancelled.into());
             }
             previous.is_trial = unit_ids.is_some();
+            // Keep the per-build record intact when a new selection produces identical bytes.
+            previous.text_policy.get_or_insert(text_policy);
             previous
                 .extra
-                .insert("adapterVersionRef".into(), json!(adapter_version));
-            write_json(&result_record, &previous)?;
+                .entry("adapterVersionRef".into())
+                .or_insert_with(|| json!(adapter_version));
             write_json(&root.join(LATEST_PATCH_RESULT_FILE), &previous)?;
             self.clear_failed_patch_if_covered(
                 id, &failed_build_path, &hashes, &language, &translations,
@@ -2764,6 +2776,7 @@ impl Application {
             total_units: units.len(),
             translated_units: translations.len(),
             is_trial: unit_ids.is_some(),
+            text_policy: Some(text_policy),
             validation: serde_json::to_value(validation)
                 .map_err(|e| CoreError::InvalidData(e.to_string()))?,
             warnings: built.warnings,
@@ -2840,6 +2853,11 @@ impl Application {
                 .map(|j| j.installation_evidence(&patch.patch_directory))
                 .unwrap_or_else(|e| json!({"status":"unconfirmed","readError":e.to_string()}))
         };
+        let is_trial = if installation["patchId"].as_str() == patch_id.as_deref() {
+            installation["isTrial"].as_bool().unwrap_or(patch.is_trial)
+        } else {
+            patch.is_trial
+        };
         let runtime_status = if feedback.is_some() {
             Some(TEST_STATUS_FAILED)
         } else {
@@ -2868,7 +2886,7 @@ impl Application {
         }
         Ok(Some(
             json!({"patchId":patch_id,"installation":installation,"reportedAt":feedback.map(|v| &v["reportedAt"]),
-            "adapter":patch.extra.get("adapterVersionRef"),"trial":patch.is_trial,
+            "adapter":patch.extra.get("adapterVersionRef"),"trial":is_trial,
             "translatedUnits":patch.translated_units,"launchExecutable":patch.launch_executable,
             "runtimeStatus":runtime_status,"warnings":patch.warnings.iter()
                 .take(MAX_REPAIR_WARNINGS).map(|s|s.chars().take(MAX_EVIDENCE_EXCERPT_CHARS).collect::<String>()).collect::<Vec<_>>(),
@@ -3007,11 +3025,12 @@ impl Application {
                 .with_launch_fallback(fallback)
                 .with_cancellation(cancellation.clone())
                 .with_progress(progress);
-            if overwrite_modified {
-                installer.install_overwriting_modified(&project.game_directory, &patch.patch_directory)
-            } else {
-                installer.install(&project.game_directory, &patch.patch_directory)
-            }
+            installer.install_with_options(
+                &project.game_directory,
+                &patch.patch_directory,
+                overwrite_modified,
+                Some(patch.is_trial),
+            )
         })
         .await
     }
@@ -4443,6 +4462,39 @@ mod tests {
             patch
         );
         app.install_patch(&project.id).await.unwrap();
+        let installed = app
+            .project_patch_status(&project.id)
+            .await
+            .unwrap()
+            .installed;
+        let selected = app
+            .generate_patch(&project.id, Some(vec!["0".into(), "1".into()]), false)
+            .await
+            .unwrap();
+        assert_eq!(patch, selected);
+        let status = app.project_patch_status(&project.id).await.unwrap();
+        assert!(status.latest.unwrap().is_trial);
+        assert_eq!(status.installed.installed_at, installed.installed_at);
+        assert_eq!(status.installed.is_trial, Some(false));
+        let id = patch.file_name().unwrap().to_str().unwrap();
+        assert!(!app.patch_by_id(&project.id, id).unwrap().unwrap().is_trial);
+        app.install_patch(&project.id).await.unwrap();
+        assert_eq!(
+            app.project_patch_status(&project.id)
+                .await
+                .unwrap()
+                .installed
+                .is_trial,
+            Some(true)
+        );
+        assert!(
+            app.installed_feedback_patch(&project.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_trial
+        );
+
         assert_eq!(
             fs::read(game.join("Data/unchanged.bin")).unwrap(),
             b"original resource"
@@ -6195,13 +6247,24 @@ mod tests {
         let manifest = PackageManifest::load(&package).unwrap();
         let adapter = manifest.handle(&package).unwrap();
         let token = CancellationToken::new();
+        let probe = ProbeResult {
+            engine_id: "fixture".into(),
+            adapter_id: "engine.fixture".into(),
+            adapter_version: "1".into(),
+            description: "fixture".into(),
+            required_files: vec!["text.json".into()],
+            warnings: vec![],
+            original_executable: None,
+            launch: None,
+            build_hints: BTreeMap::new(),
+        };
         let verified = app
             .engine_service()
             .unwrap()
-            .verify(
+            .verify_probed(
                 &adapter,
                 &game,
-                &["text.json".into()],
+                &probe,
                 &root.path().join("verification"),
                 &[],
                 &token,
@@ -6216,17 +6279,6 @@ mod tests {
         let proof = verified.verified_extraction.unwrap();
         let calls = entry.with_file_name("calls.log");
         let before = fs::read_to_string(&calls).unwrap();
-        let probe = ProbeResult {
-            engine_id: "fixture".into(),
-            adapter_id: "engine.fixture".into(),
-            adapter_version: "1".into(),
-            description: "fixture".into(),
-            required_files: vec!["text.json".into()],
-            warnings: vec![],
-            original_executable: None,
-            launch: None,
-            build_hints: BTreeMap::new(),
-        };
         app.extract_adapter(
             &project.id,
             adapter.clone(),
@@ -6250,6 +6302,33 @@ mod tests {
                 .source_text,
             "one"
         );
+
+        let mut changed_probe = probe.clone();
+        changed_probe
+            .build_hints
+            .insert("layout".into(), json!("alternate"));
+        app.extract_adapter(
+            &project.id,
+            adapter.clone(),
+            changed_probe,
+            &token,
+            ExtractionCoverage::Confirmed,
+            PackageRegistration::Existing,
+            Some(proof.clone()),
+            None,
+        )
+        .await
+        .unwrap();
+        let after_context_change = fs::read_to_string(&calls).unwrap();
+        assert_eq!(
+            after_context_change
+                .strip_prefix(&before)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["extract", "build"]
+        );
+        let before = after_context_change;
 
         fs::write(game.join("text.json"), br#"["ONE","two","three","four"]"#).unwrap();
         let baseline = app.cached_analysis(&project.id).await.unwrap().unwrap();

@@ -515,12 +515,11 @@ async fn discover_inputs(
             "recognition":recognition,"sample":sample,"actual":actual,
             "sampleReads":sample_evidence,"actualReads":actual_evidence,
         }),
-        resources: sample.required_files.clone(),
-        // Output naming uses the real candidate inventory, including unstaged media volumes.
+        resources: actual.required_files.clone(),
+        // Resource order and output naming follow the probe on the complete game.
         probe: ProbeResult {
-            build_hints: actual.build_hints,
-            launch: actual.launch.or_else(|| sample.launch.clone()),
-            ..sample
+            launch: actual.launch.or(sample.launch),
+            ..actual
         },
         game_launch_files: launch_files(&game),
         staged_launch_files: launch_files(&staged),
@@ -1410,6 +1409,8 @@ impl AdapterTest<'_, '_> {
                 self.service,
                 &self.package.handle,
                 &previous.result.resource_hashes,
+                &resources,
+                self.probe.as_ref(),
             )?
         {
             self.reused = true;
@@ -1717,6 +1718,9 @@ impl AdapterTest<'_, '_> {
             .unwrap_or_default();
         let mut package_info = json!({"id":id,"version":version,"manifest":package.parsed,"manifestSha256":package.manifest_hash,"resourceFiles":selected,"resourceHashes":verification.as_ref().map(|result|&result.resource_hashes)});
         if passed && stage == "finish-ready" {
+            if let Some(probe) = &probe {
+                package_info["probeContext"] = json!(probe.request_context());
+            }
             if let Some(language) = request
                 .inputs
                 .fixed_output_encoding_target(&package.handle, probe.as_ref())?

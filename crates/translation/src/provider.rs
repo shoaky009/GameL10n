@@ -609,7 +609,6 @@ pub struct OpenAiProvider {
     request_timeout: Duration,
     endpoint: reqwest::Url,
     identity: String,
-    max_concurrency: usize,
     account_limiter: Arc<AccountLimiter>,
     display_name: String,
     request_count: Arc<AtomicU64>,
@@ -654,12 +653,13 @@ fn shared_http_client() -> Result<reqwest::Client, ProviderError> {
         .map_err(|_| ProviderError::new("http-client", "无法初始化 HTTP 客户端。"))
 }
 
+#[derive(Default)]
 struct LimiterState {
     active: usize,
-    limit: usize,
     cooldown_until: Option<std::time::Instant>,
 }
 
+#[derive(Default)]
 struct AccountLimiter {
     state: Mutex<LimiterState>,
     changed: tokio::sync::Notify,
@@ -684,25 +684,6 @@ impl Drop for AccountPermit {
 }
 
 impl AccountLimiter {
-    fn new(limit: usize) -> Self {
-        Self {
-            state: Mutex::new(LimiterState {
-                active: 0,
-                limit: limit.max(1),
-                cooldown_until: None,
-            }),
-            changed: tokio::sync::Notify::new(),
-        }
-    }
-
-    fn set_limit(&self, limit: usize) {
-        {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state.limit = limit.max(1);
-        }
-        self.changed.notify_waiters();
-    }
-
     fn remaining_cooldown(&self) -> Option<Duration> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let deadline = state.cooldown_until?;
@@ -728,6 +709,7 @@ impl AccountLimiter {
 
     async fn acquire(
         self: &Arc<Self>,
+        limit: usize,
         cancellation: &CancellationToken,
         metrics: &Mutex<RequestMetrics>,
     ) -> Result<AccountPermit, ProviderError> {
@@ -744,20 +726,9 @@ impl AccountLimiter {
             let sleep_for = {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                 let now = std::time::Instant::now();
-                if let Some(deadline) = state.cooldown_until {
-                    if deadline > now {
-                        Some(deadline.duration_since(now))
-                    } else {
-                        state.cooldown_until = None;
-                        if state.active < state.limit {
-                            state.active += 1;
-                            return Ok(AccountPermit {
-                                limiter: Arc::clone(self),
-                            });
-                        }
-                        None
-                    }
-                } else if state.active < state.limit {
+                if let Some(deadline) = state.cooldown_until.filter(|deadline| *deadline > now) {
+                    Some(deadline.duration_since(now))
+                } else if state.active < limit {
                     state.active += 1;
                     return Ok(AccountPermit {
                         limiter: Arc::clone(self),
@@ -902,13 +873,7 @@ impl OpenAiProvider {
             slots.retain(|_, limiter| {
                 Arc::strong_count(limiter) > 1 || limiter.remaining_cooldown().is_some()
             });
-            let limiter = Arc::clone(
-                slots
-                    .entry(account_key)
-                    .or_insert_with(|| Arc::new(AccountLimiter::new(max_concurrency))),
-            );
-            limiter.set_limit(max_concurrency);
-            limiter
+            Arc::clone(slots.entry(account_key).or_default())
         };
         let display_name = settings.model.clone();
         Ok(Self {
@@ -917,7 +882,6 @@ impl OpenAiProvider {
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             endpoint,
             identity,
-            max_concurrency,
             account_limiter,
             display_name,
             request_count: Arc::new(AtomicU64::new(0)),
@@ -927,7 +891,9 @@ impl OpenAiProvider {
         })
     }
     pub fn max_concurrency(&self) -> usize {
-        self.max_concurrency
+        self.settings
+            .max_concurrency
+            .unwrap_or(Self::DEFAULT_MAX_CONCURRENCY)
     }
     pub fn identity(&self) -> &str {
         &self.identity
@@ -1107,7 +1073,7 @@ impl OpenAiProvider {
         loop {
             let account_permit = self
                 .account_limiter
-                .acquire(cancellation, &self.metrics)
+                .acquire(self.max_concurrency(), cancellation, &self.metrics)
                 .await?;
             let result = self
                 .complete_once(
@@ -2862,6 +2828,7 @@ mod tests {
         let permit = provider
             .account_limiter
             .acquire(
+                provider.max_concurrency(),
                 &CancellationToken::new(),
                 &Mutex::new(RequestMetrics::default()),
             )
@@ -2917,6 +2884,7 @@ mod tests {
         let _permit = provider
             .account_limiter
             .acquire(
+                provider.max_concurrency(),
                 &CancellationToken::new(),
                 &Mutex::new(RequestMetrics::default()),
             )
@@ -4036,7 +4004,7 @@ mod tests {
             }
         });
 
-        let make = || {
+        let make = |limit| {
             let mut provider = OpenAiProvider::new(ProviderSettings {
                 endpoint: format!("http://{address}/v1"),
                 api_key: "shared-key".into(),
@@ -4044,14 +4012,16 @@ mod tests {
                 protocol: ApiProtocol::ChatCompletions,
                 translation_format: TranslationFormat::JsonBatch,
                 analysis_reasoning_effort: None,
-                max_concurrency: Some(2),
+                max_concurrency: Some(limit),
             })
             .unwrap();
             provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
             provider
         };
-        let provider_a = make();
-        let provider_b = make();
+        let provider_a = make(2);
+        let provider_b = make(2);
+        // Opening a connection test with another limit must not change pending projects.
+        drop(make(1));
         assert_eq!(provider_a.max_concurrency(), 2);
 
         let unit = TranslationUnit {

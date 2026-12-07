@@ -14,7 +14,7 @@ use gamel10n_engines::{
 };
 use gamel10n_translation::{
     SharedTextGroups, TranslationUnit,
-    files::{hash_file, hash_text, read_json, write_json, write_json_compact},
+    files::{hash_file, hash_text, read_json, write_json},
     text::FixedOutputEncoding,
     validate_units,
 };
@@ -1484,7 +1484,8 @@ impl Application {
     ) -> Result<(), CoreError> {
         let count = stored.extraction.units.len();
         let _project = self.lock_project(id).await?;
-        let mut project = self.store.get(id).await?;
+        let previous = self.store.get(id).await?;
+        let mut project = previous.clone();
         stored.restore_output_encoding(self.data_directory())?;
         let encoding_warning =
             stored.output_encoding_warning(&crate::workbench::policy(&project.settings).target_language);
@@ -1521,13 +1522,15 @@ impl Application {
                 serde_json::json!(probe.adapter_version),
             );
         }
-        let path = self.project_directory(id)?.join(NATIVE_EXTRACTION_FILE);
         let (stored, project) = tokio::task::spawn_blocking(move || -> Result<_, CoreError> {
             crate::launch::discover(&mut project, stored.probe.as_ref())?;
-            write_json_compact(&path, &stored)?;
             Ok((stored, project))
         })
         .await??;
+        let stored = self
+            .store
+            .write_extraction(previous, &project, stored)
+            .await?;
         // The extraction file is the commit point. Even if the lightweight summary
         // cannot be saved, subsequent operations must use these committed texts.
         self.analysis
@@ -1840,26 +1843,15 @@ impl Application {
                 | task_op::RESTORE
                 | task_op::CLEANUP
         ) {
-            let summary = if matches!(
-                operation,
-                task_op::TRANSLATE
-                    | task_op::RETRANSLATE
-                    | task_op::RECOGNIZE
-                    | task_op::ADAPT
-                    | task_op::EXTRACT
-            ) {
-                self.current_workbench_summary(id).await.ok().flatten()
+            // A build may be the final stage of a run that also saved translations.
+            let refresh = if operation == task_op::RESTORE {
+                crate::library::LibraryRefresh::Metadata
             } else {
-                None
+                crate::library::LibraryRefresh::Workbench
             };
-            let outdated = match operation {
-                task_op::INSTALL if state.succeeded == Some(true) => Some(false),
-                task_op::RESTORE if state.succeeded == Some(true) => Some(false),
-                _ => None,
-            };
-            let _ = self
-                .sync_project_library_state(id, summary.as_ref(), outdated)
-                .await;
+            if let Err(error) = self.sync_project_library_state(id, refresh).await {
+                self.report_task_warning(id, &format!("任务已结束，项目库状态暂未刷新：{error}"));
+            }
         }
         if let Some(error) = detail_error {
             self.report_task_warning(

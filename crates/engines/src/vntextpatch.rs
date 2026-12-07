@@ -10,46 +10,88 @@ use crate::{
     protocol::{AdapterRequest, AdapterResponse, ProbeResult},
 };
 
-/// Majiro extracts dialogue ranges without surrounding layout whitespace.
-/// Use the same logical text for patch construction and validation, while
-/// retaining whitespace present in the original editable string.
+/// How editable text is projected onto the ranges written by an adapter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PatchTextPolicy {
+    #[default]
+    Verbatim,
+    SourceBoundedWhitespace,
+}
+
+impl PatchTextPolicy {
+    pub fn for_native_format(format: &str) -> Self {
+        if format.eq_ignore_ascii_case("Majiro") {
+            Self::SourceBoundedWhitespace
+        } else {
+            Self::Verbatim
+        }
+    }
+
+    pub fn for_package(directory: &Path, engine_id: &str) -> Self {
+        let policy = Self::for_native_format(engine_id);
+        if policy != Self::Verbatim && directory.join(crate::native_tools::PIN_PATH).is_file() {
+            policy
+        } else {
+            Self::Verbatim
+        }
+    }
+
+    pub fn for_adapter(adapter: &AdapterHandle, probe: Option<&ProbeResult>) -> Self {
+        match (adapter, probe) {
+            (AdapterHandle::Native { format }, _) => Self::for_native_format(format),
+            (
+                AdapterHandle::Python {
+                    package_directory: Some(directory),
+                    ..
+                },
+                Some(probe),
+            ) => Self::for_package(directory, &probe.engine_id),
+            _ => Self::Verbatim,
+        }
+    }
+
+    pub fn effective<'a>(self, source: &str, mut text: &'a str) -> &'a str {
+        if self == Self::SourceBoundedWhitespace {
+            if !source.starts_with(char::is_whitespace) {
+                text = text.trim_start();
+            }
+            if !source.ends_with(char::is_whitespace) {
+                text = text.trim_end();
+            }
+        }
+        text
+    }
+
+    pub fn apply(
+        self,
+        units: &[TranslationUnit],
+        translations: &mut BTreeMap<String, String>,
+    ) -> usize {
+        if self == Self::Verbatim {
+            return 0;
+        }
+        let mut changed = 0;
+        for unit in units {
+            if let Some(text) = translations.get_mut(&unit.id) {
+                let normalized = self.effective(&unit.source_text, text);
+                if normalized.len() != text.len() {
+                    *text = normalized.to_owned();
+                    changed += 1;
+                }
+            }
+        }
+        changed
+    }
+}
+
 pub fn normalize_patch_translations(
     adapter: &AdapterHandle,
     probe: Option<&ProbeResult>,
     units: &[TranslationUnit],
     translations: &mut BTreeMap<String, String>,
 ) -> usize {
-    let uses_majiro = match adapter {
-        AdapterHandle::Native { format } => format.eq_ignore_ascii_case("Majiro"),
-        AdapterHandle::Python { package_directory, .. } => {
-            probe.is_some_and(|probe| probe.engine_id.eq_ignore_ascii_case("Majiro"))
-                && package_directory.as_ref().is_some_and(|directory| {
-                    directory.join(crate::native_tools::PIN_PATH).is_file()
-                })
-        }
-        _ => false,
-    };
-    if !uses_majiro {
-        return 0;
-    }
-    let mut changed = 0;
-    for unit in units {
-        let Some(text) = translations.get_mut(&unit.id) else {
-            continue;
-        };
-        let mut normalized = text.as_str();
-        if !unit.source_text.starts_with(char::is_whitespace) {
-            normalized = normalized.trim_start();
-        }
-        if !unit.source_text.ends_with(char::is_whitespace) {
-            normalized = normalized.trim_end();
-        }
-        if normalized.len() != text.len() {
-            *text = normalized.to_owned();
-            changed += 1;
-        }
-    }
-    changed
+    PatchTextPolicy::for_adapter(adapter, probe).apply(units, translations)
 }
 
 /// Version shared by the built-in VNTextPatch adapter families.

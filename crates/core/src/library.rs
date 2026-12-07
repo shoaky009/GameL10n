@@ -1,10 +1,12 @@
 //! Project library classification, ordering metadata, installation status and translation diffing.
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use chrono::{DateTime, Utc};
+use gamel10n_engines::vntextpatch::PatchTextPolicy;
 use gamel10n_translation::files::read_json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,11 +17,11 @@ use crate::{
     engine_tasks::{LATEST_PATCH_RESULT_FILE, PATCH_RESULT_SUFFIX, PatchResult},
     patching::{PATCHES_DIR, PatchInstaller, RuntimeTestRecord, TEST_STATUS_PASSED},
     projects::extraction_coverage_pending,
-    workbench::{WorkbenchSummary, page_file::Pages},
+    workbench::WorkbenchSummary,
 };
 
 pub const LIBRARY_EXTRA_KEY: &str = "library";
-const LIBRARY_SYNC_VERSION: u32 = 1;
+const LIBRARY_SYNC_VERSION: u32 = 2;
 const MAX_PROJECT_NAME_CHARS: usize = 120;
 
 fn is_false(value: &bool) -> bool {
@@ -209,6 +211,86 @@ fn read_patch_by_id_sync(root: &Path, patch_id: &str) -> Option<PatchResult> {
     Some(result)
 }
 
+/// Immutable effective texts recorded for a patch. Copied aliases count as changes
+/// when edited independently, and can be absent from the editable workbench.
+pub(crate) struct PatchBaseline {
+    texts: HashMap<String, String>,
+    copied: HashSet<String>,
+    text_policy: PatchTextPolicy,
+}
+
+impl PatchBaseline {
+    fn differs_at(&self, edit: &EditedText) -> bool {
+        // Count only this ID as initially missing, just as start_diff does for the whole patch.
+        let mut diff = PatchTranslationDiff {
+            removed: usize::from(
+                self.texts.contains_key(&edit.id) && !self.copied.contains(&edit.id),
+            ),
+            ..Default::default()
+        };
+        self.compare(&mut diff, &edit.id, &edit.source, edit.text.as_deref());
+        diff.changed() > 0
+    }
+
+    pub(crate) fn start_diff(&self) -> PatchTranslationDiff {
+        // Every expected ID starts as missing. Visiting its current text clears that
+        // count, so both workbench readers can compare without cloning the snapshot.
+        PatchTranslationDiff {
+            removed: self.texts.len()
+                - self
+                    .copied
+                    .iter()
+                    .filter(|id| self.texts.contains_key(*id))
+                    .count(),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn compare(
+        &self,
+        diff: &mut PatchTranslationDiff,
+        id: &str,
+        source: &str,
+        current: Option<&str>,
+    ) {
+        let Some(text) = current else { return };
+        if let Some(old) = self.texts.get(id) {
+            diff.removed -= usize::from(!self.copied.contains(id));
+            diff.modified += usize::from(self.text_policy.effective(source, text) != old);
+        } else {
+            diff.added += 1;
+        }
+    }
+}
+
+fn legacy_patch_text_policy(
+    patch: &PatchResult,
+    extensions: &Path,
+    project: &GameProject,
+) -> PatchTextPolicy {
+    let Some(adapter) = patch.extra.get("adapterVersionRef") else {
+        return PatchTextPolicy::Verbatim;
+    };
+    let Some(id) = adapter["adapterId"].as_str() else {
+        return PatchTextPolicy::Verbatim;
+    };
+    if let Some(format) = gamel10n_engines::vntextpatch::parse_format(id) {
+        return PatchTextPolicy::for_native_format(format);
+    }
+    if let Some(current) = crate::adapter_feedback::current_adapter(&project.extra)
+        && let Some(engine_id) = project
+            .extra
+            .get("analysis")
+            .and_then(|a| a["engineId"].as_str())
+        && current.adapter_id == id
+        && Some(current.version.as_str()) == adapter["version"].as_str()
+        && let Ok(dir) = crate::catalog::package_version_directory(extensions, id, &current.version)
+    {
+        return PatchTextPolicy::for_package(&dir, engine_id);
+    }
+    PatchTextPolicy::Verbatim
+}
+
 fn copied_unit_ids(patch: &PatchResult) -> HashSet<String> {
     patch
         .extra
@@ -273,7 +355,9 @@ fn inspect_installed_patch(
             patch_id: Some(receipt.patch_id.clone()),
             patch_directory,
             installed_at: Some(receipt.installed_at),
-            is_trial: patch.as_ref().map(|item| item.is_trial),
+            is_trial: receipt
+                .is_trial
+                .or_else(|| patch.as_ref().map(|item| item.is_trial)),
             translated_units: patch.as_ref().map(|item| item.translated_units),
             total_units: patch.as_ref().map(|item| item.total_units),
             matches_latest: matched_latest,
@@ -286,7 +370,14 @@ fn inspect_installed_patch(
             journal.installation_evidence(&patch.patch_directory)["status"].as_str()
                 == Some("journalMatchesPatchFiles")
         });
-        let matched_patch = matches_latest.then(|| latest.cloned()).flatten();
+        let matched_patch = matches_latest
+            .then(|| {
+                latest_id
+                    .as_deref()
+                    .and_then(|id| read_patch_by_id_sync(root, id))
+                    .or_else(|| latest.cloned())
+            })
+            .flatten();
         let runtime_status = matched_patch
             .as_ref()
             .and_then(|patch| installer.runtime_test(&patch.patch_directory).ok().flatten())
@@ -311,19 +402,17 @@ fn inspect_installed_patch(
     (InstalledPatchInfo::default(), None)
 }
 
-pub(crate) fn collect_disk_library_state(
-    root: &Path,
-    game_directory: &Path,
+fn project_library_state(
+    status: &ProjectPatchStatus,
     mut state: ProjectLibraryState,
     analysis_unit_count: Option<usize>,
     summary: Option<&WorkbenchSummary>,
-    patch_outdated: Option<bool>,
+    installed_outdated: Option<bool>,
 ) -> ProjectLibraryState {
-    let latest = read_latest_patch_sync(root);
-    let (installed, _) = inspect_installed_patch(root, game_directory, latest.as_ref());
+    let latest = &status.latest;
+    let installed = &status.installed;
 
-    state.sync_version = LIBRARY_SYNC_VERSION;
-    if let Some(latest) = &latest {
+    if let Some(latest) = latest {
         state.latest_patch_id = patch_id_from_dir(&latest.patch_directory);
         state.latest_patch_is_trial = Some(latest.is_trial);
         state.latest_patch_translated = Some(latest.translated_units);
@@ -338,7 +427,7 @@ pub(crate) fn collect_disk_library_state(
         PatchInstallState::Installed => {
             state.install_pending = false;
             state.legacy_installed = false;
-            state.installed_patch_id = installed.patch_id;
+            state.installed_patch_id.clone_from(&installed.patch_id);
             state.installed_is_trial = installed.is_trial;
             state.installed_translated = installed.translated_units;
             state.installed_total = installed.total_units;
@@ -350,7 +439,7 @@ pub(crate) fn collect_disk_library_state(
         PatchInstallState::LegacyInstalled => {
             state.install_pending = false;
             state.legacy_installed = true;
-            state.installed_patch_id = installed.patch_id;
+            state.installed_patch_id.clone_from(&installed.patch_id);
             state.installed_is_trial = installed.is_trial;
             state.installed_translated = installed.translated_units;
             state.installed_total = installed.total_units;
@@ -362,7 +451,7 @@ pub(crate) fn collect_disk_library_state(
         PatchInstallState::Interrupted => {
             state.install_pending = true;
             state.legacy_installed = false;
-            state.installed_patch_id = installed.patch_id;
+            state.installed_patch_id.clone_from(&installed.patch_id);
             state.installed_verified = None;
             state.patch_outdated = false;
         }
@@ -385,26 +474,16 @@ pub(crate) fn collect_disk_library_state(
     } else {
         let extraction_changed = analysis_unit_count.is_some()
             && state.total_units.is_some_and(|saved| Some(saved) != analysis_unit_count);
-        if extraction_changed || state.translated_units.is_none() {
-            if let Some(cached) = Pages::read_cached_summary(root) {
-                state.total_units = Some(cached.total);
-                state.translated_units = Some(cached.translated);
-                state.failed_units = Some(cached.failed);
-            } else if let Some(count) = analysis_unit_count {
-                state.total_units = Some(count);
-                if extraction_changed {
-                    state.translated_units = None;
-                    state.failed_units = None;
-                }
-            }
+        if extraction_changed {
+            state.total_units = analysis_unit_count;
+            state.translated_units = None;
+            state.failed_units = None;
         } else if state.total_units.is_none() {
             state.total_units = analysis_unit_count.or(state.installed_total);
         }
     }
 
-    if let Some(outdated) = patch_outdated
-        && matches!(installed.state, PatchInstallState::Installed | PatchInstallState::LegacyInstalled)
-    {
+    if let Some(outdated) = installed_outdated {
         state.patch_outdated = outdated;
     }
     state
@@ -424,6 +503,85 @@ fn validate_project_name(name: &str) -> Result<String, CoreError> {
         )));
     }
     Ok(trimmed.to_owned())
+}
+
+pub(crate) struct EditedText {
+    pub id: String,
+    pub source: String,
+    pub text: Option<String>,
+}
+
+pub(crate) enum LibraryRefresh {
+    Metadata,
+    Workbench,
+    EditedText(EditedText),
+    PatchDetails,
+}
+
+impl ProjectPatchStatus {
+    fn read(
+        root: &Path,
+        extensions: &Path,
+        project: &GameProject,
+        refresh: &LibraryRefresh,
+    ) -> (Self, Option<PatchBaseline>) {
+        let latest = read_latest_patch_sync(root);
+        let installer = PatchInstaller::new(root.to_path_buf());
+        let latest_runtime = latest.as_ref().and_then(|patch| {
+            installer
+                .runtime_test(&patch.patch_directory)
+                .ok()
+                .flatten()
+        });
+        let (installed, installed_patch) =
+            inspect_installed_patch(root, &project.game_directory, latest.as_ref());
+        let (baseline_dir, baseline_patch, diff_against_installed) = match installed.state {
+            PatchInstallState::Installed | PatchInstallState::LegacyInstalled => (
+                installed.patch_directory.as_deref(),
+                installed_patch.as_ref(),
+                true,
+            ),
+            PatchInstallState::NotInstalled | PatchInstallState::Interrupted => (
+                latest.as_ref().map(|p| p.patch_directory.as_path()),
+                latest.as_ref(),
+                false,
+            ),
+            PatchInstallState::Unavailable(_) => (None, None, false),
+        };
+        let compare = match refresh {
+            LibraryRefresh::Metadata => false,
+            LibraryRefresh::Workbench | LibraryRefresh::EditedText(_) => diff_against_installed,
+            LibraryRefresh::PatchDetails => true,
+        };
+        let baseline_texts = baseline_dir
+            .filter(|_| compare)
+            .and_then(|dir| Application::read_patch_text_map(dir, false).ok().flatten());
+        let baseline = baseline_texts.map(|texts| PatchBaseline {
+            texts,
+            copied: baseline_patch.map(copied_unit_ids).unwrap_or_default(),
+            text_policy: baseline_patch.map_or(PatchTextPolicy::Verbatim, |p| {
+                p.text_policy
+                    .unwrap_or_else(|| legacy_patch_text_policy(p, extensions, project))
+            }),
+        });
+        let latest_not_installed = latest.is_some()
+            && match installed.state {
+                PatchInstallState::Installed | PatchInstallState::LegacyInstalled => {
+                    !installed.matches_latest
+                }
+                PatchInstallState::NotInstalled | PatchInstallState::Interrupted => true,
+                PatchInstallState::Unavailable(_) => false,
+            };
+        let status = Self {
+            latest,
+            latest_runtime,
+            installed,
+            translation_diff: None,
+            diff_against_installed,
+            latest_not_installed,
+        };
+        (status, baseline)
+    }
 }
 
 impl Application {
@@ -481,51 +639,48 @@ impl Application {
     /// Reads the latest built patch, the actual installation state in the game directory, and the
     /// exact translation diff against the installed (or latest built) patch snapshot.
     pub async fn project_patch_status(&self, id: &str) -> Result<ProjectPatchStatus, CoreError> {
+        let guard = Arc::new(self.lock_project(id).await?);
+        self.refresh_library(id, guard, None, LibraryRefresh::PatchDetails)
+            .await
+    }
+
+    /// Hold the same project lock while reading the workbench, installation receipt and saved
+    /// summary so that a late detail refresh cannot overwrite a newer edit's list entry.
+    pub(crate) async fn refresh_library(
+        &self,
+        id: &str,
+        guard: Arc<tokio::sync::OwnedMutexGuard<()>>,
+        summary: Option<WorkbenchSummary>,
+        refresh: LibraryRefresh,
+    ) -> Result<ProjectPatchStatus, CoreError> {
+        let writable = self.ensure_writable().await.is_ok();
         let project = self.store.get(id).await?;
         let root = self.project_directory(id)?;
-        let game_directory = project.game_directory.clone();
-        let (latest, latest_runtime, installed, baseline_texts, ignored_missing, diff_against_installed) =
-            tokio::task::spawn_blocking(move || -> Result<_, CoreError> {
-                let latest = read_latest_patch_sync(&root);
-                let installer = PatchInstaller::new(root.clone());
-                let latest_runtime = latest
-                    .as_ref()
-                    .and_then(|patch| installer.runtime_test(&patch.patch_directory).ok().flatten());
-                let (installed, installed_patch) =
-                    inspect_installed_patch(&root, &game_directory, latest.as_ref());
-                let (baseline_dir, baseline_patch, diff_against_installed) =
-                    match installed.state {
-                        PatchInstallState::Installed | PatchInstallState::LegacyInstalled => (
-                            installed.patch_directory.as_deref(),
-                            installed_patch.as_ref(),
-                            true,
-                        ),
-                        PatchInstallState::NotInstalled | PatchInstallState::Interrupted => (
-                            latest.as_ref().map(|p| p.patch_directory.as_path()),
-                            latest.as_ref(),
-                            false,
-                        ),
-                        PatchInstallState::Unavailable(_) => (None, None, false),
-                    };
-                let baseline_texts = match baseline_dir {
-                    Some(dir) => Application::read_patch_text_map(dir, false).ok().flatten(),
-                    None => None,
-                };
-                let ignored_missing = baseline_patch.map(copied_unit_ids).unwrap_or_default();
-                Ok((
-                    latest,
-                    latest_runtime,
-                    installed,
-                    baseline_texts,
-                    ignored_missing,
-                    diff_against_installed,
-                ))
+        let extensions = self.data_directory().join(crate::catalog::EXTENSIONS_DIR);
+        let refresh_workbench = !matches!(refresh, LibraryRefresh::Metadata);
+        let reading_details = matches!(refresh, LibraryRefresh::PatchDetails);
+        let (mut status, baseline, mut project, edited_text_differs) =
+            tokio::task::spawn_blocking(move || {
+                let (status, baseline) =
+                    ProjectPatchStatus::read(&root, &extensions, &project, &refresh);
+                let edited_text_differs = matches!(
+                    (&refresh, &baseline),
+                    (LibraryRefresh::EditedText(edit), Some(baseline)) if baseline.differs_at(edit)
+                );
+                // One differing edited text establishes the list flag. A matching edit may
+                // have reverted the last change and still needs the complete comparison.
+                (
+                    status,
+                    baseline.filter(|_| !edited_text_differs),
+                    project,
+                    edited_text_differs,
+                )
             })
-            .await??;
+            .await?;
 
-        let (summary, translation_diff) = match baseline_texts {
+        let (compared_summary, translation_diff) = match baseline {
             Some(baseline) => match self
-                .diff_workbench_against_patch(id, baseline, ignored_missing)
+                .diff_workbench_against_patch(id, Arc::new(baseline), guard.clone())
                 .await
             {
                 Ok(Some((summary, diff))) => (Some(summary), Some(diff)),
@@ -533,79 +688,72 @@ impl Application {
             },
             None => (None, None),
         };
-        let summary = match summary {
+        let summary = match compared_summary.or(summary) {
             Some(summary) => Some(summary),
-            None => self.current_workbench_summary(id).await.ok().flatten(),
+            None if refresh_workbench => self
+                .current_workbench_summary(id, guard.clone())
+                .await
+                .ok()
+                .flatten(),
+            None => None,
         };
-        let latest_not_installed = latest.is_some()
-            && match installed.state {
-                PatchInstallState::Installed | PatchInstallState::LegacyInstalled => {
-                    !installed.matches_latest
-                }
-                PatchInstallState::NotInstalled | PatchInstallState::Interrupted => true,
-                PatchInstallState::Unavailable(_) => false,
+        status.translation_diff = translation_diff;
+        if writable {
+            let existing = ProjectLibraryState::from_extra(&project.extra);
+            let analysis_units = project
+                .extra
+                .get("analysis")
+                .and_then(|analysis| analysis["unitCount"].as_u64())
+                .map(|count| count as usize);
+            let installed_outdated = if edited_text_differs {
+                Some(true)
+            } else {
+                status
+                    .translation_diff
+                    .as_ref()
+                    .filter(|_| status.diff_against_installed)
+                    .map(|diff| diff.changed() > 0)
             };
-        let outdated_for_installed = translation_diff
-            .as_ref()
-            .filter(|_| diff_against_installed)
-            .map(|diff| diff.changed() > 0);
-        let _ = self
-            .sync_project_library_state(id, summary.as_ref(), outdated_for_installed)
-            .await;
-
-        Ok(ProjectPatchStatus {
-            latest,
-            latest_runtime,
-            installed,
-            translation_diff,
-            diff_against_installed,
-            latest_not_installed,
-        })
+            let mut updated = project_library_state(
+                &status,
+                existing.clone(),
+                analysis_units,
+                summary.as_ref(),
+                installed_outdated,
+            );
+            if refresh_workbench {
+                updated.sync_version = LIBRARY_SYNC_VERSION;
+            }
+            if updated != existing || !project.extra.contains_key(LIBRARY_EXTRA_KEY) {
+                updated.write_to_extra(&mut project.extra)?;
+                match self.store.save(&project).await {
+                    Ok(()) => {
+                        let _ = self.events.send(AppEvent::ProjectsChanged);
+                    }
+                    Err(error) if reading_details => {
+                        self.report_task_warning(
+                            id,
+                            &format!("已读取补丁状态，项目列表摘要暂未保存：{error}"),
+                        );
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(status)
     }
 
     pub(crate) async fn sync_project_library_state(
         &self,
         id: &str,
-        summary: Option<&WorkbenchSummary>,
-        patch_outdated: Option<bool>,
+        refresh: LibraryRefresh,
     ) -> Result<(), CoreError> {
-        let _project = self.lock_project(id).await?;
-        let _lifecycle = self.project_lifecycle.lock().await;
-        if self.ensure_writable().await.is_err() {
-            return Ok(());
-        }
-        let mut project = self.store.get(id).await?;
-        let root = self.project_directory(id)?;
-        let game_directory = project.game_directory.clone();
-        let existing = ProjectLibraryState::from_extra(&project.extra);
-        let analysis_units = project
-            .extra
-            .get("analysis")
-            .and_then(|analysis| analysis["unitCount"].as_u64())
-            .map(|count| count as usize);
-        let summary_owned = summary.cloned();
-        let existing_clone = existing.clone();
-        let updated = tokio::task::spawn_blocking(move || {
-            collect_disk_library_state(
-                &root,
-                &game_directory,
-                existing_clone,
-                analysis_units,
-                summary_owned.as_ref(),
-                patch_outdated,
-            )
-        })
-        .await?;
-        if updated == existing && project.extra.contains_key(LIBRARY_EXTRA_KEY) {
-            return Ok(());
-        }
-        updated.write_to_extra(&mut project.extra)?;
-        self.store.save(&project).await?;
-        let _ = self.events.send(AppEvent::ProjectsChanged);
+        let guard = Arc::new(self.lock_project(id).await?);
+        self.refresh_library(id, guard, None, refresh).await?;
         Ok(())
     }
 
-    /// Backfills lightweight library state for legacy projects without loading full extractions.
+    /// Recomputes older list summaries once using the current workbench and installation.
     pub async fn backfill_project_library_states(&self) -> Result<usize, CoreError> {
         if self.ensure_writable().await.is_err() {
             return Ok(0);
@@ -625,7 +773,11 @@ impl Application {
             if self.task_state(&id).await.is_some_and(|task| task.running) {
                 continue;
             }
-            if self.sync_project_library_state(&id, None, None).await.is_ok() {
+            if self
+                .sync_project_library_state(&id, LibraryRefresh::Workbench)
+                .await
+                .is_ok()
+            {
                 updated_count += 1;
             }
         }
@@ -647,6 +799,31 @@ mod tests {
     };
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn single_edit_uses_patch_whitespace_and_copied_alias_rules() {
+        let baseline = PatchBaseline {
+            texts: HashMap::from([
+                ("line".into(), "译文".into()),
+                ("alias".into(), "译文".into()),
+            ]),
+            copied: HashSet::from(["alias".into()]),
+            text_policy: PatchTextPolicy::SourceBoundedWhitespace,
+        };
+        let differs = |id: &str, text: Option<&str>| {
+            baseline.differs_at(&EditedText {
+                id: id.into(),
+                source: "original".into(),
+                text: text.map(str::to_owned),
+            })
+        };
+        assert!(!differs("line", Some(" 译文 ")));
+        assert!(differs("line", None));
+        assert!(!differs("alias", None));
+        assert!(differs("alias", Some("独立校对")));
+        assert!(!differs("new", None));
+        assert!(differs("new", Some("新增")));
+    }
 
     #[test]
     fn library_category_distinguishes_adapted_untranslated_trial_and_full_installed() {
@@ -861,6 +1038,7 @@ mod tests {
             total_units: 2,
             translated_units: 2,
             is_trial: false,
+            text_policy: None,
             validation: json!({"passed": true}),
             warnings: Vec::new(),
             source_fingerprint: "fp".into(),
@@ -890,10 +1068,27 @@ mod tests {
         let refreshed = app.open_project(&project.id).await.unwrap();
         assert!(ProjectLibraryState::from_extra(&refreshed.extra).is_completed(&refreshed.extra));
 
+        // Earlier summaries could miss edits or retain a difference after reverting them.
+        let mut legacy = refreshed;
+        let mut stale = ProjectLibraryState::from_extra(&legacy.extra);
+        stale.sync_version = 1;
+        stale.patch_outdated = true;
+        stale.translated_units = Some(1);
+        stale.write_to_extra(&mut legacy.extra).unwrap();
+        app.store.save(&legacy).await.unwrap();
+        assert_eq!(app.backfill_project_library_states().await.unwrap(), 1);
+        let list = app.list_projects("").await;
+        let upgraded = ProjectLibraryState::from_extra(&list[0].extra);
+        assert_eq!(upgraded.translated_units, Some(2));
+        assert!(!upgraded.patch_outdated);
+        assert_eq!(app.backfill_project_library_states().await.unwrap(), 0);
+
         // Edit one translation -> exact diff detects 1 modification and marks outdated.
         app.save_translation_edit(&project.id, "u1", "你好呀".into(), true)
             .await
             .unwrap();
+        let list = app.list_projects("").await;
+        assert!(ProjectLibraryState::from_extra(&list[0].extra).patch_outdated);
         let edited = app.project_patch_status(&project.id).await.unwrap();
         assert_eq!(
             edited.translation_diff,
@@ -928,8 +1123,31 @@ mod tests {
         assert_eq!(fs::read(game.join("script.txt")).unwrap(), patched_bytes);
         fs::write(journal, receipt).unwrap();
 
+        // Returning one of two edited rows to the installed text leaves the other difference.
+        app.save_translation_edit(&project.id, "u2", "下次见".into(), true)
+            .await
+            .unwrap();
+        app.save_translation_edit(&project.id, "u2", "再见".into(), true)
+            .await
+            .unwrap();
+        assert!(
+            ProjectLibraryState::from_extra(&app.list_projects("").await[0].extra).patch_outdated
+        );
+
         // Edit back to original -> diff drops back to 0 and clears outdated flag.
         app.save_translation_edit(&project.id, "u1", "你好".into(), true)
+            .await
+            .unwrap();
+        let list = app.list_projects("").await;
+        assert!(!ProjectLibraryState::from_extra(&list[0].extra).patch_outdated);
+        app.save_project_settings(&project.id, json!({"targetLanguage": "English"}))
+            .await
+            .unwrap();
+        let list = app.list_projects("").await;
+        let changed = ProjectLibraryState::from_extra(&list[0].extra);
+        assert_eq!(changed.translated_units, Some(0));
+        assert!(changed.patch_outdated);
+        app.save_project_settings(&project.id, json!({"targetLanguage": null}))
             .await
             .unwrap();
         let reverted = app.project_patch_status(&project.id).await.unwrap();

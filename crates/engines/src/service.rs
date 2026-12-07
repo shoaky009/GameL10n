@@ -6,7 +6,7 @@ pub(crate) mod font_advice;
 pub(crate) mod glyph_repair;
 mod verification;
 
-pub(crate) const VERIFIER_REVISION: u32 = 27;
+pub(crate) const VERIFIER_REVISION: u32 = 28;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -20,7 +20,7 @@ use std::{
 
 use gamel10n_translation::{
     TokenUsage, TranslationUnit,
-    files::{hash_file, read_json, write_json},
+    files::{hash_bytes, hash_file, hash_text, read_json, write_json},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -55,6 +55,35 @@ const ENGINE_TOOLS_DIR: &str = "engine-tools";
 pub(crate) const ENGINE_REFERENCE_PIN: &str = "tools/engine-reference.json";
 
 const ADAPTER_ENTRY_FILE: &str = "adapter.py";
+const SFA16_SOURCE: &str = include_str!("../python/sfa16.py");
+const KIRIKIRI_SMIL_REFERENCE: &str =
+    include_str!("../../../third_party/engine-tools/current.json");
+const KIRIKIRI_SMIL_FILES: &[(&str, &[u8])] = &[
+    (
+        ADAPTER_ENTRY_FILE,
+        include_bytes!("../../../adapters/kirikiri/smil_adapter.py"),
+    ),
+    (
+        "xp3_adler.py",
+        include_bytes!("../../../adapters/components/kirikiri/xp3_adler.py"),
+    ),
+    (
+        "xp3_smil.py",
+        include_bytes!("../../../adapters/components/kirikiri/xp3_smil.py"),
+    ),
+    (
+        "kirikiri_scn_text.py",
+        include_bytes!("../../../adapters/components/kirikiri/kirikiri_scn_text.py"),
+    ),
+    (
+        "kirikiri_text.py",
+        include_bytes!("../../../adapters/kirikiri/kirikiri_text.py"),
+    ),
+    (
+        "gamel10n_host.py",
+        include_bytes!("../../../adapters/components/shared/gamel10n_host.py"),
+    ),
+];
 const WORK_DIR: &str = "work";
 const HELPER_TIMEOUT_GRACE_SECS: u64 = 10;
 const PROBE_HEADER_BYTES: u64 = 65_536;
@@ -267,12 +296,11 @@ impl ArchiveMemberRetry {
     }
 }
 
-/// A successful verification's original text, bound to its package and resource bytes.
+/// A successful verification's original text, bound to the package, resource bytes and extraction request.
 /// It is intentionally absent from saved sessions and published verification reports.
 #[derive(Clone, Debug)]
 pub struct VerifiedExtraction {
-    adapter_fingerprint: String,
-    resource_hashes: BTreeMap<String, String>,
+    input_fingerprint: String,
     extraction: Arc<ExtractionResult>,
 }
 
@@ -282,10 +310,15 @@ impl VerifiedExtraction {
         service: &EngineService,
         adapter: &AdapterHandle,
         resource_hashes: &BTreeMap<String, String>,
+        resources: &[String],
+        probe: Option<&ProbeResult>,
     ) -> Result<bool, EngineError> {
-        Ok(&self.resource_hashes == resource_hashes
-            && verified_adapter_fingerprint(service, adapter)?.as_deref()
-                == Some(self.adapter_fingerprint.as_str()))
+        Ok(
+            verified_adapter_fingerprint(service, adapter)?.is_some_and(|package| {
+                self.input_fingerprint
+                    == extraction_fingerprint(&package, resource_hashes, resources, probe)
+            }),
+        )
     }
 
     pub(crate) fn check_coverage_samples(&self, coverage: &Value) -> Result<(), EngineError> {
@@ -298,14 +331,37 @@ impl VerifiedExtraction {
         service: &EngineService,
         adapter: &AdapterHandle,
         resource_hashes: &BTreeMap<String, String>,
+        probe: &ProbeResult,
     ) -> Result<Option<ExtractionResult>, EngineError> {
-        if !self.matches(service, adapter, resource_hashes)? {
+        if !self.matches(
+            service,
+            adapter,
+            resource_hashes,
+            &probe.required_files,
+            Some(probe),
+        )? {
             return Ok(None);
         }
         Ok(Some(Arc::unwrap_or_clone(
             Arc::unwrap_or_clone(self).extraction,
         )))
     }
+}
+
+fn extraction_fingerprint(
+    manifest_hash: &str,
+    resources: &BTreeMap<String, String>,
+    resource_order: &[String],
+    probe: Option<&ProbeResult>,
+) -> String {
+    let inputs = json!({
+        "verifierRevision": VERIFIER_REVISION,
+        "manifest": manifest_hash,
+        "resources": resources,
+        "resourceOrder": resource_order,
+        "context": probe.map(ProbeResult::request_context),
+    });
+    hash_text(&inputs.to_string())
 }
 
 fn check_coverage_samples(units: &[TranslationUnit], coverage: &Value) -> Result<(), EngineError> {
@@ -503,6 +559,43 @@ impl EngineService {
     ) -> Self {
         self.excluded_adapters = adapters.into_iter().collect();
         self
+    }
+
+    /// Identifies build code that can change independently of the adapter's saved identity.
+    /// A published Python package already binds its own files in its manifest.
+    pub async fn patch_builder_fingerprint(
+        &self,
+        adapter: &AdapterHandle,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<String>, EngineError> {
+        let inputs = match adapter {
+            AdapterHandle::Python {
+                package_directory: Some(directory),
+                ..
+            } => {
+                let Some(files) = self.package_native_hashes(directory)? else {
+                    return Ok(None);
+                };
+                json!(files)
+            }
+            AdapterHandle::Python { entry, .. } => {
+                return verified_file_hash(entry, false).map(Some);
+            }
+            AdapterHandle::Native { .. } => self.create_native_pin()?,
+            AdapterHandle::BuiltinSfa16 => return Ok(Some(hash_bytes(SFA16_SOURCE.as_bytes()))),
+            AdapterHandle::BuiltinSiglus => {
+                self.siglus(cancellation).await?["librarySha256"].clone()
+            }
+            AdapterHandle::BuiltinKirikiriSmil => {
+                let components: BTreeMap<_, _> = KIRIKIRI_SMIL_FILES
+                    .iter()
+                    .map(|(name, bytes)| (*name, hash_bytes(bytes)))
+                    .collect();
+                let reference: Value = serde_json::from_str(KIRIKIRI_SMIL_REFERENCE)?;
+                json!([components, reference["librarySha256"]])
+            }
+        };
+        Ok(Some(hash_text(&inputs.to_string())))
     }
 
     /// Checks a published package and its pinned shared dependencies without reading a game.
@@ -728,9 +821,8 @@ impl EngineService {
         let root = self.shared_directory.join("builtins/sfa16-v2");
         fs::create_dir_all(&root)?;
         let entry = root.join(ADAPTER_ENTRY_FILE);
-        let source = include_str!("../python/sfa16.py");
-        if fs::read_to_string(&entry).ok().as_deref() != Some(source) {
-            fs::write(&entry, source)?;
+        if fs::read_to_string(&entry).ok().as_deref() != Some(SFA16_SOURCE) {
+            fs::write(&entry, SFA16_SOURCE)?;
         }
         Ok(entry)
     }
@@ -738,33 +830,7 @@ impl EngineService {
     pub(crate) fn kirikiri_smil_entry(&self) -> Result<PathBuf, EngineError> {
         let root = self.shared_directory.join("builtins/kirikiri-smil-v1");
         fs::create_dir_all(&root)?;
-        let files: &[(&str, &[u8])] = &[
-            (
-                ADAPTER_ENTRY_FILE,
-                include_bytes!("../../../adapters/kirikiri/smil_adapter.py"),
-            ),
-            (
-                "xp3_adler.py",
-                include_bytes!("../../../adapters/components/kirikiri/xp3_adler.py"),
-            ),
-            (
-                "xp3_smil.py",
-                include_bytes!("../../../adapters/components/kirikiri/xp3_smil.py"),
-            ),
-            (
-                "kirikiri_scn_text.py",
-                include_bytes!("../../../adapters/components/kirikiri/kirikiri_scn_text.py"),
-            ),
-            (
-                "kirikiri_text.py",
-                include_bytes!("../../../adapters/kirikiri/kirikiri_text.py"),
-            ),
-            (
-                "gamel10n_host.py",
-                include_bytes!("../../../adapters/components/shared/gamel10n_host.py"),
-            ),
-        ];
-        for (name, source) in files {
+        for (name, source) in KIRIKIRI_SMIL_FILES {
             let path = root.join(name);
             if fs::read(&path).ok().as_deref() != Some(*source) {
                 fs::write(path, source)?;
@@ -1124,9 +1190,7 @@ impl EngineService {
             }
             AdapterHandle::BuiltinKirikiriSmil => {
                 let entry = self.kirikiri_smil_entry()?;
-                let reference: Value = serde_json::from_str(include_str!(
-                    "../../../third_party/engine-tools/current.json"
-                ))?;
+                let reference: Value = serde_json::from_str(KIRIKIRI_SMIL_REFERENCE)?;
                 let library = self.reference_library(&reference)?;
                 let mut paths = self.host_tool_paths();
                 paths["engineLibrary"] = json!(library);
@@ -1386,7 +1450,7 @@ impl EngineService {
         progress: ProgressCallback<'_>,
     ) -> Result<DiscoveryResult, EngineError> {
         Self::report(progress, "扫描游戏资源", "正在读取目录与格式线索。");
-        let inventory = Inventory::scan(source)?;
+        let inventory = self.discovery_inputs.inventory(Inventory::scan(source)?)?;
         self.discover_with_inventory(source, packages, &inventory, cancellation, progress)
             .await
     }
@@ -1420,7 +1484,7 @@ impl EngineService {
         cancellation: &CancellationToken,
         progress: ProgressCallback<'_>,
     ) -> Result<DiscoveryResult, EngineError> {
-        let inventory = Inventory::scan(source)?;
+        let inventory = self.discovery_inputs.inventory(Inventory::scan(source)?)?;
         self.discover_with_inventory_and_failures(
             source,
             packages,
@@ -2337,6 +2401,35 @@ else:
             .unwrap();
         assert!(result.adapter.is_none());
         assert_eq!(result.file_count, 2);
+    }
+
+    #[tokio::test]
+    async fn builtin_discovery_reads_the_backup_for_both_probe_and_extraction() {
+        let tools = ToolPaths::development();
+        if !tools.vntextpatch().is_file() {
+            return;
+        }
+        let game = tempfile::tempdir().unwrap();
+        let backup = game.path().join("script.rpy.bak");
+        fs::write(&backup, "label start:\n    \"original dialogue\"\n").unwrap();
+        fs::write(game.path().join("script.rpy"), "# installed patch\n").unwrap();
+        let inputs = crate::adaptation::AdaptationInputs {
+            files: BTreeMap::from([("script.rpy".into(), backup)]),
+            excluded: BTreeSet::from(["script.rpy.bak".into()]),
+            ..Default::default()
+        };
+        let service = EngineService::new(game.path(), tools).with_discovery_inputs(inputs);
+        let token = CancellationToken::new();
+        for result in [
+            service.discover(game.path(), &[], &token, None).await,
+            service
+                .discover_with_failures(game.path(), &[], &[], &token, None)
+                .await,
+        ] {
+            let result = result.unwrap();
+            assert_eq!(result.probe.unwrap().adapter_id, "vntextpatch-renpy");
+            assert_eq!(result.file_count, 1);
+        }
     }
 
     #[tokio::test]

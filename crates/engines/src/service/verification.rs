@@ -381,16 +381,18 @@ impl EngineService {
             && let (Some(adapter_fingerprint), Some(extraction)) =
                 (adapter_fingerprint, verified_extraction)
         {
-            if run.display_check.is_some()
-                && let Some(probe) = probe
-            {
-                let key = discover::reuse_key(&adapter_fingerprint, &result.resource_hashes, probe);
+            let key = extraction_fingerprint(
+                &adapter_fingerprint,
+                &result.resource_hashes,
+                resources,
+                probe,
+            );
+            if run.display_check.is_some() && probe.is_some() {
                 // The verification report remains valid when the optional cache cannot be written.
                 let _ = write_json(&self.display_cache(&key), &key);
             }
             result.verified_extraction = Some(Arc::new(VerifiedExtraction {
-                adapter_fingerprint,
-                resource_hashes: result.resource_hashes.clone(),
+                input_fingerprint: key,
                 extraction,
             }));
         }

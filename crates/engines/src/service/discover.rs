@@ -3,8 +3,7 @@ use std::{
     time::Duration,
 };
 
-use gamel10n_translation::files::{hash_file, hash_text};
-use serde_json::json;
+use gamel10n_translation::files::hash_file;
 
 use super::{
     BOUNDED_PROBE_BUDGET, BuiltinAdapterProbeObservation, DiscoveryResult, DiscoveryVerification,
@@ -216,7 +215,12 @@ impl Discovery<'_> {
             return Ok(Some((adapter, probe)));
         }
         let mut request = AdapterRequest::new(OP_EXTRACT, self.source);
+        request.set_probe_context(&probe);
         request.resource_files = Some(probe.required_files.clone());
+        let original = self.original_builtin_source(&adapter, &mut request)?;
+        if let Some(original) = &original {
+            request.source_directory = original.directory().to_owned();
+        }
         match self
             .service
             .execute(&adapter, &request, self.cancellation)
@@ -587,7 +591,7 @@ impl Discovery<'_> {
                 }
                 request.resource_files = Some(resources.into_iter().map(str::to_owned).collect());
             }
-            let original = self.original_builtin_probe(&adapter, &mut request)?;
+            let original = self.original_builtin_source(&adapter, &mut request)?;
             if let Some(original) = &original {
                 request.source_directory = original.directory().to_owned();
             }
@@ -631,7 +635,8 @@ impl Discovery<'_> {
                 return Ok(Some((adapter, probe)));
             }
 
-            let mut extract = AdapterRequest::new(OP_EXTRACT, self.source);
+            let mut extract = AdapterRequest::new(OP_EXTRACT, &request.source_directory);
+            extract.set_probe_context(&probe);
             extract.resource_files = Some(probe.required_files.clone());
             EngineService::report(
                 self.progress,
@@ -662,17 +667,17 @@ impl Discovery<'_> {
         Ok(None)
     }
 
-    fn original_builtin_probe(
+    fn original_builtin_source(
         &self,
         adapter: &AdapterHandle,
         request: &mut AdapterRequest,
     ) -> Result<Option<crate::ReadOnlySource>, EngineError> {
         let inputs = &self.service.discovery_inputs;
-        if self.selected.is_none() || (inputs.files.is_empty() && inputs.excluded.is_empty()) {
+        if inputs.files.is_empty() && inputs.excluded.is_empty() {
             return Ok(None);
         }
         // With a patch installed, probe and extract must see the same original resources.
-        // Stage only the selected parser's files when the backups have different names.
+        // Stage only the candidate parser's files when the backups have different names.
         let paths = request.resource_files.get_or_insert_with(|| {
             self.inventory
                 .files
@@ -801,21 +806,10 @@ fn reuse_input_fingerprint(
                 .map_err(|error| EngineError::Protocol(error.to_string()))
         })
         .collect::<Result<_, _>>()?;
-    Ok(reuse_key(&manifest_hash, &resources, probe))
-}
-
-pub(super) fn reuse_key(
-    manifest_hash: &str,
-    resources: &std::collections::BTreeMap<String, String>,
-    probe: &ProbeResult,
-) -> String {
-    let inputs = json!({
-        "verifierRevision": super::VERIFIER_REVISION,
-        "manifest": manifest_hash,
-        "resources": resources,
-        "resourceOrder":probe.required_files,
-        "originalExecutable":probe.original_executable,
-        "buildHints": probe.build_hints,
-    });
-    hash_text(&inputs.to_string())
+    Ok(super::extraction_fingerprint(
+        &manifest_hash,
+        &resources,
+        &probe.required_files,
+        Some(probe),
+    ))
 }

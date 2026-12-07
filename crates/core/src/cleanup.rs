@@ -506,6 +506,7 @@ mod tests {
                 total_units: 0,
                 translated_units: 0,
                 is_trial: false,
+                text_policy: None,
                 validation: json!({}),
                 warnings: vec![],
                 source_fingerprint: String::new(),

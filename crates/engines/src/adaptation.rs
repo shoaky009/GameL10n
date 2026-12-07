@@ -2565,15 +2565,11 @@ impl EngineService {
         request
             .inputs
             .fixed_output_encoding_target(&handle, Some(&probe))?;
-        let paths = |files: &[String]| {
-            files
-                .iter()
-                .map(|path| path.replace('\\', "/").to_lowercase())
-                .collect::<BTreeSet<_>>()
-        };
-        if paths(&probe.required_files) != paths(&resources) {
+        if probe.required_files != resources
+            || package["probeContext"] != json!(probe.request_context())
+        {
             return Err(EngineError::Rejected(
-                "游戏必需资源集合发生变化，请重新暂存并完整验收。".into(),
+                "游戏必需资源或探测上下文发生变化，请重新暂存并完整验收。".into(),
             ));
         }
         for executable in resources
@@ -6203,7 +6199,11 @@ else:
         }
         let entry = workspace.join("src/adapter.py");
         let source = fs::read_to_string(&entry).expect("fixture source");
-        fs::write(&entry,source.replace("requiredFiles=['text.json']","requiredFiles=['text.json']+(['extra.json'] if (root / 'extra.json').is_file() else [])")).expect("discovery fixture");
+        let source = source.replace(
+            "requiredFiles=['text.json']",
+            "requiredFiles=['text.json']+(['extra.json'] if (root / 'extra.json').is_file() else []), buildHints={'alternate': (root / 'layout.json').is_file()}",
+        );
+        fs::write(&entry, source).expect("discovery fixture");
         let args = json!({"kind":"engine","key":"fixture","name":"Fixture","resourcePatterns":["*.json"],"coverageSamples":[{"resourcePath":"text.json","locator":"0","sourceText":"原文"}]});
         let mut trial_args = args.clone();
         trial_args["trialFiles"] = json!(["text.json"]);
@@ -6289,20 +6289,22 @@ else:
             .await
             .unwrap();
         assert_eq!(rechecked["reused"], true, "{rechecked}");
-        fs::write(request.game_directory.join("extra.json"), "[]").expect("new resource");
-        let changed = service
-            .finish_adapter(
-                &request,
-                &workspace,
-                &mut session,
-                &publication,
-                &cancellation,
-            )
-            .await
-            .expect_err("discovery changed");
-        assert!(changed.to_string().contains("必需资源集合发生变化"));
-        fs::remove_file(request.game_directory.join("extra.json"))
-            .expect("remove fixture resource");
+        for name in ["extra.json", "layout.json"] {
+            let path = request.game_directory.join(name);
+            fs::write(&path, "[]").expect("new probe candidate");
+            let changed = service
+                .finish_adapter(
+                    &request,
+                    &workspace,
+                    &mut session,
+                    &publication,
+                    &cancellation,
+                )
+                .await
+                .expect_err("discovery changed");
+            assert!(changed.to_string().contains("必需资源或探测上下文发生变化"));
+            fs::remove_file(path).expect("remove probe candidate");
+        }
         let mut changed_request = request.clone();
         changed_request.objective = "ExpandCoverage".into();
         assert!(

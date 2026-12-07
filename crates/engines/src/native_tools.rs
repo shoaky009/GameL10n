@@ -157,19 +157,29 @@ impl EngineService {
         Ok(runtime_pin(&self.native_hashes(RUNTIME_FILES)?))
     }
 
+    pub(super) fn package_native_hashes(
+        &self,
+        directory: &Path,
+    ) -> Result<Option<BTreeMap<String, String>>, EngineError> {
+        let path = directory.join(PIN_PATH);
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let value = read_json(&path).map_err(crate::adaptation::file_error)?;
+        self.native_hashes(NativePin::parse(&value)?.required_files())
+            .map(Some)
+    }
+
     pub(super) fn verification_package_hash(
         &self,
         manifest: &PackageManifest,
         directory: &Path,
     ) -> Result<String, EngineError> {
-        let path = directory.join(PIN_PATH);
-        if !path.try_exists()? {
-            return Ok(hash_text(&serde_json::to_string(manifest)?));
-        }
-        // Cached extraction and validation results belong to the runtime that produced them.
-        let value = read_json(&path).map_err(crate::adaptation::file_error)?;
-        let files = self.native_hashes(NativePin::parse(&value)?.required_files())?;
-        Ok(hash_text(&serde_json::to_string(&(manifest, files))?))
+        let input = match self.package_native_hashes(directory)? {
+            Some(files) => serde_json::to_string(&(manifest, files))?,
+            None => serde_json::to_string(manifest)?,
+        };
+        Ok(hash_text(&input))
     }
 
     pub(crate) fn resolve_native_tools(&self, value: &Value) -> Result<PathBuf, EngineError> {
@@ -282,6 +292,17 @@ mod tests {
             json!({"id":"engine.fixture","version":"1","manifestVersion":4}),
         )
         .unwrap();
+        let handle = crate::AdapterHandle::Python {
+            id: manifest.id.clone(),
+            version: manifest.version.clone(),
+            entry: package.join("src/adapter.py"),
+            package_directory: Some(package.clone()),
+        };
+        let token = CancellationToken::new();
+        let original_builder = service
+            .patch_builder_fingerprint(&handle, &token)
+            .await
+            .unwrap();
         let previous = service
             .verification_package_hash(&manifest, &package)
             .unwrap();
@@ -300,6 +321,13 @@ mod tests {
             let [program]: [PathBuf; 1] = serde_json::from_value(paths[key].clone()).expect(key);
             assert_eq!(program, executable);
         }
+        assert_ne!(
+            service
+                .patch_builder_fingerprint(&handle, &token)
+                .await
+                .unwrap(),
+            original_builder
+        );
         assert_ne!(
             service
                 .verification_package_hash(&manifest, &package)

@@ -52,6 +52,6 @@ BGI 封包小样支持 `._bs` 等带 V1 脚本头的成员，提供 `bgiV1Sample
 
 AdvHD 或 Majiro 使用 VNTextProxy 时，适配器为各剧本统一规划字符映射，沿用已有 `sjis_ext.bin` 的槽位顺序。构建和校验时，AdvHD 传 `advHdEncoding`，Majiro 传 `majiroEncoding`。两者的值均为 `{"source":"cp932","output":"sjis-tunnel","mapping":"…"}`，其中 `mapping` 为按槽位顺序排列的实际字符。独立提取补丁时，输入编码选 `sjis-tunnel` 并传入相同映射。适配器负责输出映射和游戏实际加载的运行组件。[VNTextProxy 运行组件](../components/vntextproxy-runtime.md)
 
-Majiro 内置解析器的对白提取沿用去除首尾布局空白的文本身份，回填时保留原始布局。通过内置解析器或引用它的 Majiro 外置适配器生成补丁时，宿主按原文边界处理译文额外添加的首尾空白，并对实际写入文本进行一致性校验。翻译记忆仍保留完整译文。
+Majiro 内置解析器的对白提取沿用去除首尾布局空白的文本身份，回填时保留原始布局。通过内置解析器或引用它的 Majiro 外置适配器生成补丁时，宿主按原文边界处理译文额外添加的首尾空白，并对实际写入文本进行一致性校验。补丁差异比较也使用相同的文本边界，工作台和翻译记忆保留完整译文。
 
 PSB SCN 使用独立组件，相关格式见 [SCN 组件](../components.md#scn-文本语义)。
