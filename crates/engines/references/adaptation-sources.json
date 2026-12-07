@@ -105,7 +105,7 @@
   {
     "id": "siglussu", "aliases": ["SiglusSSU", "SiglusSceneScriptUtility", "SiglusEngine", "Siglus", "Scene.pck"],
     "manual": "sources/siglus.md",
-    "scope": "固定 0.5.9 解析器提供场景指令和参数栈字符串引用。按显示调用选择对白、角色名及相应槽位，独立确认自定义界面。",
+    "scope": "固定版本的解析器提供场景指令和参数栈字符串引用。按显示调用选择对白、角色名及相应槽位，独立确认自定义界面。",
     "reuse": "inspect_siglus_game 核对头部、EXE 密钥和指令引用；copy_adapter 选择 engine.siglus。内置适配器保留未改场景和指令，并处理已确认的 FKDS 字库。",
     "limits": "CPython 3.14 x64 wheel 含原生压缩模块。当前支持范围和伴随文件见随附引擎指南。其他布局用实际资源验证。",
     "citation": "https://pypi.org/project/siglus-ssu/0.5.9/"

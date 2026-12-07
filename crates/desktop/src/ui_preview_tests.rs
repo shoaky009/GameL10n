@@ -574,6 +574,75 @@ fn render_desktop_preview_fixtures() {
 }
 
 #[test]
+fn reference_upgrade_action_is_shown_for_resumable_sessions_with_an_update() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    use std::cell::RefCell;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = MainWindow::new().unwrap();
+    let app = ui.global::<App>();
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let observed = actions.clone();
+    app.on_action(move |action, argument| observed.borrow_mut().push((action, argument)));
+    app.set_ready(true);
+    app.set_project_id("game".into());
+    app.set_project_name("Example game".into());
+    app.set_project_path("C:/games/example".into());
+    ui.show().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1120, 720));
+    let settle = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+    settle();
+
+    let click = |y| {
+        let position = slint::LogicalPosition::new(310.0, y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+        settle();
+    };
+    let resume_actions = || {
+        actions
+            .borrow()
+            .iter()
+            .filter(|(action, _)| action.as_str() == "resume-adaptation")
+            .map(|(_, argument)| argument.to_string())
+            .collect::<Vec<_>>()
+    };
+    click(139.0);
+    click(181.0);
+    assert!(resume_actions().is_empty());
+
+    app.set_can_resume_adaptation(true);
+    settle();
+    click(139.0);
+    click(181.0);
+    assert_eq!(resume_actions(), [""]);
+
+    app.set_reference_update_available(true);
+    settle();
+    click(181.0);
+    assert_eq!(resume_actions(), ["", "latest-reference"]);
+
+    app.set_busy(true);
+    settle();
+    click(139.0);
+    click(181.0);
+    assert_eq!(resume_actions(), ["", "latest-reference"]);
+
+    app.set_busy(false);
+    app.set_can_resume_adaptation(false);
+    settle();
+    click(181.0);
+    assert_eq!(resume_actions(), ["", "latest-reference"]);
+}
+
+#[test]
 fn log_search_keyboard_navigation_tracks_live_log_and_closes_on_project_change() {
     use crate::{log_ui::LogSearch, view::LogMatch};
     use i_slint_backend_testing::ElementHandle;

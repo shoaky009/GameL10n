@@ -31,6 +31,7 @@ pub struct ProjectSnapshot {
     pub progress: Value,
     pub adaptation: Value,
     pub can_resume_adaptation: bool,
+    pub reference_update_available: bool,
     pub can_review_engine: bool,
     pub review: Value,
     pub warnings: Vec<String>,
@@ -260,6 +261,7 @@ impl Application {
         let translation_progress = self.running_translation_progress(id).await;
         let live_progress = self.running_engine_progress(id).await;
         let directory = self.project_directory(id)?;
+        let engine_service = self.engine_service();
         tokio::task::spawn_blocking(move || {
             let mut warnings = Vec::new();
             let mut optional = |name: &str, label: &str| {
@@ -284,17 +286,35 @@ impl Application {
             };
             let adaptation = optional(ADAPTATION_RESULT_FILE, "适配详情");
             let review = optional(ENGINE_REVIEW_RESULT_FILE, "经验总结");
-            let can_resume_adaptation = if task.as_ref().is_some_and(|task| task.running) {
-                false
+            let saved_adaptation = if task.as_ref().is_some_and(|task| task.running) {
+                None
             } else {
                 match crate::engine_tasks::resumable_adaptation(&directory, task.as_ref()) {
-                    Ok(saved) => saved.is_some(),
+                    Ok(saved) => saved,
                     Err(error) => {
                         warnings.push(format!("无法读取智能识别会话：{error}"));
-                        false
+                        None
                     }
                 }
             };
+            let reference_update_available = saved_adaptation.as_ref().is_some_and(|saved| {
+                let available = engine_service
+                    .as_ref()
+                    .map_err(ToString::to_string)
+                    .and_then(|service| {
+                        service
+                            .reference_update_available(&directory, saved.engine_reference.as_ref())
+                            .map_err(|error| error.to_string())
+                    });
+                match available {
+                    Ok(available) => available,
+                    Err(error) => {
+                        warnings.push(format!("无法检查共享引擎参考库版本：{error}"));
+                        false
+                    }
+                }
+            });
+            let can_resume_adaptation = saved_adaptation.is_some();
             let can_review_engine = if task.as_ref().is_some_and(|task| {
                 task.running
                     && matches!(
@@ -333,6 +353,7 @@ impl Application {
                 progress,
                 adaptation,
                 can_resume_adaptation,
+                reference_update_available,
                 can_review_engine,
                 review,
                 warnings,

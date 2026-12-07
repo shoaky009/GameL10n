@@ -229,7 +229,20 @@ pub(super) fn recover(state: &mut Session, request: &AdaptationRequest<'_>, iden
 }
 
 pub(super) fn native_runtime_changed(state: &mut Session) {
-    let message = "原生工具版本已更新，现有源码和会话可继续使用，发布前需用当前工具重新验收";
+    dependency_changed(
+        state,
+        "原生工具版本已更新，现有源码和会话可继续使用，发布前需用当前工具重新验收",
+    );
+}
+
+pub(super) fn reference_library_changed(state: &mut Session) {
+    dependency_changed(
+        state,
+        "共享引擎参考库版本已更新，现有源码和会话可继续使用，发布前需用当前依赖重新验收",
+    );
+}
+
+fn dependency_changed(state: &mut Session, message: &str) {
     for call in std::mem::take(&mut state.pending_calls) {
         append_failure(state, &call, message);
     }

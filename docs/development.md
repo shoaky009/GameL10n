@@ -49,17 +49,22 @@ Unix 可用 `GAMEL10N_SIMSUN_FONT` 指定由游戏使用的宋体 TTF/TTC 文件
 python scripts/sync_engine_references.py
 ```
 
-此命令从 `crates/engines/references/adaptation-sources.json` 集中查询主引用和补充引用的上游 Git 提交或 PyPI 版本。发现更新时，在 `target/reference-updates/` 准备固定版本的 Git 对象、变更摘要或匹配现有平台的 PyPI wheel（核对 SHA-256），并生成版本清单。仅检查版本时加 `--check`。
+此命令集中查询 `crates/engines/references/adaptation-sources.json` 登记的主引用和补充引用。发现更新时，在 `target/reference-updates/` 生成 `versions.json`、固定版本的 Git 对象、变更摘要及候选目录。使用 `--check` 只查询版本。候选库的测试使用项目准备的便携 Python。
 
-维护时按实际使用方式同步变更：
+- 参考链接候选 `references.json` 列出通过上游路径检查的新版链接。msg-tool、SExtractor 和 KirikiriTools 的本地参考文件也会准备到候选目录。历史样本及内嵌来源记录保留各自的版本。
+- GalTransl 候选包含经过 ZIP 资源适配和解析器契约测试的 `library.zip`、`pin.json`。上游修改影响共享组件或兼容补丁时，构建会报告需要调整的接口。
+- SiglusSSU 候选包含核对 SHA-256 的 wheel、版本清单、带宿主适配的归档和 pin。打包时检查 ZIP 导入和上游补丁匹配。
+- VNTextPatch 候选包含合并后的 `vendor/` 和 `merge-report.json`。审查冲突、增删的源文件和 GameL10n 本地修改后，将合并结果同步到 `third_party/VNTextPatch`，更新 `NOTICE.md` 与对应引用，再重建 NativeAOT 工具并运行解析器测试。
 
-- 仅引用上游源码的条目，核对引用路径和相关格式说明后更新固定链接。GalTransl 内嵌的第三方登记保留其原始来源版本。
-- msg-tool 使用上游 README 和许可证，`third_party/msg-tool` 中的兼容样本另有来源声明。
-- VNTextPatch 同步 `third_party/VNTextPatch` 所使用的解析器和辅助类，按 `NOTICE.md` 保留 GameL10n 的修改，并重建 NativeAOT 工具。
-- GalTransl 更新固定上游提交和源归档摘要，再用 `scripts/package_galtransl.py` 生成共享库，核对适配器测试和新库哈希。
-- SiglusSSU 更新固定 wheel 和 Python 协议适配后，运行 `python scripts/package_siglus.py` 生成共享库及版本清单，保留旧适配器正在引用的库版本。
+审查候选及相关格式说明后，可按登记的仓库名或 PyPI 包名应用参考文件和已构建的共享库。例如：
 
-完成依赖更新后运行相关解析器及参考资料查询测试，并通过工具准备和正式打包生成可运行的发行产物。
+```powershell
+python scripts/sync_engine_references.py --apply GalTransl/GalTransl-GalGameReverse-Skill
+python scripts/sync_engine_references.py --apply siglus-ssu
+python scripts/sync_engine_references.py --verify
+```
+
+应用共享库更新时保留历史归档和版本清单。`--verify` 离线核对当前引用、wheel 和所有固定归档的摘要，CI 同样执行此检查。已发布的 GalTransl、Siglus 适配器继续使用所绑定的库。未完成的智能识别可继续使用原 GalTransl 版本，或选择更新参考库并继续验收。共用的 VNTextPatch NativeAOT 工具随安装包更新，需要核对既有适配器的提取身份与回填结果。完成依赖更新后运行相关解析器及参考资料查询测试，再通过正式打包生成可运行的发行产物。
 
 ## 检查
 

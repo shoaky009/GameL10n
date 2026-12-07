@@ -670,7 +670,72 @@ fn validate_tool_arguments(args: &Value) -> Result<(), EngineError> {
     Ok(())
 }
 
+fn recorded_catalog_reference<'a>(
+    pin: Option<&'a Value>,
+    recorded: Option<&'a Value>,
+) -> Option<&'a Value> {
+    pin.and_then(|pin| pin.get("reference"))
+        .filter(|reference| ReferenceKind::of(reference) == ReferenceKind::GalTransl)
+        .or_else(|| {
+            recorded.filter(|reference| ReferenceKind::of(reference) == ReferenceKind::GalTransl)
+        })
+}
+
+fn same_reference(previous: &Value, current: &Value) -> bool {
+    previous["revision"] == current["revision"]
+        && previous["librarySha256"] == current["librarySha256"]
+}
+
 impl EngineService {
+    /// Check whether an unfinished session has an older GalTransl reference.
+    pub fn reference_update_available(
+        &self,
+        project_directory: &Path,
+        recorded: Option<&Value>,
+    ) -> Result<bool, EngineError> {
+        let workspace = project_directory.join("adaptation/current");
+        let path = resolve_relative(&workspace, &workspace_file(ENGINE_REFERENCE_PIN))?;
+        let pin = read_engine_reference_pin(&path)?;
+        let Some(previous) = recorded_catalog_reference(pin.as_ref(), recorded) else {
+            return Ok(false);
+        };
+        let current = self.current_reference()?;
+        if same_reference(previous, &current) {
+            return Ok(false);
+        }
+        self.reference_library(&current)?;
+        Ok(true)
+    }
+
+    async fn refresh_workspace_reference(
+        &self,
+        workspace: &Path,
+        session_path: &Path,
+        state: &mut Session,
+    ) -> Result<bool, EngineError> {
+        let path = resolve_relative(workspace, &workspace_file(ENGINE_REFERENCE_PIN))?;
+        let mut pin = read_engine_reference_pin(&path)?;
+        let current = self.current_reference()?;
+        let previous = recorded_catalog_reference(pin.as_ref(), state.extra.get("engineReference"));
+        if previous.is_none_or(|previous| same_reference(previous, &current)) {
+            return Ok(false);
+        }
+        self.reference_library_checked(&current, true).await?;
+        flow::reference_library_changed(state);
+        state
+            .extra
+            .insert("engineReference".into(), current.clone());
+        // Save invalidated verification before replacing the dependency file.
+        save_session(session_path, state).await?;
+        if let Some(pin) = &mut pin
+            && ReferenceKind::of(&pin["reference"]) == ReferenceKind::GalTransl
+        {
+            pin["reference"] = current;
+            write_json(&path, pin).map_err(file_error)?;
+        }
+        Ok(true)
+    }
+
     async fn refresh_workspace_native_pin(
         &self,
         workspace: &Path,
@@ -698,6 +763,34 @@ impl EngineService {
         provider: &OpenAiProvider,
         cancellation: &CancellationToken,
         progress: ProgressCallback<'_>,
+    ) -> Result<AdaptationResult, EngineError> {
+        self.adapt_inner(request, provider, cancellation, progress, false)
+            .await
+    }
+
+    pub async fn adapt_with_latest_reference(
+        &self,
+        request: &AdaptationRequest<'_>,
+        provider: &OpenAiProvider,
+        cancellation: &CancellationToken,
+        progress: ProgressCallback<'_>,
+    ) -> Result<AdaptationResult, EngineError> {
+        if !request.resume_session {
+            return Err(EngineError::Rejected(
+                "仅可升级待继续的智能识别会话。".into(),
+            ));
+        }
+        self.adapt_inner(request, provider, cancellation, progress, true)
+            .await
+    }
+
+    async fn adapt_inner(
+        &self,
+        request: &AdaptationRequest<'_>,
+        provider: &OpenAiProvider,
+        cancellation: &CancellationToken,
+        progress: ProgressCallback<'_>,
+        upgrade_reference: bool,
     ) -> Result<AdaptationResult, EngineError> {
         request.limits.validate()?;
         if request.game_id.is_empty() {
@@ -831,6 +924,16 @@ impl EngineService {
             return Err(error.into());
         }
         save_session(&path, &mut state).await?;
+        if upgrade_reference
+            && !cancellation.is_cancelled()
+            && self
+                .refresh_workspace_reference(&workspace, &path, &mut state)
+                .await?
+        {
+            let message = "共享引擎参考库已更新，保留现有适配源码和会话，使用当前依赖重新验收";
+            Self::report(progress, "更新适配工具依赖", message);
+            diagnostics.push(message.into());
+        }
         let runtime_changed = !cancellation.is_cancelled()
             && self
                 .refresh_workspace_native_pin(&workspace, &path, &mut state)
@@ -1638,12 +1741,10 @@ impl EngineService {
         let path = resolve_relative(workspace, &workspace_file(ENGINE_REFERENCE_PIN))?;
         let pin = read_engine_reference_pin(&path)?;
         // General reference tools always need the GalTransl catalog, including in Siglus workspaces.
-        if let Some(pin) = pin
-            && ReferenceKind::of(&pin["reference"]) == ReferenceKind::GalTransl
-        {
-            return Ok(pin["reference"].clone());
+        if let Some(reference) = recorded_catalog_reference(pin.as_ref(), state.extra.get("engineReference")) {
+            return Ok(reference.clone());
         }
-        self.session_catalog_reference(state)
+        self.current_reference()
     }
 
     fn session_catalog_reference(&self, state: &Session) -> Result<Value, EngineError> {
@@ -4074,6 +4175,117 @@ mod tests {
                 .contains(old["revision"].as_str().unwrap())
         );
         assert_eq!(state.extra["engineReference"], old);
+    }
+
+    #[tokio::test]
+    async fn explicit_reference_upgrade_preserves_draft_and_requires_reverification() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        let old: Value = read_json(
+            &service
+                .asset_root
+                .join("third_party/engine-tools/galtransl-442ae2f.json"),
+        )
+        .unwrap();
+        let current = service.current_reference().unwrap();
+        let original_pin = json!({"reference":old,"pythonVersion":"3.14.10","pythonSha256":"fixture","nativePinRequired":true});
+        let pin_path = workspace.join(workspace_file(ENGINE_REFERENCE_PIN));
+        write_json(&pin_path, &original_pin).unwrap();
+        let source_path = workspace.join("src/adapter.py");
+        let source = fs::read(&source_path).unwrap();
+        state.notes = "existing evidence".into();
+        state.total_turns = 9;
+        state.usage.input_tokens = 120;
+        state.extra.insert("engineReference".into(), old.clone());
+        state.verified_fingerprint = Some("previous verification".into());
+        state.workflow.verification_args = Some(json!({"key":"fixture"}));
+        state
+            .messages
+            .push(json!({"role":"user","content":"previous instruction"}));
+        let session = workspace.join("session.json");
+        save_session(&session, &mut state).await.unwrap();
+
+        assert!(
+            service
+                .reference_update_available(&request.project_directory, Some(&old))
+                .unwrap()
+        );
+        assert_eq!(
+            service.adaptation_reference(&workspace, &state).unwrap(),
+            old
+        );
+        assert!(
+            service
+                .refresh_workspace_reference(&workspace, &session, &mut state)
+                .await
+                .unwrap()
+        );
+        let restored = load_session(&session).unwrap();
+        let mut expected = original_pin;
+        expected["reference"] = current.clone();
+        assert_eq!(read_json::<Value>(&pin_path).unwrap(), expected);
+        assert_eq!(
+            service.adaptation_reference(&workspace, &restored).unwrap(),
+            current
+        );
+        assert_eq!(fs::read(source_path).unwrap(), source);
+        assert_eq!(restored.notes, "existing evidence");
+        assert_eq!(restored.total_turns, 9);
+        assert_eq!(restored.usage.input_tokens, 120);
+        assert_eq!(restored.messages[0]["content"], "previous instruction");
+        assert!(restored.workflow.needs_verification);
+        assert!(restored.verified_fingerprint.is_none());
+        assert!(service.reference_library(&old).is_ok());
+        assert!(
+            !service
+                .reference_update_available(&request.project_directory, Some(&old))
+                .unwrap()
+        );
+        assert!(
+            !service
+                .refresh_workspace_reference(&workspace, &session, &mut state)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_catalog_upgrade_keeps_siglus_runtime_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        let old: Value = read_json(
+            &service
+                .asset_root
+                .join("third_party/engine-tools/galtransl-442ae2f.json"),
+        )
+        .unwrap();
+        let siglus: Value = read_json(
+            &service
+                .asset_root
+                .join("third_party/engine-tools/siglus-legacy.json"),
+        )
+        .unwrap();
+        let pin = json!({"reference":siglus});
+        let pin_path = workspace.join(workspace_file(ENGINE_REFERENCE_PIN));
+        write_json(&pin_path, &pin).unwrap();
+        state.extra.insert("engineReference".into(), old.clone());
+        let session = workspace.join("session.json");
+        assert!(
+            service
+                .reference_update_available(&request.project_directory, Some(&old))
+                .unwrap()
+        );
+        assert!(
+            service
+                .refresh_workspace_reference(&workspace, &session, &mut state)
+                .await
+                .unwrap()
+        );
+        assert_eq!(read_json::<Value>(&pin_path).unwrap(), pin);
+        assert_eq!(
+            service.adaptation_reference(&workspace, &state).unwrap(),
+            service.current_reference().unwrap()
+        );
     }
 
     #[tokio::test]

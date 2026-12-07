@@ -730,14 +730,19 @@ def builtin_sources(request):
                     content=encoded[2*offset:2*end].decode('utf-16-le', errors='replace'))
 
 
-def siglus_library_files(assets):
-    wheel = assets / 'third_party/SiglusSSU/siglus_ssu-0.5.9-cp314-cp314-win_amd64.whl'
+def siglus_library_files(assets, wheel_manifest=None, wheel_directory=None):
+    directory = assets / 'third_party/SiglusSSU'
+    manifest = wheel_manifest or json.loads((directory / 'current.json').read_bytes())
+    wheel = (wheel_directory or directory) / manifest['filename']
     wheel_hash = hashlib.sha256(wheel.read_bytes()).hexdigest()
-    if wheel_hash != '94b9140ab21d44b2523c885d48ff1896ec7c42df40df698746f2cf4216386f9e':
+    if wheel_hash != manifest['sha256']:
         raise ValueError('内置 Siglus 上游工具哈希不一致。')
     patches = json.loads((assets / 'adapters/siglus/upstream-patches.json').read_text(encoding='utf-8-sig'))
     files = {}
     with zipfile.ZipFile(wheel) as source:
+        missing = patches.keys() - set(source.namelist())
+        if missing:
+            raise ValueError('Siglus 上游接口文件缺失：' + ', '.join(sorted(missing)))
         for entry in source.infolist():
             if entry.is_dir():
                 continue

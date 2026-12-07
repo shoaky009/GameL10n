@@ -13,7 +13,7 @@
 | 外部工具 | 随包提供 CialloHook、UIF 与 Rizin 的 5 份说明文件。相应的 Windows 二进制和配套数据留在上游仓库。上游记录了 CialloHook、UIF 和转区 DLL 的分发许可缺口。GameL10n 自带的运行组件见[组件表](components.md)。 |
 | 上游维护文件 | `tools/` 的 7 个目录维护脚本、`tests/` 的 90 个文件及仓库 CI、开发配置供上游维护和验证使用。 |
 
-当前共享库取自上游提交 `d94f9e13efc4d5300f3715c4c69dbb78495823c0`。固定记录的 `upstreamRevision` 用于引用上游源码，`revision` 和 `librarySha256` 用于查找和校验 GameL10n 实际打包的工具库。同一上游提交可对应多个工具库版本。智能适配优先使用适配器源码已绑定的 GalTransl 版本，其次使用会话记录的版本，两处都没有记录时使用安装包的默认版本。发布的适配器记录所用版本和 SHA-256。Siglus 的 Python 探针使用适配器绑定的 Siglus 工具库，通用引擎指南仍从 GalTransl 读取。[版本与内容哈希](../../third_party/engine-tools/current.json) · [上游来源和许可](https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/blob/d94f9e13efc4d5300f3715c4c69dbb78495823c0/provenance/NOTICE.md)
+固定记录的 `upstreamRevision` 用于引用上游源码，`revision` 和 `librarySha256` 用于查找和校验 GameL10n 实际打包的工具库。同一上游提交可对应多个工具库版本。智能适配优先使用适配器源码已绑定的 GalTransl 版本，其次使用会话记录的版本，两处都没有记录时使用安装包的默认版本。发布的适配器记录所用版本和 SHA-256。未完成的识别会话可选择更新 GalTransl 参考库并继续，保留源码并重新验收。Siglus 的 Python 探针使用适配器绑定的 Siglus 工具库，通用引擎指南仍从 GalTransl 读取。[版本与内容哈希](../../third_party/engine-tools/current.json) · [上游来源和许可](https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/blob/d94f9e13efc4d5300f3715c4c69dbb78495823c0/provenance/NOTICE.md)
 
 ## 从资源证据选择接口
 

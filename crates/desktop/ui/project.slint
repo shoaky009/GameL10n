@@ -288,12 +288,13 @@ component CompletedRecognition inherits ScrollView {
 }
 
 export component Recognition inherits VerticalLayout {
+    private property <bool> resume-enabled: (!App.busy || (App.preview-translation-running && App.task-operation == "translate")) && !App.review-running;
     spacing: 12px;
     HorizontalLayout { spacing: 12px;
         HorizontalLayout { spacing: 8px; horizontal-stretch: 0;
             if App.can-resume-adaptation: ActionButton {
                 text: "继续智能识别"; icon: "play"; primary: true;
-                enabled: (!App.busy || (App.preview-translation-running && App.task-operation == "translate")) && !App.review-running;
+                enabled: root.resume-enabled;
                 clicked => { App.action("resume-adaptation", ""); }
             }
             ActionButton {
@@ -336,6 +337,15 @@ export component Recognition inherits VerticalLayout {
                     if App.recognition-engine != "" || App.review-summary != "": Link { text: "同类引擎经验"; clicked => { App.action("open", "knowledge"); } }
                 }
             }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if App.can-resume-adaptation && App.reference-update-available: HorizontalLayout {
+        ActionButton {
+            text: "更新参考库并继续"; icon: "refresh"; compact: true;
+            enabled: root.resume-enabled;
+            tooltip: "使用当前安装的新版参考库继续智能识别，保留已有会话和工作文件，并重新进行受影响的验收。";
+            clicked => { App.action("resume-adaptation", "latest-reference"); }
         }
         Rectangle { horizontal-stretch: 1; }
     }

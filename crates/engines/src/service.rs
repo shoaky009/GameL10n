@@ -864,7 +864,7 @@ impl EngineService {
         Ok(ResolvedEngineLibrary { pin, path })
     }
 
-    async fn reference_library_checked(
+    pub(crate) async fn reference_library_checked(
         &self,
         reference: &Value,
         force_rehash: bool,

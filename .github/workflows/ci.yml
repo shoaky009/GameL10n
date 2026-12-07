@@ -95,6 +95,8 @@ jobs:
         env:
           TEST_ARGS: -p gamel10n-core --test repo_invariants
         run: *cargo_test
+      - name: Verify pinned engine references
+        run: python3 scripts/verify_engine_references.py
       - name: Test KiriKiri SMIL workflow
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         env:
