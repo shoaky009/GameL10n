@@ -8,7 +8,7 @@
 
 原文件引用由 `stage_resources` 登记，分析脚本用 `resource_paths[相对路径]` 读取。实验结果写到 `work/`，正式依赖放在 `src/tools/`。清理开发资料会失去该次会话和证据。[清理影响](../data-storage.md#项目完工后清理)
 
-当前 VNTextPatch 文件更新时，智能适配保留现有工作区和会话。绑定该工具的工作区会更新依赖记录，已有验收配置可直接复验当前源码。通过验收后可发布新版本。
+共享引擎工具（GalTransl、Siglus、VNTextPatch）更新时，智能适配保留现有工作区和会话。声明相关依赖的工作区会更新依赖记录，已有验收配置可直接复验当前源码。通过验收后可发布新版本。
 
 ## 正式适配器
 
@@ -21,13 +21,13 @@
 | 角色 | 发布内容 |
 | --- | --- |
 | `source` | `src/adapter.py` 及正式 Python 模块 |
-| `runtime` | `tools/` 中的运行依赖及固定库声明 `engine-reference.json` |
+| `runtime` | `tools/` 中的运行依赖及共享库声明 `engine-reference.json` |
 | `asset` | 制作补丁所需的字体、启动器或其他素材 |
 | `license` | 许可、来源与所需的源码声明 |
 
 工作区 `src/tools/` 发布到包内 `tools/`。选入全部间接依赖及适用许可。包只发布通用实现和必要运行素材，游戏原件与修改后的游戏文件分别作为资源输入和补丁输出。
 
-`verification.json` 记录资源验收结果，可选的 `capability-profile.json` 提供复用与复验资料。以新版本发布修改后的源码或依赖，已有项目保留其适配器版本。声明 VNTextPatch 依赖的包记录验收时的工具哈希，执行时使用当前安装的原生工具。纯 Python 适配器可以只声明 Python 和共享库依赖。[发布实现](../../crates/engines/src/adaptation_verification.rs)
+`verification.json` 记录资源验收结果，可选的 `capability-profile.json` 提供复用与复验资料。以新版本发布修改后的源码或依赖，已有项目保留其适配器版本。声明 GalTransl、Siglus 或 VNTextPatch 依赖的包记录验收时的工具哈希，执行时使用当前安装的共享工具。纯 Python 适配器可以只声明 Python 和共享库依赖。[发布实现](../../crates/engines/src/adaptation_verification.rs)
 
 引擎库中的“验证发布包…”可用空闲项目的原文和提取基线单独验收某个版本。结果可在版本详情或项目任务中查看。[引擎库管理](README.md#引擎库管理)
 
@@ -35,7 +35,7 @@
 
 补丁位于 `games/<项目 ID>/patches/`。“打开补丁文件”直接打开可部署的 `files/`。手动安装时先备份，再将其中的内容按原层次复制到游戏目录。游戏只需这些运行文件。
 
-再次生成补丁时，程序按制作输入复用已有产物。更新已声明的 VNTextPatch 运行文件、更改旧项目的独立脚本入口，或改变原资源顺序、启动入口和适配器返回的构建提示，都会触发重新生成。
+再次生成补丁时，程序按制作输入复用已有产物。更新所使用的共享引擎工具、更改旧项目的独立脚本入口，或改变原资源顺序、启动入口和适配器返回的构建提示，都会触发重新生成。
 
 在 Linux 和 macOS 上制作补丁时，`patch-manifest.json` 的 `files[].unixExecuteBits` 记录每个文件的 POSIX 执行位。通过程序安装时，即使解压丢失了这些权限，新增的启动器也能取得制作时的执行位。替换已有可执行文件会沿用原件的权限。旧清单缺少该字段时，安装程序读取 `files/` 下对应文件的执行位。手动复制时请保留启动器的执行权限。
 

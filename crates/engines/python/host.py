@@ -248,13 +248,13 @@ REFERENCE_STOP_WORDS = frozenset(('archive', 'archives', 'engine', 'engines', 'p
                                   'reference', 'references', 'tool', 'tools', 'extract', 'extractor', 'unpack', 'unpacker'))
 REFERENCE_ALIASES = {'system4': 'alicesoft', 'system40': 'alicesoft'}
 REFERENCE_ROOT = 'https://raw.githubusercontent.com/GalTransl/GalTransl-GalGameReverse-Skill/main/'
-REFERENCE_SEARCH_USAGE = ('资料命中不代表已验证支持。优先 inspect_engine_reference(engine=id) 读取当前引擎指南与 API；固定版本共享源码库随完整发行包提供，所有项目本地复用，不在分析时补下载。'
+REFERENCE_SEARCH_USAGE = ('资料命中不代表已验证支持。优先 inspect_engine_reference(engine=id) 读取当前引擎指南与 API；共享源码库随安装包更新，所有项目本地复用，不在分析时补下载。'
                           '用 run_engine_python 调用现成 Python 模块验证样本，避免阅读/改写整套算法；use_engine_reference 可供正式适配器复用。'
                           '本地项目手册用 inspect_engine_reference(path=manual)，格式卡用 path=localPath。按 sourceOffset 翻页；外部调查说明本地缺失的具体能力。'
                           '按文件核对许可并保留来源；不自动部署 UIF、字体或 hook DLL。')
 REFERENCE_INSPECT_USAGE = ('先用现成 CLI（run_engine_python 的 module 参数）或 work/*.py 小样本调用 python.engines / python.archives 的现成函数，工具自动提供共享解释器和库。'
                            '模块接口按引擎和版本不同，请按 publicSymbols/指南定位，不要把整个算法改写为 C#。'
-                           '只补资源选择、容器与脚本连接及版本差异。需要正式复用时 use_engine_reference 生成固定版本依赖和 Python 组件接口，'
+                           '只补资源选择、容器与脚本连接及版本差异。需要正式复用时 use_engine_reference 登记共享库依赖和 Python 组件接口，'
                            '将 JSON CLI 入口放到 src/adapter.py，再通过 test_adapter 验收。可选第三方模块不自动安装，缺依赖需明确报告。')
 KIRIKIRI_SUMMARY = 'Kirikiri KS/SOC 内置解析器可读 CP932、带 BOM 的 UTF-8/UTF-16，修改后写 UTF-16；先用 try_builtin_adapter 验证少量解包样本，再 copy_adapter 复用。运行时是否接受 Unicode 须沿实际脚本加载路径确认，未搜到 BOM 常量不能排除支持。不要用 CP932/CP936 混写加私有注释标记代替游戏端解码支持；小样须逐条比较译文与未修改项，编码失败必须明确失败。Unicode 写回后仍要检查原字体是否覆盖中文；有内置日文字体或个别字重叠时，使用 windows-font-metrics 组件并沿字体回退、测宽/绘制及存档设置恢复路径修复，不以全局加字距掩盖缺字。'
 KIRIKIRI_FONT_LAYOUT = 'Unicode 脚本可读写不等于原日文字体覆盖中文。检查实际 userFace/defaultFace、System.addFont、mapPrerenderedFont 及 font/reset/restore 路径；先用 windows-font-metrics 在同高度/宽度/charset 下比较原字体和覆盖中文的候选字体。缺字时 getTextWidth 与 drawText 可能使用不同回退或度量，造成个别字重叠；需让测宽和绘制使用同一套已覆盖的字形。优先使用引擎已有字体配置或集中字体选择点，保留原字号、风格及正常日文/符号/ASCII；不要插空格、改译文、全局加 pitch、缩小全文或套 QLIE 专用度量。核对 chDefaultFace 等系统设置及读档恢复是否覆盖新配置，不删除用户存档；必要时只迁移已确认的原字体值。原文构建仍须逐字节一致；中文构建才按已确认条件修改字体配置，并独立核对配置已写入实际生效资源。预渲染字库/GDI 以外后端须单独检查；独立测量通过仍需试译确认游戏内排版。'
@@ -761,28 +761,6 @@ def siglus_library_files(assets, wheel_manifest=None, wheel_directory=None):
     return wheel_hash, files
 
 
-def prepare_siglus(request):
-    wheel_hash, files = siglus_library_files(Path(request['assets']))
-    identity = hashlib.sha256(''.join(name + ':' + hashlib.sha256(data).hexdigest() + '\n' for name, data in sorted(files.items())).encode()).hexdigest()
-    root = Path(request['shared']) / 'siglus' / identity[:20]
-    for name, data in files.items():
-        if os.name != 'nt' and name.endswith('.pyd'):
-            continue
-        path = safe(root, name)
-        if path.exists():
-            if hashlib.sha256(path.read_bytes()).digest() != hashlib.sha256(data).digest():
-                raise ValueError('共享 Siglus 文件已变化：' + name)
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-    entry = root / 'adapter.py'
-    content = b'import sys\nfrom gamel10n_siglus import main\nsys.exit(main())\n'
-    if entry.exists() and entry.read_bytes() != content:
-        raise ValueError('共享 Siglus 入口已变化。')
-    entry.write_bytes(content)
-    return dict(entry=str(entry), library=str(root), revision=identity[:40], librarySha256=identity, sourceSha256=wheel_hash, kind='siglus')
-
-
 def prepare_siglus_zip(request):
     library = Path(request['library'])
     root = Path(request['shared']) / 'references' / request['reference']['revision']
@@ -991,7 +969,7 @@ def run(request):
     else:
         if (module not in ('python.detect', 'python.common.jis_workflow')
                 and not re.fullmatch(r'(?:python\.(?:engines|archives)|siglus_ssu)\.[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*', module)):
-            raise ValueError('只能调用已固定的引擎库模块。')
+            raise ValueError('只能调用当前共享引擎库中的模块。')
         target = ['-m', module]
     extra = [str(workspace / 'src'), str(workspace), request.get('library', '')]
     input_roots = [str(Path(request['resourceDirectory']).resolve())] if request.get('resourceDirectory') else []
@@ -1492,7 +1470,6 @@ def execute(request):
     if operation == 'library': return read_library_file(request)
     if operation == 'search_engine_references': return search_engine_references(request)
     if operation == 'inspect_engine_reference': return inspect_engine_reference(request)
-    if operation == 'prepare_siglus': return prepare_siglus(request)
     if operation == 'prepare_siglus_zip': return prepare_siglus_zip(request)
     if operation == 'run': return run(request)
     if operation == 'run_tool': return run_tool(request)

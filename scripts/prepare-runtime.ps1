@@ -6,7 +6,9 @@ $runtime = [IO.Path]::GetFullPath((Join-Path $repo 'target/runtime'))
 $references = [IO.Path]::GetFullPath((Join-Path $repo 'third_party/engine-tools'))
 $engineToolsDest = Join-Path $runtime 'engine-tools'
 $expectedReferences = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-foreach ($pinFile in Get-ChildItem -LiteralPath $references -File -Filter '*.json') {
+$pinNames = @('current.json', 'siglus.json')
+foreach ($pinName in $pinNames) {
+    $pinFile = Get-Item -LiteralPath (Join-Path $references $pinName)
     $pin = Get-Content -LiteralPath $pinFile.FullName -Raw | ConvertFrom-Json
     $revision = [string]$pin.revision
     if ($revision -notmatch '^[0-9a-fA-F]{40}$') {
@@ -25,6 +27,11 @@ foreach ($pinFile in Get-ChildItem -LiteralPath $references -File -Filter '*.jso
     $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
     [IO.File]::Copy($source, $destination, $true)
     $null = $expectedReferences.Add($destination)
+}
+foreach ($file in Get-ChildItem -LiteralPath $engineToolsDest -File -Filter '*.json') {
+    if ($file.Name -notin $pinNames) {
+        Remove-Item -LiteralPath $file.FullName -Force
+    }
 }
 $referencesDest = Join-Path $engineToolsDest 'references'
 if (Test-Path -LiteralPath $referencesDest) {

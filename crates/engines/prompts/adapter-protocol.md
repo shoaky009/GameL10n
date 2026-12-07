@@ -14,7 +14,7 @@ User-facing warnings, errors and issue messages must be concise, actionable Chin
 Request: {protocolVersion:1,operation:"probe"|"extract"|"build"|"validate",sourceDirectory,outputDirectory,
   resourceFiles:[relativePath],buildHints,buildMode,outputFiles:[relativePath],probeFiles:[{path,length,headerBytes}],probeRanges:[{path,offset,length,dataPath}],
   probeReadLimits,responseFile,translationsFile,translations,validationContextFile,toolPaths,adapterDirectory}.
-tools/engine-reference.json pins the shared Python source library and interpreter; test_adapter prepares it automatically.
+tools/engine-reference.json declares the shared library and interpreter dependency and records the tested library version; test_adapter prepares it automatically. Adapters execute with the currently installed shared library.
 use_engine_reference also supplies tools/gamel10n_host.py. For direct NativeAOT calls pass nativeTools=true.
 Built-in templates and copied components declare their own dependencies. Declaring the native runtime supplies
 vnTextPatch, vnTextPatchCommand and hostCommand in toolPaths.

@@ -84,7 +84,7 @@ RPYC2 编译脚本优先使用 `loose-renpy-rpyc` 或 `rpa3-renpy-rpyc`，直接
 
 `inspect_siglus_game` 返回场景数量、文本覆盖、显示调用及内嵌源码目录；`source`、`query`、`offset`、`length` 可以读取有界源码片段。查询不解包出大量临时文件。
 
-`copy_adapter` 使用 `engine.siglus` 和版本号可生成现成的 JSON 调用桥及固定版本依赖。新的文本显示规则写入 `tools/siglus-rules.json`：
+`copy_adapter` 使用 `engine.siglus` 和版本号可生成现成的 JSON 调用桥并登记共享 Siglus 依赖。新的文本显示规则写入 `tools/siglus-rules.json`：
 
 ```json
 {"commandRules":[{"command":"$display_text","argument":1,"kind":"dialogue"}]}

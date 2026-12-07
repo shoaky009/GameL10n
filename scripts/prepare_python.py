@@ -117,15 +117,27 @@ def install_python(archive, runtime, target):
 
 def prepare_resources(runtime):
     root = ROOT / "third_party/engine-tools"
-    for pin in sorted(root.glob("*.json")):
+    dest = runtime / "engine-tools"
+    pin_names = ("current.json", "siglus.json")
+    expected = set()
+    for name in pin_names:
+        pin = root / name
         data = json.loads(pin.read_text())
         relative = Path("references") / data["revision"] / "library.zip"
         if digest(root / relative) != data["librarySha256"]:
             raise ValueError(f"Engine library hash differs from {pin.name}")
-        dest = runtime / "engine-tools"
         (dest / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / relative, dest / relative)
         shutil.copy2(pin, dest / pin.name)
+        expected.add(dest / relative)
+    for pin in dest.glob("*.json"):
+        if pin.name not in pin_names:
+            pin.unlink()
+    for archive in (dest / "references").glob("*/library.zip"):
+        if archive not in expected:
+            archive.unlink()
+            if not any(archive.parent.iterdir()):
+                archive.parent.rmdir()
 
 
 def main():

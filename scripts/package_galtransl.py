@@ -177,7 +177,7 @@ def write_atomic(path, contents):
 
 
 def publish_library(candidate_path, current_pin=PIN, expected_upstream=None, expected_source=None):
-    """Publish a prepared library, reusing immutable versions and retaining the previous pin."""
+    """Publish a prepared library and remove superseded library files."""
     kind = "siglus" if current_pin.name == "siglus.json" else "galtransl"
     pin_bytes = (candidate_path / "pin.json").read_bytes()
     pin = json.loads(pin_bytes)
@@ -204,28 +204,20 @@ def publish_library(candidate_path, current_pin=PIN, expected_upstream=None, exp
     target = root / "references" / pin["revision"] / "library.zip"
     if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() != digest:
         raise ValueError(f"Existing library differs from its fixed revision: {target}")
-    if current_pin.is_file():
-        previous_bytes = current_pin.read_bytes()
-        previous = json.loads(previous_bytes)
-        if not re.fullmatch("[0-9a-f]{40}", previous.get("revision", "")):
-            raise ValueError("Invalid current library revision")
-        if previous["revision"] != pin["revision"]:
-            previous_library = root / "references" / previous["revision"] / "library.zip"
-            if hashlib.sha256(previous_library.read_bytes()).hexdigest() != previous["librarySha256"]:
-                raise ValueError(f"Previous library differs from its pin: {previous_library}")
-            history = [json.loads(path.read_bytes()) for path in root.glob(f"{kind}-*.json")]
-            matching = [item for item in history if item["revision"] == previous["revision"]]
-            if any(item["librarySha256"] != previous["librarySha256"] for item in matching):
-                raise ValueError("Previous revision has inconsistent history pins")
-            if not matching:
-                historical_pin = root / f"{kind}-{previous['revision']}.json"
-                if historical_pin.exists():
-                    raise ValueError(f"History pin already exists for another revision: {historical_pin}")
-                write_atomic(historical_pin, previous_bytes)
     if not target.is_file():
         write_atomic(target, library)
     if not current_pin.is_file() or json.loads(current_pin.read_bytes()) != pin:
         write_atomic(current_pin, pin_bytes)
+    current_pins = [root / name for name in ("current.json", "siglus.json")]
+    revisions = {json.loads(path.read_bytes())["revision"] for path in current_pins if path.is_file()}
+    for path in root.glob("*.json"):
+        if path not in current_pins:
+            path.unlink()
+    for archive in (root / "references").glob("*/library.zip"):
+        if archive.parent.name not in revisions:
+            archive.unlink()
+            if not any(archive.parent.iterdir()):
+                archive.parent.rmdir()
     return pin
 
 

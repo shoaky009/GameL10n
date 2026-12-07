@@ -23,7 +23,12 @@ def verify_hash(path, expected):
 def verify(root=ROOT):
     pins_directory = root / "third_party/engine-tools"
     pins = {}
-    for path in sorted(pins_directory.glob("*.json")):
+    pin_names = {"current.json", "siglus.json"}
+    if {path.name for path in pins_directory.glob("*.json")} != pin_names:
+        raise ValueError("Expected only current GalTransl and Siglus library pins")
+    expected_archives = set()
+    for name in sorted(pin_names):
+        path = pins_directory / name
         pin = json.loads(path.read_bytes())
         revision = pin["revision"]
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
@@ -31,6 +36,9 @@ def verify(root=ROOT):
         archive = pins_directory / "references" / revision / "library.zip"
         verify_hash(archive, pin["librarySha256"])
         pins[path.name] = pin
+        expected_archives.add(archive)
+    if set((pins_directory / "references").glob("*/library.zip")) != expected_archives:
+        raise ValueError("Expected only current engine library archives")
 
     registry_path = root / "crates/engines/references/adaptation-sources.json"
     registry = {entry["id"]: entry for entry in json.loads(registry_path.read_bytes())}
@@ -64,6 +72,8 @@ def verify(root=ROOT):
     if wheel["url"].rsplit("/", 1)[-1] != filename:
         raise ValueError("SiglusSSU wheel URL disagrees with its filename")
     verify_hash(wheel_directory / filename, wheel["sha256"])
+    if {path.name for path in wheel_directory.glob("siglus_ssu-*.whl")} != {filename}:
+        raise ValueError("Expected only the current SiglusSSU wheel")
     if pins["siglus.json"]["sourceSha256"] != wheel["sha256"]:
         raise ValueError("SiglusSSU wheel hash disagrees with the current library pin")
     print("Engine reference pins verified.")

@@ -182,7 +182,6 @@ struct AdaptationStart {
     inventory: Option<Inventory>,
     require_model_analysis: bool,
     resume_session: bool,
-    upgrade_reference: bool,
     previous_build_failure: Option<String>,
 }
 
@@ -297,7 +296,6 @@ pub(crate) struct SavedAdaptation {
     user_instruction: String,
     repair_issue: Option<RepairIssue>,
     repair_patch: Option<Value>,
-    pub(crate) engine_reference: Option<Value>,
 }
 
 /// Older versions recorded successful recognition only in the last task slot.
@@ -748,7 +746,6 @@ impl Application {
                         inventory: None,
                         require_model_analysis: encoding_warning.is_some(),
                         resume_session: false,
-                        upgrade_reference: false,
                         resume_patch: None,
                         previous_build_failure: cancellation.previous_build_failure.clone(),
                     },
@@ -768,7 +765,6 @@ impl Application {
                         inventory: None,
                         require_model_analysis: true,
                         resume_session: false,
-                        upgrade_reference: false,
                         resume_patch: None,
                         previous_build_failure: None,
                     },
@@ -817,7 +813,6 @@ impl Application {
                         inventory: Some(recognized.inventory),
                         require_model_analysis: recognized.extracted.is_some(),
                         resume_session: false,
-                        upgrade_reference: false,
                         resume_patch: None,
                         previous_build_failure: cancellation.previous_build_failure.clone(),
                     },
@@ -1496,7 +1491,6 @@ impl Application {
                 inventory: None,
                 require_model_analysis: false,
                 resume_session: false,
-                upgrade_reference: false,
                 resume_patch: None,
                 repair_issue,
                 previous_build_failure: None,
@@ -1506,21 +1500,6 @@ impl Application {
     }
 
     pub async fn resume_adaptation(&self, id: &str) -> Result<AdaptationResult, CoreError> {
-        self.resume_adaptation_inner(id, false).await
-    }
-
-    pub async fn resume_adaptation_with_latest_reference(
-        &self,
-        id: &str,
-    ) -> Result<AdaptationResult, CoreError> {
-        self.resume_adaptation_inner(id, true).await
-    }
-
-    async fn resume_adaptation_inner(
-        &self,
-        id: &str,
-        upgrade_reference: bool,
-    ) -> Result<AdaptationResult, CoreError> {
         let project = self.open_project(id).await?;
         let directory = self.project_directory(id)?;
         let (task, _, _) = self.project_task_snapshot(id).await;
@@ -1542,7 +1521,6 @@ impl Application {
                 inventory: None,
                 require_model_analysis: true,
                 resume_session: true,
-                upgrade_reference,
                 resume_patch: saved.repair_patch,
                 repair_issue: saved.repair_issue,
                 previous_build_failure: None,
@@ -1993,16 +1971,7 @@ impl Application {
             .engine_service()?
             .with_disabled_families(catalog.disabled_family_ids()?);
         // Keep the engine future out of the recognition future's stack frame.
-        let mut future = if start.upgrade_reference {
-            Box::pin(service.adapt_with_latest_reference(
-                &request,
-                &provider,
-                cancellation,
-                Some(&report),
-            )) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
-        } else {
-            Box::pin(service.adapt(&request, &provider, cancellation, Some(&report)))
-        };
+        let mut future = Box::pin(service.adapt(&request, &provider, cancellation, Some(&report)));
         let result = loop {
             tokio::select! {
                 biased;
@@ -6001,7 +5970,6 @@ mod tests {
                     inventory: None,
                     require_model_analysis: false,
                     resume_session: false,
-                    upgrade_reference: false,
                     resume_patch: None,
                     previous_build_failure: None,
                 },

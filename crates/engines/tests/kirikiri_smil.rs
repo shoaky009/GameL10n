@@ -4,25 +4,10 @@ use gamel10n_engines::{
     AdapterHandle, CancellationToken, EngineService, ToolPaths, discovery::Inventory,
 };
 use gamel10n_translation::files::{hash_file, write_json};
-use serde_json::{Value, json};
+use serde_json::json;
 
 fn service(shared: &Path) -> EngineService {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let pin: Value = serde_json::from_str(include_str!(
-        "../../../third_party/engine-tools/current.json"
-    ))
-    .unwrap();
-    let relative = format!(
-        "references/{}/library.zip",
-        pin["revision"].as_str().unwrap()
-    );
-    let library = shared.join(&relative);
-    fs::create_dir_all(library.parent().unwrap()).unwrap();
-    fs::copy(
-        root.join("third_party/engine-tools").join(relative),
-        library,
-    )
-    .unwrap();
     EngineService::new(root, ToolPaths::development()).with_shared_directory(shared)
 }
 

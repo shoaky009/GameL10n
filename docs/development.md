@@ -64,7 +64,7 @@ python scripts/sync_engine_references.py --apply siglus-ssu
 python scripts/sync_engine_references.py --verify
 ```
 
-应用共享库更新时保留历史归档和版本清单。`--verify` 离线核对当前引用、wheel 和所有固定归档的摘要，CI 同样执行此检查。已发布的 GalTransl、Siglus 适配器继续使用所绑定的库。未完成的智能识别可继续使用原 GalTransl 版本，或选择更新参考库并继续验收。共用的 VNTextPatch NativeAOT 工具随安装包更新，需要核对既有适配器的提取身份与回填结果。完成依赖更新后运行相关解析器及参考资料查询测试，再通过正式打包生成可运行的发行产物。
+发行包统一使用当前版本的 GalTransl、Siglus 和 VNTextPatch，更新共享库时替换旧归档。`--verify` 离线核对当前引用、wheel 和归档的摘要，CI 同样执行此检查。已有适配器和智能识别会话自动使用当前安装的共享工具，记录实际运行版本。升级后继续识别时重新验收受影响的结果。遇到不兼容的游戏，可使用智能修复或重新识别。完成依赖更新后运行相关解析器及参考资料查询测试，再通过正式打包生成可运行的发行产物。
 
 ## 检查
 

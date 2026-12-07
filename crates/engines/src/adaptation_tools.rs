@@ -409,7 +409,7 @@ fn source_document(path: &str) -> Option<&'static str> {
 pub(super) async fn query_engine_reference(
     service: &EngineService,
     workspace: &Path,
-    state: &Session,
+    state: &mut Session,
     name: &str,
     args: &Value,
     cancellation: &CancellationToken,
@@ -452,6 +452,7 @@ pub(super) async fn query_engine_reference(
                 if let Some(upstream) = library.pin.get("upstreamRevision") {
                     params["upstreamRevision"] = upstream.clone();
                 }
+                state.extra.insert("engineReference".into(), library.pin);
             }
             Err(error) if name == "inspect_engine_reference" => return Err(error),
             Err(error) => params["referenceIndexError"] = json!(error.to_string()),
@@ -507,7 +508,7 @@ pub(super) async fn run_engine_python(
         .await?;
     let library = match resolved.library {
         Some(library) => library,
-        None => service.resolve_catalog(service.session_catalog_reference(state)?)?,
+        None => service.resolve_catalog(service.current_reference()?)?,
     };
     params["library"] = json!(library.path);
     params["toolPaths"] = resolved.paths;

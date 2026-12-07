@@ -175,11 +175,30 @@ impl EngineService {
         manifest: &PackageManifest,
         directory: &Path,
     ) -> Result<String, EngineError> {
-        let input = match self.package_native_hashes(directory)? {
+        let input = match self.package_runtime_hashes(directory)? {
             Some(files) => serde_json::to_string(&(manifest, files))?,
             None => serde_json::to_string(manifest)?,
         };
         Ok(hash_text(&input))
+    }
+
+    pub(super) fn package_runtime_hashes(
+        &self,
+        directory: &Path,
+    ) -> Result<Option<Value>, EngineError> {
+        let native = self.package_native_hashes(directory)?;
+        if let Some(pin) = crate::service::read_engine_reference_pin(
+            &directory.join(crate::service::ENGINE_REFERENCE_PIN),
+        )? {
+            let reference = self
+                .current_reference_for_kind(crate::service::ReferenceKind::of(&pin["reference"]))?;
+            self.reference_library(&reference)?;
+            Ok(Some(
+                json!({"native":native,"engineLibrary":reference["librarySha256"]}),
+            ))
+        } else {
+            Ok(native.map(|files| json!(files)))
+        }
     }
 
     pub(crate) fn resolve_native_tools(&self, value: &Value) -> Result<PathBuf, EngineError> {

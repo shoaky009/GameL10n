@@ -311,15 +311,12 @@ assert cipher.transform(cipher.transform(payload, 12345), 12345) == payload
         self.assertEqual(unavailable['matches'], [])
         self.assertIsNone(unavailable['contentSha256'])
 
-    def test_previous_pin_reads_original_format_rows_and_engine_apis(self):
-        tools = ROOT / 'third_party/engine-tools'
-        pin = json.loads((tools / 'galtransl-442ae2f.json').read_bytes())
-        args = dict(library=str(tools / 'references' / pin['revision'] / 'library.zip'), revision=pin['revision'])
-        match = EXECUTE(dict(args, operation='search_engine_references', query='5850330d'))
+    def test_current_library_keeps_existing_format_rows_and_engine_apis(self):
+        match = self.call(query='5850330d')
         self.assertEqual(match['registrations'][0]['tag'], 'XP3')
-        engine = EXECUTE(dict(args, operation='inspect_engine_reference', engine='alicesoft', length=1))
-        self.assertEqual(engine['publicSymbols']['python/engines/alicesoft.py'],
-                         ['AinText', 'AinTable', 'cipher', 'read_ain', 'rewrite_ain'])
+        engine = self.call('inspect_engine_reference', engine='alicesoft', length=1)
+        self.assertTrue({'AinText', 'AinTable', 'cipher', 'read_ain', 'rewrite_ain'}.issubset(
+            engine['publicSymbols']['python/engines/alicesoft.py']))
 
 
 class BuiltinSourcesTest(unittest.TestCase):

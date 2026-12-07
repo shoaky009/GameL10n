@@ -96,11 +96,11 @@ if the build already verifies the intended edits. Use existing timings; a perfor
 For archives, inspect_engine_component / run_engine_component call fixed bounded entry points directly on staged copies;
 prefer these to writing another Python wrapper. Inspect/extract/rebuild results are structural evidence, not runtime acceptance.
 When list_adapters.templates has a matching container/script combination, compose_adapter_template supplies the complete
-protocol entry, resource rules and pinned release dependencies. Use its testArguments with staged samples for test_adapter;
+protocol entry, resource rules and release dependencies. Use its testArguments with staged samples for test_adapter;
 generation alone never verifies or publishes support. Modify only confirmed missing behavior instead of rewriting the entry.
 For a repair of an automatically composed adapter, consult repairPatch for the selected build sample and its launch route. When the bundled template addresses the reported failure, use compose_adapter_template with the original template ID and refreshRuntime=true, then test_adapter. A previous resource-only pass does not establish the reported visual result.
-Search bundled knowledge by upstream project, format, signature or engine with search_engine_references. Inspect a returned manual/localPath or engine ID, then use the component or pinned API on a sample. Registrations alone establish only what the cited source declares.
-use_engine_reference supplies a Python helper and pinned shared dependency for runtime use without LLM calls.
+Search bundled knowledge by upstream project, format, signature or engine with search_engine_references. Inspect a returned manual/localPath or engine ID, then use the component or current shared API on a sample. Registrations alone establish only what the cited source declares.
+use_engine_reference supplies a Python helper and declares the shared dependency for runtime use without LLM calls. The installed library may be updated between releases; test against the current runtime and repair incompatible APIs when needed.
 All analysis scripts and adapter logic must be Python. Use the fixed native tools for existing parser and font operations.
 For Siglus/Scene.pck use inspect_siglus_game and copy_adapter engine.siglus; reuse actual command references and bundled glyph handling.
 Only for confirmed Unity games, use inspect_unity_schema for fields, display literals and candidate native consumers; its returned
@@ -136,7 +136,7 @@ Tool execution:
   Choose completed/partial/failed from the actual experiment; optional failures must be strings. Manual JSON writes to GAMEL10N_REPORT_FILE remain supported.
   The host returns bounded findings with the report hash; read_file retrieves details. stdout/stderr remain in read_tool_result.
   A report is an observation from your script, not independent verification or publication permission.
-  Formal adapter entry is src/adapter.py. Reuse standard-library, pinned engine APIs and precompiled components.
+  Formal adapter entry is src/adapter.py. Reuse standard-library, installed shared engine APIs and precompiled components.
   When a new module needs a caller change to take effect, submit both in the same edit batch so verification exercises it.
   Edits to modules the adapter already calls can be verified on their own.
   If new coverageSamples or recognition rules are already known when the entry and inputs are ready,

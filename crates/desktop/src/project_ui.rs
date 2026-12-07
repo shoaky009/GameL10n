@@ -79,13 +79,7 @@ pub fn handle<'a>(
 ) -> Pin<Box<dyn Future<Output = Result<bool, CoreError>> + Send + 'a>> {
     if action == "resume-adaptation" {
         Box::pin(async move {
-            let app = ctx.app().await;
-            if input.argument == "latest-reference" {
-                app.resume_adaptation_with_latest_reference(&input.project_id)
-                    .await?;
-            } else {
-                app.resume_adaptation(&input.project_id).await?;
-            }
+            ctx.app().await.resume_adaptation(&input.project_id).await?;
             Ok(true)
         })
     } else if action == "run-project-adapter" {
@@ -762,7 +756,6 @@ async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError>
         a.set_task_usage(Default::default());
         a.set_source_materials_cleared(false);
         a.set_can_resume_adaptation(false);
-        a.set_reference_update_available(false);
         a.set_has_review_evidence(false);
         a.set_translation_preview(false);
         a.set_preview_translation_running(false);
@@ -1597,7 +1590,6 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
         }
         recognition.apply(&a);
         a.set_can_resume_adaptation(snapshot.can_resume_adaptation);
-        a.set_reference_update_available(snapshot.reference_update_available);
         a.set_has_review_evidence(snapshot.can_review_engine);
         a.set_selected_texts(selected_count as i32);
         let matches_operation = |operation: &str| {

@@ -38,7 +38,8 @@ def install_resources(dest, include_windows_payloads=False):
                  "GlyphRasterizer-LICENSES.txt"):
         tool(Path("glyphs") / name)
     tool("host/gamel10n-credentials")
-    for pin in (ROOT / "third_party/engine-tools").glob("*.json"):
+    for name in ("current.json", "siglus.json"):
+        pin = ROOT / "third_party/engine-tools" / name
         tool(Path("engine-tools") / pin.name)
         revision = json.loads(pin.read_text())["revision"]
         tool(Path("engine-tools/references") / revision / "library.zip")

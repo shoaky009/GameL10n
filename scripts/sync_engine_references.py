@@ -145,7 +145,7 @@ def reference_documents():
 
 
 def apply_update(name):
-    """Install a reviewed candidate and retain archives used by earlier adapters."""
+    """Install a reviewed candidate as the current reference library."""
     from package_galtransl import publish_library
 
     # The report records the versions against which the candidates were prepared.
@@ -183,6 +183,9 @@ def apply_update(name):
         destination = ROOT / "third_party/SiglusSSU"
         shutil.copyfile(wheel, destination / wheel.name)
         shutil.copyfile(manifest_path, destination / "current.json")
+        for obsolete in destination.glob("siglus_ssu-*.whl"):
+            if obsolete.name != wheel.name:
+                obsolete.unlink()
         links = {f"https://pypi.org/project/{name}/{previous}/": f"https://pypi.org/project/{name}/{latest}/"
                  for previous in update["pinned"]}
     else:

@@ -627,7 +627,7 @@ fn parser_reuse(workspace: &Path, format: &str, result: &mut Value) {
             result.remove("reuseCall");
         }
         result["nextAction"] = json!(
-            "保留当前适配器入口与固定依赖，通过 tools.gamel10n_host.parser 复用已通过的解析步骤；按各阶段结果补齐回填、编码等缺口，仍须完整 test_adapter。"
+            "保留当前适配器入口与运行依赖，通过 tools.gamel10n_host.parser 复用已通过的解析步骤；按各阶段结果补齐回填、编码等缺口，仍须完整 test_adapter。"
         );
     } else {
         result["reuseCall"] = json!({"tool":"copy_adapter","arguments":{

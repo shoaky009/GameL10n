@@ -46,7 +46,8 @@ $runtimeFiles = @(
         Get-Item -LiteralPath (Join-Path $runtime "adapter-components/$name")
     }
     $references = Join-Path $repo 'third_party/engine-tools'
-    foreach ($pinFile in Get-ChildItem -LiteralPath $references -File -Filter '*.json') {
+    foreach ($pinName in @('current.json', 'siglus.json')) {
+        $pinFile = Get-Item -LiteralPath (Join-Path $references $pinName)
         $pin = Get-Content -LiteralPath $pinFile.FullName -Raw | ConvertFrom-Json
         $revision = [string]$pin.revision
         if ($revision -notmatch '^[0-9a-fA-F]{40}$') {

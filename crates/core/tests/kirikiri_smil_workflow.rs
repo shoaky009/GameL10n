@@ -1,9 +1,8 @@
-use std::{fs, path::Path, process::Command};
+use std::{path::Path, process::Command};
 
 use gamel10n_core::{Application, ToolPaths, engine_tasks::RecognitionResult};
 use gamel10n_engines::{AdapterHandle, CancellationToken, EngineService, protocol::AdapterRequest};
 use gamel10n_translation::files::hash_file;
-use serde_json::Value;
 
 #[tokio::test]
 async fn smil_recognition_edit_patch_and_restart_preserve_source_and_ids() {
@@ -30,21 +29,6 @@ async fn smil_recognition_edit_patch_and_restart_preserve_source_and_ids() {
     let original_hash = hash_file(&game.join("data.xp3")).unwrap();
     let data = root.path().join("data");
     let shared = data.join("extensions/engine-tools");
-    let pin: Value = serde_json::from_str(include_str!(
-        "../../../third_party/engine-tools/current.json"
-    ))
-    .unwrap();
-    let relative = format!(
-        "references/{}/library.zip",
-        pin["revision"].as_str().unwrap()
-    );
-    let library = shared.join(&relative);
-    fs::create_dir_all(library.parent().unwrap()).unwrap();
-    fs::copy(
-        repository.join("third_party/engine-tools").join(relative),
-        library,
-    )
-    .unwrap();
     let app = Application::open(data.clone(), &tools).await.unwrap();
     let project = app.add_project(&game).await.unwrap();
     assert!(matches!(
