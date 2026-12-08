@@ -62,6 +62,10 @@ class IndexedArchivesTest(unittest.TestCase):
         return archive.execute(dict(protocolVersion=1, component=component, operation=operation,
                                     archive=str(self.source), **arguments))
 
+    def sample_archive(self, format_name, output):
+        return archive_samples.execute(dict(format=format_name, archive=str(self.source),
+                                            directory=str(output)))
+
     def test_bgi_and_pfs_select_scripts_without_reading_media(self):
         for component, build, script in (
             ("archive.bgi", bgi_writer.build_archive, "scene.bgi"),
@@ -138,7 +142,7 @@ class IndexedArchivesTest(unittest.TestCase):
             ("stub", unknown),
             ("non-script._bs", b"not BGI"),
         ], version=2))
-        result = archive.script_samples("Ethornell", self.source, self.root)
+        result = self.sample_archive("Ethornell", self.root)
         self.assertEqual(result["status"], "sampled")
         samples = {sample["member"]: sample for sample in result["samples"]}
         self.assertEqual(set(samples), {"framework._bs", "scene.bgi", "stub"})
@@ -156,7 +160,7 @@ class IndexedArchivesTest(unittest.TestCase):
         payload = b"CatScene" + bytes(16)
         directory = b"scene.cst".ljust(32, b"\0") + struct.pack("<II", 48, len(payload))
         self.source.write_bytes(b"KIF\0" + struct.pack("<I", 1) + directory + payload)
-        result = archive.script_samples("CatSystem", self.source, self.root)
+        result = self.sample_archive("CatSystem", self.root)
         self.assertEqual(result["status"], "sampled")
         self.assertEqual((self.root / "0/scene.cst").read_bytes(), payload)
         self.source.write_bytes(b"KIF\0" + struct.pack("<I", 1) + b"__key__.dat\0".ljust(72, b"\0"))
@@ -223,11 +227,11 @@ class IndexedArchivesTest(unittest.TestCase):
         script = (r"scenario\scene.ybn", b"YSTB" + bytes(28))
         companion = (r"scenario\YSC.YBN", b"command table")
         self.source.write_bytes(ypf(482, [script, companion]))
-        result = archive.script_samples("Yuris", self.source, self.root)
+        result = self.sample_archive("Yuris", self.root)
         self.assertEqual(result["samples"][0]["files"], ["scenario/scene.ybn", "scenario/ysc.ybn"])
         self.assertEqual((self.root / "0/scenario/ysc.ybn").read_bytes(), companion[1])
         self.source.write_bytes(ypf(482, [script, ("ysc.ybn", companion[1])]))
-        result = archive.script_samples("Yuris", self.source, self.root)
+        result = self.sample_archive("Yuris", self.root)
         self.assertEqual(result["status"], "sample-unavailable")
         self.assertIn("ysc.ybn", result["diagnostics"][0])
 
@@ -248,7 +252,7 @@ class IndexedArchivesTest(unittest.TestCase):
             for label, manifest, first in cases:
                 with self.subTest(version=version, catalog=label):
                     self.source.write_bytes(ypf(version, members + [("scene/yst_list.ybn", manifest)]))
-                    result = archive.script_samples("Yuris", self.source, self.root / f"{version}-{label}")
+                    result = self.sample_archive("Yuris", self.root / f"{version}-{label}")
                     self.assertEqual(len(result["samples"]), 3)
                     self.assertEqual(result["samples"][0]["member"], f"scene/yst{first:05}.ybn")
 

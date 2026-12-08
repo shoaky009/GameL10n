@@ -127,6 +127,8 @@ pub(crate) fn archive_member_retry_spec(resource: &str) -> Option<&'static Archi
         .find(|spec| lower.ends_with(spec.extension))
 }
 
+type ArchiveSampleNextAction = fn(&Value, Option<String>) -> Option<String>;
+
 pub(crate) struct ArchiveSampleSpec {
     pub(crate) format: &'static str,
     pub(crate) scan_sibling_executables: bool,
@@ -134,6 +136,7 @@ pub(crate) struct ArchiveSampleSpec {
     pub(crate) sample_component: Option<&'static str>,
     passed_versions: &'static [u32],
     pub(crate) passed_next_action: Option<&'static str>,
+    report_next_action: Option<ArchiveSampleNextAction>,
 }
 
 pub(crate) struct ArchiveIndexInspection {
@@ -165,6 +168,7 @@ const DEFAULT_ARCHIVE_SAMPLE_SPEC: ArchiveSampleSpec = ArchiveSampleSpec {
     sample_component: None,
     passed_versions: &[],
     passed_next_action: None,
+    report_next_action: None,
 };
 
 const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
@@ -175,6 +179,7 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         sample_component: None,
         passed_versions: &[],
         passed_next_action: None,
+        report_next_action: None,
     },
     ArchiveSampleSpec {
         format: "CatSystem",
@@ -185,6 +190,7 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         passed_next_action: Some(
             "复制 catsystem2-kif 组件，按原成员名将完整 CST 回填到原卷。用内置 CatSystem 解析器检查脚本回读及编码。",
         ),
+        report_next_action: Some(catsystem_sample_next_action),
     },
     ArchiveSampleSpec {
         format: "eagls-script",
@@ -193,6 +199,7 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         sample_component: Some("eagls-script"),
         passed_versions: &[],
         passed_next_action: None,
+        report_next_action: None,
     },
     ArchiveSampleSpec {
         format: "willplus-wsc",
@@ -203,6 +210,7 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         passed_next_action: Some(
             "复制 willplus-wsc 组件，复用对白、姓名、选项和跳转回填，以及 archive.will-v1 的封包读写。有回想标题等独立界面文本时，取含空格的标题与带控制符的对白试写，核对扩展汉字和字体后执行整卷验收。",
         ),
+        report_next_action: None,
     },
     ArchiveSampleSpec {
         format: "Yuris",
@@ -213,6 +221,7 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         passed_next_action: Some(
             "复制 yuris-ypf474 组件，用 archive.ypf 读写当前卷。用内置 Yuris 解析器和 includeYurisSources 核对对白、选项与菜单，保留内部路径和字体字段。",
         ),
+        report_next_action: None,
     },
     ArchiveSampleSpec {
         format: "Ethornell",
@@ -221,6 +230,7 @@ const ARCHIVE_SAMPLE_SPECS: &[ArchiveSampleSpec] = &[
         sample_component: None,
         passed_versions: &[],
         passed_next_action: Some(BGI_GUIDANCE),
+        report_next_action: None,
     },
 ];
 
@@ -253,7 +263,7 @@ pub(crate) fn archive_sample_next_action(
     sample_passed: bool,
 ) -> Option<String> {
     let spec = archive_sample_spec(format);
-    let mut action = if sample_passed
+    let action = if sample_passed
         && (spec.passed_versions.is_empty()
             || spec
                 .passed_versions
@@ -264,6 +274,13 @@ pub(crate) fn archive_sample_next_action(
     } else {
         None
     };
+    match spec.report_next_action {
+        Some(next_action) => next_action(report, action),
+        None => action,
+    }
+}
+
+fn catsystem_sample_next_action(report: &Value, mut action: Option<String>) -> Option<String> {
     if let Some(executable) = report["keyExecutable"].as_str() {
         let base = action
             .as_deref()
@@ -1283,6 +1300,10 @@ mod tests {
             );
         }
         assert!(archive_sample_next_action("Yuris", &json!({"version":500}), true).is_none());
+        assert!(
+            archive_sample_next_action("Yuris", &json!({"keyExecutable": "game.exe"}), false)
+                .is_none()
+        );
         assert!(
             archive_sample_next_action("CatSystem", &json!({"keyExecutable": "game.exe"}), false)
                 .unwrap()

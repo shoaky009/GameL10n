@@ -5,7 +5,7 @@ in python.archives; this file supplies bounded file I/O, rebuilds and IPC.
 """
 import hashlib
 import importlib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import io
 import json
 import os
@@ -28,8 +28,15 @@ MAX_ENTRIES = 10_000
 # only index, entry-count, and selected/replacement script budgets bounded.
 RPA_MAX_ARCHIVE = (1 << 64) - 1
 MAX_INDEX = 8 << 20
-SCRIPT_VOLUMES = {"archive.will-v1": "willplus_wsc", "archive.ypf": "yuris_ypf474",
-                  "archive.ypf474": "yuris_ypf474"}
+
+
+@dataclass(frozen=True)
+class ArchiveIndex:
+    version: int | str
+    entries: list
+    read: Callable
+    report_fields: dict = field(default_factory=dict)
+    prioritize_samples: Callable | None = None
 
 
 class ArchiveInput:
@@ -201,19 +208,8 @@ def kif_index(stream, executables):
     return index, key_executable
 
 
-def open_kif(stream, executables):
-    from python.archives import catsystem2_int as kif
-
-    index, key_executable = kif_index(stream, executables)
-
-    def read(entry, maximum):
-        return kif.read_member(stream, entry, index.cipher, max_member=maximum)
-
-    return ("encrypted" if index.encrypted else "plain"), index.entries, read, key_executable
-
-
 def script_volume_profile(component):
-    module = SCRIPT_VOLUMES[component]
+    module = ARCHIVE_COMPONENTS[component].volume_module
     return importlib.import_module(f"{__package__}.{module}" if __package__ else module)
 
 
@@ -221,12 +217,13 @@ def script_volume_index(component, stream, record_offsets=None):
     profile = script_volume_profile(component)
     index = profile.read_index(stream, max_index_size=MAX_INDEX, max_entries=MAX_ENTRIES,
                                record_offsets=record_offsets)
-    if component == "archive.ypf474" and index.version != 474:
-        raise ValueError(f"expected a YPF 474 archive, found {index.version}")
+    expected_version = ARCHIVE_COMPONENTS[component].expected_version
+    if expected_version is not None and index.version != expected_version:
+        raise ValueError(f"expected a YPF {expected_version} archive, found {index.version}")
     return profile, index
 
 
-def open_bgi_index(component, stream, key_executable):
+def open_bgi_index(component, stream, executables):
     from python.archives import bgi
     index = bgi.read_index(stream, max_index_size=MAX_INDEX, max_entries=MAX_ENTRIES)
 
@@ -235,26 +232,33 @@ def open_bgi_index(component, stream, key_executable):
         return bgi.decode_member(member, max_output_size=maximum, max_symbols=maximum)
 
     validate_names(index.entries)
-    return index.version, index.entries, read
+    return ArchiveIndex(index.version, index.entries, read)
 
 
-def open_kif_index(component, stream, key_executable):
-    executables = {key_executable: key_executable} if key_executable else {}
-    version, entries, read, _ = open_kif(stream, executables)
-    return version, entries, read
+def open_kif_index(component, stream, executables):
+    from python.archives import catsystem2_int as kif
+
+    index, key_executable = kif_index(stream, executables)
+
+    def read(entry, maximum):
+        return kif.read_member(stream, entry, index.cipher, max_member=maximum)
+
+    fields = {"keyExecutable": key_executable} if key_executable else {}
+    return ArchiveIndex("encrypted" if index.encrypted else "plain", index.entries, read, fields)
 
 
-def open_script_volume_index(component, stream, key_executable):
+def open_script_volume_index(component, stream, executables):
     profile, index = script_volume_index(component, stream)
 
     def read(entry, maximum):
         return profile.read_member(stream, index, entry, maximum)
 
     validate_names(index.entries)
-    return index.version, index.entries, read
+    return ArchiveIndex(index.version, index.entries, read,
+                        prioritize_samples=getattr(profile, "prioritize_script_sample", None))
 
 
-def open_ypf482_index(component, stream, key_executable):
+def open_ypf482_index(component, stream, executables):
     # Published adapters can use this reader with only engine_archive.py and library.zip.
     from python.archives import yuris_482 as ypf
     directory, entries, _ = ypf.read_index(stream, max_index_size=MAX_INDEX, max_entries=MAX_ENTRIES)
@@ -269,20 +273,20 @@ def open_ypf482_index(component, stream, key_executable):
                                  entry, max_output=maximum)
 
     validate_names(entries)
-    return version, entries, read
+    return ArchiveIndex(version, entries, read)
 
 
-def open_pfs_index(component, stream, key_executable):
+def open_pfs_index(component, stream, executables):
     from python.archives import pfs
     index = pfs8_index(stream)
 
     def read(entry, maximum):
         return pfs.read_member(stream, index, entry, max_stored_size=maximum).data
 
-    return index.version, index.entries, read
+    return ArchiveIndex(index.version, index.entries, read)
 
 
-def open_nekopack_index(component, stream, key_executable):
+def open_nekopack_index(component, stream, executables):
     from python.archives import nekopack
     length = stream.seek(0, os.SEEK_END)
     stream.seek(0)
@@ -300,15 +304,21 @@ def open_nekopack_index(component, stream, key_executable):
         return nekopack.read_member(payload, nekopack.PakEntry(entry.name, 0, entry.size))
 
     validate_names(entries)
-    return "4A", entries, read
+    return ArchiveIndex("4A", entries, read)
 
 
 def open_index(component, stream, *, key_executable=None):
     """Return the format revision, index entries, and a bounded member reader."""
+    executables = {key_executable: key_executable} if key_executable else {}
+    index = read_index(component, stream, executables=executables)
+    return index.version, index.entries, index.read
+
+
+def read_index(component, stream, *, executables=None):
     registration = ARCHIVE_COMPONENTS.get(component)
     if registration is None or registration.reader is None:
         raise ValueError("unknown indexed archive component")
-    return registration.reader(component, stream, key_executable)
+    return registration.reader(component, stream, executables or {})
 
 
 def nekopack4a_index_size(header, length):
@@ -571,7 +581,7 @@ def rebuild_bgi(request, source):
 
 def rebuild_script_volume(request, source):
     component = request["component"]
-    max_volume = MAX_FILE if component == "archive.will-v1" else (1 << 64) - 1
+    max_volume = ARCHIVE_COMPONENTS[component].max_rebuild_bytes
     output = checked_path(request["outputFile"])
     separate(source, output)
     with source.open("rb") as stream:
@@ -705,131 +715,6 @@ def execute_indexed(request, source):
                   allContentsVerified=len(hashes) == len(entries))
     if output is not None:
         report["extractedFiles"] = extracted
-    return report
-
-
-def bgi_v1_sample(name, data):
-    from python.engines import bgi
-
-    report = dict(member=name, profile=bgi.PROFILE, encoding="cp932")
-    try:
-        analysis = bgi.scan_v1(data)
-    except bgi.BgiV1Error as error:
-        return dict(report, status="structural-unavailable", diagnostics=[dict(
-            code=error.code, message=str(error)[:160], offset=error.offset,
-            opcode=error.opcode, relative_offset=error.relative_offset)])
-    if analysis.semantic_diagnostics:
-        report.update(status="semantic-unsupported", diagnostics=analysis.semantic_diagnostics)
-        comparison = dict(profile=bgi.PROFILE_VNTEXTPATCH)
-        try:
-            weaker = bgi.scan_v1(data, profile=bgi.PROFILE_VNTEXTPATCH)
-            if weaker.semantic_diagnostics:
-                comparison["diagnostics"] = weaker.semantic_diagnostics
-            else:
-                rows, _, _ = bgi.export_v1(weaker)
-                comparison["eventCount"] = len(rows)
-        except bgi.BgiV1Error as error:
-            comparison["error"] = str(error)[:160]
-        report["comparison"] = comparison
-        return report
-    rows, _, _ = bgi.export_v1(analysis)
-    return dict(report, status="passed", eventCount=len(rows),
-                unitCount=sum(1 for row in rows for text in row.values() if text.strip()))
-
-
-@dataclass(frozen=True)
-class ScriptSampleProfile:
-    component: str
-    extensions: frozenset[str]
-    signatures: tuple[bytes, ...] = ()
-    signature_optional_extensions: frozenset[str] = frozenset()
-    excluded_names: frozenset[str] = frozenset()
-    companion_name: str | None = None
-    missing_companion: str = ""
-    candidate_limit: int = 3
-    diagnostic: tuple[str, Callable[[str, bytes], dict]] | None = None
-
-    def accepts(self, name, data):
-        return (not self.signatures or Path(name).suffix.lower() in self.signature_optional_extensions
-                or data.startswith(self.signatures))
-
-
-BGI_SIGNATURE = b"BurikoCompiledScriptVer1.00\0"
-SCRIPT_SAMPLE_PROFILES = {
-    "Ethornell": ScriptSampleProfile("archive.bgi", frozenset({".bgi", "._bs", ""}),
-                                    (BGI_SIGNATURE,), frozenset({".bgi"}),
-                                    candidate_limit=6, diagnostic=("bgiV1Samples", bgi_v1_sample)),
-    "CatSystem": ScriptSampleProfile("archive.kif", frozenset({".cst"}), (b"CatScene",)),
-    "Yuris": ScriptSampleProfile("archive.ypf", frozenset({".ybn"}), (b"YSTB",),
-                                excluded_names=frozenset({"ysc.ybn"}), companion_name="ysc.ybn",
-                                missing_companion="YU-RIS command table ysc.ybn is missing next to the script"),
-    "willplus-wsc": ScriptSampleProfile("archive.will-v1", frozenset({".wsc"})),
-    "NekoSDK": ScriptSampleProfile("archive.nekopack4a", frozenset({".txt"}), (b"NEKOSDK_ADVSCRIPT2\0",)),
-}
-
-
-def script_samples(format_name, source, output, executables=None):
-    profile = SCRIPT_SAMPLE_PROFILES[format_name]
-    component = profile.component
-    maximum, target_size = 2 << 20, 64 << 10
-    samples, errors, diagnostics = [], [], []
-    with checked_path(source).open("rb") as raw:
-        stream = ArchiveInput(raw)
-        key_executable = None
-        if component == "archive.kif":
-            version, entries, read, key_executable = open_kif(stream, executables or {})
-        else:
-            version, entries, read = open_index(component, stream)
-        index_bytes = stream.bytes_read
-        by_name = {member_name(entry.name).casefold(): entry for entry in entries}
-        eligible = []
-        for entry in entries:
-            # The parser sees the unpacked script. A large system script can look small on disk.
-            script_size = getattr(entry, "unpacked_size", entry.size)
-            name = Path(member_name(entry.name))
-            if (0 < entry.size <= maximum and 0 < script_size <= maximum
-                    and name.suffix.lower() in profile.extensions
-                    and name.name.lower() not in profile.excluded_names):
-                eligible.append((abs(script_size - target_size), entry))
-        eligible.sort(key=lambda item: (item[0], item[1].name))
-        if component in SCRIPT_VOLUMES:
-            prioritize = getattr(script_volume_profile(component), "prioritize_script_sample", None)
-            if prioritize:
-                prioritize(eligible, by_name, read, version, target_size)
-        for _, entry in eligible[:profile.candidate_limit]:
-            name = member_name(entry.name)
-            try:
-                data = read(entry, maximum)
-                if not profile.accepts(name, data):
-                    continue
-                members = {name: data}
-                if profile.companion_name:
-                    companion_path = Path(name).with_name(profile.companion_name).as_posix()
-                    companion = by_name.get(companion_path.casefold())
-                    if companion is None:
-                        raise ValueError(profile.missing_companion)
-                    members[companion_path] = read(companion, maximum)
-            except (ValueError, OSError) as error:
-                errors.append(str(error)[:160])
-                continue
-            directory = output / str(len(samples))
-            for relative, payload in members.items():
-                destination = directory / relative
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                with destination.open("xb") as target:
-                    target.write(payload)
-            samples.append(dict(member=entry.name, path=str(len(samples)), files=list(members)))
-            if profile.diagnostic and data.startswith(profile.signatures):
-                diagnostics.append(profile.diagnostic[1](entry.name, data))
-            if len(samples) == 3:
-                break
-    status = "sampled" if samples else "sample-unavailable" if errors else "no-script-member"
-    report = dict(status=status, version=version, indexBytes=index_bytes, samples=samples,
-                  memberBytesRead=stream.bytes_read - index_bytes, diagnostics=errors[:3])
-    if profile.diagnostic and diagnostics:
-        report[profile.diagnostic[0]] = diagnostics
-    if key_executable:
-        report["keyExecutable"] = key_executable
     return report
 
 
@@ -1275,6 +1160,9 @@ class ArchiveComponent:
     reader: Callable | None = None
     rebuild: Callable | None = None
     signatures: tuple[bytes, ...] = ()
+    volume_module: str | None = None
+    expected_version: int | None = None
+    max_rebuild_bytes: int = (1 << 64) - 1
 
 
 ARCHIVE_COMPONENTS = {
@@ -1286,8 +1174,14 @@ ARCHIVE_COMPONENTS = {
     "archive.pfs8": ArchiveComponent(execute_indexed, open_pfs_index, rebuild_pfs8_request),
     "archive.nekopack4a": ArchiveComponent(execute_indexed, open_nekopack_index),
     "archive.ypf482": ArchiveComponent(execute_indexed, open_ypf482_index),
-    **{component: ArchiveComponent(execute_indexed, open_script_volume_index, rebuild_script_volume)
-       for component in SCRIPT_VOLUMES},
+    "archive.will-v1": ArchiveComponent(execute_indexed, open_script_volume_index,
+                                        rebuild_script_volume, volume_module="willplus_wsc",
+                                        max_rebuild_bytes=MAX_FILE),
+    "archive.ypf": ArchiveComponent(execute_indexed, open_script_volume_index,
+                                    rebuild_script_volume, volume_module="yuris_ypf474"),
+    "archive.ypf474": ArchiveComponent(execute_indexed, open_script_volume_index,
+                                       rebuild_script_volume, volume_module="yuris_ypf474",
+                                       expected_version=474),
 }
 
 
