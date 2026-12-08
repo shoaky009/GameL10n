@@ -1417,7 +1417,9 @@ fn template_trials_disabled(
         .peekable();
     templates.peek().is_some()
         && templates.all(|template| {
-            service.disabled_families.contains(&format!("template.{}", template.id))
+            service
+                .disabled_families
+                .contains(&format!("template.{}", template.id))
         })
 }
 
@@ -1718,11 +1720,15 @@ pub(super) async fn run_trials(
     progress: ProgressCallback<'_>,
 ) -> Result<(), EngineError> {
     let mut declared_components = Vec::new();
-    for component in state.extra.get("builtinDiscovery").and_then(|report| report["components"].as_array())
-        .into_iter().flatten()
+    for component in state
+        .extra
+        .get("builtinDiscovery")
+        .and_then(|report| report["components"].as_array())
+        .into_iter()
+        .flatten()
     {
         if let Some(id) = component["id"].as_str()
-            && components::sample_discovery(id)?.is_some()
+            && components::sample_discovery(id)?.is_some_and(|discovery| discovery.auto_trial)
         {
             declared_components.push(component.clone());
         }
@@ -1754,6 +1760,18 @@ pub(super) async fn run_trials(
     }
     candidates
         .sort_by_key(|candidate| usize::from(candidate["evidenceKind"] != "script-signature"));
+    let catalog = crate::adaptation_context::builtin_catalog();
+    // Reserve an attempt for an enabled native parser when discovery offers one.
+    let native_candidate = candidates.iter().any(|candidate| {
+        catalog.iter().any(|definition| {
+            definition["format"] == candidate["format"]
+                && !service
+                    .disabled_families
+                    .contains(definition["id"].as_str().unwrap_or(""))
+        })
+    });
+    let component_trial_limit = MAX_AUTOMATIC_TRIALS_PER_PASS - usize::from(native_candidate);
+    let known_files = request.inputs.files.keys().cloned().collect::<Vec<_>>();
     let budget = Budget::new(cancellation, AUTOMATIC_PHASE_BUDGET);
     let token = &budget.token;
     let mut skipped = Vec::<String>::new();
@@ -1767,26 +1785,34 @@ pub(super) async fn run_trials(
         json!({"revision":1,"status":"running","reused":0,"skipped":[]}),
     )
     .await?;
-    let outcome=async{
+    let outcome = async {
         for component in declared_components {
+            if attempted >= component_trial_limit {
+                break;
+            }
             let id = text(&component, "id")?;
             if template_trials_disabled(service, |template| template.uses_sample_component(id)) {
                 state.preparation_skips.push(preparation_skip(
                     "script-trial",
                     "family-disabled",
-                    json!({"componentId":id}),
+                    json!({"componentId": id}),
                 ));
                 continue;
             }
-            for file in component["sampleFiles"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                if attempted >= MAX_AUTOMATIC_TRIALS_PER_PASS {
-                    break;
-                }
+            for file in component["sampleFiles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
                 cancelled(token)?;
-                let known_files = request.inputs.files.keys().cloned().collect::<Vec<_>>();
-                let sample = match resolve_component_sample(id, file, &request.game_directory, &known_files, |relative| {
-                    request.inputs.file(&request.game_directory, relative)
-                }) {
+                let sample = match resolve_component_sample(
+                    id,
+                    file,
+                    &request.game_directory,
+                    &known_files,
+                    |relative| request.inputs.file(&request.game_directory, relative),
+                ) {
                     Ok(sample) => sample,
                     Err(_) => continue,
                 };
@@ -1799,69 +1825,200 @@ pub(super) async fn run_trials(
                 }
                 selected_bytes += bytes;
                 attempted += 1;
-                EngineService::report(progress, "自动试用内置组件", format!("正在检查 {id} 的 {} 个配套资源。", sample.paths.len()));
+                EngineService::report(
+                    progress,
+                    "自动试用内置组件",
+                    format!("正在检查 {id} 的 {} 个配套资源。", sample.paths.len()),
+                );
                 let trial_budget = Budget::new(token, COMPONENT_PROBE_TIMEOUT);
                 match check_component_sample(
-                    service, workspace, state, "game", &sample, (true, true), &trial_budget.token,
-                ).await {
+                    service,
+                    workspace,
+                    state,
+                    "game",
+                    &sample,
+                    (true, true),
+                    &trial_budget.token,
+                )
+                .await
+                {
                     Ok(trial) => {
                         reused += u32::from(trial["cached"] == true);
                         save_session(path, state).await?;
                     }
-                    Err(EngineError::Cancelled) if token.is_cancelled() => return Err(EngineError::Cancelled),
+                    Err(EngineError::Cancelled) if token.is_cancelled() => {
+                        return Err(EngineError::Cancelled);
+                    }
                     Err(error) => {
                         if skipped.len() < MAX_SKIPPED_TRIAL_NOTES {
-                            skipped.push(format!("{id}：{}", limit(&error.to_string(), ARCHIVE_ERROR_PREVIEW_CHARS)));
+                            skipped.push(format!(
+                                "{id}：{}",
+                                limit(&error.to_string(), ARCHIVE_ERROR_PREVIEW_CHARS)
+                            ));
                         }
                     }
                 }
+                break;
             }
         }
-        for candidate in candidates{
-            if attempted>=MAX_AUTOMATIC_TRIALS_PER_PASS{break;}cancelled(token)?;
-            let catalog=crate::adaptation_context::builtin_catalog();let Some(definition)=catalog.iter().find(|definition|definition["format"]==candidate["format"])else{continue;};
-            if service.disabled_families.contains(definition["id"].as_str().unwrap_or("")) {
-                state.preparation_skips.push(preparation_skip("script-trial", "family-disabled", json!({"format":definition["format"],"adapterId":definition["id"]})));
+        for candidate in candidates {
+            if attempted >= MAX_AUTOMATIC_TRIALS_PER_PASS {
+                break;
+            }
+            cancelled(token)?;
+            let Some(definition) = catalog
+                .iter()
+                .find(|definition| definition["format"] == candidate["format"])
+            else {
+                continue;
+            };
+            if service
+                .disabled_families
+                .contains(definition["id"].as_str().unwrap_or(""))
+            {
+                state.preparation_skips.push(preparation_skip(
+                    "script-trial",
+                    "family-disabled",
+                    json!({"format": definition["format"], "adapterId": definition["id"]}),
+                ));
                 continue;
             }
-            let format=text(definition,"format")?;let mut lengths=BTreeMap::new();let mut scripts=0;
-            for script in candidate["sampleFiles"].as_array().into_iter().flatten().take(4).filter_map(Value::as_str){
-                if scripts>=2{break;}
-                let ext=extension(script);let filename=Path::new(script).file_name().unwrap_or_default().to_string_lossy();
-                if !definition["extensions"].as_array().into_iter().flatten().any(|extension|extension.as_str().is_some_and(|extension|extension.trim_start_matches('.').eq_ignore_ascii_case(&ext)))
-                    ||definition["companions"].as_array().into_iter().flatten().any(|name|name.as_str().is_some_and(|name|name.eq_ignore_ascii_case(&filename))){continue;}
-                let extra=(||->Result<BTreeMap<String,u64>,EngineError>{sample_group(definition,&request.game_directory,script,&request.inputs)?.into_iter().filter(|file|!lengths.keys().any(|known:&String|known.eq_ignore_ascii_case(file))).map(|file|{let length=resolve_relative(&request.game_directory,&file)?.metadata()?.len();Ok((file,length))}).collect()})();
-                let extra=match extra{Ok(extra)=>extra,Err(error)=>{if skipped.len()<MAX_SKIPPED_TRIAL_NOTES{skipped.push(format!("{format}：{}",limit(&error.to_string(),ARCHIVE_ERROR_PREVIEW_CHARS)));}continue;}};
-                let bytes=extra.values().try_fold(0_u64,|sum,length|sum.checked_add(*length));
-                if lengths.len()+extra.len()>MAX_TRIAL_FILES||bytes.is_none_or(|bytes|bytes>MAX_TRIAL_SAMPLE_BYTES.saturating_sub(selected_bytes)){
-                    if skipped.len()<MAX_SKIPPED_TRIAL_NOTES{skipped.push(format!("{format}：{} 及伴随文件超过自动试用的 64 MiB／12 文件预算。",limit(script,80)));}continue;}
-                selected_bytes+=bytes.unwrap_or(0);lengths.extend(extra);scripts+=1;
+            let format = text(definition, "format")?;
+            let mut lengths = BTreeMap::new();
+            let mut scripts = 0;
+            for script in candidate["sampleFiles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(4)
+                .filter_map(Value::as_str)
+            {
+                if scripts >= 2 {
+                    break;
+                }
+                let ext = extension(script);
+                let filename = Path::new(script).file_name().unwrap_or_default().to_string_lossy();
+                let matches_extension = definition["extensions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|extension| {
+                        extension.as_str().is_some_and(|extension| {
+                            extension.trim_start_matches('.').eq_ignore_ascii_case(&ext)
+                        })
+                    });
+                let is_companion = definition["companions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|name| {
+                        name.as_str().is_some_and(|name| name.eq_ignore_ascii_case(&filename))
+                    });
+                if !matches_extension || is_companion {
+                    continue;
+                }
+                let extra = (|| -> Result<BTreeMap<String, u64>, EngineError> {
+                    sample_group(definition, &request.game_directory, script, &request.inputs)?
+                        .into_iter()
+                        .filter(|file| {
+                            !lengths.keys().any(|known: &String| known.eq_ignore_ascii_case(file))
+                        })
+                        .map(|file| {
+                            let length = resolve_relative(&request.game_directory, &file)?
+                                .metadata()?
+                                .len();
+                            Ok((file, length))
+                        })
+                        .collect()
+                })();
+                let extra = match extra {
+                    Ok(extra) => extra,
+                    Err(error) => {
+                        if skipped.len() < MAX_SKIPPED_TRIAL_NOTES {
+                            skipped.push(format!(
+                                "{format}：{}",
+                                limit(&error.to_string(), ARCHIVE_ERROR_PREVIEW_CHARS)
+                            ));
+                        }
+                        continue;
+                    }
+                };
+                let bytes = extra.values().try_fold(0_u64, |sum, length| sum.checked_add(*length));
+                if lengths.len() + extra.len() > MAX_TRIAL_FILES
+                    || bytes.is_none_or(|bytes| {
+                        bytes > MAX_TRIAL_SAMPLE_BYTES.saturating_sub(selected_bytes)
+                    })
+                {
+                    if skipped.len() < MAX_SKIPPED_TRIAL_NOTES {
+                        skipped.push(format!(
+                            "{format}：{} 及伴随文件超过自动试用的 64 MiB／12 文件预算。",
+                            limit(script, 80)
+                        ));
+                    }
+                    continue;
+                }
+                selected_bytes += bytes.unwrap_or(0);
+                lengths.extend(extra);
+                scripts += 1;
             }
             if scripts == 0 {
                 let archive_sample_passed = state.extra.get("automaticArchiveTrials")
-                    .and_then(Value::as_array).into_iter().flatten().any(|report| {
-                        report["format"] == format && crate::adaptation_context::archive_sample_passed(report)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|report| {
+                        report["format"] == format
+                            && crate::adaptation_context::archive_sample_passed(report)
                     });
                 if !archive_sample_passed && skipped.len() < MAX_SKIPPED_TRIAL_NOTES {
-                    skipped.push(format!("{format}：没有可直接试用的裸脚本样本；封包、编译脚本和私有过滤器需要另行确认"));
+                    skipped.push(format!(
+                        "{format}：没有可直接试用的裸脚本样本；封包、编译脚本和私有过滤器需要另行确认"
+                    ));
                 }
                 continue;
             }
-            attempted+=1;EngineService::report(progress,"自动试用内置解析器",format!("正在用 {} 个原始资源检查 {format} 的提取与原文回填。",lengths.len()));
-            let candidate_budget=Budget::new(token,COMPONENT_PROBE_TIMEOUT);let token=&candidate_budget.token;
-            let hashes=sample_hashes_async(&request.game_directory,&lengths,token).await?;
-            let conflict=lengths.iter().find(|(file,length)|{
-                resolve_relative(&workspace.join("resources"),file).is_ok_and(|copy|copy.exists()&&!checked_hash(&copy,**length,token).is_ok_and(|hash|hash==hashes[*file]))
+            attempted += 1;
+            EngineService::report(
+                progress,
+                "自动试用内置解析器",
+                format!("正在用 {} 个原始资源检查 {format} 的提取与原文回填。", lengths.len()),
+            );
+            let candidate_budget = Budget::new(token, COMPONENT_PROBE_TIMEOUT);
+            let token = &candidate_budget.token;
+            let hashes = sample_hashes_async(&request.game_directory, &lengths, token).await?;
+            let conflict = lengths.iter().find(|(file, length)| {
+                resolve_relative(&workspace.join("resources"), file).is_ok_and(|copy| {
+                    copy.exists()
+                        && !checked_hash(&copy, **length, token)
+                            .is_ok_and(|hash| hash == hashes[*file])
+                })
             });
-            if let Some((file,_))=conflict {if skipped.len()<MAX_SKIPPED_TRIAL_NOTES{skipped.push(format!("{format}：已有工作副本与游戏文件不同，未替换 {file}；可直接提交工作区样本试用。"));}continue;}
-            stage(&request.game_directory,workspace,state,&lengths,&hashes,token)?;
-            let files:Vec<_>=lengths.keys().cloned().collect();
-            let result=try_cached_sample(service,workspace,state,format,"resources",&files,token).await?;
-            reused+=u32::from(result["cached"]==true);
-            let after=sample_hashes_async(&request.game_directory,&lengths,token).await?;
-            if hashes!=after||result["sourceHashes"].as_object().into_iter().flatten().any(|(file,hash)|hashes.get(file).is_none_or(|expected|hash.as_str()!=Some(expected))){return Err(reject("自动试用期间原始资源或样本发生变化，结果未缓存，请重新确认资源。"));}
-            save_session(path,state).await?;
-        }Ok::<_,EngineError>(())
+            if let Some((file, _)) = conflict {
+                if skipped.len() < MAX_SKIPPED_TRIAL_NOTES {
+                    skipped.push(format!(
+                        "{format}：已有工作副本与游戏文件不同，未替换 {file}；可直接提交工作区样本试用。"
+                    ));
+                }
+                continue;
+            }
+            stage(&request.game_directory, workspace, state, &lengths, &hashes, token)?;
+            let files: Vec<_> = lengths.keys().cloned().collect();
+            let result = try_cached_sample(service, workspace, state, format, "resources", &files, token).await?;
+            reused += u32::from(result["cached"] == true);
+            let after = sample_hashes_async(&request.game_directory, &lengths, token).await?;
+            let source_changed = result["sourceHashes"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .any(|(file, hash)| {
+                    hashes.get(file).is_none_or(|expected| hash.as_str() != Some(expected))
+                });
+            if hashes != after || source_changed {
+                return Err(reject("自动试用期间原始资源或样本发生变化，结果未缓存，请重新确认资源。"));
+            }
+            save_session(path, state).await?;
+        }
+        Ok::<_, EngineError>(())
     }.await;
     match outcome {
         Ok(()) => record(
@@ -2514,6 +2671,73 @@ mod tests {
         bytes.extend(4_u32.to_le_bytes());
         bytes.extend([b'A' ^ 255, b'B' ^ 255, b'C' ^ 255, 0]);
         bytes
+    }
+
+    #[tokio::test]
+    async fn automatic_component_trials_are_opt_in_and_leave_a_native_trial_slot() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path(), "Renpy", "scene.rpy");
+        if !service.tools.vntextpatch().is_file() {
+            return;
+        }
+        let game = &request.game_directory;
+        fs::write(game.join("scene.rpy"), "label start:\n    \"こんにちは\"\n").unwrap();
+        for i in 0..4 {
+            fs::write(game.join(format!("neko{i}.txt")), b"NEKOSDK_ADVSCRIPT2\0").unwrap();
+            fs::write(game.join(format!("script{i}.ain")), b"AI2\0payload").unwrap();
+        }
+        fs::write(game.join("scene.wsc"), b"unrelated").unwrap();
+        fs::write(game.join("scene.scn"), b"PSB\0payload").unwrap();
+        fs::create_dir_all(game.join("paired")).unwrap();
+        fs::write(game.join("paired/TBLSTR.ARC"), paired_table()).unwrap();
+        fs::write(game.join("paired/TBLSTR.ARI"), [2, 0, 0, 0, 4, 0, 0, 0]).unwrap();
+        fs::create_dir_all(game.join("embedded")).unwrap();
+        fs::write(game.join("embedded/TBLSTR.ARC"), b"UF01payload").unwrap();
+        let token = CancellationToken::new();
+        let discovery = crate::adaptation_context::inspect_builtin_discovery(game, &token).unwrap();
+        let discovered = discovery["components"].as_array().unwrap();
+        for id in [
+            "system4-ain",
+            "nekosdk-script",
+            "willplus-wsc",
+            "kirikiri-scn-text",
+            "kaguya-tblstr",
+            "kaguya-uf01",
+        ] {
+            assert!(
+                discovered.iter().any(|component| component["id"] == id),
+                "{id}: {discovery}"
+            );
+        }
+        assert_eq!(
+            discovered
+                .iter()
+                .find(|component| component["id"] == "nekosdk-script")
+                .unwrap()["sampleFiles"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        state.extra.insert("builtinDiscovery".into(), discovery);
+        run_trials(
+            &service,
+            &request,
+            &workspace,
+            &mut state,
+            &workspace.join("session.json"),
+            &token,
+            None,
+        )
+        .await
+        .unwrap();
+        let trials = state.extra["builtinTrials"].as_array().unwrap();
+        let formats: Vec<_> = trials
+            .iter()
+            .map(|trial| trial["format"].as_str().unwrap())
+            .collect();
+        assert_eq!(formats, ["nekosdk-script", "kaguya-tblstr", "Renpy"]);
+        assert_eq!(state.sample_checks.checks, 3);
     }
 
     #[tokio::test]
@@ -3719,8 +3943,7 @@ for name in select_script_samples({key: tree.keys() for key, tree in trees.items
     #[tokio::test]
     async fn disabled_template_families_skip_component_trials() {
         let root = tempfile::tempdir().unwrap();
-        let (service, request, workspace, mut state) =
-            fixture(root.path(), "NekoSDK", "scene.txt");
+        let (service, request, workspace, mut state) = fixture(root.path(), "NekoSDK", "scene.txt");
         let service = service.with_disabled_families([
             "template.nekopack4a-advscript2".into(),
             "template.system4-ain-msg1".into(),
@@ -3731,14 +3954,28 @@ for name in select_script_samples({key: tree.keys() for key, tree in trees.items
         assert!(!template_trials_disabled(&service, |template| {
             template.uses_sample_component("kaguya-tblstr")
         }));
-        fs::write(request.game_directory.join("scene.txt"), b"NEKOSDK_ADVSCRIPT2\0").unwrap();
-        state.extra.insert("builtinDiscovery".into(), json!({
-            "components":[{"id":"nekosdk-script","sampleFiles":["scene.txt"]}]
-        }));
+        fs::write(
+            request.game_directory.join("scene.txt"),
+            b"NEKOSDK_ADVSCRIPT2\0",
+        )
+        .unwrap();
+        state.extra.insert(
+            "builtinDiscovery".into(),
+            json!({
+                "components":[{"id":"nekosdk-script","sampleFiles":["scene.txt"]}]
+            }),
+        );
         run_trials(
-            &service, &request, &workspace, &mut state,
-            &workspace.join("session.json"), &CancellationToken::new(), None,
-        ).await.unwrap();
+            &service,
+            &request,
+            &workspace,
+            &mut state,
+            &workspace.join("session.json"),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(state.sample_checks.checks, 0);
         assert!(!state.extra.contains_key("builtinTrials"));
         assert!(state.preparation_skips.iter().any(|skip| {
@@ -3752,16 +3989,49 @@ for name in select_script_samples({key: tree.keys() for key, tree in trees.items
         let (service, request, workspace, mut state) = fixture(root.path(), "NekoSDK", "scr.pak");
         let service = service.with_disabled_families(["template.nekopack4a-advscript2".into()]);
         state.total_turns = 1;
-        state.extra.insert("builtinDiscovery".into(), json!({"scriptArchives":[{"format":"NekoSDK","archive":"scr.pak"}]}));
-        state.extra.insert("automaticArchiveTrials".into(), json!([{"format":"NekoSDK","archive":"scr.pak","templateId":"nekopack4a-advscript2"}]));
+        state.extra.insert(
+            "builtinDiscovery".into(),
+            json!({"scriptArchives":[{"format":"NekoSDK","archive":"scr.pak"}]}),
+        );
+        state.extra.insert(
+            "automaticArchiveTrials".into(),
+            json!([{"format":"NekoSDK","archive":"scr.pak","templateId":"nekopack4a-advscript2"}]),
+        );
         let inventory = Inventory::scan(&request.game_directory).unwrap();
         let cancellation = CancellationToken::new();
-        assert!(inspect_archive_samples(&service, &request, &inventory, &workspace, &mut state, &cancellation)
-            .await.unwrap().is_empty());
+        assert!(
+            inspect_archive_samples(
+                &service,
+                &request,
+                &inventory,
+                &workspace,
+                &mut state,
+                &cancellation
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
         state.total_turns = 0;
-        assert!(inspect_archive_samples(&service, &request, &inventory, &workspace, &mut state, &cancellation)
-            .await.unwrap().is_empty());
-        assert!(state.preparation_skips.iter().any(|skip| skip["code"] == "family-disabled"));
+        assert!(
+            inspect_archive_samples(
+                &service,
+                &request,
+                &inventory,
+                &workspace,
+                &mut state,
+                &cancellation
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            state
+                .preparation_skips
+                .iter()
+                .any(|skip| skip["code"] == "family-disabled")
+        );
     }
 
     #[tokio::test]

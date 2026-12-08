@@ -55,7 +55,7 @@
     "api": "ScriptText(data).fields 提供 path、text、kind。build({path: text}) 返回完整成员。path 由记录序号和字段编号组成。选择项、界面和中文运行需分别验证。",
     "example": "try_builtin_adapter(format=\"nekosdk-script\", directory=\"work\", files=[\"sample.txt\"])\n# For a complete NEKOPACK4A script volume, use compose_adapter_template(id=\"nekopack4a-advscript2\").",
     "sampleCheck": "nekosdk_script.py",
-    "sampleDiscovery": {"extensions":["txt"],"magicHex":"4E454B4F53444B5F4144565343524950543200","magicOnly":true,"limit":4,"evidence":"脚本头匹配 NEKOSDK_ADVSCRIPT2，按记录检查提取和回填。"},
+    "sampleDiscovery": {"extensions":["txt"],"magicHex":"4E454B4F53444B5F4144565343524950543200","magicOnly":true,"limit":4,"autoTrial":true,"evidence":"脚本头匹配 NEKOSDK_ADVSCRIPT2，按记录检查提取和回填。"},
     "files": [{"name": "nekosdk_script.py", "path": "src/tools/nekosdk_script.py", "binary": false}],
     "engineFamilies": ["nekosdk"]
   },
@@ -255,7 +255,7 @@
     "example": "copy_adapter_components(ids=[\"kaguya-tblstr\"])\nrun_engine_python(script=\"src/tools/kaguya_tblstr.py\", stdin='{\"operation\":\"probe\",\"input\":\"resources/table.arc\",\"index\":\"resources/table.ari\"}')\n# In an adapter: from tools.kaguya_tblstr import read_table, units, rebuild\n# Chinese output needs an independently verified runtime route; inspect sjis-tunnel only when applicable.",
     "sampleCheck": "kaguya_tblstr.py",
     "recommendOnSamplePass": true,
-    "sampleDiscovery": {"fileNames":["TBLSTR.ARC"],"companions":{"index":"ari"}},
+    "sampleDiscovery": {"fileNames":["TBLSTR.ARC"],"companions":{"index":"ari"},"autoTrial":true},
     "searchAliases": ["KaGuYa","TBLSTR","TBLSTR.ARC","TBLSTR.ARI","ARC/ARI"],
     "files": [
       {
@@ -278,7 +278,7 @@
     "example": "copy_adapter_components(ids=[\"kaguya-uf01\"])\nrun_engine_python(script=\"src/tools/kaguya_uf01.py\", stdin='{\"operation\":\"verify\",\"input\":\"resources/TBLSTR.ARC\",\"sampleLimit\":0}')\n# In an adapter: from tools.kaguya_uf01 import read_table, units, rebuild_with_offsets",
     "sampleCheck": "kaguya_uf01.py",
     "recommendOnSamplePass": true,
-    "sampleDiscovery": {"fileNames":["TBLSTR.ARC"],"magicHex":"55463031"},
+    "sampleDiscovery": {"fileNames":["TBLSTR.ARC"],"magicHex":"55463031","autoTrial":true},
     "searchAliases": ["UF01","uf01-tblstr","TBLSTR","TBLSTR.ARC"],
     "files": [
       {"name":"kaguya_uf01.py","path":"src/tools/kaguya_uf01.py","binary":false},

@@ -65,6 +65,8 @@ pub(crate) struct SampleDiscovery {
     predicate: Option<SamplePredicate>,
     limit: Option<usize>,
     #[serde(default)]
+    pub(crate) auto_trial: bool,
+    #[serde(default)]
     pub(crate) exclusive: bool,
     evidence: Option<String>,
     next_action: Option<String>,
