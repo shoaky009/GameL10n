@@ -376,6 +376,13 @@ impl EngineService {
             result.cacheable &= stable;
             if result.passed && !stable {
                 result.passed = false;
+                result.issues.push(
+                    crate::VerificationIssue::new(
+                        crate::VerificationIssueCode::InputChanged,
+                        "display-dependency-check",
+                    )
+                    .difference("stable display verification dependencies", "changed or unavailable"),
+                );
                 result
                     .diagnostics
                     .push("验收期间无法确认独立显示检查依赖一致，请重新验收。".into());
