@@ -17,7 +17,11 @@ class GlyphSlotsTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.workspace = Path(temporary.name)
         catalog = ROOT / "crates/engines/prompts/adapter-components.json"
-        component = next(c for c in json.loads(catalog.read_text("utf-8")) if c["id"] == "sjis-tunnel")
+        self.catalog = json.loads(catalog.read_text("utf-8"))
+        self.copy_component("sjis-tunnel")
+
+    def copy_component(self, component_id):
+        component = next(c for c in self.catalog if c["id"] == component_id)
         self.arguments = component["probeCall"]["arguments"]
         for file in component["files"]:
             dest = self.workspace / file["path"]
@@ -40,6 +44,9 @@ class GlyphSlotsTest(unittest.TestCase):
             output.write(bytes([8, 12]))
             output.truncate(128 + 8 * 12 * 2 * 9264)
         resources = {"data/MD_SCR.MED": str(archive), "data/_fontset.med": str(cache)}
+        self.assertFalse((self.workspace / "work/med_font_cache.py").exists())
+        self.assertEqual(self.probe(resources, text="公园")["status"], "unknown")
+        self.copy_component("med-font-cache")
         report = self.probe(resources, text="公园")
         self.assertEqual(report["status"], "out-of-range")
         self.assertEqual(report["cacheEvidence"]["resource"], "data/_fontset.med")

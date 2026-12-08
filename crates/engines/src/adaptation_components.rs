@@ -717,8 +717,8 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "probe_sjis_glyph_slots.py" => Ok(include_bytes!(
             "../../../adapters/components/shared/probe_sjis_glyph_slots.py"
         )),
-        "probe_staged_sjis_glyph_slots.py" => Ok(include_bytes!(
-            "../../../adapters/components/shared/probe_staged_sjis_glyph_slots.py"
+        "probe_med_sjis_glyph_slots.py" => Ok(include_bytes!(
+            "../../../adapters/components/probe_med_sjis_glyph_slots.py"
         )),
         "med_font_cache.py" => Ok(include_bytes!(
             "../../../adapters/components/med_font_cache.py"
@@ -758,6 +758,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         )),
         "glyph_rasterizer.py" => Ok(include_bytes!(
             "../../../adapters/components/shared/glyph_rasterizer.py"
+        )),
+        "bitmap_renderer.py" => Ok(include_bytes!(
+            "../../../adapters/components/shared/bitmap_renderer.py"
         )),
         "kirikiri_tft.py" => Ok(include_bytes!(
             "../../../adapters/components/kirikiri/kirikiri_tft.py"
@@ -1805,6 +1808,7 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(workspace.path().join(probe).is_file());
+        assert!(!workspace.path().join("src/tools/kirikiri_tft.py").exists());
         let tft_args = json!({"ids":["kirikiri-tft"]});
         let tft = copy(&service, workspace.path(), &mut state, &tft_args).unwrap();
         assert_eq!(tft["files"][0]["reused"], true);
@@ -1815,7 +1819,7 @@ mod tests {
             .collect();
         assert_eq!(
             paths,
-            BTreeSet::from(["tools/glyph_rasterizer.py", "tools/kirikiri_tft.py"])
+            BTreeSet::from(["tools/bitmap_renderer.py", "tools/glyph_rasterizer.py", "tools/kirikiri_tft.py"])
         );
     }
 

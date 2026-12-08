@@ -1,6 +1,5 @@
 """Independent TFT v1 fixtures and optional native Windows glyph checks."""
 import ctypes
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,10 +10,10 @@ import tempfile
 import unittest
 
 
-COMPONENT = Path(__file__).resolve().parents[3] / "adapters/components/kirikiri/kirikiri_tft.py"
-SPEC = importlib.util.spec_from_file_location("kirikiri_tft", COMPONENT)
-TFT = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(TFT)
+ROOT = Path(__file__).resolve().parents[3]
+COMPONENT = ROOT / "adapters/components/kirikiri/kirikiri_tft.py"
+sys.path.insert(0, str(ROOT))
+from adapters.components import kirikiri_tft as TFT
 
 
 def fixture():

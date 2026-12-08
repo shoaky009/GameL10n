@@ -30,7 +30,7 @@
 
 组件可登记 `recommendedWith`。检查或复制配套解析器，或者通过解析器的小样检查时，工具会返回建议组件的适用范围和接入入口。模型根据实际资源决定是否采用。
 
-具有 `sampleCheck` 的组件可用完整小样核对解析、原文往返及组件支持的中文复提。组件可以声明候选文件名、文件头和同目录同名的伴随索引，以便宿主自动发现并检查配对资源。小样通过后仍需验收当前适配器和全部选中资源。[KaGuYa TBLSTR](engines/kaguya-tblstr.md)
+具有 `sampleCheck` 的组件可用完整小样核对解析、原文往返及组件支持的中文复提。在 `adapter-components.json` 中登记 `sampleDiscovery`，同一组候选文件名、后缀及文件头规则用于目录发现和 Python 输出的小样筛选，伴随资源可声明同目录同名的索引后缀。复杂文件结构可登记专属的匹配函数。无法通过文件特征识别的格式（如加密的 EAGLS 脚本）由封包成员试验或显式指定小样。小样通过后仍需验收当前适配器和全部选中资源。[KaGuYa TBLSTR](engines/kaguya-tblstr.md)
 
 ## 固定解析器与校验上下文
 
@@ -62,7 +62,7 @@ Hxv4 适配器若已确认成员 ID、SCN 字段及原卷的追加写入方式�
 
 CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应覆盖译文及未修改原文，并沿用已有槽位。复提通过后仍须确认运行时按同一路径读到字形。[编码助手](../../adapters/components/shared/gamel10n_host.py) · [VNTextProxy 准备](components/vntextproxy-runtime.md)
 
-使用 SJIS 隧道且游戏自带字库或字形缓存时，`sjis-tunnel` 的 `probeCall` 可用一句试译核对扩展字的首尾字节。已有补丁可传入实际的 `sjis_ext.bin`。输入当前取字路径已确认的码位边界后，探针会列出范围外的字。例如字库仅接受尾字节 0x40–0xFC 时，即使首字节范围未知，也能检出尾字节小于 0x40 的扩展字。边界未知时，返回的代表字可用于实机试译。落在范围内的字仍需确认槽内有对应字形。
+使用 SJIS 隧道且游戏自带字库或字形缓存时，`sjis-tunnel` 的 `probeCall` 可用一句试译核对扩展字的首尾字节。已有补丁可传入实际的 `sjis_ext.bin`。输入当前取字路径已确认的码位边界后，探针会列出范围外的字。例如字库仅接受尾字节 0x40–0xFC 时，即使首字节范围未知，也能检出尾字节小于 0x40 的扩展字。边界未知时，返回的代表字可用于实机试译。落在范围内的字仍需确认槽内有对应字形。MED 双平面字形缓存可用 `med-font-cache` 组件，通过已暂存的字库和关联脚本卷确认取字范围。
 
 探针会优先使用调用者明确提供的实际取字范围。省略范围时，它可从已暂存资源识别已知字库布局，并在 `cacheEvidence` 中报告范围的来源。目前支持带同目录 MDE0 脚本包的 MED 双层固定字格缓存，按字格尺寸、层数和槽位数核对文件大小。越界表示该字库无法读取这些字节对。若台词使用另一条显示路径，应单独核实；未知布局仍返回代表字供试译。
 
@@ -90,7 +90,7 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 
 `kirikiri-puppet-dialogue-font` 识别 PuppetEngine 中以 MS Gothic 为默认字体、子图层继承字体的 CP932 对白脚本。简体译文需要回退时，组件将对白层的字体固定为微软雅黑的英文与本地化名称，沿用该层的字号和字重。适配器按实际加载顺序选择成员，并从生成的归档回读核对。[对白字体接口](../../adapters/components/kirikiri/kirikiri_puppet_font.py)
 
-需要补绘位图字时，复制 `bitmap-font` 组件，用它的 `probeCall` 检查代表字。Windows 可用 `GdiRenderer` 测量 GDI 实际选中的字体；Linux 和 macOS 使用 `FileRenderer`，传入字体文件、TTC 面索引、em 像素字号及宿主的 `toolPaths`。每个字返回逐行排列的 0–64 灰度像素及度量。相对绘制起点和基线，左上角位于 `(pen_x + origin_x, baseline_y - origin_y)`。适配器按游戏格式处理字形槽位、描边、像素转换和写回。[渲染接口](../../adapters/components/kirikiri/kirikiri_tft.py)
+需要补绘位图字时，复制 `bitmap-font` 组件，用它的 `probeCall` 检查代表字。Windows 可用 `GdiRenderer` 测量 GDI 实际选中的字体；Linux 和 macOS 使用 `FileRenderer`，传入字体文件、TTC 面索引、em 像素字号及宿主的 `toolPaths`。每个字返回逐行排列的 0–64 灰度像素及度量。相对绘制起点和基线，左上角位于 `(pen_x + origin_x, baseline_y - origin_y)`。适配器按游戏格式处理字形槽位、描边、像素转换和写回。[渲染接口](../../adapters/components/shared/bitmap_renderer.py)
 
 校准补字时，每种受影响的样式选几个原字库已有的可见字，在临时副本上用实际补字流程重绘。从原资源和写回资源解出同一个字，按游戏的绘制原点放到等大的字格，保留留白和字形偏移。工作区探针可调用 `work.bitmap_font_calibration.compare_bitmap_cells(width, height, original, rebuilt)`，传入逐行排列的 0–255 覆盖值字节。结果给出重绘相对原字的重心位移（向右、向下为正）及墨量、横竖笔宽比。能单独解出描边时，另传 `original_outline`、`rebuilt_outline`，检查描边相对正文的偏移变化。多个字出现一致偏差时，按实测调整并复查；正式补字保留原字形。缺少可比字格时，用原字与补字混排的试译句做实机确认。
 

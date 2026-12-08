@@ -4,7 +4,7 @@ import os
 import json
 import sys
 
-from tools.kirikiri_tft import GdiRenderer, FileRenderer
+from tools.bitmap_renderer import GdiRenderer, FileRenderer
 
 
 def probe(request):

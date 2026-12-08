@@ -443,8 +443,8 @@
     "example": "copy_adapter_components(ids=[\"sjis-tunnel\"])\nrun_engine_python(script=\"src/tools/sjis_tunnel.py\", stdin='{\"operation\":\"check\",\"texts\":[\"原文かな\",\"简体中文译文\"]}')\n# Collect ALL final translated and preserved text before serializing the map into patch output.\n# Use a hash-pinned VNTextProxy runtime with its license only after checking the actual character path.",
     "probeCall": {
       "tool": "run_engine_python",
-      "arguments": {"script":"work/probe_staged_sjis_glyph_slots.py","stdin":"{\"text\":\"译文\"}"},
-      "inputs": "传一句含目标语言扩展字的译文。mappingInput 可选，指向该次构建的 sjis_ext.bin。slotRanges 可选，每项为十进制闭区间 [首字节最小值,首字节最大值,尾字节最小值,尾字节最大值]。默认从已暂存的资源识别已知字库布局，cacheEvidence 给出资源和取字范围；先暂存字库及关联脚本包。对已独立确认的实际显示路径可显式提供边界。只确认尾字节限制时首字节填 0 到 255。未知布局保留 unknown。out-of-range 列出越界字；若游戏字库可写，可用 cp932-glyph-map 分配已确认空闲且可读的槽，并按原字库格式写回对应字形。unknown 返回待试译的代表字，in-range 仍需确认槽内字形。"
+      "arguments": {"script":"work/probe_sjis_glyph_slots.py","stdin":"{\"text\":\"译文\"}"},
+      "inputs": "传一句含目标语言扩展字的译文。mappingInput 可选，指向该次构建的 sjis_ext.bin。slotRanges 可选，每项为十进制闭区间 [首字节最小值,首字节最大值,尾字节最小值,尾字节最大值]。MED 字库可使用 med-font-cache 探针获取已识别布局的取字边界。对已独立确认的实际显示路径可显式提供边界。只确认尾字节限制时首字节填 0 到 255。未知布局保留 unknown。out-of-range 列出越界字；若游戏字库可写，可用 cp932-glyph-map 分配已确认空闲且可读的槽，并按原字库格式写回对应字形。unknown 返回待试译的代表字，in-range 仍需确认槽内字形。"
     },
     "files": [
       {
@@ -456,9 +456,7 @@
         "name": "probe_sjis_glyph_slots.py",
         "path": "work/probe_sjis_glyph_slots.py",
         "binary": false
-      },
-      {"name":"probe_staged_sjis_glyph_slots.py","path":"work/probe_staged_sjis_glyph_slots.py","binary":false},
-      {"name":"med_font_cache.py","path":"work/med_font_cache.py","binary":false}
+      }
     ],
     "engineFamilies": [
       "med",
@@ -484,6 +482,27 @@
       "majiro",
       "reallive"
     ]
+  },
+  {
+    "id": "med-font-cache",
+    "name": "MED 双平面字形缓存槽位检查",
+    "scope": "已暂存的 _fontset.med 与同目录 MDE0 脚本卷。只读识别双平面缓存的尺寸与取字范围，比较 SJIS 隧道输出是否超出范围。",
+    "origin": "根据 MED 双平面字库的原生格位布局与 sjis-tunnel 的通用字节对检查。",
+    "api": "暂存字库与关联脚本包后调用 probeCall。cacheEvidence 返回资源、字格尺寸和取字范围；布局未知时保留 unknown。可传 slotRanges 以核对独立确认的显示路径。",
+    "example": "copy_adapter_components(ids=[\"med-font-cache\"])\nrun_engine_python(script=\"work/probe_med_sjis_glyph_slots.py\", stdin='{\"text\":\"译文\"}')",
+    "probeCall": {
+      "tool": "run_engine_python",
+      "arguments": {"script":"work/probe_med_sjis_glyph_slots.py","stdin":"{\"text\":\"译文\"}"},
+      "inputs": "输入含扩展字的译文和可选 mappingInput。已识别缓存的范围用于静态检查，槽内字形和实际显示仍须试译确认。"
+    },
+    "files": [
+      {"name":"sjis_tunnel.py","path":"src/tools/sjis_tunnel.py","binary":false},
+      {"name":"probe_sjis_glyph_slots.py","path":"work/probe_sjis_glyph_slots.py","binary":false},
+      {"name":"probe_med_sjis_glyph_slots.py","path":"work/probe_med_sjis_glyph_slots.py","binary":false},
+      {"name":"med_font_cache.py","path":"work/med_font_cache.py","binary":false}
+    ],
+    "engineFamilies": ["med"],
+    "recommendedWith": ["sjis-tunnel"]
   },
   {
     "id": "vntextproxy-runtime",
@@ -664,6 +683,7 @@
     "api": "run_engine_python(script='src/tools/kirikiri_tft.py', stdin=JSON)。只读 probe 接受 {operation:'probe',input:'work/original.tft',text:'原文和中文样本',sampleLimit:2}，返回格式、覆盖和至多两条字形度量；不加载字体、不写文件。适配器可导入 index/bitmap/supplement/GdiRenderer：supplement(data, codepoints, renderer) 返回 bytes，仅为缺字调用 renderer.glyph(code)，不改变已有记录和位图，无缺字返回原字节。GdiRenderer(font_file, face, size, weight=400, italic=False) 用 with 释放私有字体与 GDI 对象；size 是明确的正 em 像素高度，不从字库文件名或 GDI 正字号猜测。字体文件及其许可由适配器准备，补字结果不证明原游戏显示。 Linux/macOS 使用 FileRenderer(font_file, size, face_index=0, tool_paths=request[\"toolPaths\"]) 批量回填缺字。",
     "example": "from tools.kirikiri_tft import FileRenderer, supplement\nrenderer = FileRenderer(font_file, em_pixels, face_index=face_index, tool_paths=request[\"toolPaths\"])\npatched = supplement(original_tft, required_bmp_codepoints, renderer)\n# On Windows, pass GdiRenderer instead for the GDI-selected face, weight and style.",
     "files": [
+      {"name":"bitmap_renderer.py","path":"src/tools/bitmap_renderer.py","binary":false},
       {"name":"glyph_rasterizer.py","path":"src/tools/glyph_rasterizer.py","binary":false},
       {
         "name": "kirikiri_tft.py",
@@ -680,8 +700,8 @@
     "name": "位图字形生成",
     "scope": "Windows GDI 灰度字形生成与同字校准（bitmap font / glyph rasterizer / font atlas）。用于位图字体、游戏字库、字形缓存和图集，按字体、字符、像素字号和字重输出字形，对照原字格检查写回后的笔画粗细、位置和描边偏移。",
     "origin": "Windows 使用 GDI，Linux 和 macOS 使用宿主的 FreeType 工具，按实际字体文件及 TTC 字体面生成灰度位图。",
-    "api": "复制后从 tools.kirikiri_tft 导入 GdiRenderer，可独立绘制。size 为正 em 像素。对每个 BMP 字符调用 metrics, pixels = renderer.glyph(ord(char))。pixels 为从上到下逐行、无行填充的 0..64 灰度 bytes，长度为 width*height。左上角位置为 (penX+origin_x, baselineY-origin_y)，前进量为 inc_x/inc_y。空白字可有前进量和零个像素。实际 face 不匹配、缺字或非 BMP 输入会报错。适配器负责槽位、像素范围转换、描边、原格式回写及字体许可。 Linux/macOS 使用 FileRenderer(font_file, size, face_index=0, tool_paths=request[\"toolPaths\"])。它使用所选字体面的默认轴值，可批量调用 glyphs(codes)。",
-    "example": "copy_adapter_components(ids=[\"bitmap-font\"])\nfrom tools.kirikiri_tft import GdiRenderer\nwith GdiRenderer(font_file, face, em_pixels, weight=weight, italic=False) as renderer:\n    metrics, pixels = renderer.glyph(ord(ch))\n    # 8-bit alpha: round(v * 255 / 64). Place using the engine's pen and baseline.\n# In a work/ probe, redraw a few existing visible characters using the supplement writer on a scratch copy. Decode the same characters from both resources on a common canvas, retaining original margins and bearings.\nfrom work.bitmap_font_calibration import compare_bitmap_cells\nreport = compare_bitmap_cells(w, h, original_alpha, written_alpha, original_outline=old_edge, rebuilt_outline=new_edge)\n# Pass row-major alpha bytes (0..255). Omit both outline arguments for single-layer cells. Compare foreground centerX/YDelta in pixels, inkRatio, stroke ratios and outlineOffsetX/YDelta relative to the foreground.",
+    "api": "复制后从 tools.bitmap_renderer 导入 GdiRenderer，可独立绘制。size 为正 em 像素。对每个 BMP 字符调用 metrics, pixels = renderer.glyph(ord(char))。pixels 为从上到下逐行、无行填充的 0..64 灰度 bytes，长度为 width*height。左上角位置为 (penX+origin_x, baselineY-origin_y)，前进量为 inc_x/inc_y。空白字可有前进量和零个像素。实际 face 不匹配、缺字或非 BMP 输入会报错。适配器负责槽位、像素范围转换、描边、原格式回写及字体许可。 Linux/macOS 使用 FileRenderer(font_file, size, face_index=0, tool_paths=request[\"toolPaths\"])。它使用所选字体面的默认轴值，可批量调用 glyphs(codes)。",
+    "example": "copy_adapter_components(ids=[\"bitmap-font\"])\nfrom tools.bitmap_renderer import GdiRenderer\nwith GdiRenderer(font_file, face, em_pixels, weight=weight, italic=False) as renderer:\n    metrics, pixels = renderer.glyph(ord(ch))\n    # 8-bit alpha: round(v * 255 / 64). Place using the engine's pen and baseline.\n# In a work/ probe, redraw a few existing visible characters using the supplement writer on a scratch copy. Decode the same characters from both resources on a common canvas, retaining original margins and bearings.\nfrom work.bitmap_font_calibration import compare_bitmap_cells\nreport = compare_bitmap_cells(w, h, original_alpha, written_alpha, original_outline=old_edge, rebuilt_outline=new_edge)\n# Pass row-major alpha bytes (0..255). Omit both outline arguments for single-layer cells. Compare foreground centerX/YDelta in pixels, inkRatio, stroke ratios and outlineOffsetX/YDelta relative to the foreground.",
     "probeCall": {
       "tool": "run_engine_python",
       "arguments": {"script":"work/probe_bitmap_font.py","stdin":"{\"file\":\"work/font.ttf\",\"face\":\"Noto Sans SC\",\"size\":24,\"weight\":400,\"text\":\"译。\"}"},
@@ -689,7 +709,7 @@
     },
     "files": [
       {"name":"glyph_rasterizer.py","path":"src/tools/glyph_rasterizer.py","binary":false},
-      {"name":"kirikiri_tft.py","path":"src/tools/kirikiri_tft.py","binary":false},
+      {"name":"bitmap_renderer.py","path":"src/tools/bitmap_renderer.py","binary":false},
       {"name":"probe_bitmap_font.py","path":"work/probe_bitmap_font.py","binary":false},
       {"name":"bitmap_font_calibration.py","path":"work/bitmap_font_calibration.py","binary":false},
       {"name":"windows_font_metrics.py","path":"work/windows_font_metrics.py","binary":false}
