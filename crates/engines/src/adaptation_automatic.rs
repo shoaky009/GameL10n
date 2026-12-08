@@ -1406,6 +1406,23 @@ fn archive_index_source_identity(path: &Path, inspection: &crate::adaptation_ass
     Ok(hash_text(&json!([path, metadata.len(), metadata.modified()?, crate::adaptation_context::DISCOVERY_REVISION, components::archive_index_version(inspection)?]).to_string()))
 }
 
+fn archive_trial_disabled(service: &EngineService, format: &str) -> bool {
+    if crate::vntextpatch::FORMATS.contains(&format) {
+        return service
+            .disabled_families
+            .contains(&crate::vntextpatch::adapter_id(format));
+    }
+    // Component-only formats have no independently selectable adapter family.
+    let mut templates = ARCHIVE_TEMPLATES
+        .iter()
+        .filter(|template| template.format == format)
+        .peekable();
+    templates.peek().is_some()
+        && templates.all(|template| {
+            service.disabled_families.contains(&format!("template.{}", template.id))
+        })
+}
+
 async fn inspect_archive_samples(
     service: &EngineService,
     request: &AdaptationRequest<'_>,
@@ -1419,6 +1436,12 @@ async fn inspect_archive_samples(
         state.extra.remove("automaticArchiveTrials")
     {
         saved.retain(|report| {
+            if report["format"]
+                .as_str()
+                .is_some_and(|format| archive_trial_disabled(service, format))
+            {
+                return false;
+            }
             if ARCHIVE_PREPARATIONS
                 .iter()
                 .any(|preparation| report["format"] == preparation.format)
@@ -1465,10 +1488,7 @@ async fn inspect_archive_samples(
                     })
             })
             .filter(|(format, archive, index)| {
-                let code = if service
-                    .disabled_families
-                    .contains(&crate::vntextpatch::adapter_id(format))
-                {
+                let code = if archive_trial_disabled(service, format) {
                     "family-disabled"
                 } else if request.inputs.excludes(archive)
                     || index.is_some_and(|path| request.inputs.excludes(path))
@@ -3650,6 +3670,24 @@ for name in select_script_samples({key: tree.keys() for key, tree in trees.items
             original
         );
         assert_eq!(coverage_list(&state, "runtimeChecks"), vec![RUNTIME_CHECK]);
+    }
+
+    #[tokio::test]
+    async fn disabled_template_family_skips_archive_trials_and_discards_saved_reports() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path(), "NekoSDK", "scr.pak");
+        let service = service.with_disabled_families(["template.nekopack4a-advscript2".into()]);
+        state.total_turns = 1;
+        state.extra.insert("builtinDiscovery".into(), json!({"scriptArchives":[{"format":"NekoSDK","archive":"scr.pak"}]}));
+        state.extra.insert("automaticArchiveTrials".into(), json!([{"format":"NekoSDK","archive":"scr.pak","templateId":"nekopack4a-advscript2"}]));
+        let inventory = Inventory::scan(&request.game_directory).unwrap();
+        let cancellation = CancellationToken::new();
+        assert!(inspect_archive_samples(&service, &request, &inventory, &workspace, &mut state, &cancellation)
+            .await.unwrap().is_empty());
+        state.total_turns = 0;
+        assert!(inspect_archive_samples(&service, &request, &inventory, &workspace, &mut state, &cancellation)
+            .await.unwrap().is_empty());
+        assert!(state.preparation_skips.iter().any(|skip| skip["code"] == "family-disabled"));
     }
 
     #[tokio::test]
