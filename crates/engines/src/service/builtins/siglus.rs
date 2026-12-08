@@ -20,18 +20,39 @@ pub(crate) static REGISTRATION: BundledAdapter = BundledAdapter {
     resource: |path| {
         matches!(path, SCENE_PACK | GAMEEXE)
             || (!path.contains('/')
-                && (path.ends_with(EXE_EXTENSION) || crate::launch_companions::is_executable_profile(path)))
+                && (path.ends_with(EXE_EXTENSION)
+                    || crate::launch_companions::is_executable_profile(path)))
             || (path.starts_with("g00/_moji_") && path.ends_with(".g00"))
     },
     failure_format: Some("Siglus"),
     checks_resource_scope: false,
     adaptation: Some(&adaptation::SUPPORT),
+    independent_reference: Some(&REFERENCE),
     verification: &crate::service::verification_policy::DEFAULT,
     prepare,
     fingerprint: |service, cancellation| {
         Box::pin(async move {
             let prepared = service.siglus(cancellation).await?;
             Ok(hash_text(&prepared["librarySha256"].to_string()))
+        })
+    },
+};
+
+const REFERENCE_KIND: &str = "siglus";
+
+static REFERENCE: IndependentReference = IndependentReference {
+    kind: REFERENCE_KIND,
+    manifest: "siglus.json",
+    search_aliases: &["Siglus", "SiglusEngine", "Scene.pck"],
+    prepare: |service, reference, force_rehash, cancellation| {
+        Box::pin(async move {
+            let prepared = service
+                .prepare_siglus(reference, force_rehash, cancellation)
+                .await?;
+            prepared["library"]
+                .as_str()
+                .map(PathBuf::from)
+                .ok_or_else(|| EngineError::Protocol("Siglus 工具路径无效。".into()))
         })
     },
 };
@@ -59,17 +80,18 @@ impl EngineService {
         &self,
         cancellation: &CancellationToken,
     ) -> Result<Value, EngineError> {
-        self.siglus_checked(false, cancellation).await
+        let reference = self.current_reference_for_kind(ReferenceKind::Independent(&REFERENCE))?;
+        self.prepare_siglus(&reference, false, cancellation).await
     }
 
-    pub(in crate::service) async fn siglus_checked(
+    async fn prepare_siglus(
         &self,
+        reference: &Value,
         force_rehash: bool,
         cancellation: &CancellationToken,
     ) -> Result<Value, EngineError> {
-        let reference = self.current_reference_for_kind(ReferenceKind::Siglus)?;
         let library = self
-            .reference_library_checked(&reference, force_rehash)
+            .reference_library_checked(reference, force_rehash)
             .await?;
         self.helper(&json!({"operation":"prepare_siglus_zip","library":library,"shared":self.shared_directory,"reference":reference}), cancellation).await
     }

@@ -190,8 +190,8 @@ impl EngineService {
         if let Some(pin) = crate::service::read_engine_reference_pin(
             &directory.join(crate::service::ENGINE_REFERENCE_PIN),
         )? {
-            let reference = self
-                .current_reference_for_kind(crate::service::ReferenceKind::of(&pin["reference"]))?;
+            let kind = crate::service::ReferenceKind::of(&pin["reference"])?;
+            let reference = self.current_reference_for_kind(kind)?;
             self.reference_library(&reference)?;
             Ok(Some(
                 json!({"native":native,"engineLibrary":reference["librarySha256"]}),

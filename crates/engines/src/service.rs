@@ -2,6 +2,8 @@
 
 pub(crate) mod builtins;
 mod discover;
+mod reference_libraries;
+pub(crate) use reference_libraries::{ReferenceKind, bundled_reference_aliases};
 mod display;
 pub(crate) mod font_advice;
 pub(crate) mod glyph_repair;
@@ -70,30 +72,8 @@ pub(crate) fn read_engine_reference_pin(path: &Path) -> Result<Option<Value>, En
     Ok(Some(pin))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReferenceKind {
-    GalTransl,
-    Siglus,
-}
-
-impl ReferenceKind {
-    pub(crate) fn of(pin: &Value) -> Self {
-        // Older GalTransl manifests omit the kind field.
-        if pin["kind"] == "siglus" {
-            Self::Siglus
-        } else {
-            Self::GalTransl
-        }
-    }
-}
-
 fn validate_reference(reference: &Value) -> Result<(), EngineError> {
-    if reference
-        .get("kind")
-        .is_some_and(|value| !matches!(value.as_str(), Some("galtransl" | "siglus")))
-    {
-        return Err(EngineError::Protocol("引擎依赖类型无效。".into()));
-    }
+    ReferenceKind::of(reference)?;
     for (key, length) in [
         ("revision", GIT_SHA1_HEX_LEN),
         ("librarySha256", SHA256_HEX_LEN),
@@ -760,17 +740,14 @@ impl EngineService {
     }
 
     pub(crate) fn current_reference(&self) -> Result<Value, EngineError> {
-        self.current_reference_for_kind(ReferenceKind::GalTransl)
+        self.current_reference_for_kind(ReferenceKind::Catalog)
     }
 
     pub(crate) fn current_reference_for_kind(
         &self,
         kind: ReferenceKind,
     ) -> Result<Value, EngineError> {
-        let name = match kind {
-            ReferenceKind::GalTransl => "current.json",
-            ReferenceKind::Siglus => "siglus.json",
-        };
+        let name = kind.manifest_name();
         let current = self.tools.root.join(ENGINE_TOOLS_DIR).join(name);
         if !current.is_file() {
             return Err(EngineError::Rejected(format!(
@@ -780,7 +757,7 @@ impl EngineService {
         let reference: Value =
             read_json(&current).map_err(|error| EngineError::Protocol(error.to_string()))?;
         validate_reference(&reference)?;
-        if ReferenceKind::of(&reference) != kind {
+        if ReferenceKind::of(&reference)? != kind {
             return Err(EngineError::Protocol("当前引擎工具库类型无效。".into()));
         }
         Ok(reference)
@@ -791,6 +768,9 @@ impl EngineService {
     }
 
     pub(crate) fn resolve_catalog(&self, pin: Value) -> Result<ResolvedEngineLibrary, EngineError> {
+        if !ReferenceKind::of(&pin)?.is_catalog() {
+            return Err(EngineError::Protocol("引擎依赖不是共享参考目录。".into()));
+        }
         let path = self.reference_library(&pin)?;
         Ok(ResolvedEngineLibrary { pin, path })
     }
@@ -920,24 +900,15 @@ impl EngineService {
                     .await
                     .map_err(|error| EngineError::Protocol(error.to_string()))??;
                 }
-                let reference =
-                    self.current_reference_for_kind(ReferenceKind::of(&pin["reference"]))?;
-                let library = if ReferenceKind::of(&reference) == ReferenceKind::Siglus {
-                    let prepared = self.siglus_checked(force_rehash, cancellation).await?;
-                    PathBuf::from(
-                        prepared["library"]
-                            .as_str()
-                            .ok_or_else(|| EngineError::Protocol("Siglus 工具路径无效。".into()))?,
+                let library = self
+                    .resolve_current_reference(
+                        ReferenceKind::of(&pin["reference"])?,
+                        force_rehash,
+                        cancellation,
                     )
-                } else {
-                    self.reference_library_checked(&reference, force_rehash)
-                        .await?
-                };
-                paths["engineLibrary"] = json!(library);
-                bound_library = Some(ResolvedEngineLibrary {
-                    pin: reference,
-                    path: library,
-                });
+                    .await?;
+                paths["engineLibrary"] = json!(library.path);
+                bound_library = Some(library);
             }
         }
         if let Some(executable) = native {
@@ -2926,7 +2897,7 @@ with open(r['responseFile'],'w',encoding='utf-8') as output:
         let shared = root.path().join("shared");
         let service = EngineService::new(root.path(), tools).with_shared_directory(shared);
         let current = service
-            .current_reference_for_kind(ReferenceKind::Siglus)
+            .current_reference_for_kind(ReferenceKind::of(&json!({"kind":"siglus"})).unwrap())
             .unwrap();
         let package = root.path().join("package");
         let python: Value = read_json(&service.tools.root.join("python/runtime.json")).unwrap();

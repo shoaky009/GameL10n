@@ -301,6 +301,14 @@ assert cipher.transform(cipher.transform(payload, 12345), 12345) == payload
         with self.assertRaises(ValueError):
             self.call(query='xp3', source='unknown-project', **parameters)
 
+    def test_registered_bundled_reference_aliases_are_normalized_without_catalog(self):
+        registration = dict(capability='engine.fixture', aliases=['Fixture Engine', 'Scene.fixture'])
+        for query in ['FixtureEngine', 'Fixture²Engine', 'Scene-𐐀Fixture']:
+            result = EXECUTE(dict(operation='search_engine_references', query=query,
+                                  referenceIndexError='offline', bundledReferences=[registration]))
+            self.assertEqual(result['status'], 'bundled')
+            self.assertEqual(result['capability'], 'engine.fixture')
+
     def test_missing_library_keeps_the_local_project_manual(self):
         projects = json.loads((ROOT / 'crates/engines/references/adaptation-sources.json').read_text(encoding='utf8'))
         unavailable = EXECUTE(dict(operation='search_engine_references', query='msg-tool',

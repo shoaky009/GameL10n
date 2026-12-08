@@ -44,6 +44,7 @@ pub(super) static REGISTRATION: BundledAdapter = BundledAdapter {
     failure_format: None,
     checks_resource_scope: true,
     adaptation: None,
+    independent_reference: None,
     verification: &crate::service::verification_policy::DEFAULT,
     prepare,
     fingerprint: |service, _| {

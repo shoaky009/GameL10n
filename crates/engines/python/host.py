@@ -586,8 +586,10 @@ def search_engine_references(request):
     if not 2 <= len(query.encode('utf-16-le')) // 2 <= 128:
         raise ValueError('请使用 2 到 128 字符的引擎名称、别名或格式标识查询。')
     key = reference_key(query)
-    if key in ('siglus', 'siglusengine', 'scenepck'):
-        return dict(query=query, status='bundled', capability='engine.siglus', **local_sources(request, query))
+    for reference in request.get('bundledReferences', ()):
+        if any(key == reference_key(alias) for alias in reference['aliases']):
+            return dict(query=query, status='bundled', capability=reference['capability'],
+                        **local_sources(request, query))
     if len(key) < 2:
         raise ValueError('查询必须包含引擎名称或格式标识。')
     key = REFERENCE_ALIASES.get(key, key)

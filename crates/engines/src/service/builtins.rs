@@ -10,7 +10,10 @@ use crate::{
     python::PythonAdapter,
 };
 
-use super::{EngineService, verification_policy::VerificationPolicy};
+use super::{
+    EngineService, reference_libraries::IndependentReference,
+    verification_policy::VerificationPolicy,
+};
 
 mod kirikiri_smil;
 mod sfa16;
@@ -51,6 +54,7 @@ pub(crate) struct BundledAdapter {
     pub(super) failure_format: Option<&'static str>,
     pub(super) checks_resource_scope: bool,
     pub(crate) adaptation: Option<&'static BundledAdaptation>,
+    pub(super) independent_reference: Option<&'static IndependentReference>,
     pub(super) verification: &'static VerificationPolicy,
     prepare: Prepare,
     pub(super) fingerprint: Fingerprint,

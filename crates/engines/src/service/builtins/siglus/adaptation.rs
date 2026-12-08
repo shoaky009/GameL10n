@@ -49,7 +49,7 @@ pub(super) static SUPPORT: BundledAdaptation = BundledAdaptation {
                 "revision": prepared["revision"],
                 "sourceSha256": prepared["sourceSha256"],
                 "librarySha256": prepared["librarySha256"],
-                "kind": "siglus",
+                "kind": super::REFERENCE_KIND,
             }))
         })
     },

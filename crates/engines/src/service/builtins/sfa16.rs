@@ -24,6 +24,7 @@ pub(super) static REGISTRATION: BundledAdapter = BundledAdapter {
     failure_format: None,
     checks_resource_scope: false,
     adaptation: None,
+    independent_reference: None,
     verification: &POLICY,
     prepare,
     fingerprint: |_, _| Box::pin(async { Ok(hash_bytes(SOURCE.as_bytes())) }),

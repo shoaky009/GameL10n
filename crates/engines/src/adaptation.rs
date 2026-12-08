@@ -686,7 +686,7 @@ impl EngineService {
         let mut pin = read_engine_reference_pin(&path)?;
         let updated_runtime = if let Some(pin) = &pin {
             let previous = &pin["reference"];
-            let current = self.current_reference_for_kind(ReferenceKind::of(previous))?;
+            let current = self.current_reference_for_kind(ReferenceKind::of(previous)?)?;
             if !same_reference(previous, &current) {
                 self.reference_library_checked(&current, true).await?;
                 Some(current)
@@ -697,7 +697,7 @@ impl EngineService {
             None
         };
         let updated_catalog = if let Some(previous) = state.extra.get("engineReference")
-            && ReferenceKind::of(previous) == ReferenceKind::GalTransl
+            && ReferenceKind::of(previous)?.is_catalog()
         {
             let current = self.current_reference()?;
             if !same_reference(previous, &current) {
@@ -1927,13 +1927,10 @@ impl EngineService {
         let existing = read_engine_reference_pin(&reference_path)?;
         let kind = reference
             .as_ref()
+            .or_else(|| existing.as_ref().map(|pin| &pin["reference"]))
             .map(ReferenceKind::of)
-            .or_else(|| {
-                existing
-                    .as_ref()
-                    .map(|pin| ReferenceKind::of(&pin["reference"]))
-            })
-            .unwrap_or(ReferenceKind::GalTransl);
+            .transpose()?
+            .unwrap_or(ReferenceKind::Catalog);
         let reference = self.current_reference_for_kind(kind)?;
         self.reference_library(&reference)?;
         let runtime: Value =
@@ -1962,7 +1959,7 @@ impl EngineService {
         let helper_content = fs::read(&helper_source)?;
         let helper_path = workspace.join("src/tools/gamel10n_host.py");
         if let Some(existing) = &existing
-            && (ReferenceKind::of(&existing["reference"]) != kind
+            && (ReferenceKind::of(&existing["reference"])? != kind
                 || existing["pythonVersion"] != pin["pythonVersion"]
                 || existing["pythonSha256"] != pin["pythonSha256"]
                 || existing["nativePinRequired"] != pin["nativePinRequired"])
@@ -2118,7 +2115,7 @@ impl EngineService {
                                     EngineError::Protocol("缺少适配器依赖记录。".into())
                                 })?;
                             let reference = self
-                                .current_reference_for_kind(ReferenceKind::of(&pin["reference"]))?;
+                                .current_reference_for_kind(ReferenceKind::of(&pin["reference"])?)?;
                             self.reference_library(&reference)?;
                             pin["reference"] = reference;
                             serde_json::to_vec_pretty(&pin)?
@@ -4189,7 +4186,7 @@ mod tests {
         assert_eq!(
             read_json::<Value>(&pin_path).unwrap()["reference"],
             service
-                .current_reference_for_kind(ReferenceKind::Siglus)
+                .current_reference_for_kind(ReferenceKind::of(&json!({"kind":"siglus"})).unwrap())
                 .unwrap()
         );
         assert_eq!(
@@ -4332,7 +4329,7 @@ mod tests {
         let catalog = service.current_reference().unwrap();
         let current = catalog.clone();
         let siglus = service
-            .current_reference_for_kind(ReferenceKind::Siglus)
+            .current_reference_for_kind(ReferenceKind::of(&json!({"kind":"siglus"})).unwrap())
             .unwrap();
         let cancel = CancellationToken::new();
         service

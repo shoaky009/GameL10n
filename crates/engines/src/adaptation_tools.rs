@@ -401,6 +401,7 @@ pub(super) async fn query_engine_reference(
     }
     if name == "search_engine_references" {
         params["sourceProjects"] = serde_json::from_str(REFERENCE_PROJECTS)?;
+        params["bundledReferences"] = json!(crate::service::bundled_reference_aliases());
         let query = text(args, "query")?;
         let mut hints = components::list(query)?;
         params["formatManual"] = json!(include_str!("../../../third_party/msg-tool/README.md"));
@@ -492,7 +493,7 @@ pub(super) async fn run_engine_python(
     params["toolPaths"] = resolved.paths;
     let mut result = service.helper(&params, cancellation).await?;
     result["revision"] = library.pin["revision"].clone();
-    if ReferenceKind::of(&library.pin) == ReferenceKind::GalTransl {
+    if ReferenceKind::of(&library.pin)?.is_catalog() {
         state.extra.insert("engineReference".into(), library.pin);
     }
     if result["success"] == true {
