@@ -374,19 +374,39 @@ impl Discovery<'_> {
             .iter()
             .map(|path| Ok((path.clone(), inputs.file(self.source, path)?)))
             .collect::<Result<_, EngineError>>()?;
-        let fingerprint = reuse_input_fingerprint(self.service, candidate, &original_files, probe)?;
+        let display = self.service.display_verification_fingerprint(
+            handle,
+            self.source,
+            &probe.required_files,
+            inputs,
+        );
+        let fingerprint = display
+            .as_ref()
+            .ok()
+            .map(|dependencies| {
+                reuse_input_fingerprint(
+                    self.service,
+                    candidate,
+                    &original_files,
+                    probe,
+                    dependencies.as_deref(),
+                )
+            })
+            .transpose()?;
         if self.verification == DiscoveryVerification::ProbeOnly
+            && let Some(fingerprint) = &fingerprint
             && gamel10n_translation::files::read_json::<String>(
-                &self.service.display_cache(&fingerprint),
+                &self.service.display_cache(fingerprint),
             )
-            .is_ok_and(|key| key == fingerprint)
+            .is_ok_and(|key| key == *fingerprint)
         {
             return Ok(None);
         }
         if let Some(previous) = previous_failures.iter().find(|previous| {
             previous.id == manifest.id
                 && previous.version == manifest.version
-                && previous.input_fingerprint.as_deref() == Some(&fingerprint)
+                && fingerprint.is_some()
+                && previous.input_fingerprint == fingerprint
         }) {
             let mut previous = previous.clone();
             previous.source_directory = source_directory.map(Path::to_owned);
@@ -431,10 +451,27 @@ impl Discovery<'_> {
             .unwrap_or(phase)
             .to_owned();
         let stable = verified.cacheable
-            && reuse_input_fingerprint(self.service, candidate, &original_files, probe)
-                .ok()
-                .as_deref()
-                == Some(&fingerprint);
+            && display.as_ref().is_ok_and(|dependencies| {
+                self.service
+                    .display_verification_fingerprint(
+                        handle,
+                        self.source,
+                        &probe.required_files,
+                        inputs,
+                    )
+                    .ok()
+                    .as_ref()
+                    == Some(dependencies)
+                    && reuse_input_fingerprint(
+                        self.service,
+                        candidate,
+                        &original_files,
+                        probe,
+                        dependencies.as_deref(),
+                    )
+                    .ok()
+                        == fingerprint
+            });
         Ok(Some(GeneratedAdapterReuseFailure {
             id: manifest.id.clone(),
             version: manifest.version.clone(),
@@ -447,7 +484,7 @@ impl Discovery<'_> {
                 .collect(),
             source_directory: source_directory.map(Path::to_owned),
             original_roundtrip_passed: verified.original_roundtrip_passed,
-            input_fingerprint: stable.then_some(fingerprint),
+            input_fingerprint: fingerprint.filter(|_| stable),
         }))
     }
 
@@ -720,6 +757,7 @@ fn reuse_input_fingerprint(
     candidate: &PackageCandidate,
     files: &std::collections::BTreeMap<String, PathBuf>,
     probe: &ProbeResult,
+    display_dependencies: Option<&str>,
 ) -> Result<String, EngineError> {
     let manifest_hash =
         service.verification_package_hash(&candidate.manifest, &candidate.directory)?;
@@ -731,10 +769,14 @@ fn reuse_input_fingerprint(
                 .map_err(|error| EngineError::Protocol(error.to_string()))
         })
         .collect::<Result<_, _>>()?;
-    Ok(super::extraction_fingerprint(
+    let extraction = super::extraction_fingerprint(
         &manifest_hash,
         &resources,
         &probe.required_files,
         Some(probe),
+    );
+    Ok(super::display::verification_cache_key(
+        extraction,
+        display_dependencies,
     ))
 }

@@ -307,6 +307,10 @@ impl EngineService {
         } else {
             display::detect(adapter, source_directory, resources, &Default::default())?
         };
+        let display_dependencies = display_check
+            .as_deref()
+            .map(|check| check.dependency_fingerprint(self))
+            .transpose();
         let mut run = Verification {
             service: self,
             adapter,
@@ -365,6 +369,18 @@ impl EngineService {
         }
         Self::report(progress, "复核验收资源", "正在复核原始资源的完整性。");
         check_original_resources(source_directory, resources, &before, &mut result);
+        if let Some(check) = run.display_check {
+            let stable = display_dependencies.as_ref().is_ok_and(|before| {
+                check.dependency_fingerprint(self).ok().as_ref() == before.as_ref()
+            });
+            result.cacheable &= stable;
+            if result.passed && !stable {
+                result.passed = false;
+                result
+                    .diagnostics
+                    .push("验收期间无法确认独立显示检查依赖一致，请重新验收。".into());
+            }
+        }
         record_verification_stage(
             &mut result.stage_timings_ms,
             run.phase,
@@ -381,9 +397,12 @@ impl EngineService {
                 resources,
                 probe,
             );
-            if run.display_check.is_some() && probe.is_some() {
+            if let Ok(Some(dependencies)) = &display_dependencies
+                && probe.is_some()
+            {
                 // The verification report remains valid when the optional cache cannot be written.
-                let _ = write_json(&self.display_cache(&key), &key);
+                let cache_key = display::verification_cache_key(key.clone(), Some(dependencies));
+                let _ = write_json(&self.display_cache(&cache_key), &cache_key);
             }
             result.verified_extraction = Some(Arc::new(VerifiedExtraction {
                 input_fingerprint: key,

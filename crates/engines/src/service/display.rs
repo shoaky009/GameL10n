@@ -8,6 +8,8 @@ mod qlie;
 type DisplayFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, EngineError>> + Send + 'a>>;
 
 pub(super) trait DisplayCheck: Send + Sync {
+    fn dependency_fingerprint(&self, service: &EngineService) -> Result<String, EngineError>;
+
     fn verify<'a>(
         &'a self,
         service: &'a EngineService,
@@ -56,7 +58,35 @@ pub(super) fn detect(
     Ok(None)
 }
 
+pub(super) fn verification_cache_key(
+    extraction: String,
+    display_dependencies: Option<&str>,
+) -> String {
+    match display_dependencies {
+        Some(dependencies) => hash_text(
+            &json!({
+                "extraction": extraction,
+                "displayDependencies": dependencies,
+            })
+            .to_string(),
+        ),
+        None => extraction,
+    }
+}
+
 impl EngineService {
+    pub(crate) fn display_verification_fingerprint(
+        &self,
+        adapter: &AdapterHandle,
+        source: &Path,
+        files: &[String],
+        inputs: &crate::adaptation::AdaptationInputs,
+    ) -> Result<Option<String>, EngineError> {
+        detect(adapter, source, files, inputs)?
+            .map(|check| check.dependency_fingerprint(self))
+            .transpose()
+    }
+
     /// Resolve additional physical copies for the user's patch selection against original archives.
     pub async fn patch_translation_copies(
         &self,
@@ -109,5 +139,55 @@ mod tests {
         assert!(check(adapter("template.qlie-pack31-imos")));
         assert!(!check(adapter("template.other")));
         assert!(!check(AdapterHandle::BuiltinSfa16));
+    }
+
+    #[test]
+    fn display_cache_key_tracks_current_verifier_dependencies() {
+        let root = tempfile::tempdir().unwrap();
+        let service = EngineService::new(root.path(), ToolPaths::new(root.path().join("tools")));
+        let adapter = AdapterHandle::Python {
+            entry: PathBuf::new(),
+            package_directory: None,
+            id: "template.qlie-pack3-imos".into(),
+            version: "1".into(),
+        };
+        let inputs = crate::adaptation::AdaptationInputs::default();
+        let fingerprint =
+            || service.display_verification_fingerprint(&adapter, root.path(), &[], &inputs);
+        assert!(fingerprint().is_err());
+        let revision = "a".repeat(40);
+        let installed = service.tools.root.join(ENGINE_TOOLS_DIR);
+        let library = installed.join(format!("references/{revision}/library.zip"));
+        fs::create_dir_all(library.parent().unwrap()).unwrap();
+        let set_library = |bytes: &[u8]| {
+            fs::write(&library, bytes).unwrap();
+            write_json(
+                &installed.join("current.json"),
+                &json!({
+                    "revision": revision, "librarySha256": hash_file(&library).unwrap()
+                }),
+            )
+            .unwrap();
+        };
+        set_library(b"old library");
+        let original = fingerprint().unwrap().unwrap();
+        assert_eq!(fingerprint().unwrap().as_deref(), Some(original.as_str()));
+        set_library(b"new library contents");
+        let updated_library = fingerprint().unwrap().unwrap();
+        assert_ne!(original, updated_library);
+        let component = root
+            .path()
+            .join(ADAPTER_COMPONENTS_DIR)
+            .join("qlie/qlie_display.py");
+        fs::create_dir_all(component.parent().unwrap()).unwrap();
+        fs::write(component, "updated verifier").unwrap();
+        let updated_component = fingerprint().unwrap().unwrap();
+        assert_ne!(updated_library, updated_component);
+        let extraction = "extraction-key".to_string();
+        assert_ne!(
+            verification_cache_key(extraction.clone(), Some(&original)),
+            verification_cache_key(extraction.clone(), Some(&updated_component)),
+        );
+        assert_eq!(verification_cache_key(extraction.clone(), None), extraction);
     }
 }

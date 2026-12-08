@@ -1,7 +1,7 @@
 //! Independent QLIE display readback and selection of physical text copies.
 use super::*;
 use crate::{
-    adaptation_assets::{QLIE_PACK_TEMPLATE, QLIE_PACK31_TEMPLATE},
+    adaptation_assets::{QLIE_PACK_TEMPLATE, QLIE_PACK31_TEMPLATE, QLIE_TEMPLATE_SOURCES},
     adaptation_context::QLIE_FILEPACK_FOOTER_BYTES,
     protocol::{GAME_ROOT_DIR, LaunchLocation},
 };
@@ -227,6 +227,65 @@ fn patch_copies<'a>(
 }
 
 impl DisplayCheck for QlieDisplay {
+    fn dependency_fingerprint(&self, service: &EngineService) -> Result<String, EngineError> {
+        let reference = service.current_reference()?;
+        let library = service.reference_library(&reference)?;
+        let components = service.asset_root.join(ADAPTER_COMPONENTS_DIR);
+        let readback_sources = [
+            "__init__.py",
+            "shared/host_operations.py",
+            "shared/engine_archive.py",
+            "shared/gamel10n_host.py",
+            "qlie/qlie_display.py",
+        ];
+        let optional_hash = |path: &Path| -> Result<Option<String>, EngineError> {
+            if path.try_exists()? {
+                verified_file_hash(path, false).map(Some)
+            } else {
+                Ok(None)
+            }
+        };
+        let source_hashes = readback_sources
+            .into_iter()
+            .chain(QLIE_TEMPLATE_SOURCES.iter().copied())
+            .map(|name| Ok((name, optional_hash(&components.join(name))?)))
+            .collect::<Result<BTreeMap<_, _>, EngineError>>()?;
+        let mut tools = BTreeMap::new();
+        tools.insert(
+            "launcher",
+            optional_hash(
+                &service
+                    .tools
+                    .root
+                    .join("adapter-components/QlieLauncher.exe"),
+            )?,
+        );
+        #[cfg(windows)]
+        tools.insert("glyphWorker", optional_hash(&service.tools.vntextpatch())?);
+        #[cfg(unix)]
+        {
+            let paths = service.host_tool_paths();
+            for name in ["glyphRasterizer", "glyphFont"] {
+                let hash = paths[name]
+                    .as_str()
+                    .map(|path| optional_hash(Path::new(path)))
+                    .transpose()?
+                    .flatten();
+                tools.insert(name, hash);
+            }
+        }
+        Ok(hash_text(
+            &json!({
+                "display": "qlie",
+                "template": self.template,
+                "library": verified_file_hash(&library, false)?,
+                "sources": source_hashes,
+                "tools": tools,
+            })
+            .to_string(),
+        ))
+    }
+
     fn verify<'a>(
         &'a self,
         service: &'a EngineService,

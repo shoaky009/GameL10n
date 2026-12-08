@@ -291,6 +291,7 @@ struct DiscoveryInputs {
     evidence: Value,
     probe: ProbeResult,
     fixed_encoding_target: Option<String>,
+    display_dependencies: Result<Option<String>, EngineError>,
     resources: Vec<String>,
     game_launch_files: Vec<String>,
     staged_launch_files: Vec<String>,
@@ -397,6 +398,7 @@ async fn discover_inputs(
         return Ok(DiscoveryInputs {
             evidence,
             fixed_encoding_target: None,
+            display_dependencies: Ok(None),
             probe: probe
                 .ok_or_else(|| EngineError::Rejected("适配器未识别所选完整试验资源。".into()))?,
             resources: files.to_vec(),
@@ -503,6 +505,7 @@ async fn discover_inputs(
     // changes without reading the unrelated bodies of unselected archives.
     Ok(DiscoveryInputs {
         fixed_encoding_target: None,
+        display_dependencies: Ok(None),
         evidence: json!({
             "gameCandidates":game_candidates,"stagedCandidates":staged_candidates,
             "gameComplete":game.complete,"stagedComplete":staged.complete,
@@ -633,6 +636,9 @@ fn fingerprint(
         if let Some(language) = &discovery.fixed_encoding_target {
             inputs.serialize_entry("fixedEncodingTarget", language)?;
         }
+        if let Ok(Some(dependencies)) = &discovery.display_dependencies {
+            inputs.serialize_entry("displayDependencies", dependencies)?;
+        }
         inputs.serialize_entry("baseline", &baseline)?;
         if let Some(translations) = &failed_build_translations {
             inputs.serialize_entry("failedBuildTranslations", translations.as_ref())?;
@@ -746,6 +752,7 @@ async fn inspect_inputs(
     package: &PackageManifest,
     handle: &AdapterHandle,
     discovery_only: bool,
+    full_build_only: bool,
     trial: Option<&[String]>,
     cancellation: &CancellationToken,
     stats: &mut FingerprintStats,
@@ -770,6 +777,14 @@ async fn inspect_inputs(
             .inputs
             .fixed_output_encoding_target(handle, Some(&discovery.probe))?
             .map(str::to_owned);
+        if !full_build_only {
+            discovery.display_dependencies = service.display_verification_fingerprint(
+                handle,
+                &workspace.join("resources"),
+                &discovery.resources,
+                &resources::inputs(workspace, state)?,
+            );
+        }
     }
     let started = Instant::now();
     let fingerprint = fingerprint(
@@ -1004,6 +1019,7 @@ pub(super) async fn test_adapter(
         reused: false,
         input: None,
         base_input: None,
+        display_dependencies: None,
         probe: None,
         verification: None,
         verification_ms: 0,
@@ -1302,6 +1318,7 @@ struct AdapterTest<'a, 'r> {
     reused: bool,
     input: Option<String>,
     base_input: Option<String>,
+    display_dependencies: Option<String>,
     probe: Option<ProbeResult>,
     verification: Option<VerificationResult>,
     verification_ms: u128,
@@ -1321,6 +1338,7 @@ impl AdapterTest<'_, '_> {
             &self.package.parsed,
             &self.package.handle,
             self.scope.discovery_only,
+            self.scope.full_build_only,
             self.scope.trial.as_deref(),
             self.cancellation,
             &mut self.stats,
@@ -1343,10 +1361,14 @@ impl AdapterTest<'_, '_> {
         self.input = Some(fingerprint.digest);
         self.base_input = Some(fingerprint.base_digest);
         self.cacheable &= discovery.complete;
+        let display_available = discovery.display_dependencies.is_ok();
+        self.cacheable &= display_available;
+        self.display_dependencies = discovery.display_dependencies.ok().flatten();
         let resources = discovery.resources;
         self.probe = Some(discovery.probe);
         let cached = self.package.cached.as_ref().filter(|cached| {
-            self.package.reused_package
+            display_available
+                && self.package.reused_package
                 && cached["result"].is_object()
                 && !legacy_exit_only_failure(cached)
         });
@@ -1642,7 +1664,9 @@ impl AdapterTest<'_, '_> {
             let changed = match final_input {
                 Ok((discovery, final_input)) => {
                     self.cacheable &= discovery.complete;
-                    self.input.as_ref() != Some(&final_input.digest)
+                    self.cacheable &= discovery.display_dependencies.is_ok();
+                    (passed && discovery.display_dependencies.is_err())
+                        || self.input.as_ref() != Some(&final_input.digest)
                         || self.package.implementation
                             != workspace_fingerprint(self.workspace, state)?
                 }
@@ -1681,6 +1705,7 @@ impl AdapterTest<'_, '_> {
             reused,
             input,
             base_input,
+            display_dependencies,
             stage,
             stats,
             probe,
@@ -1720,6 +1745,9 @@ impl AdapterTest<'_, '_> {
             .unwrap_or_default();
         let mut package_info = json!({"id":id,"version":version,"manifest":package.parsed,"manifestSha256":package.manifest_hash,"resourceFiles":selected,"resourceHashes":verification.as_ref().map(|result|&result.resource_hashes)});
         if passed && stage == "finish-ready" {
+            if let Some(dependencies) = display_dependencies {
+                package_info["displayDependencyFingerprint"] = json!(dependencies);
+            }
             if let Some(probe) = &probe {
                 package_info["probeContext"] = json!(probe.request_context());
             }
@@ -2798,6 +2826,7 @@ mod tests {
         );
         let discovery = DiscoveryInputs {
             fixed_encoding_target: None,
+            display_dependencies: Ok(None),
             evidence: json!({"actualReads":{"ranges":[{"path":"archive.bin","offset":0,"length":65536,"sha256":"header"}]}}),
             probe: serde_json::from_value(json!({
                 "engineId":"fixture","adapterId":"engine.fixture","adapterVersion":"1",
@@ -2810,6 +2839,33 @@ mod tests {
             complete: true,
         };
         (request, workspace, state, discovery)
+    }
+
+    #[test]
+    fn display_dependency_changes_invalidate_full_and_coverage_reuse() {
+        let root = tempfile::tempdir().unwrap();
+        let (request, workspace, state, mut discovery) = archive_fixture(root.path());
+        let fingerprint_for = |discovery: &DiscoveryInputs| {
+            fingerprint(
+                &request,
+                &workspace,
+                &state,
+                false,
+                None,
+                discovery,
+                &mut FingerprintStats::default(),
+            )
+            .unwrap()
+        };
+        let old = fingerprint_for(&discovery);
+        discovery.display_dependencies = Ok(Some("display-v1".into()));
+        let first = fingerprint_for(&discovery);
+        discovery.display_dependencies = Ok(Some("display-v2".into()));
+        let second = fingerprint_for(&discovery);
+        assert_ne!(old.digest, first.digest);
+        assert_ne!(old.base_digest, first.base_digest);
+        assert_ne!(first.digest, second.digest);
+        assert_ne!(first.base_digest, second.base_digest);
     }
 
     #[test]
@@ -2950,6 +3006,7 @@ mod tests {
         .expect("probe");
         let mut discovery = DiscoveryInputs {
             fixed_encoding_target: None,
+            display_dependencies: Ok(None),
             evidence: json!({"gameComplete":false,"gameCandidates":{"text.json":21}}),
             probe,
             resources: vec!["text.json".into()],

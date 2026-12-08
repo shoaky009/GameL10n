@@ -2632,6 +2632,17 @@ impl EngineService {
                 "游戏必需资源或探测上下文发生变化，请重新暂存并完整验收。".into(),
             ));
         }
+        let display_dependencies = self.display_verification_fingerprint(
+            &handle,
+            &request.game_directory,
+            &resources,
+            &request.inputs,
+        )?;
+        if package["displayDependencyFingerprint"].as_str() != display_dependencies.as_deref() {
+            return Err(EngineError::Rejected(
+                "独立显示检查依赖发生变化，请重新完整验收。".into(),
+            ));
+        }
         if let Some(profile) =
             crate::launch_companions::missing_locale_profile(&resources, |path| {
                 Ok(!request.inputs.excludes(path)

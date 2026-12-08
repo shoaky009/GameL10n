@@ -43,7 +43,7 @@ pub(crate) const MAX_MEMBER_NAMES_BYTES: u64 = 2 << 20;
 const DEFAULT_TEMPLATE_LIMITATIONS: &str = "只连接已声明的脚本与封包组件。RPYC2 保留非文本对象及源码摘要；其他脚本编码沿用解析器。不生成未经当前游戏验证的字体、转区或运行时补丁。";
 const DEFAULT_PREPARED_NEXT_ACTION: &str =
     "沿用宿主已验收的资源和源码，核对独立文字覆盖、卷加载顺序及游戏显示";
-const QLIE_TEMPLATE_SOURCES: &[&str] = &[
+pub(crate) const QLIE_TEMPLATE_SOURCES: &[&str] = &[
     "qlie/qlie_pack_adapter.py",
     "qlie/qlie_archive.py",
     "qlie/qlie_bitmap.py",
