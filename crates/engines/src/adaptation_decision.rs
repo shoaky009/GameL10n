@@ -388,6 +388,8 @@ pub(super) fn record(state: &mut Session, call: &ToolCall, args: &Value) {
             | "load_tool_groups"
             | "read_tool_result"
             | "read_session_history"
+            | "read_file"
+            | "list_files"
             | "finish"
     ) {
         return;
@@ -501,6 +503,25 @@ fn prune_empty(value: &mut Value) {
     }
 }
 
+fn staged_resources_summary(hashes: &serde_json::Map<String, Value>) -> Value {
+    const LIMIT: usize = 64;
+    let mut keys: Vec<&str> = hashes.keys().map(String::as_str).collect();
+    // Surface top-level game files (main EXE/archives) ahead of nested plugin DLLs so
+    // executables are not truncated away when a plugin directory contains dozens of files.
+    keys.sort_by(|left, right| {
+        let left_nested = left.contains('/') || left.contains('\\');
+        let right_nested = right.contains('/') || right.contains('\\');
+        left_nested.cmp(&right_nested).then_with(|| left.cmp(right))
+    });
+    let truncated = keys.len() > LIMIT;
+    let paths: Vec<&str> = keys.into_iter().take(LIMIT).collect();
+    let mut summary = json!({"count": hashes.len(), "paths": paths});
+    if truncated {
+        summary["truncated"] = json!(true);
+    }
+    summary
+}
+
 fn snapshot(
     state: &Session,
     workspace: &Path,
@@ -553,7 +574,7 @@ fn snapshot(
             "observedOriginalDialogueFont":font::previous_source_font(state),
             "inputBinding":state.extra.get("inputBinding"),"resourceChanges":state.extra.get("resourceChanges"),
             "stagedInputFingerprint":input_fingerprint(state),
-            "stagedResources":state.extra.get("resourceHashes").and_then(Value::as_object).map(|h| json!({"count":h.len(),"paths":h.keys().take(24).collect::<Vec<_>>()})),
+            "stagedResources":state.extra.get("resourceHashes").and_then(Value::as_object).map(staged_resources_summary),
             "sourceFiles":super::flow::workspace_files(workspace,"src",32),
             "workFiles":super::flow::workspace_files(workspace,"work",8),
             "releaseFiles":release_files.clone().take(32).map(|f| &f.path).collect::<Vec<_>>(),
@@ -571,7 +592,8 @@ fn snapshot(
             "launchInspection":state.extra.get("launchInspection").map(|v| bounded(v,DECISION_STANDARD_BLOCK_CHARS)),
             "reuseFailures":state.extra.get("reuseFailures").map(|v| bounded(v,DECISION_STANDARD_BLOCK_CHARS)),
             "previousFailures":state.extra.get("contextFailures").map(|v| bounded(v,DECISION_LARGE_BLOCK_CHARS)),
-            "recentEvidence":state.extra.get("recoveryEvidenceIndex").map(|v| bounded(v,DECISION_LARGE_BLOCK_CHARS))
+            "recentEvidence":state.extra.get("recoveryEvidenceIndex").map(|v| bounded(v,DECISION_LARGE_BLOCK_CHARS)),
+            "nativeInspections":state.extra.get("compactedNativeInspections").map(|v| bounded(v,DECISION_STANDARD_BLOCK_CHARS))
     });
     let (instruction, readback) = instruction_context(&state.user_instruction);
     let mut result = json!({
@@ -1175,5 +1197,50 @@ mod tests {
             &third.replay.messages[..second.replay.messages.len()],
             &second.replay.messages[..]
         );
+    }
+
+    #[test]
+    fn staged_resources_prioritize_top_level_files_and_browse_tools_do_not_evict_evidence() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = Session::default();
+        let mut hashes = serde_json::Map::new();
+        for index in 0..30 {
+            hashes.insert(format!("plugin/mod_{index:02}.dll"), json!("h"));
+        }
+        hashes.insert("sanctuary.exe".into(), json!("exe"));
+        hashes.insert("data.xp3".into(), json!("xp3"));
+        state.extra.insert("resourceHashes".into(), Value::Object(hashes));
+
+        let pe_call = ToolCall {
+            id: "pe-1".into(),
+            name: "inspect_pe_imports".into(),
+            arguments: "{}".into(),
+        };
+        record(&mut state, &pe_call, &json!({}));
+        for index in 0..60 {
+            let browse = ToolCall {
+                id: format!("read-{index}"),
+                name: if index % 2 == 0 {
+                    "read_file"
+                } else {
+                    "list_files"
+                }
+                .into(),
+                arguments: "{}".into(),
+            };
+            record(&mut state, &browse, &json!({}));
+        }
+        assert_eq!(state.decision.evidence_refs.len(), 1);
+        assert_eq!(state.decision.evidence_refs[0].tool_call_id, "pe-1");
+
+        let context = build(&mut state, root.path(), &BTreeSet::new()).unwrap();
+        let text = context.replay.messages[0]["content"].as_str().unwrap();
+        assert!(text.contains("sanctuary.exe"));
+        assert!(text.contains("data.xp3"));
+        let summary = staged_resources_summary(state.extra["resourceHashes"].as_object().unwrap());
+        let paths = summary["paths"].as_array().unwrap();
+        assert_eq!(paths[0], "data.xp3");
+        assert_eq!(paths[1], "sanctuary.exe");
+        assert_eq!(paths.len(), 32);
     }
 }

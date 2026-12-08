@@ -326,6 +326,7 @@ fn kirikiri_guidance() -> Value {
         "ksFields":"KS 小样若漏掉标签内的选项或把跳转目标当成译文，可用 kirikiri-kag-fields 按已确认的标签和属性读写静态显示值。普通对白仍沿用原入口，每个字段只提取和回填一次。",
         "scn":"PSB / KAGEX SCN 使用现有 kirikiri-scn-text 组件：inspect_adapter_component(id='kirikiri-scn-text')，复制后对已解密样本运行其 verify 入口。混合 PSB 卷用 SceneText.try_open(data) 直接取得场景，None 表示合法非场景。PSB 头或头部校验通过不能证明全文已解密；先依据解析器的具体错误定位过滤器或布局缺口，不重新实现字符串池、偏移表及场景语义。KS/SOC/TJS 则分别试用对应内置解析器。",
         "smilProfile":"File/smil 索引先用 xp3-smil 恢复名称并保留原始别名；同名启动成员可能含保护用伪条目。SMIL 不代表某个固定过滤器，须对多个实际成员验证参数及明文校验，再区分 TJS2100、TJS 源码、KS 和 PSB SCN。内置 SMIL/SmileCrypt 配置只接受其有界样本验证通过的变体。",
+        "protectedXp3":"带 hnfn 辅助记录的 XP3 可用 xp3-hnfn 按真实路径查成员并按 record_id 追加回填，避免哈希碰撞与重名冲突。受保护 XP3 若明文 EXE/DLL 搜不到控制块或过滤注册直接调用，先用 xp3-cx 的 scan_binary 检查内嵌 zlib PE 插件；未命中再沿 VirtualAlloc/VirtualProtect/LoadLibrary 追踪内存加载器及上层调用者。恢复参数后可复用 xp3-cx 的 CxProgram/cx_transform，并在多个真实成员上核对明文 Adler-32。",
         "senReadback":{
             "condition":"已确认 XP3 v2 的 sen: 名称段，写入器保留原卷并追加修改成员、名称表和索引。普通补丁校验可复用已验证成员的构建记录，只解码修改成员。",
             "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"xp3-sen-readback"}},

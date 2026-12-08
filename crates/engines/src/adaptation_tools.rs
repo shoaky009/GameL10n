@@ -258,7 +258,7 @@ pub(super) async fn inspect_native_resource(
     }
     let mut result = service.inspect_native(&payload, cancellation).await?;
     if name == "inspect_pe_imports" {
-        crate::adaptation_context::annotate_font_imports(&mut result);
+        crate::adaptation_context::annotate_pe_imports(&mut result);
     }
     if name == "inspect_unity_schema" {
         result["components"] = json!(components::related(Some("unity"))?);

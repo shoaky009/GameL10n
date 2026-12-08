@@ -12,6 +12,12 @@ KAGEX3 的模板包含成组的 `KAGEnv*.tjs`，配套的 `KAGParserEx.dll` 加�
 
 处理 `.tjs` 时先读解包后的文件头。`TJS2100\0` 字节码可用内置 `KirikiriTjs` 检查字符串常量。对照显示位置筛选台词，保留资源名和内部标识。可读 TJS 源码则跟踪其加载、标签处理和显示调用。KAG3 的 `MessageLayer.resetFont` 会在 `defaultFace == 'user'` 时选 `userFace`。KAGEX3 模板还提供纯脚本 `TextRender.tjs`，负责字形布局、注音和行首行尾禁则。核对反馈来自哪个显示层，再查该层的默认值与覆盖项。字体覆盖、原文保留和回读见 `reference/Kirikiri_text_encoding.md`。[MessageLayer](https://github.com/krkrz/kag3/blob/1f3ab309106d210e3169bbbe0fb4e066ae463b42/data/system/MessageLayer.tjs) · [TextRender](https://github.com/krkrz/krkr2/blob/dec49af97e174d31059c3ccd7efc700ba3c6b788/kirikiri2/branches/kag3ex3/template/system/TextRender.tjs)
 
+## 受保护 XP3 与内嵌过滤插件定位
+
+部分商业 KiriKiri 游戏使用带 `hnfn` 辅助名称记录的受保护 XP3（`infoFlags` 含 `0x80000000`），其 `File/info` 内常为 MD5 别名，且可能存在哈希碰撞或保护用 `startup.tjs` 同名条目。可直接复用 `xp3-hnfn` 组件按真实路径检索成员并按稳定的 `record_id` 做追加式回填，原样保留未改记录与索引顺序。
+
+加密过滤器（常见为 CxDec / `cxdec_tpm.dll` 或定制 `.tpm` 插件）常常不以明文形式出现在磁盘 DLL 中，也不会在主程序里直接出现 `TVPSetXP3ArchiveExtractionFilter` 的静态调用点，而是以压缩或混淆载荷内嵌在主程序内，启动时经内存 PE 加载器解压后通过 `V2Link` 调用引擎内部函数表注册回调。因此遇到明文扫描未命中时，不要长时间对密文做字节暴力猜测或下载大型外部方案库：先用 `xp3-cx` 的 `scan_binary` 检查明文/反码标志及内嵌 zlib PE 插件；若仍未直接命中，则通过 `inspect_pe_imports` 定位 `VirtualAlloc` / `VirtualProtect` / `LoadLibrary` 候选点，用 `inspect_pe_code` 反汇编并**向上追查直接调用者**以定位内存加载器与加密载荷。取得控制表与分支参数后，可复用 `xp3-cx` 的 `CxProgram` / `CxScheme` / `cx_transform`（或接入自定义 `execute_xcode`），并在至少两个真实受保护成员上核对明文 Adler-32 后再接入回填。
+
 ## KrkrzExtract 运行记录
 
 KrkrzExtract 面向 KrkrZ，运行记录只覆盖游戏在已走过的场景中实际读取的资源。已有记录可定位原版在该场景加载的成员。估算整体文本覆盖时，用 `xp3-member-index` 的 `list_members` 对照原版各卷可读的标准 XP3 索引，找出其他章节与分支。从目标成员的实际内容选择 KS、编译 TJS 或 PSB/SCN 解析器。用一条变长译文构建小样，从游戏应加载的卷重新提取，核对译文和未改条目后判断回填能力。[KrkrzExtract 支持范围与记录限制](https://github.com/xmoezzz/KrkrzExtract/blob/3c8a2758f25d82195bfdc6a6e2857d2028fbdd87/README.md#L8-L13)

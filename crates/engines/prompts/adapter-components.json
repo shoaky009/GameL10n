@@ -386,6 +386,33 @@
     "engineFamilies": ["kirikiri"]
   },
   {
+    "id": "xp3-hnfn",
+    "name": "XP3 hnfn 辅助索引读写与追加式重建",
+    "scope": "含顶层 hnfn 名称映射与 File 记录的 XP3 归档。按稳定的 File record_id 定位成员，兼容 adlr 哈希碰撞与重名条目（如保护用 startup.tjs），原样保留所有辅助块、子块与未改成员；支持保留原 adlr（供过滤器与 hnfn 键值沿用）或更新唯一 adlr。不假定具体解密算法或脚本语义。",
+    "origin": "GameL10n 内置 Python 标准库组件，复用 xp3_adler 有界索引与解压原语。",
+    "api": "run_engine_python(script='src/tools/xp3_hnfn.py', stdin=JSON) 支持 operation='inspect'（统计扩展名分布、hnfn 数量和碰撞）与 operation='list_members'（按 1..16 个 glob 同时匹配 hnfn 真实路径与 info 别名）。适配器复用 tools.xp3_hnfn 的 read_index(stream)、find_members(index,patterns)、read_raw_member(stream,member) 和 rebuild_append(source,destination,index,changes,update_checksum=False)。",
+    "example": "copy_adapter_components(ids=[\"xp3-hnfn\"])\nrun_engine_python(script=\"src/tools/xp3_hnfn.py\", stdin='{\"operation\":\"inspect\",\"input\":\"resources/data.xp3\"}')\nrun_engine_python(script=\"src/tools/xp3_hnfn.py\", stdin='{\"operation\":\"list_members\",\"input\":\"resources/data.xp3\",\"patterns\":[\"*.scn\",\"*.ks\",\"*.tjs\",\"*.ttf\"]}')\n# In an adapter: from tools.xp3_hnfn import read_index, find_members, read_raw_member, rebuild_append",
+    "searchAliases": ["hnfn", "XP3 hnfn", "MD5 alias", "XP3 hash collision", "XP3 append rebuild"],
+    "files": [
+      {"name": "xp3_adler.py", "path": "src/tools/xp3_adler.py", "binary": false},
+      {"name": "xp3_hnfn.py", "path": "src/tools/xp3_hnfn.py", "binary": false}
+    ],
+    "engineFamilies": ["kirikiri"]
+  },
+  {
+    "id": "xp3-cx",
+    "name": "KiriKiri 参数化 CxDec 变换与内嵌 PE 扫描",
+    "scope": "提供与游戏解耦的参数化 Cx 两段+双稀疏字节对称变换（cx_transform）、标准 CxProgram 表达式求值（可自定义控制表、分支序与 PRNG）及只读 PE 扫描（检测明文/反码控制块、LCG 常量与 zlib 压缩内嵌 PE/插件）。参数必须由目标可执行文件或插件确认，并在至少两个受保护成员上通过明文 Adler-32 核验。",
+    "origin": "Cx 算法依据 GARbro KiriKiriCx.cs（MIT，模块内保留许可）；纯 Python 标准库，不含任何具体游戏的密钥或偏移。",
+    "api": "run_engine_python(script='src/tools/xp3_cx.py', stdin=JSON) 支持 operation='scan_binary'（定位明文/反码 Cx 标志与内嵌 zlib PE 导出信息）和 operation='extract_embedded_pe'（将已确认偏移的内嵌 PE 解压到 work/ 供 inspect_pe_code 反汇编）。适配器复用 tools.xp3_cx 的 cx_transform、CxProgram、CxScheme 和 verify_members；遇到定制 PRNG 或异构生成器时可直接传自定义 execute_xcode 回调。",
+    "example": "copy_adapter_components(ids=[\"xp3-cx\"])\nrun_engine_python(script=\"src/tools/xp3_cx.py\", stdin='{\"operation\":\"scan_binary\",\"input\":\"resources/game.exe\"}')\n# If embeddedPe lists a cxdec/V2Link DLL, extract it to work/ and disassemble with inspect_pe_code.\n# If scan_binary finds no zlib PE, trace VirtualAlloc/VirtualProtect/LoadLibrary callers via inspect_pe_imports.\n# In an adapter: from tools.xp3_cx import CxProgram, CxScheme, cx_transform",
+    "searchAliases": ["cxdec", "CxEncryption", "CxProgram", "CxScheme", "cxdec_tpm", "embedded PE", "XP3 filter"],
+    "files": [
+      {"name": "xp3_cx.py", "path": "src/tools/xp3_cx.py", "binary": false}
+    ],
+    "engineFamilies": ["kirikiri"]
+  },
+  {
     "id": "validation-units",
     "name": "验收时复用宿主独立提取的文本",
     "scope": "外层适配器的 validate 需要从成品或原始资源重新解析大量文本以核对译文时。",

@@ -36,6 +36,106 @@ const EXCLUDED: &[&str] = &[
     "outputs",
     "patches",
 ];
+/// Enrich PE import pages with hex addresses and conditional rendering/loading clues.
+pub(crate) fn annotate_pe_imports(result: &mut Value) {
+    annotate_pe_import_addresses(result);
+    annotate_font_imports(result);
+    annotate_dynamic_loading_imports(result);
+}
+
+fn annotate_pe_import_addresses(result: &mut Value) {
+    let image_base = result.get("imageBase").and_then(Value::as_u64);
+    if let (Some(base), Some(object)) = (image_base, result.as_object_mut()) {
+        object.insert("imageBaseHex".into(), json!(format!("0x{base:x}")));
+    }
+    let Some(imports) = result.get_mut("imports").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for item in imports {
+        let Some(entry) = item.as_object_mut() else {
+            continue;
+        };
+        if let Some(iat_rva) = entry.get("iatRva").and_then(Value::as_u64) {
+            entry.insert("iatRvaHex".into(), json!(format!("0x{iat_rva:x}")));
+            if let Some(va) = image_base.and_then(|base| base.checked_add(iat_rva)) {
+                entry.insert("iatVaHex".into(), json!(format!("0x{va:x}")));
+            }
+        }
+        let Some(refs) = entry
+            .get_mut("candidateReferences")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for candidate in refs {
+            let Some(site) = candidate.as_object_mut() else {
+                continue;
+            };
+            if let Some(rva) = site.get("rva").and_then(Value::as_u64) {
+                site.insert("rvaHex".into(), json!(format!("0x{rva:x}")));
+                if let Some(va) = image_base.and_then(|base| base.checked_add(rva)) {
+                    site.insert("vaHex".into(), json!(format!("0x{va:x}")));
+                }
+            }
+        }
+    }
+}
+
+/// Attach engine-agnostic dynamic-loading clues only when the returned page shows
+/// executable-memory allocation paired with loader/protection APIs or compact call sites.
+fn annotate_dynamic_loading_imports(result: &mut Value) {
+    let Some(imports) = result["imports"].as_array() else {
+        return;
+    };
+    let mut observed = Vec::new();
+    let mut alloc_sites = 0usize;
+    let mut has_alloc = false;
+    let mut has_loader_or_protect = false;
+    for item in imports {
+        let Some(name) = item["name"].as_str() else {
+            continue;
+        };
+        let is_alloc = matches!(
+            name,
+            "VirtualAlloc" | "VirtualAllocEx" | "NtAllocateVirtualMemory"
+        );
+        let is_loader = matches!(
+            name,
+            "VirtualProtect"
+                | "VirtualProtectEx"
+                | "LoadLibraryA"
+                | "LoadLibraryW"
+                | "LoadLibraryExA"
+                | "LoadLibraryExW"
+                | "GetProcAddress"
+                | "LdrLoadDll"
+        );
+        if is_alloc {
+            has_alloc = true;
+            alloc_sites += item["candidateReferenceCount"]
+                .as_u64()
+                .map(|count| count as usize)
+                .unwrap_or_else(|| {
+                    item["candidateReferences"]
+                        .as_array()
+                        .map_or(0, Vec::len)
+                });
+            observed.push(name);
+        } else if is_loader {
+            has_loader_or_protect = true;
+            observed.push(name);
+        }
+    }
+    if !has_alloc || (!has_loader_or_protect && !(1..=6).contains(&alloc_sites)) {
+        return;
+    }
+    result["dynamicLoading"] = json!({
+        "observedImports": observed,
+        "scope": "仅当前页的动态内存与模块加载线索；沿候选 vaHex 反汇编并继续追上层调用者以确认实际用途。",
+        "guidance": "少量 VirtualAlloc/VirtualProtect 配合 LoadLibrary/GetProcAddress 常对应内存 PE 加载器、内嵌压缩插件或运行时代码生成器。反汇编候选点后，优先向上追踪其直接调用者及输入缓冲，不要在未查明内嵌载荷前退回明文字符串扫描或密文暴力猜参。"
+    });
+}
+
 /// Attach renderer-specific checks only when the returned import page supplies evidence.
 pub(crate) fn annotate_font_imports(result: &mut Value) {
     let imports: Vec<_> = result["imports"]
@@ -1396,6 +1496,53 @@ mod tests {
             json!(["GdipCreateFontFromDC"])
         );
         assert_eq!(result["fontRendering"]["renderer"], "GDI+");
+    }
+
+    #[test]
+    fn pe_import_annotation_adds_hex_addresses_and_conditional_dynamic_loading_clue() {
+        let mut result = json!({
+            "imageBase": 4194304,
+            "imports": [
+                {
+                    "library": "KERNEL32.dll",
+                    "name": "VirtualAlloc",
+                    "iatRva": 2883848,
+                    "candidateReferenceCount": 1,
+                    "candidateReferences": [{"rva": 239801, "fileOffset": 236729}]
+                },
+                {
+                    "library": "KERNEL32.dll",
+                    "name": "LoadLibraryA",
+                    "iatRva": 2883852,
+                    "candidateReferenceCount": 1,
+                    "candidateReferences": [{"rva": 239478, "fileOffset": 236406}]
+                }
+            ]
+        });
+        annotate_pe_imports(&mut result);
+        assert_eq!(result["imageBaseHex"], "0x400000");
+        assert_eq!(result["imports"][0]["iatRvaHex"], "0x2c0108");
+        assert_eq!(result["imports"][0]["iatVaHex"], "0x6c0108");
+        assert_eq!(
+            result["imports"][0]["candidateReferences"][0]["rvaHex"],
+            "0x3a8b9"
+        );
+        assert_eq!(
+            result["imports"][0]["candidateReferences"][0]["vaHex"],
+            "0x43a8b9"
+        );
+        assert_eq!(
+            result["dynamicLoading"]["observedImports"],
+            json!(["VirtualAlloc", "LoadLibraryA"])
+        );
+
+        let mut ordinary = json!({
+            "imageBase": 4194304,
+            "imports": [{"library": "KERNEL32.dll", "name": "CreateFileW", "iatRva": 16}]
+        });
+        annotate_pe_imports(&mut ordinary);
+        assert_eq!(ordinary["imports"][0]["iatVaHex"], "0x400010");
+        assert!(ordinary.get("dynamicLoading").is_none());
     }
 
     #[test]

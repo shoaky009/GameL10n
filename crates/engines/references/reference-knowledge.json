@@ -20,7 +20,7 @@
       ],
       "topic": "Kirikiri 脚本编码",
       "localPath": "engines/kirikiri.md",
-      "note": "回写 XP3 时，若显示名对应多条记录，用该格式的成员 ID 或内部别名等信息唯一定位待改条目后再写入。其余索引记录按原顺序原样保留，包括同名条目。Kirikiri KS/SOC 内置解析器可读 CP932、带 BOM 的 UTF-8/UTF-16，修改后写 UTF-16；先用 try_builtin_adapter 验证少量解包样本，再 copy_adapter 复用。运行时是否接受 Unicode 须沿实际脚本加载路径确认，未搜到 BOM 常量不能排除支持。不要用 CP932/CP936 混写加私有注释标记代替游戏端解码支持；小样须逐条比较译文与未修改项，编码失败必须明确失败。首次试译优先用已定位的对白字体核对译文字形。索引与样式配置仍无法定位且无异常证据时，记录样句供实机确认。有内置日文字体、缺字或个别字重叠时，用 windows-font-metrics 比较候选的笔画粗细，沿对白图层核对字体回退、测宽、绘制及存档恢复后的字体，不以全局加字距掩盖缺字。按名称换系统字体时核对当前启动环境可识别的家族名，详见 reference/Kirikiri_text_encoding.md。",
+      "note": "回写 XP3 时，若显示名对应多条记录，用该格式的成员 ID 或内部别名等信息唯一定位待改条目后再写入。其余索引记录按原顺序原样保留，包括同名条目。带 hnfn 辅助索引的封包可用 xp3-hnfn 组件按真实名称查询成员并按 record_id 追加式回填；受保护 XP3（infoFlags 含 0x80000000）若在明文 EXE/DLL 中未搜到控制块或 TVPSetXP3ArchiveExtractionFilter 直接调用，不要长期对密文暴力猜参或下载外部方案库，优先用 xp3-cx 的 scan_binary 检查内嵌 zlib PE 插件（如 cxdec*.dll/.tpm），未命中则通过 inspect_pe_imports/inspect_pe_code 沿 VirtualAlloc/VirtualProtect/LoadLibrary 向上追踪内存 PE 加载器及调用者；恢复过滤器后须在至少两个真实成员上核对明文 Adler-32，且当原 adlr 同时充当过滤键或 hnfn 映射键时保留原 adlr。Kirikiri KS/SOC 内置解析器可读 CP932、带 BOM 的 UTF-8/UTF-16，修改后写 UTF-16；先用 try_builtin_adapter 验证少量解包样本，再 copy_adapter 复用。运行时是否接受 Unicode 须沿实际脚本加载路径确认，未搜到 BOM 常量不能排除支持。不要用 CP932/CP936 混写加私有注释标记代替游戏端解码支持；小样须逐条比较译文与未修改项，编码失败必须明确失败。首次试译优先用已定位的对白字体核对译文字形。索引与样式配置仍无法定位且无异常证据时，记录样句供实机确认。有内置日文字体、缺字或个别字重叠时，用 windows-font-metrics 比较候选的笔画粗细，沿对白图层核对字体回退、测宽、绘制及存档恢复后的字体，不以全局加字距掩盖缺字。按名称换系统字体时核对当前启动环境可识别的家族名，详见 reference/Kirikiri_text_encoding.md。",
       "id": "kirikiri"
     },
     {
@@ -104,10 +104,11 @@
       },
       "readySupport": {
         "component": "kirikiri-scn-text",
-        "condition": "已解密 PSB v2/v3 的 KAGEX SCN。yuz: 名称段可用 xp3-yuz-cx。已认证 Hxv4 且回填反复解密大量场景时可用 xp3-hxv4-scn。",
+        "condition": "已解密 PSB v2/v3 的 KAGEX SCN。hnfn 辅助索引可用 xp3-hnfn，参数化 Cx 变换与内嵌插件扫描可用 xp3-cx，yuz: 名称段可用 xp3-yuz-cx。已认证 Hxv4 且回填反复解密大量场景时可用 xp3-hxv4-scn。",
         "next": "inspect_adapter_component(id=kirikiri-scn-text)，copy_adapter_components 后直接 run_engine_python 运行组件的 verify JSON CLI，先验证一个原始解包样本。",
         "semanticLayer": "正文、显示名、选项才是独立译文；朗读/搜索缓存与可见长度由现成 kirikiri_scn writer 同步重算，禁止对它们独立翻译。未知布局要报告具体不兼容项，只扩展该层。",
         "existingApis": [
+          "python.archives.kirikiri_senren",
           "python.engines.kirikiri_hxv4_text",
           "python.engines.kirikiri_scn",
           "python.engines.kirikiri_psb"

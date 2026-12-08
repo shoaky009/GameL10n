@@ -1,0 +1,556 @@
+"""Parameterized KiriKiri CxEncryption (cxdec) primitives and embedded-PE scanner.
+
+The parameterized Cx expression generator and symmetric two-segment + sparse-byte
+transform follow GARbro's ArcFormats/KiriKiri/KiriKiriCx.cs (MIT).
+Copyright (C) 2014-2018 by morkt
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+This component supplies general, game-independent building blocks only. Callers
+must supply parameters derived from the target executable/plugin and verify
+multiple real archive members against plaintext Adler-32 checksums.
+"""
+from functools import lru_cache
+import hashlib
+import json
+from pathlib import Path
+import struct
+import sys
+import zlib
+
+MASK32 = 0xFFFFFFFF
+MAX_SCAN_BINARY = 64 << 20
+MAX_UNPACKED_PE = 8 << 20
+CONTROL_MARKER = b" Encryption control block"
+INVERTED_CONTROL_MARKER = bytes(b ^ 0xFF for b in CONTROL_MARKER)
+LCG_MULTIPLIER_LE = struct.pack("<I", 1103515245)
+ZLIB_HEADERS = (b"\x78\x9c", b"\x78\xda", b"\x78\x01", b"\x78\x5e")
+_XOR_TABLES = tuple(bytes(i ^ k for i in range(256)) for k in range(256))
+
+PROLOG_OPS = {"imm": 0, "const": 0, "arg": 1, "table": 2, "control": 2}
+ODD_OPS = {
+    "shr": 0,
+    "shl": 1,
+    "add": 2,
+    "sub_first_second": 3,
+    "sub_ab": 3,
+    "mul": 4,
+    "sub_second_first": 5,
+    "sub_ba": 5,
+}
+EVEN_OPS = {
+    "not": 0,
+    "dec": 1,
+    "neg": 2,
+    "inc": 3,
+    "table": 4,
+    "control": 4,
+    "bit_swap": 5,
+    "swap": 5,
+    "xor_imm": 6,
+    "xor": 6,
+    "add_sub_imm": 7,
+    "imm": 7,
+}
+
+
+class _CodeOverflow(Exception):
+    pass
+
+
+def _normalize_order(order, mapping, expected_len, label):
+    result = []
+    for item in order:
+        if isinstance(item, str):
+            if item not in mapping:
+                raise ValueError(f"unknown {label} operation: {item}")
+            result.append(mapping[item])
+        elif type(item) is int and 0 <= item < expected_len:
+            result.append(item)
+        else:
+            raise ValueError(f"invalid {label} entry: {item!r}")
+    if len(result) != expected_len or sorted(result) != list(range(expected_len)):
+        raise ValueError(f"{label} must be a permutation of 0..{expected_len - 1}")
+    return tuple(result)
+
+
+def lcg_random(seed):
+    """Standard KiriKiri CxProgram LCG word generator."""
+    state = seed & MASK32
+
+    def next_word():
+        nonlocal state
+        old = state
+        state = (1103515245 * old + 12345) & MASK32
+        return (state ^ (old << 16) ^ (old >> 16)) & MASK32
+
+    return next_word
+
+
+def cx_transform(data, entry_hash, mask, offset, execute_xcode, *, second_key=None):
+    """Apply symmetric two-segment + two-sparse-byte Cx XOR transform.
+
+    execute_xcode(key) returns (ret1, ret2) as 32-bit unsigned integers where
+    ret1 supplies the segment/sparse XOR bytes and ret2 packs (key1 << 16) | key2.
+    """
+    if (not isinstance(data, (bytes, bytearray, memoryview))
+            or type(entry_hash) is not int or not 0 <= entry_hash <= MASK32
+            or type(mask) is not int or not 0 <= mask <= MASK32
+            or type(offset) is not int or offset < 0):
+        raise ValueError("invalid Cx transform arguments")
+    raw = bytes(data)
+    length = len(raw)
+    if length == 0:
+        return b""
+    boundary = min(length, (entry_hash & mask) + offset)
+    second = (
+        second_key(entry_hash) & MASK32
+        if second_key is not None
+        else ((entry_hash >> 16) ^ entry_hash) & MASK32
+    )
+    out = bytearray(length)
+    for start, end, key in ((0, boundary, entry_hash), (boundary, length, second)):
+        if start >= end:
+            continue
+        value, positions = execute_xcode(key)
+        value &= MASK32
+        positions &= MASK32
+        key1 = (positions >> 16) & 0xFFFF
+        key2 = positions & 0xFFFF
+        if key1 == key2:
+            key2 += 1
+        seg_mask = (value & 0xFF) or 1
+        out[start:end] = raw[start:end].translate(_XOR_TABLES[seg_mask])
+        if start <= key2 < end:
+            out[key2] ^= (value >> 16) & 0xFF
+        if start <= key1 < end:
+            out[key1] ^= (value >> 8) & 0xFF
+    return bytes(out)
+
+
+class CxProgram:
+    """Parameterized KiriKiri Cx expression generator and evaluator (no native execution).
+
+    control_block may be 1024 uint32 integers or 4096 raw little-endian bytes.
+    Set invert_control=True when loading a bitwise-complemented control table.
+    Branch orders accept either GARbro integer IDs or readable operation names:
+      prolog_order:     0='imm', 1='arg', 2='table'
+      odd_branch_order: 0='shr', 1='shl', 2='add', 3='sub_first_second',
+                        4='mul', 5='sub_second_first'
+      even_branch_order: 0='not', 1='dec', 2='neg', 3='inc', 4='table',
+                         5='bit_swap', 6='xor_imm', 7='add_sub_imm'
+    """
+
+    def __init__(
+        self,
+        control_block,
+        prolog_order=(0, 1, 2),
+        odd_branch_order=(0, 1, 2, 3, 4, 5),
+        even_branch_order=(0, 1, 2, 3, 4, 5, 6, 7),
+        *,
+        invert_control=False,
+        prng_factory=lcg_random,
+        max_code_size=128,
+        max_depth=5,
+        prolog_size=9,
+        epilog_size=6,
+        seed_mask=127,
+        key_shift=7,
+    ):
+        if isinstance(control_block, (bytes, bytearray, memoryview)):
+            if len(control_block) != 4096:
+                raise ValueError("raw Cx control_block must be exactly 4096 bytes")
+            words = struct.unpack("<1024I", control_block)
+        else:
+            words = tuple(control_block)
+            if len(words) != 1024 or any(type(w) is not int or not 0 <= w <= MASK32 for w in words):
+                raise ValueError("Cx control_block must contain 1024 uint32 words")
+        self.control = tuple((w ^ MASK32) if invert_control else w for w in words)
+        self.prolog = _normalize_order(prolog_order, PROLOG_OPS, 3, "prolog_order")
+        self.odd = _normalize_order(odd_branch_order, ODD_OPS, 6, "odd_branch_order")
+        self.even = _normalize_order(even_branch_order, EVEN_OPS, 8, "even_branch_order")
+        self.prng_factory = prng_factory
+        self.max_code_size = max_code_size
+        self.max_depth = max_depth
+        self.prolog_size = prolog_size
+        self.epilog_size = epilog_size
+        self.seed_mask = seed_mask
+        self.key_shift = key_shift
+        self._compiled = lru_cache(maxsize=max(128, seed_mask + 1))(self._build_ast)
+
+    def _build_ast(self, seed):
+        rnd = self.prng_factory(seed)
+        size = 0
+
+        def add(cost):
+            nonlocal size
+            if size + cost > self.max_code_size:
+                raise _CodeOverflow
+            size += cost
+
+        def body(stage, odd=True):
+            if stage == 1:
+                kind = self.prolog[rnd() % 3]
+                if kind == 1:
+                    add(2)
+                    return ("arg",)
+                if kind == 0:
+                    add(1)
+                    value = rnd()
+                    add(4)
+                    return ("const", value)
+                add(7)
+                index = rnd() & 1023
+                add(4)
+                return ("table", ("const", index))
+            if odd:
+                add(1)
+                first = body(stage - 1, bool(rnd() & 1))
+                add(2)
+                second = body(stage - 1, bool(rnd() & 1))
+                op = self.odd[rnd() % 6]
+                add((9, 9, 2, 4, 3, 2)[op])
+                add(1)
+                return ("odd", op, first, second)
+            node = body(stage - 1, bool(rnd() & 1))
+            op = self.even[rnd() & 7]
+            if op <= 3:
+                add((2, 1, 2, 1)[op])
+                return ("unary", op, node)
+            if op == 4:
+                add(13)
+                return ("table", node)
+            if op == 5:
+                add(21)
+                return ("swap", node)
+            if op == 6:
+                add(1)
+                value = rnd()
+                add(4)
+                return ("xor", node, value)
+            positive = bool(rnd() & 1)
+            add(1)
+            value = rnd()
+            add(4)
+            return ("add", node, value if positive else -value)
+
+        for stage in range(self.max_depth, 0, -1):
+            size = 0  # PRNG state intentionally continues across overflow retries.
+            try:
+                add(self.prolog_size)
+                tree = body(stage, True)
+                add(self.epilog_size)
+                return tree
+            except _CodeOverflow:
+                pass
+        raise ValueError("Cx expression exceeds maximum generated code size")
+
+    def evaluate(self, node, arg):
+        kind = node[0]
+        if kind == "arg":
+            return arg & MASK32
+        if kind == "const":
+            return node[1] & MASK32
+        if kind == "table":
+            return self.control[self.evaluate(node[1], arg) & 1023]
+        if kind == "unary":
+            a = self.evaluate(node[2], arg)
+            return (~a, a - 1, -a, a + 1)[node[1]] & MASK32
+        if kind == "swap":
+            a = self.evaluate(node[1], arg)
+            return (((a & 0xAAAAAAAA) >> 1) | ((a & 0x55555555) << 1)) & MASK32
+        if kind == "xor":
+            return (self.evaluate(node[1], arg) ^ node[2]) & MASK32
+        if kind == "add":
+            return (self.evaluate(node[1], arg) + node[2]) & MASK32
+        if kind == "odd":
+            first = self.evaluate(node[2], arg)
+            second = self.evaluate(node[3], arg)
+            op = node[1]
+            if op == 0:
+                return (second >> (first & 15)) & MASK32
+            if op == 1:
+                return (second << (first & 15)) & MASK32
+            if op == 2:
+                return (second + first) & MASK32
+            if op == 3:
+                return (first - second) & MASK32
+            if op == 4:
+                return (second * first) & MASK32
+            return (second - first) & MASK32
+        raise ValueError(f"unknown Cx AST node: {kind}")
+
+    def execute(self, key):
+        key &= MASK32
+        tree = self._compiled(key & self.seed_mask)
+        arg = key >> self.key_shift
+        return self.evaluate(tree, arg), self.evaluate(tree, (~arg) & MASK32)
+
+
+class CxScheme:
+    """Combines split parameters and a CxProgram (or custom execute_xcode callable)."""
+
+    def __init__(self, mask, offset, program, *, second_key=None):
+        self.mask = mask
+        self.offset = offset
+        self.execute_xcode = program.execute if hasattr(program, "execute") else program
+        self.second_key = second_key
+
+    def transform(self, data, entry_hash):
+        return cx_transform(
+            data,
+            entry_hash,
+            self.mask,
+            self.offset,
+            self.execute_xcode,
+            second_key=self.second_key,
+        )
+
+    def decode_checked(self, raw_data, entry_hash, *, protected=True):
+        plain = self.transform(raw_data, entry_hash) if protected else bytes(raw_data)
+        if (zlib.adler32(plain) & MASK32) != (entry_hash & MASK32):
+            raise ValueError("Cx decrypted plaintext Adler-32 mismatch")
+        return plain
+
+
+def verify_members(samples, transform_fn, *, min_members=2):
+    """Verify a candidate filter on (raw_bytes, adler32) pairs via plaintext Adler-32."""
+    verified = 0
+    for raw_data, expected_adler in samples:
+        plain = transform_fn(raw_data, expected_adler)
+        if (zlib.adler32(plain) & MASK32) != (expected_adler & MASK32):
+            return dict(passed=False, verified=verified, expected=f"{expected_adler:08x}")
+        verified += 1
+    return dict(passed=verified >= min_members, verified=verified)
+
+
+def _find_all(data, needle, limit=16):
+    hits = []
+    pos = 0
+    while len(hits) < limit:
+        found = data.find(needle, pos)
+        if found < 0:
+            break
+        hits.append(f"0x{found:x}")
+        pos = found + 1
+    return hits
+
+
+def _parse_pe_summary(pe):
+    if len(pe) < 0x40 or pe[:2] != b"MZ":
+        return None
+    pe_off, = struct.unpack_from("<I", pe, 0x3C)
+    if pe_off + 24 > len(pe) or pe[pe_off:pe_off + 4] != b"PE\0\0":
+        return None
+    machine, num_sections = struct.unpack_from("<HH", pe, pe_off + 4)
+    opt_size, = struct.unpack_from("<H", pe, pe_off + 20)
+    opt_off = pe_off + 24
+    sec_off = opt_off + opt_size
+    if sec_off + num_sections * 40 > len(pe) or opt_size < 2:
+        return None
+    magic, = struct.unpack_from("<H", pe, opt_off)
+    is_pe32_plus = magic == 0x20B
+    export_dir_off = opt_off + (112 if is_pe32_plus else 96)
+    sections = []
+    for i in range(num_sections):
+        entry = sec_off + i * 40
+        vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", pe, entry + 8)
+        sections.append((vaddr, max(vsize, rsize), rptr, rsize))
+
+    def rva_to_off(rva):
+        for vaddr, span, rptr, rsize in sections:
+            if vaddr <= rva < vaddr + span:
+                delta = rva - vaddr
+                if delta < rsize and rptr + delta < len(pe):
+                    return rptr + delta
+        return None
+
+    def read_cstr(rva):
+        off = rva_to_off(rva)
+        if off is None:
+            return None
+        end = pe.find(b"\0", off, min(len(pe), off + 256))
+        if end < 0:
+            return None
+        return pe[off:end].decode("ascii", errors="replace")
+
+    dll_name = None
+    exports = []
+    if export_dir_off + 8 <= sec_off:
+        exp_rva, exp_size = struct.unpack_from("<II", pe, export_dir_off)
+        if exp_rva and exp_size:
+            exp_off = rva_to_off(exp_rva)
+            if exp_off is not None and exp_off + 40 <= len(pe):
+                name_rva = struct.unpack_from("<I", pe, exp_off + 12)[0]
+                num_names = min(struct.unpack_from("<I", pe, exp_off + 24)[0], 32)
+                names_rva = struct.unpack_from("<I", pe, exp_off + 32)[0]
+                dll_name = read_cstr(name_rva)
+                names_off = rva_to_off(names_rva)
+                if names_off is not None and names_off + num_names * 4 <= len(pe):
+                    for idx in range(num_names):
+                        sym_rva, = struct.unpack_from("<I", pe, names_off + idx * 4)
+                        sym = read_cstr(sym_rva)
+                        if sym:
+                            exports.append(sym)
+    arch = "x64" if is_pe32_plus else ("x86" if magic == 0x10B else f"0x{machine:x}")
+    return dict(
+        architecture=arch,
+        dllName=dll_name,
+        exports=exports[:16],
+        hasV2Link="V2Link" in exports or b"V2Link" in pe,
+        hasFilterName=b"TVPSetXP3ArchiveExtractionFilter" in pe,
+        hasCxdecText=b"cxdec" in pe.lower(),
+        controlMarkerOffsets=_find_all(pe, CONTROL_MARKER, 4),
+        invertedControlMarkerOffsets=_find_all(pe, INVERTED_CONTROL_MARKER, 4),
+        lcgOffsets=_find_all(pe, LCG_MULTIPLIER_LE, 8),
+    )
+
+
+def scan_cx_binary(data, *, max_blobs=16, max_unpacked=MAX_UNPACKED_PE):
+    """Scan a binary for raw Cx indicators and zlib-compressed embedded PE modules."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError("binary data must be bytes-like")
+    if len(data) > MAX_SCAN_BINARY:
+        raise ValueError("binary exceeds 64 MiB scan budget")
+    raw = bytes(data)
+    view = memoryview(raw)
+    embedded = []
+    seen_ranges = []
+    for hdr in ZLIB_HEADERS:
+        pos = 0
+        while len(embedded) < max_blobs:
+            found = raw.find(hdr, pos)
+            if found < 0:
+                break
+            pos = found + 2
+            if any(start <= found < end for start, end in seen_ranges):
+                continue
+            try:
+                head = zlib.decompressobj().decompress(view[found:found + 512], 64)
+            except zlib.error:
+                continue
+            if not head.startswith(b"MZ"):
+                continue
+            try:
+                dec = zlib.decompressobj()
+                tail = view[found:]
+                pe = dec.decompress(tail, max_unpacked + 1)
+                if len(pe) > max_unpacked or not dec.eof:
+                    continue
+            except zlib.error:
+                continue
+            summary = _parse_pe_summary(pe)
+            if summary is None:
+                continue
+            packed_len = len(tail) - len(dec.unused_data)
+            seen_ranges.append((found, found + packed_len))
+            prefix_header = None
+            if found >= 8:
+                u0, u1 = struct.unpack_from("<II", raw, found - 8)
+                if (u0, u1) == (len(pe), packed_len):
+                    prefix_header = dict(offset=f"0x{found - 8:x}", layout="unpacked_u32,packed_u32")
+                elif (u0, u1) == (packed_len, len(pe)):
+                    prefix_header = dict(offset=f"0x{found - 8:x}", layout="packed_u32,unpacked_u32")
+            embedded.append(
+                dict(
+                    offset=found,
+                    offsetHex=f"0x{found:x}",
+                    packedBytes=packed_len,
+                    unpackedBytes=len(pe),
+                    sha256=hashlib.sha256(pe).hexdigest(),
+                    prefixHeader=prefix_header,
+                    **summary,
+                )
+            )
+    embedded.sort(key=lambda item: item["offset"])
+    return dict(
+        protocolVersion=1,
+        operation="scan_binary",
+        success=True,
+        bytes=len(raw),
+        controlMarkerOffsets=_find_all(raw, CONTROL_MARKER),
+        invertedControlMarkerOffsets=_find_all(raw, INVERTED_CONTROL_MARKER),
+        lcgOffsets=_find_all(raw, LCG_MULTIPLIER_LE),
+        embeddedPeCount=len(embedded),
+        embeddedPe=embedded,
+    )
+
+
+def extract_embedded_pe(source_path, offset, output_path, *, max_unpacked=MAX_UNPACKED_PE):
+    """Decompress one verified embedded zlib PE stream to a new file."""
+    source_path, output_path = Path(source_path), Path(output_path)
+    if source_path.resolve() == output_path.resolve():
+        raise ValueError("output path must differ from source binary")
+    raw = source_path.read_bytes()
+    if len(raw) > MAX_SCAN_BINARY:
+        raise ValueError("binary exceeds 64 MiB scan budget")
+    if type(offset) is not int or not 0 <= offset < len(raw):
+        raise ValueError("embedded PE offset out of range")
+    dec = zlib.decompressobj()
+    tail = memoryview(raw)[offset:]
+    pe = dec.decompress(tail, max_unpacked + 1)
+    if len(pe) > max_unpacked or not dec.eof:
+        raise ValueError("zlib stream truncated or exceeds unpacked PE budget")
+    summary = _parse_pe_summary(pe)
+    if summary is None:
+        raise ValueError("decompressed payload is not a valid PE image")
+    packed_len = len(tail) - len(dec.unused_data)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with output_path.open("xb") as stream:
+        stream.write(pe)
+    return dict(
+        protocolVersion=1,
+        operation="extract_embedded_pe",
+        success=True,
+        offset=offset,
+        offsetHex=f"0x{offset:x}",
+        packedBytes=packed_len,
+        unpackedBytes=len(pe),
+        outputFile=str(output_path),
+        sha256=hashlib.sha256(pe).hexdigest(),
+        **summary,
+    )
+
+
+def main():
+    operation = "scan_binary"
+    try:
+        body = sys.stdin.buffer.read(65537)
+        if len(body) > 65536:
+            raise ValueError("request exceeds 64 KiB")
+        request = json.loads(body)
+        if not isinstance(request, dict) or request.get("operation") not in (
+            "scan_binary",
+            "extract_embedded_pe",
+        ):
+            raise ValueError("operation must be scan_binary or extract_embedded_pe")
+        operation = request["operation"]
+        if operation == "scan_binary":
+            data = Path(request["input"]).read_bytes()
+            result = scan_cx_binary(data)
+        else:
+            raw_off = request["offset"]
+            offset = int(raw_off, 0) if isinstance(raw_off, str) else raw_off
+            result = extract_embedded_pe(request["input"], offset, request["output"])
+    except (OSError, ValueError, TypeError, KeyError, struct.error, zlib.error) as error:
+        result = dict(protocolVersion=1, operation=operation, success=False, reason=str(error)[:400])
+    print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
+    return 0 if result["success"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

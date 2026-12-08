@@ -8,7 +8,7 @@
 | Unity 封包与序列化资源 | `unityfs-bundle` 按节点读取与重建封包，`unity-serialized-file` 读写小端 v22 TextAsset。[UnityFS 与 SerializedFile](engines/unity-serialized-text.md) |
 | AliceSoft System4 消息表 | `system4-ain` 检查 AI2 封装的 MSG1，按槽位变长回填 |
 | 局部回填 | `patch-locations` 按资源分组本次译文的原始文本位置 |
-| XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理 SMIL 映射，`xp3-yuz-cx` 读取和局部回填已确认配置的 Yuz CX 场景，`xp3-sen-readback` 校验 `sen:` 追加式回填 |
+| XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理 SMIL 映射，`xp3-hnfn` 读写 `hnfn` 辅助索引并追加式重建，`xp3-cx` 提供参数化 Cx 变换与内嵌 PE 扫描，`xp3-yuz-cx` 读取和局部回填已确认配置的 Yuz CX 场景，`xp3-sen-readback` 校验 `sen:` 追加式回填 |
 | KiriKiri 场景、对白字体和预渲染字库 | `kirikiri-kag-fields`、`kirikiri-scn-text`、`kirikiri-scn-parallel`、`kirikiri-puppet-dialogue-font`、`kirikiri-addfont`、`kirikiri-tft` |
 | CP932 与隧道编码 | `cp932-glyph-map`、`sjis-tunnel`、`vntextproxy-runtime` |
 | 字体诊断 | `inspect_font_coverage` 检查 SFNT/TTC 覆盖，`windows-font-metrics` 检查 GDI 和 GDI+ |
@@ -49,6 +49,10 @@
 修复对白缺字、部分字偏小或偏细时，宿主从反馈对应的补丁和保留的原始资源定位对白字体，在已有的回填验收中复查同一句译文。已明确报告缺失的字、或修复前主字体能显示而修复后丢失的字，会在绑定明确时触发验收失败。外观反馈中原先就由备用字体承担的字保留实机确认。字体读取器按资源布局注册，当前支持通过存档选字、单个 Hxv4 替换卷和内置字体表的 KAG 游戏。无法确定绑定的布局继续走常规资源验收。[对白字体验收入口](../../adapters/components/shared/dialogue_font.py)
 
 封包签名只用于初筛。XP3 过滤器须以成员内容和校验确认。SMIL 适配保留原始成员别名，回填按该身份定位。[SMIL 支持范围](engines/kirikiri-smil-smile.md)
+
+带 `hnfn` 顶层名称记录的 XP3 可用 `xp3-hnfn` 按真实路径和 `info` 别名检索成员，并按稳定的 `File` 记录号追加式重建归档，保留原有辅助记录、子块与未改成员；默认保留原 `adlr`（适配以原校验作为 `hnfn` 与过滤键的封包），也支持在无哈希碰撞时更新唯一 `adlr`。[hnfn 读写接口](../../adapters/components/kirikiri/xp3_hnfn.py)
+
+参数化 CxDec 变体可用 `xp3-cx` 复用对称分段与双稀疏字节变换（`cx_transform`）及标准 `CxProgram` 表达式求值，支持传入自定义控制表、分支序、PRNG 或独立回调；其只读 `scan_binary` / `extract_embedded_pe` 入口可定位明文/反码 Cx 标志与内嵌 zlib 压缩 PE 插件。所有参数须由目标程序确认并在多个真实成员上核对明文 Adler-32。[CxDec 组件接口](../../adapters/components/kirikiri/xp3_cx.py)
 
 带 `yuz:` 名称段、使用随附 RiddleCxCrypt 配置的 XP3 可用 `xp3-yuz-cx` 读取具名 SCN。适配器提供已确认的卷加载顺序和提取函数后，`patch_scene_volumes` 可按本次译文定位并追加受影响的场景，回读译文和保留字段，核对原封包字节、索引和名称表。位置失效时返回完整处理路径。涉及同卷内的字体或其他资源改写时，由适配器统一重建和校验该卷。[场景读取接口](../../adapters/components/kirikiri/xp3_yuz.py) · [局部回填接口](../../adapters/components/kirikiri/xp3_yuz_patch.py)
 

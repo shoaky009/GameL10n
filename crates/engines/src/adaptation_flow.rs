@@ -338,6 +338,12 @@ fn compact_history(state: &mut Session, disabled: &BTreeSet<String>) -> Result<(
             session_store::base(state),
         ),
     );
+    if let Some(inspections) = state.record.extra.get("nativeInspections").cloned() {
+        state
+            .record
+            .extra
+            .insert("compactedNativeInspections".into(), inspections);
+    }
     let recent = history::recent(&state.messages[state.history_start..]);
     let context = compact_context(state, disabled)?;
     state.history_start = state.messages.len();
@@ -640,6 +646,134 @@ fn record_tool(state: &mut Session, call: &ToolCall, args: &Value, value: &Value
             }
         }
     }
+    if matches!(call.name.as_str(), "inspect_pe_imports" | "inspect_pe_code") {
+        record_native_inspection(state, call, args, value);
+    }
+}
+
+fn record_native_inspection(state: &mut Session, call: &ToolCall, args: &Value, value: &Value) {
+    const MAX_NATIVE_INSPECTIONS: usize = 16;
+    let path = args["path"].as_str().unwrap_or_default();
+    if path.is_empty() {
+        return;
+    }
+    let entry = if call.name == "inspect_pe_imports" {
+        let query = args["query"].as_str().unwrap_or_default();
+        let matches: Vec<Value> = value["imports"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(8)
+            .filter_map(|item| {
+                let name = item["name"].as_str()?;
+                let vas: Vec<String> = item["candidateReferences"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(4)
+                    .filter_map(|site| {
+                        site["vaHex"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| site["rvaHex"].as_str().map(str::to_owned))
+                    })
+                    .collect();
+                Some(json!({"name": name, "vas": vas}))
+            })
+            .collect();
+        json!({
+            "tool": "inspect_pe_imports",
+            "toolCallId": call.id,
+            "path": path,
+            "query": query,
+            "matches": matches,
+        })
+    } else {
+        let ranges: Vec<String> = value["ranges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(8)
+            .filter_map(|range| {
+                let va = range["va"].as_str()?;
+                let next = range["nextAddress"].as_str();
+                Some(match next {
+                    Some(end) => format!("{va}..{end}"),
+                    None => va.to_owned(),
+                })
+            })
+            .collect();
+        if ranges.is_empty() {
+            return;
+        }
+        json!({
+            "tool": "inspect_pe_code",
+            "toolCallId": call.id,
+            "path": path,
+            "ranges": ranges,
+        })
+    };
+    let inspections = state
+        .extra
+        .entry("nativeInspections".into())
+        .or_insert(json!([]));
+    if let Some(items) = inspections.as_array_mut() {
+        items.retain(|existing| {
+            !(existing["tool"] == entry["tool"]
+                && existing["path"] == entry["path"]
+                && existing.get("query") == entry.get("query")
+                && existing.get("ranges") == entry.get("ranges"))
+        });
+        items.push(entry);
+        if items.len() > MAX_NATIVE_INSPECTIONS {
+            items.remove(0);
+        }
+    }
+}
+
+fn is_pre_extraction_investigation(state: &Session) -> bool {
+    if state.objective.eq_ignore_ascii_case("repair") || state.verified_package.is_some() {
+        return false;
+    }
+    if number(state, "highestVerificationMilestone") >= verification::MILESTONE_ORIGINAL_ROUNDTRIP {
+        return false;
+    }
+    let has_native_inspections = state
+        .extra
+        .get("nativeInspections")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty());
+    let has_format_problem = state.decision.current_problem.as_ref().is_some_and(|problem| {
+        matches!(
+            problem.layer,
+            decision::Layer::EngineFamily | decision::Layer::EngineVariant
+        )
+    });
+    has_native_inspections || has_format_problem
+}
+
+fn review_message(
+    state: &Session,
+    implementation_review: bool,
+    verification_review: bool,
+) -> String {
+    let mut review = String::new();
+    if is_pre_extraction_investigation(state) {
+        review.push_str("逆向收敛检查：当前仍处于前置解密或格式定位阶段，尚未有可提取的样本。请先核对已有 notes、nativeInspections 和 previousFailures，避免重复已经排除的明文扫描、密文暴力猜参或重查相同 PE 导入/反汇编范围。若已定位到关键调用点（如 VirtualAlloc、加载器或过滤回调），优先顺着上层调用者与数据来源追查到底，不要中途中断；也不要在尚无法解码出至少一份真实样本前，只为满足流程而编写会失败的占位 adapter.py 去跑 test_adapter。每次切换路线或长段逆向后，将已确认地址、载荷位置与已排除方向写入 checkpoint；首个真实样本可独立解码并通过解析器核验后，再接入 src 执行 test_adapter。无需为回应本提示额外调用模型或写总结文件。\n");
+    } else {
+        if implementation_review {
+            review.push_str("收敛检查：请对照已有源码和最近验证结果，优先完成一个能进入 test_adapter 的实现步骤。若仍需调查，选一个会决定实现方案的实验，将相关已知地址和边界放在同一脚本中批量检查，得到结果后接入 src。区分当前游戏已有证据的阻碍与假设的边界；不要用不断增加探针和笔记代替实现，也不要反复验证未修改的失败代码。确实需要更多研究时，简短说明待解决的问题和决定下一步的判据，然后继续工具操作；无需为回应本提示额外调用模型或写总结文件。若已有关键突破或路线已明确，可在同一响应用 report_progress 简短说明，然后继续实际操作。保留真实限制，不降低原文、中文回填和发布验收要求。已通过完整验收时，根据本次目标直接 finish；长会话可先 checkpoint，勿重复调查或增加其他类别。临时资源分析使用 work/*.py 和 run_engine_python；已复制的解析组件修改后通过 test_adapter 验证。\n");
+        }
+        if verification_review {
+            if state.objective.eq_ignore_ascii_case("repair") {
+                review.push_str("修复进展检查：调查期间用反馈中的样本检验修法。若只是复制了候选工具或准备了素材，继续接入实际补丁。修复涉及的代码、配置或资源已用于补丁后，再用 test_adapter 完整验收。已有验收失败时先处理具体 diagnostics。\n");
+            } else {
+                review.push_str("验证进展检查：已有较长时间未推进 test_adapter 的已通过阶段。连续修改源码、checkpoint、报告进度和重复失败的测试不会刷新此记录。请用现有资源与已保存的发布清单尽快运行 test_adapter；已有失败时先修复明确的 diagnostics，再验证修正。不要反复测试未变化的失败实现。若仍有具体阻碍，简短说明决定下一步的实验或实现判据并继续操作。不降低原文、中文回填及发布验收要求；完整验收通过且当前目标完成后直接 finish。无需为此提示额外调用模型或写总结文件。\n");
+            }
+        }
+    }
+    review.push_str(objective_context(&state.objective));
+    review
 }
 
 // Stream compact JSON array bytes directly into SHA-256 so large transcripts are never cloned
@@ -1124,20 +1258,13 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
                 .max(number(state, "lastVerificationReviewTurn")),
         ) >= PROGRESS_REVIEW_TURN_INTERVAL;
         if implementation_review || verification_review {
-            let mut review = String::new();
-            if implementation_review {
-                review.push_str("收敛检查：请对照已有源码和最近验证结果，优先完成一个能进入 test_adapter 的实现步骤。若仍需调查，选一个会决定实现方案的实验，将相关已知地址和边界放在同一脚本中批量检查，得到结果后接入 src。区分当前游戏已有证据的阻碍与假设的边界；不要用不断增加探针和笔记代替实现，也不要反复验证未修改的失败代码。确实需要更多研究时，简短说明待解决的问题和决定下一步的判据，然后继续工具操作；无需为回应本提示额外调用模型或写总结文件。若已有关键突破或路线已明确，可在同一响应用 report_progress 简短说明，然后继续实际操作。保留真实限制，不降低原文、中文回填和发布验收要求。已通过完整验收时，根据本次目标直接 finish；长会话可先 checkpoint，勿重复调查或增加其他类别。临时资源分析使用 work/*.py 和 run_engine_python；已复制的解析组件修改后通过 test_adapter 验证。\n");
+            let review = review_message(state, implementation_review, verification_review);
+            if implementation_review || is_pre_extraction_investigation(state) {
                 set_number(state, "lastEfficiencyReviewTurn", state.total_turns);
             }
-            if verification_review {
-                if state.objective.eq_ignore_ascii_case("repair") {
-                    review.push_str("修复进展检查：调查期间用反馈中的样本检验修法。若只是复制了候选工具或准备了素材，继续接入实际补丁。修复涉及的代码、配置或资源已用于补丁后，再用 test_adapter 完整验收。已有验收失败时先处理具体 diagnostics。\n");
-                } else {
-                    review.push_str("验证进展检查：已有较长时间未推进 test_adapter 的已通过阶段。连续修改源码、checkpoint、报告进度和重复失败的测试不会刷新此记录。请用现有资源与已保存的发布清单尽快运行 test_adapter；已有失败时先修复明确的 diagnostics，再验证修正。不要反复测试未变化的失败实现。若仍有具体阻碍，简短说明决定下一步的实验或实现判据并继续操作。不降低原文、中文回填及发布验收要求；完整验收通过且当前目标完成后直接 finish。无需为此提示额外调用模型或写总结文件。\n");
-                }
+            if verification_review || is_pre_extraction_investigation(state) {
                 set_number(state, "lastVerificationReviewTurn", state.total_turns);
             }
-            review.push_str(objective_context(&state.objective));
             state.messages.push(json!({"role":"user","content":review}));
             (self.trace)(
                 json!({"operation":"implementation-review","turn":state.total_turns,"lastImplementationTurn":number(state,"lastImplementationTurn"),"lastVerificationProgressTurn":number(state,"lastVerificationProgressTurn"),"highestVerificationMilestone":number(state,"highestVerificationMilestone")}),
@@ -1638,6 +1765,81 @@ mod tests {
         assert_eq!(number(&state, "lastImplementationTurn"), 3);
         record_tool(&mut state, &call, &json!({}), &json!({"success":true}));
         assert_eq!(number(&state, "lastImplementationTurn"), 12);
+    }
+
+    #[test]
+    fn native_inspections_survive_compaction_and_guide_pre_extraction_review() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = Session::from(SessionRecord {
+            objective: "Develop".into(),
+            total_turns: 24,
+            ..Default::default()
+        });
+        let imports_call = ToolCall {
+            id: "pe-imp-1".into(),
+            name: "inspect_pe_imports".into(),
+            arguments: "{}".into(),
+        };
+        record_tool(
+            &mut state,
+            &imports_call,
+            &json!({"path": "game.exe", "query": "VirtualAlloc"}),
+            &json!({
+                "success": true,
+                "imports": [{"name": "VirtualAlloc", "candidateReferences": [{"vaHex": "0x43a8b9"}]}]
+            }),
+        );
+        let code_call = ToolCall {
+            id: "pe-code-1".into(),
+            name: "inspect_pe_code".into(),
+            arguments: "{}".into(),
+        };
+        record_tool(
+            &mut state,
+            &code_call,
+            &json!({"path": "game.exe"}),
+            &json!({
+                "success": true,
+                "ranges": [{"va": "0x43A850", "nextAddress": "0x43A92C"}]
+            }),
+        );
+        // Mid-segment snapshot must not churn before compaction.
+        let before_compact = decision::build(&mut state, root.path(), &BTreeSet::new()).unwrap();
+        assert!(!before_compact.replay.messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("nativeInspections"));
+
+        // Pre-extraction investigation review avoids pushing a premature placeholder test_adapter.
+        assert!(is_pre_extraction_investigation(&state));
+        let pre_review = review_message(&state, true, true);
+        assert!(pre_review.contains("逆向收敛检查"));
+        assert!(!pre_review.contains("尽快运行 test_adapter"));
+
+        // Once original roundtrip succeeds, regular convergence review resumes.
+        set_number(
+            &mut state,
+            "highestVerificationMilestone",
+            verification::MILESTONE_ORIGINAL_ROUNDTRIP,
+        );
+        assert!(!is_pre_extraction_investigation(&state));
+        let post_review = review_message(&state, true, true);
+        assert!(post_review.contains("收敛检查"));
+        assert!(post_review.contains("验证进展检查"));
+
+        // Compaction freezes nativeInspections into hostState so future segments keep PE leads.
+        compact_history(&mut state, &BTreeSet::new()).unwrap();
+        let after_compact = decision::build(&mut state, root.path(), &BTreeSet::new()).unwrap();
+        let snapshot_text = after_compact
+            .replay
+            .messages
+            .iter()
+            .filter_map(|message| message["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(snapshot_text.contains("nativeInspections"));
+        assert!(snapshot_text.contains("0x43a8b9"));
+        assert!(snapshot_text.contains("0x43A850..0x43A92C"));
     }
 
     fn model(responses: Vec<Value>) -> (OpenAiProvider, std::thread::JoinHandle<Vec<Value>>) {
