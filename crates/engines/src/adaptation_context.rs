@@ -17,14 +17,13 @@ use crate::{
 };
 
 mod families;
-mod kirikiri;
 pub(crate) use families::{
     QLIE_FILEPACK_FOOTER_BYTES, archive_samples, coverage_extensions,
     filepack_version, uncovered_script_name,
 };
 mod resource_routes;
 
-pub(crate) const DISCOVERY_REVISION: u64 = 28;
+pub(crate) const DISCOVERY_REVISION: u64 = 29;
 const GENERIC: &[&str] = &[
     "", "dat", "txt", "bin", "map", "s", "sc", "src", "nut", "tjs",
 ];
@@ -94,13 +93,11 @@ pub(crate) fn sample_output_patterns() -> Result<SampleOutputPatterns, EngineErr
         .iter()
         .filter(|format| crate::vntextpatch::FORMATS.contains(&format.key))
         .flat_map(|format| format.extensions.iter().copied())
-        .chain(families::component_sample_extensions())
         .map(extension_key)
         .collect();
-    let mut file_names: BTreeSet<_> = families::component_sample_names()
-        .map(str::to_ascii_lowercase)
-        .collect();
-    for (_, discovery) in crate::adaptation::components::sample_discoveries()? {
+    let mut file_names = BTreeSet::new();
+    for registration in crate::adaptation::components::sample_discoveries()? {
+        let discovery = registration.discovery;
         extensions.extend(discovery.extensions.iter().map(|extension| extension_key(extension)));
         file_names.extend(discovery.file_names.iter().map(|name| name.to_ascii_lowercase()));
     }
@@ -393,7 +390,7 @@ fn inspect_builtin_files(
                 let ext = extension(&name);
                 if families::wants_file(&name, &ext)
                     || resource_routes::wants_file(&name, &ext)
-                    || sample_discoveries.iter().any(|(_, discovery)| discovery.wants_file(&name, &ext))
+                    || sample_discoveries.iter().any(|registration| registration.discovery.wants_file(&name, &ext))
                     || families::CONTAINER_EXTENSIONS.contains(&ext.as_str())
                     || BUILTIN_FORMATS
                         .iter()
@@ -487,7 +484,10 @@ fn inspect_builtin_files(
                 continue;
             }
         };
-        for (id, discovery) in &sample_discoveries {
+        let mut matched_components = Vec::new();
+        let mut exclusive = false;
+        for registration in &sample_discoveries {
+            let discovery = &registration.discovery;
             if !discovery.matches(path, &head) {
                 continue;
             }
@@ -496,8 +496,10 @@ fn inspect_builtin_files(
                 .values()
                 .all(|file| inputs.file(root, file).is_ok_and(|file| file.is_file()))
             {
-                let samples = declared_samples.entry(id.clone()).or_default();
-                if samples.len() < 2 {
+                matched_components.push(registration.id.as_str());
+                exclusive |= discovery.exclusive;
+                let samples = declared_samples.entry(registration.id.clone()).or_default();
+                if samples.len() < discovery.limit() {
                     samples.push(path.clone());
                 }
             }
@@ -506,11 +508,11 @@ fn inspect_builtin_files(
             identified.insert(path.to_lowercase());
             continue;
         }
-        let (claimed, terminal) = supplemental_samples.observe(path, &ext, &head);
-        if claimed {
+        let claimed = supplemental_samples.observe(path, &ext, &head, &matched_components);
+        if claimed || exclusive {
             identified.insert(path.to_lowercase());
         }
-        if terminal {
+        if exclusive {
             continue;
         }
         if let Some((key, detail, container, compiled)) = families::identify(&head, &tail) {
@@ -612,12 +614,10 @@ fn inspect_builtin_files(
             "候选只来自文件名或局部字节特征，尚未运行解析器、解包资源或确认游戏兼容。".into(),
         );
     }
-    for (id, sample_files) in declared_samples {
-        supplemental_report
-            .components
-            .push(json!({"id":id,"sampleFiles":sample_files,
-            "evidence":"文件名、声明的文件头及伴随资源符合组件探测条件，须用完整样本确认。",
-            "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":id}}}));
+    for registration in &sample_discoveries {
+        if let Some(sample_files) = declared_samples.get(&registration.id) {
+            supplemental_report.components.push(registration.report(sample_files));
+        }
     }
     let mut report = json!({"revision":DISCOVERY_REVISION,"filesScanned":scanned,"partial":partial,"candidates":supplemental_report.candidates,"components":supplemental_report.components,"warnings":warnings});
     report
@@ -1077,6 +1077,40 @@ mod tests {
             .find(|item| item["id"] == "kaguya-uf01")
             .unwrap();
         assert_eq!(embedded["sampleFiles"], json!(["embedded/TBLSTR.ARC"]));
+    }
+
+    #[test]
+    fn registered_component_headers_reject_unrelated_files_and_capture_new_suffixes() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            ("good.AIN", b"AI2\0payload".as_slice()),
+            ("bad.ain", b"unrelated"),
+            ("wrong.bin", b"AI2\0payload"),
+            ("scene.WSC", b"member"),
+            ("scene.bin", b"PSB\0payload"),
+            ("other.dat", b"not an EAGLS sample"),
+            ("script.txt", b"NEKOSDK_ADVSCRIPT2\0payload"),
+            ("other.mes", b"unrelated"),
+            ("xyz.script", b"unrelated"),
+        ] {
+            fs::write(root.path().join(name), bytes).unwrap();
+        }
+        let report = inspect_builtin_discovery(root.path(), &CancellationToken::new()).unwrap();
+        let components: BTreeMap<_, _> = report["components"].as_array().unwrap().iter()
+            .map(|component| (component["id"].as_str().unwrap(), &component["sampleFiles"]))
+            .collect();
+        assert_eq!(components["system4-ain"], &json!(["good.AIN"]));
+        assert_eq!(report["ainScripts"], json!(["good.AIN"]));
+        assert_eq!(components["willplus-wsc"], &json!(["scene.WSC"]));
+        assert_eq!(components["kirikiri-scn-text"], &json!(["scene.bin"]));
+        assert_eq!(components["nekosdk-script"], &json!(["script.txt"]));
+        assert!(!components.contains_key("eagls-script"));
+        assert!(!components.contains_key("ai5v-mes"));
+        assert!(!components.contains_key("whale-script"));
+        let patterns = sample_output_patterns().unwrap();
+        assert!(patterns.extensions.contains(".ain"));
+        assert!(patterns.extensions.contains(".wsc"));
+        assert!(patterns.file_names.contains("cメッセージ.tjs"));
     }
 
     #[test]

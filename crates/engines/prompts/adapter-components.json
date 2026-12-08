@@ -32,6 +32,7 @@
     "api": "tools.system4_ain.Ain(data).message(index) 返回解码前的消息字节。rebuild({index: bytes}) 更新指定槽位，index 从 0 开始。原文严格解码结果由 decoded_messages() 返回。接入已有项目时用原有 ID 与槽位对应关系。",
     "example": "try_builtin_adapter(format=\"system4-ain\", directory=\"resources\", files=[\"scenario.ain\"])\n# Use compose_adapter_template(id=\"system4-ain-msg1\") for a supported loose script. Reuse the raw slot writer with an independently verified display encoding or FNL mapping.",
     "sampleCheck": "system4_ain.py",
+    "sampleDiscovery": {"extensions":["ain"],"magicHex":"41493200","limit":4,"evidence":"文件头匹配 AI2，按完整容器和 MSG1 表确认布局。"},
     "files": [{"name": "system4_ain.py", "path": "src/tools/system4_ain.py", "binary": false}],
     "engineFamilies": ["system4", "system4ain", "alicesoft", "ain"]
   },
@@ -54,6 +55,7 @@
     "api": "ScriptText(data).fields 提供 path、text、kind。build({path: text}) 返回完整成员。path 由记录序号和字段编号组成。选择项、界面和中文运行需分别验证。",
     "example": "try_builtin_adapter(format=\"nekosdk-script\", directory=\"work\", files=[\"sample.txt\"])\n# For a complete NEKOPACK4A script volume, use compose_adapter_template(id=\"nekopack4a-advscript2\").",
     "sampleCheck": "nekosdk_script.py",
+    "sampleDiscovery": {"extensions":["txt"],"magicHex":"4E454B4F53444B5F4144565343524950543200","magicOnly":true,"limit":4,"evidence":"脚本头匹配 NEKOSDK_ADVSCRIPT2，按记录检查提取和回填。"},
     "files": [{"name": "nekosdk_script.py", "path": "src/tools/nekosdk_script.py", "binary": false}],
     "engineFamilies": ["nekosdk"]
   },
@@ -65,6 +67,7 @@
     "api": "tools.willplus_wsc.ScriptText(stored, decode=None).fields 提供 path、kind、text；build({path: text}, encode=None) 重定位跳转并返回完整存储成员。默认 CP932，可传入已验证的解码和编码函数。tools.engine_archive.execute 的 archive.will-v1 支持 inspect、extract、rebuild。回想列表、字体与运行编码需另验。",
     "example": "try_builtin_adapter(format=\"willplus-wsc\", directory=\"work\", files=[\"sample.wsc\"])",
     "sampleCheck": "willplus_wsc.py",
+    "sampleDiscovery": {"extensions":["wsc"],"evidence":"WSC 后缀线索，须用完整成员及指令边界确认字节旋转和版本。"},
     "files": [
       {"name": "willplus_wsc.py", "path": "src/tools/willplus_wsc.py", "binary": false},
       {"name": "engine_archive.py", "path": "src/tools/engine_archive.py", "binary": false}
@@ -105,6 +108,7 @@
     "api": "ScriptText(data).fields 提供 path、text、kind。build({path: text}) 返回完整脚本，保留现有字表序号、参数字符串和控制指令。遇到未知字节码或不可表示字符时报告不兼容。",
     "example": "try_builtin_adapter(format=\"ai5v-mes\", directory=\"work\", files=[\"scene.mes\"])\n# Use field.path and the original archive member identity for stable IDs.",
     "sampleCheck": "ai5v_mes.py",
+    "sampleDiscovery": {"extensions":["mes"],"predicate":"ai5vDictionary","evidence":"MES 头部符合 CP932 字表布局，请用完整字节码和往返确认 AI5V 方言。"},
     "files": [{"name": "ai5v_mes.py", "path": "src/tools/ai5v_mes.py", "binary": false}],
     "engineFamilies": ["ai5v", "silv", "elf"]
   },
@@ -116,6 +120,7 @@
     "api": "tools.whale_script.asset_names(script) 返回相对文件名候选。对白读写使用 python.engines.whale.extract / patch。封包成员定位采用原始 CRC64 与文本段标识。",
     "example": "try_builtin_adapter(format=\"whale-script\", directory=\"work/unpacked/files\", files=[\"0123456789abcdef.script\"])",
     "sampleCheck": "whale_script.py",
+    "sampleDiscovery": {"extensions":["script"],"predicate":"whaleScript","evidence":"完整的哈希命名脚本可试用 Whale CP932 文本解析。"},
     "files": [{"name": "whale_script.py", "path": "src/tools/whale_script.py", "binary": false}],
     "engineFamilies": ["whale"]
   },
@@ -249,6 +254,7 @@
     "api": "run_engine_python(script='src/tools/kaguya_tblstr.py', stdin=JSON)。JSON 为 {operation:'probe',input:'resources/table.arc',index:'resources/table.ari'}，可选 sampleLimit=0..2。返回结构、索引、编码、原字节回环与中文编码限制。适配器复用 read_table/units/rebuild，未修改记录保留原字节。rebuild_with_offsets 返回 ARC、ARI、旧到新记录偏移映射。已有文本按原 ID 规则提取与回填，支持 group 或 record ID。自定义槽位编解码须核对实际格式。用 inspect_adapter_component(id='kaguya-tblstr',path='work/kaguya-tblstr.md') 查看变长引用、编码、字体及实机试译经验。",
     "example": "copy_adapter_components(ids=[\"kaguya-tblstr\"])\nrun_engine_python(script=\"src/tools/kaguya_tblstr.py\", stdin='{\"operation\":\"probe\",\"input\":\"resources/table.arc\",\"index\":\"resources/table.ari\"}')\n# In an adapter: from tools.kaguya_tblstr import read_table, units, rebuild\n# Chinese output needs an independently verified runtime route; inspect sjis-tunnel only when applicable.",
     "sampleCheck": "kaguya_tblstr.py",
+    "recommendOnSamplePass": true,
     "sampleDiscovery": {"fileNames":["TBLSTR.ARC"],"companions":{"index":"ari"}},
     "searchAliases": ["KaGuYa","TBLSTR","TBLSTR.ARC","TBLSTR.ARI","ARC/ARI"],
     "files": [
@@ -271,6 +277,7 @@
     "api": "from tools.kaguya_uf01 import read_table, units, rebuild, rebuild_with_offsets。read_table(data) 检查记录、索引及 CP932，units(path,records) 使用 record 序号定位。rebuild(path,records,translations,encode) 返回更新内嵌索引后的文件，rebuild_with_offsets 同时返回全部旧到新记录偏移映射。可传自定义 record 编解码。已有项目需核对并保留原 ID 和元数据。运行支持参阅 KaGuYa 家族说明。",
     "example": "copy_adapter_components(ids=[\"kaguya-uf01\"])\nrun_engine_python(script=\"src/tools/kaguya_uf01.py\", stdin='{\"operation\":\"verify\",\"input\":\"resources/TBLSTR.ARC\",\"sampleLimit\":0}')\n# In an adapter: from tools.kaguya_uf01 import read_table, units, rebuild_with_offsets",
     "sampleCheck": "kaguya_uf01.py",
+    "recommendOnSamplePass": true,
     "sampleDiscovery": {"fileNames":["TBLSTR.ARC"],"magicHex":"55463031"},
     "searchAliases": ["UF01","uf01-tblstr","TBLSTR","TBLSTR.ARC"],
     "files": [
@@ -598,6 +605,7 @@
     "origin": "连接固定 GalTransl python.engines.kirikiri_psb / kirikiri_scn 语义读写器；不复制或改写 PSB 编解码算法。",
     "api": "use_engine_reference 固定依赖。混合 PSB 成员用 SceneText.try_open(data, language_index=0, speaker_name=False) 一次解析并提取。合法非场景返回 None，损坏输入或不支持的场景结构报错。已确认是场景时用 SceneText(data)。fields 为 (path,text,kind,node)，语义路径用于稳定 ID。第一次 extract 即把 tokens(text) 写入每条记录的 protectedTokens，保留换行转义和 SCN 控制。build({path:translation}) 返回 bytes 或无修改时 None，重算并核对派生字段。build_scene_task 可直接交给 map_scene_tasks，使用提取时的解析参数。",
     "example": "// Verify one complete, decrypted scene after copying kirikiri-scn-text:\nrun_engine_python(script=\"src/tools/kirikiri_scn_text.py\", stdin='{\"operation\":\"verify\",\"input\":\"work/sample.scn\"}')\n# For a container with mixed PSB members. Use the same scene_options when building.\nfrom tools.kirikiri_scn_text import SceneText, tokens\nfor member, data in psb_members:\n    scene = SceneText.try_open(data, **scene_options)\n    if scene is not None:\n        for path, text, kind, _ in scene.fields:\n            yield member, path, {'sourceText': text, 'kind': kind, 'protectedTokens': tokens(text)}",
+    "sampleDiscovery": {"extensions":["scn","psb"],"magicHex":"50534200","magicOnly":true,"exclusive":true,"evidence":"文件头匹配 PSB；仅是格式线索，不能证明全文已解密或 SCN 布局受支持。","nextAction":"先复用组件检查已解密、无资源的 PSB v2/v3 SCN，再定位过滤器或布局缺口；不要重新实现 PSB 字符串池和偏移表。"},
     "files": [
       {
         "name": "kirikiri_scn_text.py",
@@ -651,6 +659,7 @@
     "api": "from tools.kirikiri_puppet_font import supports, build。用 supports(original) 确认完整原版成员布局与实际加载优先级。probe.requiredFiles 包含该成员所属包，probe.buildHints 设置 usesTargetLanguage=true。build(original, target_language, changed_lines) 返回应写回的成员字节；传入内容有修改的完整对白，保留空集的原文字节。validate 对照同一结果回读最终加载的成员。",
     "example": "from tools.kirikiri_puppet_font import build, supports\n# After locating the effective cメッセージ.tjs and checking supports(original):\nexpected = build(original, request.get('targetLanguage'), changed_dialogue_lines)\nif expected != original:\n    changes[font_archive][member_key] = expected\n# In validate compare the rebuilt effective member with expected.",
     "searchAliases": ["PuppetEngine", "Puppet", "SNR"],
+    "sampleDiscovery": {"fileNames":["cメッセージ.tjs"],"predicate":"puppetDialogue","limit":128,"evidence":"PuppetEngine 对白图层源码候选。用 supports 检查最终 face、测宽和绘制路径。","nextAction":"匹配后将对白脚本所属 XP3 纳入 requiredFiles，probe.buildHints 设置 usesTargetLanguage=true。build/validate 调用 tools.kirikiri_puppet_font.build(original, request.get('targetLanguage'), changed_dialogue_lines)，回读输出成员比对。简体对白缺字时组件在最终绘制层使用双语微软雅黑。"},
     "files": [
       {"name":"kirikiri_puppet_font.py","path":"src/tools/kirikiri_puppet_font.py","binary":false},
       {"name":"patch_font.py","path":"src/tools/patch_font.py","binary":false},

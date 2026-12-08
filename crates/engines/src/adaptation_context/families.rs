@@ -1,5 +1,5 @@
 //! Bounded recognition rules and sample descriptions supplied by engine families.
-use super::{diagnostic, kirikiri, priority, warn};
+use super::{diagnostic, priority, warn};
 use crate::{EngineError, discovery::resolve_relative};
 use serde_json::{Value, json};
 use std::{
@@ -95,9 +95,7 @@ pub(super) const EXTENSION_HINTS: &[ExtensionHint] = &[
 ];
 
 pub(super) fn wants_file(name: &str, ext: &str) -> bool {
-    matches!(ext, "swf" | "ain")
-        || component_sample_extensions().any(|extension| extension == ext)
-        || component_sample_names().any(|known| known.eq_ignore_ascii_case(name))
+    ext == "swf"
         || name == "scpack.idx"
         || name.rsplit_once(".pfs.").is_some_and(|(_, suffix)| {
             suffix.len() == 3 && suffix.bytes().all(|byte| byte.is_ascii_digit())
@@ -186,9 +184,9 @@ fn tyrano_layout(root: &Path, files: &[String]) -> Option<Value> {
 }
 
 struct FileSample<'a> {
-    path: &'a str,
     extension: &'a str,
     head: &'a [u8],
+    components: &'a [&'a str],
 }
 
 #[derive(Clone, Copy)]
@@ -199,12 +197,9 @@ enum Claim {
 }
 
 struct SampleRule {
-    component_extensions: &'static [&'static str],
-    component_names: &'static [&'static str],
     matches: fn(&FileSample<'_>) -> bool,
     limit: usize,
     claim: Claim,
-    terminal: bool,
     describe: fn(&[String], &mut SupplementalReport),
 }
 
@@ -212,45 +207,14 @@ struct SampleRule {
 // and format tables below can contribute independently to the same resource.
 const SAMPLE_RULES: &[SampleRule] = &[
     SampleRule {
-        component_extensions: &[],
-        component_names: &[kirikiri::DIALOGUE_FONT_FILE_NAME],
-        matches: |s| kirikiri::is_dialogue_font_sample(s.path, s.head),
-        limit: usize::MAX,
-        claim: Claim::None,
-        terminal: false,
-        describe: |samples, report| report.components.extend(
-            samples.iter().map(|path| kirikiri::describe_dialogue_font_sample(path)),
-        ),
-    },
-    SampleRule {
-        component_extensions: &["scn", "psb"],
-        component_names: &[],
-        matches: |s| s.head.starts_with(b"PSB\0"),
-        limit: 2,
-        claim: Claim::Always,
-        terminal: true,
-        describe: describe_scn,
-    },
-    SampleRule {
-        component_extensions: &[],
-        component_names: &[],
-        matches: |s| {
-            [
-                b"NEKOPACK4A".as_slice(),
-                b"NEKOPACK4S",
-                b"NEKOSDK_ADVSCRIPT2",
-            ]
-            .iter()
-            .any(|magic| s.head.starts_with(magic))
-        },
+        matches: |s| s.head.starts_with(b"NEKOPACK4A")
+            || s.head.starts_with(b"NEKOPACK4S")
+            || s.components.contains(&"nekosdk-script"),
         limit: usize::MAX,
         claim: Claim::Always,
-        terminal: false,
         describe: describe_neko,
     },
     SampleRule {
-        component_extensions: &[],
-        component_names: &[],
         matches: |s| {
             s.extension == "swf"
                 && s.head.len() >= 8
@@ -259,97 +223,35 @@ const SAMPLE_RULES: &[SampleRule] = &[
         },
         limit: 4,
         claim: Claim::None,
-        terminal: false,
         describe: describe_flash,
     },
     SampleRule {
-        component_extensions: &[],
-        component_names: &[],
-        matches: |s| s.extension == "ain" && s.head.starts_with(b"AI2\0"),
+        matches: |s| s.components.contains(&"system4-ain"),
         limit: 4,
         claim: Claim::None,
-        terminal: false,
         describe: describe_ain,
     },
     SampleRule {
-        component_extensions: &[],
-        component_names: &[],
         matches: |s| s.head.starts_with(b"pf8"),
         limit: 2,
         claim: Claim::None,
-        terminal: false,
         describe: |samples, report| {
             report.fields.insert("pfsArchives".into(), json!(samples));
         },
     },
     SampleRule {
-        component_extensions: &[],
-        component_names: &[],
         matches: |s| s.head.starts_with(b"BSScript Rev.6\0"),
         limit: 4,
         claim: Claim::Always,
-        terminal: false,
         describe: describe_bsscript,
     },
     SampleRule {
-        component_extensions: &["txt"],
-        component_names: &[],
-        matches: |s| s.head.starts_with(b"NEKOSDK_ADVSCRIPT2\0"),
-        limit: 4,
-        claim: Claim::None,
-        terminal: false,
-        describe: describe_nekosdk,
-    },
-    SampleRule {
-        component_extensions: &["mes"],
-        component_names: &[],
-        matches: |s| s.extension == "mes" && ai5v_dictionary_header(s.head),
-        limit: 2,
-        claim: Claim::None,
-        terminal: false,
-        describe: describe_ai5v,
-    },
-    SampleRule {
-        component_extensions: &[],
-        component_names: &[],
         matches: |s| s.extension == "dat" && whale_dat_header(s.head),
         limit: 4,
         claim: Claim::Retained,
-        terminal: false,
         describe: describe_whale,
     },
-    SampleRule {
-        component_extensions: &["script"],
-        component_names: &[],
-        matches: |s| {
-            s.extension == "script"
-                && !s.head.is_empty()
-                && !s.head.contains(&0)
-                && Path::new(s.path)
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .is_some_and(|stem| {
-                        stem.len() == 16 && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
-        },
-        limit: 2,
-        claim: Claim::None,
-        terminal: false,
-        describe: describe_whale_script,
-    },
 ];
-
-pub(super) fn component_sample_extensions() -> impl Iterator<Item = &'static str> {
-    SAMPLE_RULES
-        .iter()
-        .flat_map(|rule| rule.component_extensions.iter().copied())
-}
-
-pub(super) fn component_sample_names() -> impl Iterator<Item = &'static str> {
-    SAMPLE_RULES
-        .iter()
-        .flat_map(|rule| rule.component_names.iter().copied())
-}
 
 struct ArchiveRule {
     format: &'static str,
@@ -493,13 +395,12 @@ impl Default for Samples {
 }
 
 impl Samples {
-    /// Returns whether the path is identified, and whether its signature must
-    /// be excluded from ordinary native parser recognition.
-    pub(super) fn observe(&mut self, path: &str, extension: &str, head: &[u8]) -> (bool, bool) {
+    /// Returns whether the supplementary observations identify this path.
+    pub(super) fn observe(&mut self, path: &str, extension: &str, head: &[u8], components: &[&str]) -> bool {
         let sample = FileSample {
-            path,
             extension,
             head,
+            components,
         };
         let archive_format = crate::adaptation_assets::archive_index_format(head).or_else(|| {
             ARCHIVE_RULES
@@ -523,11 +424,8 @@ impl Samples {
             }
             identified |= matches!(rule.claim, Claim::Always)
                 || retained && matches!(rule.claim, Claim::Retained);
-            if rule.terminal {
-                return (identified, true);
-            }
         }
-        (identified, false)
+        identified
     }
 
     pub(super) fn finish(
@@ -561,22 +459,6 @@ impl Samples {
             ),
         );
     }
-}
-
-fn ai5v_dictionary_header(head: &[u8]) -> bool {
-    let Some(size) = head.first_chunk::<2>().map(|raw| u16::from_le_bytes(*raw)) else {
-        return false;
-    };
-    let size = usize::from(size);
-    if !(4..=258).contains(&size) || size % 2 != 0 {
-        return false;
-    }
-    head.get(2..size).is_some_and(|dictionary| {
-        dictionary.chunks_exact(2).all(|pair| {
-            matches!(pair[0], 0x81..=0x9f | 0xe0..=0xfc)
-                && matches!(pair[1], 0x40..=0x7e | 0x80..=0xfc)
-        })
-    })
 }
 
 fn whale_dat_header(head: &[u8]) -> bool {
@@ -814,45 +696,6 @@ fn describe_whale(samples: &[String], report: &mut SupplementalReport) {
             "evidenceKind":"container-header","evidence":["DAT 的成员计数与首项类型符合 CRC64 索引布局，请用 archive.whale-dat 验证索引。"],
             "sampleFiles":samples,"archiveComponent":"archive.whale-dat","scriptComponent":"whale-script",
             "missingCapabilities":["用确认的原始 gameTitle 试解压脚本。提取产生的 filenameManifest 可用于后续资产封包哈希匹配。"]}));
-}
-fn describe_scn(samples: &[String], report: &mut SupplementalReport) {
-    if samples.is_empty() {
-        return;
-    }
-    report.components.push(
-            json!({"id":"kirikiri-scn-text","sampleFiles":samples,
-            "evidence":"文件头匹配 PSB；仅是格式线索，不能证明全文已解密或 SCN 布局受支持。",
-            "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"kirikiri-scn-text"}},
-            "nextAction":"先复用组件检查已解密、无资源的 PSB v2/v3 SCN，再定位过滤器或布局缺口；不要重新实现 PSB 字符串池和偏移表。"}),
-        );
-}
-fn describe_nekosdk(samples: &[String], report: &mut SupplementalReport) {
-    if samples.is_empty() {
-        return;
-    }
-    report.components.push(json!({"id":"nekosdk-script","sampleFiles":samples,
-            "evidence":"脚本头匹配 NEKOSDK_ADVSCRIPT2，按记录检查提取和回填。",
-            "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"nekosdk-script"}}}));
-}
-fn describe_ai5v(samples: &[String], report: &mut SupplementalReport) {
-    if samples.is_empty() {
-        return;
-    }
-    report
-        .components
-        .push(json!({"id":"ai5v-mes","sampleFiles":samples,
-            "evidence":"MES 头部符合 CP932 字表布局，请用完整字节码和往返确认 AI5V 方言。",
-            "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"ai5v-mes"}}}));
-}
-fn describe_whale_script(samples: &[String], report: &mut SupplementalReport) {
-    if samples.is_empty() {
-        return;
-    }
-    report
-        .components
-        .push(json!({"id":"whale-script","sampleFiles":samples,
-            "evidence":"完整的哈希命名脚本可试用 Whale CP932 文本解析。",
-            "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"whale-script"}}}));
 }
 fn describe_eagls(files: &[String], report: &mut SupplementalReport) {
     let eagls_pairs: Vec<_> = files

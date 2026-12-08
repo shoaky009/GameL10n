@@ -40,6 +40,8 @@ struct Component {
     search_aliases: Vec<String>,
     sample_check: Option<String>,
     sample_discovery: Option<SampleDiscovery>,
+    #[serde(default)]
+    recommend_on_sample_pass: bool,
     probe_call: Option<Value>,
     partial_build_match: Option<PartialBuildMatch>,
     #[serde(default)]
@@ -59,10 +61,59 @@ pub(crate) struct SampleDiscovery {
     pub(crate) extensions: Vec<String>,
     magic_hex: Option<String>,
     #[serde(default)]
+    magic_only: bool,
+    predicate: Option<SamplePredicate>,
+    limit: Option<usize>,
+    #[serde(default)]
+    pub(crate) exclusive: bool,
+    evidence: Option<String>,
+    next_action: Option<String>,
+    #[serde(default)]
     companions: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum SamplePredicate {
+    Ai5vDictionary,
+    WhaleScript,
+    PuppetDialogue,
+}
+
+impl SamplePredicate {
+    fn matches(self, path: &Path, header: &[u8]) -> bool {
+        match self {
+            Self::Ai5vDictionary => {
+                let Some(size) = header.first_chunk::<2>().map(|raw| u16::from_le_bytes(*raw)) else {
+                    return false;
+                };
+                let size = usize::from(size);
+                (4..=258).contains(&size) && size % 2 == 0 && header.get(2..size).is_some_and(|dictionary| {
+                    dictionary.chunks_exact(2).all(|pair| {
+                        matches!(pair[0], 0x81..=0x9f | 0xe0..=0xfc)
+                            && matches!(pair[1], 0x40..=0x7e | 0x80..=0xfc)
+                    })
+                })
+            }
+            Self::WhaleScript => {
+                !header.is_empty() && !header.contains(&0)
+                    && path.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| {
+                        stem.len() == 16 && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
+            }
+            Self::PuppetDialogue => {
+                let marker = b"PuppetEngine";
+                !header.contains(&0) && header.windows(marker.len()).any(|bytes| bytes == marker)
+            }
+        }
+    }
+}
+
 impl SampleDiscovery {
+    pub(crate) fn limit(&self) -> usize {
+        self.limit.unwrap_or(2)
+    }
+
     pub(crate) fn wants_file(&self, name: &str, extension: &str) -> bool {
         self.file_names
             .iter()
@@ -77,7 +128,8 @@ impl SampleDiscovery {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             return false;
         };
-        self.wants_file(name, path.extension().and_then(|ext| ext.to_str()).unwrap_or(""))
+        (self.wants_file(name, path.extension().and_then(|ext| ext.to_str()).unwrap_or(""))
+            || self.magic_only && self.magic_hex.is_some())
             && self.magic_hex.as_ref().is_none_or(|magic| {
                 magic.len() % 2 == 0
                     && header.get(..magic.len() / 2).is_some_and(|prefix| {
@@ -88,6 +140,7 @@ impl SampleDiscovery {
                             .eq_ignore_ascii_case(magic)
                     })
             })
+            && self.predicate.is_none_or(|predicate| predicate.matches(path, header))
     }
 
     pub(crate) fn is_companion(&self, file: &str) -> bool {
@@ -112,12 +165,37 @@ impl SampleDiscovery {
     }
 }
 
-pub(crate) fn sample_discoveries() -> Result<Vec<(String, SampleDiscovery)>, EngineError> {
+pub(crate) struct ComponentSampleDiscovery {
+    pub(crate) id: String,
+    pub(crate) discovery: SampleDiscovery,
+    sample_check: bool,
+}
+
+impl ComponentSampleDiscovery {
+    pub(crate) fn report(&self, sample_files: &[String]) -> Value {
+        let mut report = json!({"id":self.id,"sampleFiles":sample_files,
+            "evidence":self.discovery.evidence.as_deref().unwrap_or("文件名、声明的文件头及伴随资源符合组件探测条件，须用完整样本确认。")});
+        if self.sample_check {
+            report["inspectCall"] = json!({"tool":"inspect_adapter_component","arguments":{"id":self.id}});
+        } else {
+            report["copyCall"] = json!({"tool":"copy_adapter_components","arguments":{"ids":[self.id]}});
+        }
+        if let Some(next_action) = &self.discovery.next_action {
+            report["nextAction"] = json!(next_action);
+        }
+        report
+    }
+}
+
+pub(crate) fn sample_discoveries() -> Result<Vec<ComponentSampleDiscovery>, EngineError> {
     Ok(catalog()?
         .into_iter()
         .filter_map(|component| {
-            component.sample_check?;
-            Some((component.id, component.sample_discovery?))
+            Some(ComponentSampleDiscovery {
+                id: component.id,
+                discovery: component.sample_discovery?,
+                sample_check: component.sample_check.is_some(),
+            })
         })
         .collect())
 }
@@ -125,7 +203,7 @@ pub(crate) fn sample_discoveries() -> Result<Vec<(String, SampleDiscovery)>, Eng
 pub(super) fn sample_discovery(id: &str) -> Result<Option<SampleDiscovery>, EngineError> {
     Ok(catalog()?
         .into_iter()
-        .find(|component| component.id == id)
+        .find(|component| component.id == id && component.sample_check.is_some())
         .and_then(|component| component.sample_discovery))
 }
 
@@ -485,7 +563,7 @@ pub(super) fn recommend_for_sample(id: &str, result: &mut Value) -> Result<(), E
     let mut recommendations = recommendations(&catalog, &[id]);
     if let Some(component) = catalog
         .iter()
-        .find(|component| component.id == id && component.sample_discovery.is_some())
+        .find(|component| component.id == id && component.recommend_on_sample_pass)
     {
         recommendations.insert(0, component.recommendation());
     }

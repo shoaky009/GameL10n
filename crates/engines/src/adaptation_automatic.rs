@@ -3066,6 +3066,38 @@ Path('work/result.json').write_text('{}', encoding='utf8')
     }
 
     #[tokio::test]
+    async fn declared_ain_and_wsc_outputs_are_trialed_after_python() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path(), "unused", "game.arc");
+        if !service.tools.python().is_file() || service.current_reference().is_err() {
+            return;
+        }
+        let result = service.adaptation_tool(
+            &request, &workspace, &mut state, "run_engine_python",
+            &json!({"script":"work/decode.py", "content":r#"from pathlib import Path
+import struct, zlib
+from python.engines.alicesoft import cipher
+message = cipher(b'Hello', decrypt=False)
+raw = b'VERS' + struct.pack('<I', 6) + b'CODE' + bytes(4) + b'FUNC'
+raw += b'MSG1' + struct.pack('<III', 1, 0, len(message)) + message + b'MAIN'
+compressed = zlib.compress(raw)
+Path('work/Scenario.AIN').write_bytes(b'AI2\0' + bytes(4) + struct.pack('<II', len(raw), len(compressed)) + compressed)
+wsc = b'\x41\0\0\0\0Hello\0\xff' + bytes(range(8))
+Path('work/Scenario.WSC').write_bytes(bytes(((b << 2) & 255) | (b >> 6) for b in wsc))
+"#}),
+            &CancellationToken::new(), None,
+        ).await.unwrap();
+        let trials = result["builtinSamples"]["trials"].as_array().expect("automatic sample trials");
+        for (format, file) in [("system4-ain", "Scenario.AIN"), ("willplus-wsc", "Scenario.WSC")] {
+            let trial = trials.iter().find(|trial| trial["format"] == format)
+                .unwrap_or_else(|| panic!("missing {format}: {result}"));
+            assert_eq!(trial["parseStatus"], "passed", "{result}");
+            assert_eq!(trial["roundtripStatus"], "passed", "{result}");
+            assert!(trial["sourceHashes"][file].is_string(), "{result}");
+        }
+    }
+
+    #[tokio::test]
     async fn named_python_output_sample_is_checked_with_its_companion() {
         let root = tempfile::tempdir().unwrap();
         let (service, request, workspace, mut state) =
