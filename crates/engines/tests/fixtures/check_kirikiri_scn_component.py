@@ -14,7 +14,7 @@ component = import_module(component_path.stem)
 
 
 import kirikiri_scn_parallel as parallel
-from kirikiri_scn_fixture import build_with_literal_closing_bracket, psb
+from kirikiri_scn_fixture import build_with_literal_dollar, psb
 from kirikiri_scn_parallel import map_scene_tasks
 
 
@@ -119,22 +119,43 @@ unknown = ('update.xp3', 'intro.scn', multilingual, {body: '错误语言'}, scen
 rejects(lambda: list(map_scene_tasks(component.build_scene_task, [tasks[0], unknown], 2)))
 assert set(component.tokens(message)) == {r'\n', '%f123;'}
 
+# Stray unmatched literal ']' outside control tags (common typo for '」') is accepted
+# when stored caches/length match verbatim; real control/nesting errors stay rejected.
+stray_lines = [
+    ('「……ユーリエは恐くないのか？]', '「……ユーリエは恐くないのか？]', [], '「……尤莉耶不害怕吗？」'),
+    ('[ふり]漢字と孤立]', 'ふり字と孤立]', ['[ふり]'], '[ふり]中文译文'),
+    (r'\[原文]末尾]', '[原文]末尾]', ['\\[', ']'], r'\[译文]结尾'),
+]
+for raw_msg, speech_cache, expected_tokens, translated_msg in stray_lines:
+    search_cache = component.scn.save_message(raw_msg, False)
+    stray_psb = psb(dict(scenes=[dict(texts=[
+        ['id', [[None, raw_msg, len(search_cache), speech_cache, search_cache]], None, None, None]])]))
+    stray_scene = component.SceneText(stray_psb)
+    assert component.tokens(raw_msg) == expected_tokens
+    rebuilt_stray = stray_scene.build({body: translated_msg})
+    assert component.SceneText(rebuilt_stray).fields[0][1] == translated_msg
+    assert component.build_scene_task(('base.xp3', 'intro.scn', stray_psb, {body: translated_msg}, {}))[2] == rebuilt_stray
+for invalid_msg in ('Unmatched[', '[[nested]]', r'escaped\]', 'bad%ctrl'):
+    bad_psb = psb(dict(scenes=[dict(texts=[
+        ['id', [[None, invalid_msg, len(invalid_msg), invalid_msg, invalid_msg]], None, None, None]])]))
+    rejects(lambda data=bad_psb: component.SceneText(data))
+
 # Install the custom control rule inside the importable worker in each interpreter.
-literal = 'Literal]'
+literal = 'Literal$'
 custom_source = psb(dict(scenes=[dict(texts=[
     ['id', [[None, literal, len(literal), literal, literal]], None, None, None]])]))
-custom_jobs = [(volume, 'intro.scn', custom_source, {body: '译文]'}, {}) for volume in
+custom_jobs = [(volume, 'intro.scn', custom_source, {body: '译文$'}, {}) for volume in
                ('base.xp3', 'update.xp3')]
 rejects(lambda: component.build_scene_task(custom_jobs[0]))
-expected = [build_with_literal_closing_bracket(task)[1] for task in custom_jobs]
+expected = [build_with_literal_dollar(task)[1] for task in custom_jobs]
 with patch.object(parallel.os, 'process_cpu_count', return_value=2, create=True):
-    actual = list(map_scene_tasks(build_with_literal_closing_bracket, custom_jobs, len(custom_jobs)))
+    actual = list(map_scene_tasks(build_with_literal_dollar, custom_jobs, len(custom_jobs)))
     if hasattr(concurrent.futures, 'InterpreterPoolExecutor'):
         assert all(interpreter != id(sys.modules) for interpreter, _ in actual)
     assert [built for _, built in actual] == expected
-    missing_bracket = ('update.xp3', 'intro.scn', custom_source, {body: '译文'}, {})
-    rejects(lambda: list(map_scene_tasks(build_with_literal_closing_bracket,
-                                         [custom_jobs[0], missing_bracket], 2)))
+    missing_dollar = ('update.xp3', 'intro.scn', custom_source, {body: '译文'}, {})
+    rejects(lambda: list(map_scene_tasks(build_with_literal_dollar,
+                                         [custom_jobs[0], missing_dollar], 2)))
 rejects(lambda: component.build_scene_task(custom_jobs[0]))
 
 # A simulated executor keeps the queue checks deterministic, without worker timing.
@@ -166,7 +187,7 @@ with patch.object(parallel.os, 'process_cpu_count', return_value=2, create=True)
         assert not pending
 
 # Partial mode isolates unknown controls and inconsistent caches to their message.
-for bad_message, bad_cache in [('Unmatched]', 'Unmatched]'), ('Original', 'different-cache')]:
+for bad_message, bad_cache in [('Unmatched[', 'Unmatched['), ('Original', 'different-cache')]:
     tree = dict(scenes=[dict(title='Opening', texts=[
         ['internal-id', [['Alice', bad_message, len(bad_cache), bad_cache, bad_cache]], None, None, None],
         ['internal-id', [[None, 'Good', 4, 'Good', 'Good']], None, None, None]])])

@@ -6,13 +6,13 @@ import zlib
 from python.engines.kirikiri_psb import array
 
 
-def build_with_literal_closing_bracket(task):
+def build_with_literal_dollar(task):
     from kirikiri_scn_text import build_scene_task, scn
 
     original_controls = scn.controls
 
     def controls(text):
-        return original_controls(text.replace(']', '］')) + [']'] * text.count(']')
+        return original_controls(text.replace('$', '＄')) + ['$'] * text.count('$')
 
     scn.controls = controls
     try:

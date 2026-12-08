@@ -14,6 +14,52 @@ import zlib
 from python.engines.kirikiri_psb import Psb
 from python.engines import kirikiri_scn as scn
 
+_CONTROL_TOKEN = re.compile(
+    r'\\\[[^\[\]\\%#$\r\n]*\]|\[[^\[\]\r\n]*\]|\\[A-Za-z]|%[^%;]*;|%r|'
+    + scn.COLOR + '|' + scn.VARIABLE
+)
+
+
+def _install_literal_closing_bracket_fallback():
+    original = scn.controls
+    if getattr(original, '_gamel10n_literal_closing_bracket', False):
+        return
+
+    def controls(text):
+        try:
+            return original(text)
+        except ValueError:
+            if ']' not in text:
+                raise
+            # Unmatched ']' outside valid inline controls is kept verbatim by
+            # save_message/visible_length (common author typo for Japanese '」').
+            # Mask only those gaps so original() still rejects '[', '\', '%', '#', '$', NUL, CR.
+            parts = []
+            pos = 0
+            changed = False
+            for match in _CONTROL_TOKEN.finditer(text):
+                gap = text[pos:match.start()]
+                if ']' in gap:
+                    gap = gap.replace(']', ' ')
+                    changed = True
+                parts.append(gap)
+                parts.append(match.group())
+                pos = match.end()
+            tail = text[pos:]
+            if ']' in tail:
+                tail = tail.replace(']', ' ')
+                changed = True
+            parts.append(tail)
+            if not changed:
+                raise
+            return original(''.join(parts))
+
+    controls._gamel10n_literal_closing_bracket = True
+    scn.controls = controls
+
+
+_install_literal_closing_bracket_fallback()
+
 
 def tokens(text):
     """Protect SCN controls, including the on-disk spelling of line breaks."""
