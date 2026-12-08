@@ -107,12 +107,12 @@ class InputFiles:
         self.overrides = {relative.casefold(): (relative, Path(path))
                           for relative, path in request.get('inputFiles', {}).items()}
         self.excluded = {relative.replace('\\', '/').casefold() for relative in request.get('excludedFiles', [])}
-        self.component_source_directory = request.get('componentSourceDirectory', '').casefold()
+        self.component_source_directories = tuple(path.casefold() for path in request.get('componentSourceDirectories', []))
 
     def is_component_source(self, relative):
-        directory = self.component_source_directory
         key = relative.casefold()
-        return bool(directory and (key == directory or key.startswith(directory + '/')))
+        return any(key == directory or key.startswith(directory + '/')
+                   for directory in self.component_source_directories)
 
     def resolve(self, relative):
         logical = safe(self.root, relative)
@@ -309,25 +309,27 @@ VALKYRIA_GUIDANCE = (
     '此时先 inspect_adapter_component(id="gdiplus-font-bridge")：固定 x86 组件支持普通导入的 GdipCreateFontFromDC/LogfontA/W，复用私有集合并保留原名 EXE、IAT 地址和 ASLR；不生成机器码补丁。动态/延迟调用或特殊字体变换须另查，不能按厂商套用固定地址。')
 
 
+REFERENCE_GUIDANCE = (
+    (('kag',), ('kirikiri', 'krkr', 'xp3', '吉里吉里', 'hxv4', 'kagex', 'psb', 'scn'),
+     'Kirikiri 脚本编码', 'engines/kirikiri.md', KIRIKIRI_SUMMARY),
+    ((), ('qlie', 'imos'), 'QLIE 方言', 'engines/qlie.md',
+     '先确认 PACK/Hash 版本与脚本方言。核对内部姓名和显示姓名（＠）、多行对白、^select 与跳转命令、^savetext；[pc,...] 可能是布局命令或显示文本，按实际语法判断，不能一律翻译或冻结。'),
+    (('bsx',), ('bishop', 'bsscript'), 'Bishop 格式区别', 'engines/bishop.md', BSSCRIPT_GUIDANCE),
+    ((), ('nekosdk', 'nekopack'), 'NekoSDK 的解析与显示分别验证', 'engines/nekosdk.md',
+     '先调用 python.archives.nekopack 的 open_pak/read_member/build_pak，以及 python.engines.nekosdk 的 extract_fields/replace_fields。字段为空可能是命令记录变体，不代表无文本；用已解包样本确认结构后只补变体。容器和往返通过后集中处理当前显示路径，避免重新搜索已解决的解包算法。若采用 VNTextProxy，固定代理版本，核对映射表索引、过滤字节和实际 EXE 字符遍历边界，再批量测试边界码位及容量；单个字形探针不证明游戏运行兼容。'),
+    (('sdt',), ('valkyria',), 'Valkyria SDT 与字体创建', 'engines/valkyria.md', VALKYRIA_GUIDANCE),
+    ((), ('cp932', 'sjis', 'shiftjis', 'jis', '字体', '编码', 'alicesoft', 'ain', 'qlie', 'imos'),
+     '中文编码与字符映射', 'guides/jis-substitution.md',
+     '先证明脚本确为 CP932。映射在整个补丁范围统一规划，避开未翻译正文、姓名、界面字及已有映射；译文缓存保留真实中文。重提取实际产物并比对修改与未修改项。编码可逆不证明原引擎接受私用码位或游戏内字形正确；不能默认部署参考项目的 DLL。'),
+)
+
+
 def reference_guidance(query):
     guidance = [dict(topic='缺口定位', localPath='guides/extending-engines.md',
                      note='分别确认容器、解码、文本语义、回填、打包、运行显示。缺 writer 或已知算法尚未实现时继续补齐当前层；没有搜索结果不是不支持的证据。')]
-    if query == 'kag' or any(term in query for term in ('kirikiri', 'krkr', 'xp3', '吉里吉里', 'hxv4', 'kagex', 'psb', 'scn')):
-        guidance.append(dict(topic='Kirikiri 脚本编码', localPath='engines/kirikiri.md', note=KIRIKIRI_SUMMARY))
-    if 'qlie' in query or 'imos' in query:
-        guidance.append(dict(topic='QLIE 方言', localPath='engines/qlie.md',
-                             note='先确认 PACK/Hash 版本与脚本方言。核对内部姓名和显示姓名（＠）、多行对白、^select 与跳转命令、^savetext；[pc,...] 可能是布局命令或显示文本，按实际语法判断，不能一律翻译或冻结。'))
-    if 'bishop' in query or 'bsscript' in query or query == 'bsx':
-        guidance.append(dict(topic='Bishop 格式区别', localPath='engines/bishop.md', note=BSSCRIPT_GUIDANCE))
-    if 'nekosdk' in query or 'nekopack' in query:
-        guidance.append(dict(topic='NekoSDK 的解析与显示分别验证', localPath='engines/nekosdk.md',
-                             note='先调用 python.archives.nekopack 的 open_pak/read_member/build_pak，以及 python.engines.nekosdk 的 extract_fields/replace_fields。字段为空可能是命令记录变体，不代表无文本；用已解包样本确认结构后只补变体。容器和往返通过后集中处理当前显示路径，避免重新搜索已解决的解包算法。若采用 VNTextProxy，固定代理版本，核对映射表索引、过滤字节和实际 EXE 字符遍历边界，再批量测试边界码位及容量；单个字形探针不证明游戏运行兼容。'))
-    if 'valkyria' in query or query == 'sdt':
-        guidance.append(dict(topic='Valkyria SDT 与字体创建', localPath='engines/valkyria.md',
-                             note=VALKYRIA_GUIDANCE))
-    if any(term in query for term in ('cp932', 'sjis', 'shiftjis', 'jis', '字体', '编码', 'alicesoft', 'ain', 'qlie', 'imos')):
-        guidance.append(dict(topic='中文编码与字符映射', localPath='guides/jis-substitution.md',
-                             note='先证明脚本确为 CP932。映射在整个补丁范围统一规划，避开未翻译正文、姓名、界面字及已有映射；译文缓存保留真实中文。重提取实际产物并比对修改与未修改项。编码可逆不证明原引擎接受私用码位或游戏内字形正确；不能默认部署参考项目的 DLL。'))
+    for exact, terms, topic, path, note in REFERENCE_GUIDANCE:
+        if query in exact or any(term in query for term in terms):
+            guidance.append(dict(topic=topic, localPath=path, note=note))
     return guidance
 
 
@@ -421,8 +423,7 @@ def reference_rank(item, key, terms):
     identity = reference_argument(item, 'id', '')
     title = reference_argument(item, 'title', '')
     aliases = reference_strings(item, 'aliases')
-    if identity == 'kirikiri':
-        aliases += ['Hxv4', 'KAGEX', 'PSB SCN']
+    aliases += REFERENCE_PROFILES.get(identity, {}).get('aliases', ())
     exact = (3 if reference_key(identity) == key else
              2 if any(reference_key(alias) == key for alias in aliases) else
              1 if terms and reference_key(title) == key else 0)
@@ -451,7 +452,7 @@ def reference_summary(item, root):
                 publicSymbols=item.get('public_symbols'),
                 scope=reference_limit(reference_argument(item, 'scope', 'Read the engine page for version and stage limits.'), 1000),
                 evidence=reference_limit(reference_argument(item, 'evidence', 'Reference only; no game verification implied.'), 1000),
-                readySupport=kirikiri_scn_support() if identity == 'kirikiri' else None)
+                readySupport=REFERENCE_PROFILES.get(identity, {}).get('summarySupport'))
 
 
 def registry_rows(archive):
@@ -633,18 +634,6 @@ def search_engine_references(request):
                 usage=REFERENCE_SEARCH_USAGE)
 
 
-def reference_patch_delivery(engine):
-    if engine == 'kirikiri':
-        return dict(module='python.archives.xp3',
-                    call="build([(name, bytes), ...], filter_name='none')",
-                    condition='现有证据已确认无过滤器及覆盖加载优先级。过滤型 XP3 沿用已验证的对应 writer，不能默认用明文包替代。')
-    if engine == 'artemis':
-        return dict(module='python.archives.pfs',
-                    call='build([(name, bytes, unknown), ...], version=observed_version, name_encoding=observed_encoding)',
-                    condition='现有证据已确认独立 PFS 数字卷及加载优先级，沿用已确认的卷版本、命名和路径规则。')
-    return None
-
-
 def eagls_support():
     return dict(component='eagls-script',
                 verifyCall=dict(tool='try_builtin_adapter', arguments=dict(format='eagls-script', directory='work', files=['sample.dat'])),
@@ -653,6 +642,25 @@ def eagls_support():
                 runtimeCondition='GBK 显示补丁是已知程序特征的参考实现；先确认实际解码、字符集与匹配条件，不按引擎名称直接套用。',
                 usage='先按索引 offset/size 取完整加密脚本成员，复用组件的 ScriptText.fields/build；只补未支持的界面字段和当前编码/运行路径。',
                 identity='resourcePath 指外层 PAK，成员放入 locator/context。speaker_refs 表示姓名字段或变量引用；译后姓名不能直接充当稳定 speaker 身份。')
+
+
+REFERENCE_PROFILES = {
+    'kirikiri': {
+        'aliases': ('Hxv4', 'KAGEX', 'PSB SCN'),
+        'summarySupport': kirikiri_scn_support(),
+        'details': dict(readySupport=kirikiri_scn_support(), fontLayout=KIRIKIRI_FONT_LAYOUT),
+        'patchDelivery': dict(module='python.archives.xp3',
+                              call="build([(name, bytes), ...], filter_name='none')",
+                              condition='现有证据已确认无过滤器及覆盖加载优先级。过滤型 XP3 沿用已验证的对应 writer，不能默认用明文包替代。'),
+    },
+    'artemis': {
+        'patchDelivery': dict(module='python.archives.pfs',
+                              call='build([(name, bytes, unknown), ...], version=observed_version, name_encoding=observed_encoding)',
+                              condition='现有证据已确认独立 PFS 数字卷及加载优先级，沿用已确认的卷版本、命名和路径规则。'),
+    },
+    'valkyria': {'details': dict(runtimeGuidance=VALKYRIA_GUIDANCE)},
+    'eagls': {'details': dict(readySupport=eagls_support())},
+}
 
 
 def inspect_engine_reference(request):
@@ -675,14 +683,9 @@ def inspect_engine_reference(request):
             result['guideDirectory'] = directory
         result.update(engine=engine, publicSymbols=selected.get('public_symbols'),
                       pythonModules=reference_strings(selected, 'python_references'),
-                      readySupport=kirikiri_scn_support() if engine == 'kirikiri' else None,
-                      fontLayout=KIRIKIRI_FONT_LAYOUT if engine == 'kirikiri' else None,
-                      usage=REFERENCE_INSPECT_USAGE)
-        if engine == 'valkyria':
-            result['runtimeGuidance'] = VALKYRIA_GUIDANCE
-        if engine == 'eagls':
-            result['readySupport'] = eagls_support()
-        delivery = reference_patch_delivery(reference_argument(selected, 'id').lower())
+                      readySupport=None, fontLayout=None, usage=REFERENCE_INSPECT_USAGE)
+        result.update(REFERENCE_PROFILES.get(engine, {}).get('details', {}))
+        delivery = REFERENCE_PROFILES.get(reference_argument(selected, 'id').lower(), {}).get('patchDelivery')
         if delivery:
             result['patchDelivery'] = dict(delivery,
                 usage='仅输出修改成员及必要伴随资源，原资源＋补丁联合复提并保留文本身份；沿用现有验收阶段。',
@@ -1189,102 +1192,15 @@ def archive_template_probe(request):
     from importlib import import_module
     sys.path[:0] = [str(Path(request['components']).parent), request['library']]
     adapter = import_module('components.' + request['module'])
-    result = adapter.execute(dict(operation='probe', sourceDirectory=request['root'],
-                                  resourceFiles=request['files'], templateId=request.get('templateId')))
-    if request.get('templateId') == 'qlie-pack31-imos':
-        from components import qlie_samples
-        uninstall = qlie_samples.inspect_uninstall_archive(Path(request['root']), request['files'])
-        if uninstall is not None:
-            result['uninstallArchive'] = uninstall
-    return result
+    probe = getattr(adapter, 'host_probe', adapter.execute)
+    return probe(dict(operation='probe', sourceDirectory=request['root'],
+                      resourceFiles=request['files'], templateId=request.get('templateId')))
 
 
 def archive_samples(request):
-    sys.path.insert(0, request['library'])
-    maximum_member = 2 << 20
-    format_name = request['format']
-    if format_name == 'Qlie':
-        sys.path.insert(0, str(Path(request['components']).parent))
-        from components import qlie_samples
-        return qlie_samples.probe(request)
-    archive = Path(request['archive'])
-    output = Path(request['directory'])
-    requested = request.get('members')
-    if format_name in ('Ethornell', 'CatSystem', 'Yuris', 'NekoSDK', 'willplus-wsc') and requested is None:
-        sys.path.insert(0, str(Path(request['components']).parent))
-        from components import engine_archive
-        return engine_archive.script_samples(format_name, archive, output, request.get('executables'))
-    with archive.open('rb') as stream:
-        if format_name == 'ArtemisAst':
-            from python.archives import pfs
-            index = pfs.read_index(stream, max_index_size=8 << 20)
-            if index.version != 8:
-                return dict(status='unsupported-version', version=index.version)
-            entries = index.entries
-            suffix = '.ast'
-            target_size = 128 << 10
-            version = index.version
-            index_bytes = index.index_end + 4
-        elif format_name == 'eagls-script' and requested is None:
-            from python.archives import eagls
-            from python.common.safety import Limits
-            index_path = Path(request['index'])
-            with index_path.open('rb') as source:
-                index_data = source.read((2 << 20) + 1)
-            if len(index_data) > 2 << 20:
-                return dict(status='index-too-large')
-            limits = Limits(max_entries=20_000)
-            package_size = os.fstat(stream.fileno()).st_size
-            layouts = []
-            for long_offsets in (False, True):
-                try:
-                    _, members = eagls.read_index(
-                        index_data, package_size, key=eagls.DEFAULT_INDEX_KEY,
-                        long_offsets=long_offsets, limits=limits)
-                    layouts.append((long_offsets, members))
-                except ValueError:
-                    continue
-            if len(layouts) != 1:
-                return dict(status='index-layout-unconfirmed')
-            long_offsets, entries = layouts[0]
-            suffix = '.dat'
-            target_size = 32 << 10
-            version = '64-bit-offsets' if long_offsets else '32-bit-offsets'
-            index_bytes = len(index_data)
-        else:
-            raise ValueError('unsupported archive sample request')
-
-        eligible = [entry for entry in entries
-                    if entry.name.lower().endswith(suffix) and 0 < entry.size <= maximum_member]
-        if requested is not None:
-            # Preserve the archive name and entry names for adapter IDs during a repair.
-            selected = {entry.name: entry for entry in eligible if entry.name in requested}
-            if len(selected) != len(requested):
-                return dict(status='member-unavailable')
-            payloads = [(name, pfs.read_member(stream, index, selected[name],
-                                             max_stored_size=maximum_member).data)
-                        for name in requested]
-            with (output / 'fixture.pfs').open('xb') as destination:
-                destination.write(pfs.build(payloads, version=index.version,
-                                            name_encoding=index.name_encoding))
-            return dict(status='sampled')
-        eligible.sort(key=lambda entry: (abs(entry.size - target_size), entry.name))
-        samples = []
-        for entry in eligible[:3]:
-            if format_name == 'ArtemisAst':
-                data = pfs.read_member(stream, index, entry, max_stored_size=maximum_member).data
-            else:
-                stream.seek(entry.offset)
-                data = stream.read(entry.size)
-                if len(data) != entry.size:
-                    raise ValueError('SCPACK member is truncated')
-            path = f'{len(samples)}{suffix}'
-            with (output / path).open('xb') as destination:
-                destination.write(data)
-            samples.append(dict(member=entry.name, path=path, bytes=len(data)))
-    return dict(status='sampled' if samples else 'no-script-member',
-                version=version, indexBytes=index_bytes, samples=samples,
-                memberBytesRead=sum(sample['bytes'] for sample in samples))
+    sys.path[:0] = [str(Path(request['components']).parent), request['library']]
+    from components import archive_samples as sampling
+    return sampling.execute(request)
 
 
 def system_ansi_code_page():

@@ -1,8 +1,7 @@
 //! Extraction compatibility and resource roundtrip verification.
 use super::*;
-use crate::protocol::{BuildResult, OP_BUILD, VALIDATION_CONTEXT_VERSION};
+use crate::protocol::{BuildResult, EXE_EXTENSION, OP_BUILD, VALIDATION_CONTEXT_VERSION};
 use gamel10n_translation::SharedTextGroups;
-use std::borrow::Cow;
 
 const PHASE_ORIGINAL_RESOURCE_CHECK: &str = "original-resource-check";
 const PHASE_INITIAL_EXTRACTION: &str = "initial-extraction";
@@ -98,7 +97,7 @@ struct Verification<'a> {
     probe: Option<&'a ProbeResult>,
     cancellation: &'a CancellationToken,
     progress: ProgressCallback<'a>,
-    display_check: Option<&'a display::QlieDisplay>,
+    display_check: Option<&'a dyn display::DisplayCheck>,
     glyph_repair: Option<&'a glyph_repair::GlyphRepair>,
     failed_build_translations: Option<&'a BTreeMap<String, String>>,
     target_language: Option<&'a str>,
@@ -311,7 +310,7 @@ impl EngineService {
         let display_check = if full_build_only {
             None
         } else {
-            display::QlieDisplay::detect(adapter, source_directory, resources, &Default::default())?
+            display::detect(adapter, source_directory, resources, &Default::default())?
         };
         let mut run = Verification {
             service: self,
@@ -323,7 +322,7 @@ impl EngineService {
             probe,
             cancellation,
             progress,
-            display_check: display_check.as_ref(),
+            display_check: display_check.as_deref(),
             glyph_repair,
             failed_build_translations,
             target_language,
@@ -476,11 +475,8 @@ impl Verification<'_> {
                 self.cancellation,
             )
             .await?;
-        self.result.accepts_validation_context = matches!(
-            self.adapter,
-            AdapterHandle::Python { .. } | AdapterHandle::BuiltinKirikiriSmil
-        ) && response.validation_context_version
-            == Some(VALIDATION_CONTEXT_VERSION);
+        self.result.accepts_validation_context = builtins::checks_resource_scope(self.adapter)
+            && response.validation_context_version == Some(VALIDATION_CONTEXT_VERSION);
         let mut extracted = response
             .extraction
             .ok_or_else(|| EngineError::Protocol("缺少提取结果。".into()))?;
@@ -516,7 +512,8 @@ impl Verification<'_> {
             let mut translations = full_roundtrip_translations(units, &groups)?;
             include_glyph_translations(
                 &mut translations,
-                self.glyph_repair.filter(|_| self.glyph_stage == Some(stage)),
+                self.glyph_repair
+                    .filter(|_| self.glyph_stage == Some(stage)),
                 stage,
                 units,
                 &groups,
@@ -548,7 +545,8 @@ impl Verification<'_> {
             };
             include_glyph_translations(
                 &mut translations,
-                self.glyph_repair.filter(|_| self.glyph_stage == Some(stage)),
+                self.glyph_repair
+                    .filter(|_| self.glyph_stage == Some(stage)),
                 stage,
                 units,
                 &groups,
@@ -567,7 +565,9 @@ impl Verification<'_> {
             if self.replay_stage == Some(stage) {
                 self.result.diagnostics.push(format!(
                     "已通过失败补丁的 {} 条真实译文回填与回读验收。",
-                    replay.as_ref().map_or(0, |(_, translations)| translations.len())
+                    replay
+                        .as_ref()
+                        .map_or(0, |(_, translations)| translations.len())
                 ));
             }
         }
@@ -923,11 +923,12 @@ impl Verification<'_> {
         overlay: bool,
     ) -> Result<(), EngineError> {
         let stage_label = stage.label();
+        let policy = verification_policy::for_adapter(self.adapter);
         let after: BTreeMap<_, _> = reextracted
             .units
             .iter()
             .filter(|unit| !unit.source_text.trim().is_empty())
-            .map(|unit| (verification_key(self.adapter, unit), unit))
+            .map(|unit| ((policy.unit_key)(unit), unit))
             .collect();
         if after.len() != units.len() {
             self.issue = Some(
@@ -939,30 +940,23 @@ impl Verification<'_> {
             )));
         }
         for unit in units {
-            let actual = after
-                .get(&verification_key(self.adapter, unit))
-                .ok_or_else(|| {
-                    self.issue = Some(
-                        crate::VerificationIssue::new(
-                            crate::VerificationIssueCode::MissingUnit,
-                            self.phase,
-                        )
-                        .at(&unit.resource_path, Some(&unit.id)),
-                    );
-                    EngineError::Rejected(format!("回填丢失文本 ID：{}", unit.id))
-                })?;
+            let actual = after.get(&(policy.unit_key)(unit)).ok_or_else(|| {
+                self.issue = Some(
+                    crate::VerificationIssue::new(
+                        crate::VerificationIssueCode::MissingUnit,
+                        self.phase,
+                    )
+                    .at(&unit.resource_path, Some(&unit.id)),
+                );
+                EngineError::Rejected(format!("回填丢失文本 ID：{}", unit.id))
+            })?;
             let expected = translations.get(&unit.id).unwrap_or(&unit.source_text);
-            let builtin_sfa = matches!(self.adapter, AdapterHandle::BuiltinSfa16);
-            let expected = if builtin_sfa && stage != RoundtripStage::Original {
-                Cow::Owned(expected.replace('・', "·").replace('♪', "～"))
-            } else {
-                Cow::Borrowed(expected.as_str())
-            };
+            let expected = (policy.expected_text)(expected, stage != RoundtripStage::Original);
             if actual.source_text != expected
                 || actual.resource_path != unit.resource_path
                 || actual.locator != unit.locator
                 || (overlay && actual.context != unit.context)
-                || (!builtin_sfa && actual.speaker != unit.speaker)
+                || (policy.compare_speaker && actual.speaker != unit.speaker)
                 || actual.kind != unit.kind
                 || actual.shared_text_group != unit.shared_text_group
                 || token_set(actual) != token_set(unit)
@@ -976,7 +970,13 @@ impl Verification<'_> {
                 };
                 let mismatch = crate::VerificationIssue::new(code, self.phase)
                     .at(&unit.resource_path, Some(&unit.id))
-                    .unit_difference(unit, Some(actual), &expected, overlay, !builtin_sfa);
+                    .unit_difference(
+                        unit,
+                        Some(actual),
+                        &expected,
+                        overlay,
+                        policy.compare_speaker,
+                    );
                 if self.phase == PHASE_PARTIAL_REEXTRACTION && !overlay {
                     self.result.archive_member_retry = ArchiveMemberRetry::for_speaker_difference(
                         &mismatch,

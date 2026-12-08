@@ -16,13 +16,15 @@ use crate::{
     vntextpatch::{ADAPTER_VERSION, BUILTIN_FORMATS, BuiltinFormat, adapter_id},
 };
 
+mod families;
 mod kirikiri;
+pub(crate) use families::{
+    BSSCRIPT_GUIDANCE, QLIE_FILEPACK_FOOTER_BYTES, archive_samples, coverage_extensions,
+    filepack_version, uncovered_script_name,
+};
 mod resource_routes;
 
 pub(crate) const DISCOVERY_REVISION: u64 = 27;
-const CONTAINERS: &[&str] = &[
-    "xp3", "rpa", "rpyc", "pack", "pak", "arc", "ypf", "int", "pfs",
-];
 const GENERIC: &[&str] = &[
     "", "dat", "txt", "bin", "map", "s", "sc", "src", "nut", "tjs",
 ];
@@ -42,13 +44,6 @@ pub(crate) const KIRIKIRI_SUMMARY: &str = concat!(
     "首次试译优先用已定位的对白字体核对译文字形。索引与样式配置仍无法定位且无异常证据时，记录样句供实机确认。发现缺字时比较候选的笔画粗细，",
     "沿对白图层核对测宽、绘制及存档恢复后的字体。按名称换系统字体时核对当前启动环境可识别的家族名，详见 reference/Kirikiri_text_encoding.md。",
 );
-pub(crate) const BSSCRIPT_GUIDANCE: &str = concat!(
-    "BSScript Rev.6 不是 Bishop GSC 或 KaGuYa 的同一脚本格式，不能按厂商或可见日文直接套解析器。",
-    "先确认头部各段边界、字符串偏移表与池；已有读写和原字节往返结论时直接复用，继续按指令引用区分对白、名称、选择项与资源路径。",
-    "严格 CP932 无法编码简体中文是预期限制；用 inspect_pe_imports 查询实际字体/编码导入和候选调用位置，再确认字节遍历、字符范围及字形路径。",
-    "可检查 cp932-glyph-map 组件，但须验证当前引擎的可用码位和字体映射，不能仅改成 CP936 或把尚未实现的环节判为不支持。"
-);
-
 /// Attach renderer-specific checks only when the returned import page supplies evidence.
 pub(crate) fn annotate_font_imports(result: &mut Value) {
     let imports: Vec<_> = result["imports"]
@@ -109,46 +104,6 @@ fn priority(path: &str) -> u8 {
         "cfg" | "config" | "system" | "gameexe" => 1,
         _ => 2,
     }
-}
-
-fn ai5v_dictionary_header(head: &[u8]) -> bool {
-    let Some(size) = head.first_chunk::<2>().map(|raw| u16::from_le_bytes(*raw)) else {
-        return false;
-    };
-    let size = usize::from(size);
-    if !(4..=258).contains(&size) || size % 2 != 0 {
-        return false;
-    }
-    head.get(2..size).is_some_and(|dictionary| {
-        dictionary.chunks_exact(2).all(|pair| {
-            matches!(pair[0], 0x81..=0x9f | 0xe0..=0xfc)
-                && matches!(pair[1], 0x40..=0x7e | 0x80..=0xfc)
-        })
-    })
-}
-
-fn whale_dat_header(head: &[u8]) -> bool {
-    let Some(count) = head
-        .first_chunk::<4>()
-        .map(|raw| u32::from_le_bytes(*raw) ^ 0x26ac_a46e)
-    else {
-        return false;
-    };
-    (1..=10_000).contains(&count) && head.len() >= 25 && (head[12] ^ head[4]) <= 2
-}
-
-fn will_wsc_directory(head: &[u8]) -> bool {
-    let Some((count, directory)) = head.split_first_chunk::<4>() else {
-        return false;
-    };
-    let groups = u32::from_le_bytes(*count) as usize;
-    (1..=255).contains(&groups)
-        && directory.chunks_exact(12).take(groups).any(|row| {
-            row[..4].eq_ignore_ascii_case(b"WSC\0")
-                && row[4..8] != [0; 4]
-                && u32::from_le_bytes([row[8], row[9], row[10], row[11]]) as usize
-                    >= 4 + groups * 12
-        })
 }
 
 fn diagnostic(error: impl std::fmt::Display) -> String {
@@ -227,12 +182,11 @@ impl Candidate {
                 "待补足：封包的解包／回包，或游戏可加载的松散资源覆盖方式；尚未检查封包内脚本。",
             );
         }
-        if self.container && self.format.key == "KirikiriKs" {
-            missing.push("待确认包内脚本：KS／SOC／TJS 使用对应内置解析器；PSB SCN 使用 kirikiri-scn-text 组件。封包或过滤器失败不代表脚本解析器不可用。");
-        }
-        if self.compiled || self.container && self.format.key == "Renpy" {
-            missing.push("待确认：源码／编译脚本与加载顺序；RPYC2 可走固定模板，未知槽、对象结构或混用资源仍需调查。");
-        }
+        missing.extend(families::capability_hints(
+            self.format.key,
+            self.container,
+            self.compiled,
+        ));
         json!({"format":self.format.key,"adapterId":adapter_id(self.format.key),"name":self.format.name,"evidenceKind":self.evidence[0].kind,
             "evidence":self.evidence.iter().map(|item|format!("{}：{}",item.path,item.detail)).collect::<Vec<_>>(),
             "sampleFiles":self.evidence.iter().map(|item|&item.path).collect::<Vec<_>>(),"missingCapabilities":missing})
@@ -260,176 +214,6 @@ fn add(
             compiled: false,
         })
         .add(path, kind, detail, container, compiled);
-}
-
-pub(crate) const QLIE_FILEPACK_FOOTER_BYTES: usize = 28;
-
-pub(crate) fn filepack_version(tail: &[u8]) -> Option<&str> {
-    let signature = tail
-        .get(tail.len().checked_sub(QLIE_FILEPACK_FOOTER_BYTES)?..)?
-        .get(..16)?;
-    let version = signature
-        .strip_prefix(b"FilePackVer")?
-        .strip_suffix(b"\0\0")?;
-    if version.len() == 3
-        && version[0].is_ascii_digit()
-        && version[1] == b'.'
-        && version[2].is_ascii_digit()
-    {
-        std::str::from_utf8(version).ok()
-    } else {
-        None
-    }
-}
-
-fn identify(head: &[u8], tail: &[u8]) -> Option<(&'static str, String, bool)> {
-    if head.starts_with(b"XP3\r\n \n\x1a\x8bg\x01") {
-        return Some((
-            "KirikiriKs",
-            "文件头匹配 XP3 签名（58 50 33 0D 0A 20 0A 1A 8B 67 01）".into(),
-            true,
-        ));
-    }
-    if head.starts_with(b"RPA-2.0 ") || head.starts_with(b"RPA-3.0 ") {
-        return Some(("Renpy", "文件头匹配 RPA-2.0／RPA-3.0 封包签名".into(), true));
-    }
-    if head.starts_with(b"ARC-3.0 ") {
-        return Some(("Renpy", "文件头匹配 ARC-3.0 封包签名".into(), true));
-    }
-    if head.starts_with(b"RENPY RPC2") {
-        return Some((
-            "Renpy",
-            "文件头匹配 RPYC2；可通过固定模板验证编译脚本文本回填，无需反编译源码".into(),
-            false,
-        ));
-    }
-    if let Some(version) = filepack_version(tail) {
-        return Some((
-            "Qlie",
-            format!("文件末尾 -28 字节处匹配 FilePackVer{version}"),
-            true,
-        ));
-    }
-    let signatures: &[(&[u8], &str, &str, bool, usize)] = &[
-        (
-            b"MajiroArcV1.000\0",
-            "Majiro",
-            "文件头匹配 MajiroArc 封包签名",
-            true,
-            0,
-        ),
-        (
-            b"MajiroArcV2.000\0",
-            "Majiro",
-            "文件头匹配 MajiroArc 封包签名",
-            true,
-            0,
-        ),
-        (
-            b"MajiroArcV3.000\0",
-            "Majiro",
-            "文件头匹配 MajiroArc 封包签名",
-            true,
-            0,
-        ),
-        (b"YPF\0", "Yuris", "文件头匹配 YPF 封包签名", true, 8),
-        (b"KIF\0", "CatSystem", "文件头匹配 KIF 封包签名", true, 8),
-        (
-            b"PackFile    ",
-            "Ethornell",
-            "文件头匹配 PackFile 封包签名",
-            true,
-            0,
-        ),
-        (
-            b"BURIKO ARC20",
-            "Ethornell",
-            "文件头匹配 BURIKO ARC20 封包签名",
-            true,
-            0,
-        ),
-        (
-            b"CatScene",
-            "CatSystem",
-            "文件头匹配 CatScene 脚本签名",
-            false,
-            0,
-        ),
-        (
-            b"[SCR-MESSAGE]ver4.0",
-            "Kaguya",
-            "文件头匹配 [SCR-MESSAGE]ver4.0 消息表签名",
-            false,
-            0,
-        ),
-        (
-            b"BurikoCompiledScriptVer1.00\0",
-            "Ethornell",
-            "文件头匹配 BurikoCompiledScriptVer1.00 脚本签名",
-            false,
-            0,
-        ),
-        (
-            b"TJS2100\0",
-            "KirikiriTjs",
-            "文件头匹配 TJS2100 编译脚本签名",
-            false,
-            0,
-        ),
-        (
-            b"MajiroObjV1.000\0",
-            "Majiro",
-            "文件头匹配 MajiroObj 脚本签名",
-            false,
-            0,
-        ),
-        (
-            b"MajiroObjX1.000\0",
-            "Majiro",
-            "文件头匹配 MajiroObj 脚本签名",
-            false,
-            0,
-        ),
-        (
-            b"SHSysSC\0",
-            "ShSystem",
-            "文件头匹配 SHSysSC 脚本签名",
-            false,
-            0,
-        ),
-        (
-            b"ASB\0\0",
-            "ArtemisAsb",
-            "文件头匹配 ASB 脚本签名",
-            false,
-            9,
-        ),
-        (
-            b"SYS4",
-            "Age",
-            "文件头匹配 ArcGameEngine SYS4 签名（不是 System4 AIN）",
-            false,
-            8,
-        ),
-        (
-            b"YSTB",
-            "Yuris",
-            "文件头匹配 YU-RIS YSTB／YSCF 脚本签名",
-            false,
-            8,
-        ),
-        (
-            b"YSCF",
-            "Yuris",
-            "文件头匹配 YU-RIS YSTB／YSCF 脚本签名",
-            false,
-            8,
-        ),
-    ];
-    signatures
-        .iter()
-        .find(|(signature, _, _, _, minimum)| head.len() >= *minimum && head.starts_with(signature))
-        .map(|(_, key, detail, container, _)| (*key, (*detail).into(), *container))
 }
 
 /// Inspects only file names and at most 128 bounded header/footer pairs, never parser output.
@@ -583,13 +367,9 @@ fn inspect_builtin_files(
                     continue;
                 }
                 let ext = extension(&name);
-                if matches!(ext.as_str(), "scn" | "psb" | "script" | "swf" | "ain")
+                if families::wants_file(&name, &ext)
                     || resource_routes::wants_file(&name, &ext)
-                    || name == "scpack.idx"
-                    || name.rsplit_once(".pfs.").is_some_and(|(_, suffix)| {
-                        suffix.len() == 3 && suffix.bytes().all(|byte| byte.is_ascii_digit())
-                    })
-                    || CONTAINERS.contains(&ext.as_str())
+                    || families::CONTAINER_EXTENSIONS.contains(&ext.as_str())
                     || BUILTIN_FORMATS
                         .iter()
                         .any(|format| format.extensions.contains(&ext.as_str()))
@@ -614,7 +394,16 @@ fn inspect_builtin_files(
             break;
         }
     }
-    let tyrano = crate::tyrano::TyranoData::from_resources(root, &files);
+    let excluded_hints: BTreeMap<_, _> = BUILTIN_FORMATS
+        .iter()
+        .filter_map(|format| {
+            let excluded =
+                crate::vntextpatch::incompatible_resources_with(format.key, &files, |path| {
+                    resolve_relative(root, path).is_ok_and(|file| file.is_file())
+                });
+            (!excluded.is_empty()).then_some((format.key, excluded))
+        })
+        .collect();
     let mut ordered: Vec<_> = files.iter().collect();
     ordered.sort_by_key(|path| (priority(path), path.split('/').count(), path.to_lowercase()));
     let mut extension_counts = BTreeMap::new();
@@ -630,7 +419,7 @@ fn inspect_builtin_files(
     samples.sort_by_key(|(index, path)| {
         (
             *index,
-            !CONTAINERS.contains(&extension(path).as_str()),
+            !families::CONTAINER_EXTENSIONS.contains(&extension(path).as_str()),
             path.to_lowercase(),
         )
     });
@@ -644,20 +433,10 @@ fn inspect_builtin_files(
     }
     let mut candidates = BTreeMap::new();
     let mut identified = BTreeSet::new();
-    let mut neko = Vec::new();
-    let mut nekosdk_scripts = Vec::new();
-    let mut ai5v_samples = Vec::new();
-    let mut whale_archives = Vec::new();
-    let mut whale_scripts = Vec::new();
-    let mut bsscript = Vec::new();
-    let mut scn = Vec::new();
+    let mut supplemental_samples = families::Samples::default();
     let mut components = Vec::new();
     let sample_discoveries = crate::adaptation::components::sample_discoveries()?;
     let mut declared_samples = BTreeMap::<String, Vec<String>>::new();
-    let mut flash_movies = Vec::new();
-    let mut ain_scripts = Vec::new();
-    let mut pfs_archives = Vec::new();
-    let mut script_archives = Vec::new();
     let mut resource_routes = resource_routes::Routes::default();
     for (_, path) in samples {
         if cancellation.is_cancelled() {
@@ -704,88 +483,14 @@ fn inspect_builtin_files(
         if let Some(component) = kirikiri::dialogue_font_sample(path, &head) {
             components.push(component);
         }
-        if extension(path) == "swf"
-            && head.len() >= 8
-            && head[3] >= 8
-            && matches!(&head[..3], b"FWS" | b"CWS")
-            && flash_movies.len() < 4
-        {
-            flash_movies.push(path.clone());
-        }
-        if extension(path) == "ain" && head.starts_with(b"AI2\0") && ain_scripts.len() < 4 {
-            ain_scripts.push(path.clone());
-        }
-        if head.starts_with(b"pf8") && pfs_archives.len() < 2 {
-            pfs_archives.push(path.clone());
-        }
-        let archive_format =
-            if let Some(format) = crate::adaptation_assets::archive_index_format(&head) {
-                Some(format)
-            } else if head.starts_with(b"PackFile    ") || head.starts_with(b"BURIKO ARC20") {
-                Some("Ethornell")
-            } else if head.starts_with(b"KIF\0") {
-                Some("CatSystem")
-            } else if head.starts_with(b"YPF\0")
-                && crate::adaptation_assets::YPF_VERSIONS
-                    .iter()
-                    .any(|v| head.get(4..8) == Some(&v.to_le_bytes()))
-            {
-                Some("Yuris")
-            } else if extension(path) == "arc" && will_wsc_directory(&head) {
-                Some("willplus-wsc")
-            } else if head.starts_with(b"NEKOPACK4A") {
-                Some("NekoSDK")
-            } else {
-                None
-            };
-        if let Some(format) = archive_format {
-            let hint = crate::adaptation_assets::archive_has_script_hint(format, &head);
-            script_archives.push((hint, json!({"format":format,"archive":path})));
-        }
-        if head.starts_with(b"PSB\0") {
-            scn.push(path.clone());
+        let (claimed, terminal) = supplemental_samples.observe(path, &ext, &head);
+        if claimed {
             identified.insert(path.to_lowercase());
+        }
+        if terminal {
             continue;
         }
-        if head.starts_with(b"BSScript Rev.6\0") {
-            bsscript.push(path.clone());
-            identified.insert(path.to_lowercase());
-        }
-        if [
-            b"NEKOPACK4A".as_slice(),
-            b"NEKOPACK4S",
-            b"NEKOSDK_ADVSCRIPT2",
-        ]
-        .iter()
-        .any(|magic| head.starts_with(magic))
-        {
-            neko.push(path.clone());
-            identified.insert(path.to_lowercase());
-        }
-        if head.starts_with(b"NEKOSDK_ADVSCRIPT2\0") && nekosdk_scripts.len() < 4 {
-            nekosdk_scripts.push(path.clone());
-        }
-        if ai5v_samples.len() < 2 && extension(path) == "mes" && ai5v_dictionary_header(&head) {
-            ai5v_samples.push(path.clone());
-        }
-        if whale_archives.len() < 4 && extension(path) == "dat" && whale_dat_header(&head) {
-            whale_archives.push(path.clone());
-            identified.insert(path.to_lowercase());
-        }
-        if whale_scripts.len() < 2
-            && extension(path) == "script"
-            && !head.is_empty()
-            && !head.contains(&0)
-            && Path::new(path)
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .is_some_and(|stem| {
-                    stem.len() == 16 && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
-                })
-        {
-            whale_scripts.push(path.clone());
-        }
-        if let Some((key, detail, container)) = identify(&head, &tail) {
+        if let Some((key, detail, container, compiled)) = families::identify(&head, &tail) {
             add(
                 &mut candidates,
                 key,
@@ -797,7 +502,7 @@ fn inspect_builtin_files(
                 },
                 &detail,
                 container,
-                head.starts_with(b"RENPY RPC2"),
+                compiled,
             );
             identified.insert(path.to_lowercase());
         }
@@ -810,54 +515,44 @@ fn inspect_builtin_files(
             continue;
         }
         let ext = extension(path);
-        match ext.as_str() {
-            "xp3" => add(
+        if let Some(hint) = families::EXTENSION_HINTS
+            .iter()
+            .find(|hint| hint.extension == ext)
+        {
+            add(
                 &mut candidates,
-                "KirikiriKs",
+                hint.format,
                 path,
-                "container-extension-hint",
-                "只有 .xp3 后缀线索，未确认 XP3 签名",
-                true,
-                false,
-            ),
-            "rpa" => add(
-                &mut candidates,
-                "Renpy",
-                path,
-                "container-extension-hint",
-                "只有 .rpa 后缀线索，未确认 RPA 签名",
-                true,
-                false,
-            ),
-            "rpyc" => add(
-                &mut candidates,
-                "Renpy",
-                path,
-                "extension-hint",
-                ".rpyc 编译脚本后缀；需确认是否为固定流程支持的 RPYC2",
-                false,
-                true,
-            ),
-            _ if !GENERIC.contains(&ext.as_str()) => {
-                for format in BUILTIN_FORMATS
-                    .iter()
-                    .filter(|format| format.extensions.contains(&ext.as_str()))
+                if hint.container {
+                    "container-extension-hint"
+                } else {
+                    "extension-hint"
+                },
+                hint.detail,
+                hint.container,
+                hint.compiled,
+            );
+        } else if !GENERIC.contains(&ext.as_str()) {
+            for format in BUILTIN_FORMATS
+                .iter()
+                .filter(|format| format.extensions.contains(&ext.as_str()))
+            {
+                if excluded_hints
+                    .get(format.key)
+                    .is_some_and(|excluded| excluded.contains(path))
                 {
-                    if format.key == "KirikiriKs" && tyrano.contains(path) {
-                        continue;
-                    }
-                    add(
-                        &mut candidates,
-                        format.key,
-                        path,
-                        "extension-hint",
-                        &format!("只有 .{ext} 后缀线索，尚未解析内容"),
-                        false,
-                        false,
-                    );
+                    continue;
                 }
+                add(
+                    &mut candidates,
+                    format.key,
+                    path,
+                    "extension-hint",
+                    &format!("只有 .{ext} 后缀线索，尚未解析内容"),
+                    false,
+                    false,
+                );
             }
-            _ => {}
         }
     }
     if candidates.len() > 6 {
@@ -874,127 +569,41 @@ fn inspect_builtin_files(
             candidate.format.key,
         )
     });
-    let mut result: Vec<_> = ordered.into_iter().take(6).map(Candidate::value).collect();
-    let eagls_pairs: Vec<_> = files
-        .iter()
-        .filter(|path| {
-            Path::new(path)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case("SCPACK.idx"))
-        })
-        .filter_map(|index| {
-            let pak = Path::new(index)
-                .with_file_name("SCPACK.pak")
-                .to_string_lossy()
-                .replace('\\', "/");
-            files
-                .iter()
-                .find(|file| file.eq_ignore_ascii_case(&pak))
-                .map(|pak| json!({"index":index,"archive":pak}))
-        })
-        .take(2)
-        .collect();
-    if !eagls_pairs.is_empty() {
-        result.insert(0,json!({"format":"Eagls","adapterId":"reference.eagls","name":"EAGLS / ALIS SCPACK",
-            "evidenceKind":"container-pair","evidence":["同目录存在 SCPACK.idx 与 SCPACK.pak；仅为配对线索，须校验索引、成员边界及脚本参数。"],
-            "archivePairs":eagls_pairs,"scriptComponent":"eagls-script",
-            "missingCapabilities":["优先复用 automaticArchiveTrials 的索引、成员和脚本试验结果。","用 **/SCPACK.idx 和 **/SCPACK.pak 限定候选，probe 与暂存使用同目录的已验证脚本对。媒体包可能共享索引结构，按成员的脚本证据选择 requiredFiles。","resourcePath 指外层 PAK，成员身份放入 locator/context；界面文字、姓名引用与运行编码须单独确认。"]}));
-    }
-    if !neko.is_empty() {
-        neko.sort_by_key(|path| (priority(path), path.to_lowercase()));
-        neko.truncate(4);
-        result.insert(0,json!({"format":"NekoSDK","adapterId":"reference.nekosdk","name":"NekoSDK / NEKOPACK4 / ADVSCRIPT2","evidenceKind":"format-signature",
-            "evidence":["文件头匹配 NEKOPACK4A/S 或 NEKOSDK_ADVSCRIPT2。复用首轮 archive.nekopack4a 成员试验或对完整成员试用 nekosdk-script。"],"sampleFiles":neko,
-            "scriptComponent":"nekosdk-script",
-            "missingCapabilities":["NEKOPACK4A 脚本可用 nekopack4a-advscript2 模板按记录读写。选项、界面资源和译文显示须分别确认。"]}));
-    }
-    if !flash_movies.is_empty() {
-        let template = crate::adaptation_assets::FLASH_POOL_TEMPLATE;
-        result.push(json!({"format":"FlashAvm1","adapterId":format!("template.{template}"),"name":"Flash SWF",
-            "evidenceKind":"movie-container","sampleFiles":flash_movies,"scriptComponent":"flash-avm1",
-            "evidence":["FWS/CWS 文件头，仅为容器线索。按顶层动作及常量池确认 AVM1 文本。"],
-            "template":template,"missingCapabilities":["嵌套影片、独立界面和中文运行显示需核对。"]}));
-    }
-    if !ain_scripts.is_empty() {
-        let template = crate::adaptation_assets::SYSTEM4_AIN_TEMPLATE;
-        result.push(json!({"format":"System4Ain","adapterId":format!("template.{template}"),
-            "name":"AliceSoft System4 AIN","evidenceKind":"script-signature","sampleFiles":ain_scripts,
-            "evidence":[".ain 文件头匹配 AI2，按解压后的 VERS、CODE 和 MSG1 表确认布局。"],
-            "scriptComponent":"system4-ain","template":template,
-            "missingCapabilities":["核对独立界面文字、EX 和字库及游戏内显示。"]}));
-    }
-    if !bsscript.is_empty() {
-        bsscript.truncate(4);
-        result.insert(0,json!({"format":"BSScriptRev6","adapterId":"reference.bsscript-rev6","name":"BSScript Rev.6","evidenceKind":"script-signature",
-            "evidence":["文件头匹配 BSScript Rev.6；这是格式线索，尚未内置完整适配器。",BSSCRIPT_GUIDANCE],"sampleFiles":bsscript,"missingCapabilities":["指令引用分类、变长回填和中文运行支持仍需验证。"]}));
-    }
-    if !whale_archives.is_empty() {
-        result.insert(0,json!({"format":"Whale","adapterId":"reference.whale","name":"Whale DAT v2",
-            "evidenceKind":"container-header","evidence":["DAT 的成员计数与首项类型符合 CRC64 索引布局，请用 archive.whale-dat 验证索引。"],
-            "sampleFiles":whale_archives,"archiveComponent":"archive.whale-dat","scriptComponent":"whale-script",
-            "missingCapabilities":["用确认的原始 gameTitle 试解压脚本。提取产生的 filenameManifest 可用于后续资产封包哈希匹配。"]}));
-    }
-    if selected.is_none() && root.join("Scene.pck").is_file() && root.join("Gameexe.dat").is_file()
-    {
-        let read = || -> Result<bool, EngineError> {
-            const SIGLUS_SCENE_HEADER_BYTES: usize = 92;
-            let mut input = File::open(resolve_relative(root, "Scene.pck")?)?;
-            let mut header = [0; SIGLUS_SCENE_HEADER_BYTES];
-            let count = input.read(&mut header)?;
-            Ok(count == SIGLUS_SCENE_HEADER_BYTES
-                && header[..4] == (SIGLUS_SCENE_HEADER_BYTES as u32).to_le_bytes())
-        };
-        match read() {
-            Ok(true)=>result.insert(0,json!({"format":"Siglus","adapterId":crate::discovery::SIGLUS.id,"name":crate::discovery::SIGLUS.name,"evidenceKind":"container-header",
-                "evidence":["Scene.pck 的 92 字节文件头与 Gameexe.dat；可调用 inspect_siglus_game 检查实际场景和显示模板。"],"sampleFiles":["Scene.pck","Gameexe.dat"],"missingCapabilities":["需要检查当前版本的文本调用和中文字库。"]})),
-            Ok(false)=>{},
-            Err(error)=>warn(&mut warnings,&mut partial,format!("无法检查 Siglus：{}",diagnostic(error))),
-        }
-    }
-    result.extend(resource_routes.candidates());
-    if !result.is_empty() {
+    let mut supplemental_report = families::SupplementalReport {
+        candidates: ordered.into_iter().take(6).map(Candidate::value).collect(),
+        components,
+        ..Default::default()
+    };
+    supplemental_samples.finish(
+        root,
+        &files,
+        selected.is_some(),
+        &mut supplemental_report,
+        &mut warnings,
+        &mut partial,
+    );
+    supplemental_report
+        .candidates
+        .extend(resource_routes.candidates());
+    if !supplemental_report.candidates.is_empty() {
         warnings.push(
             "候选只来自文件名或局部字节特征，尚未运行解析器、解包资源或确认游戏兼容。".into(),
         );
     }
-    if !scn.is_empty() {
-        components.push(
-            json!({"id":"kirikiri-scn-text","sampleFiles":scn.into_iter().take(2).collect::<Vec<_>>(),
-            "evidence":"文件头匹配 PSB；仅是格式线索，不能证明全文已解密或 SCN 布局受支持。",
-            "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"kirikiri-scn-text"}},
-            "nextAction":"先复用组件检查已解密、无资源的 PSB v2/v3 SCN，再定位过滤器或布局缺口；不要重新实现 PSB 字符串池和偏移表。"}),
-        );
-    }
-    if !nekosdk_scripts.is_empty() {
-        components.push(json!({"id":"nekosdk-script","sampleFiles":nekosdk_scripts,
-            "evidence":"脚本头匹配 NEKOSDK_ADVSCRIPT2，按记录检查提取和回填。",
-            "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"nekosdk-script"}}}));
-    }
-    if !ai5v_samples.is_empty() {
-        components.push(json!({"id":"ai5v-mes","sampleFiles":ai5v_samples,
-            "evidence":"MES 头部符合 CP932 字表布局，请用完整字节码和往返确认 AI5V 方言。",
-            "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"ai5v-mes"}}}));
-    }
-    if !whale_scripts.is_empty() {
-        components.push(json!({"id":"whale-script","sampleFiles":whale_scripts,
-            "evidence":"完整的哈希命名脚本可试用 Whale CP932 文本解析。",
-            "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"whale-script"}}}));
-    }
     for (id, sample_files) in declared_samples {
-        components.push(json!({"id":id,"sampleFiles":sample_files,
+        supplemental_report
+            .components
+            .push(json!({"id":id,"sampleFiles":sample_files,
             "evidence":"文件名、声明的文件头及伴随资源符合组件探测条件，须用完整样本确认。",
             "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":id}}}));
     }
-    script_archives.sort_by_key(|(hint, _)| !hint);
-    let script_archives: Vec<_> = script_archives
-        .into_iter()
-        .take(12)
-        .map(|(_, archive)| archive)
-        .collect();
-    let mut report = json!({"revision":DISCOVERY_REVISION,"filesScanned":scanned,"partial":partial,"candidates":result,"components":components,"flashMovies":flash_movies,"ainScripts":ain_scripts,"pfsArchives":pfs_archives,"scriptArchives":script_archives,"warnings":warnings});
-    if !tyrano.directories.is_empty() {
-        report["tyranoScript"] = json!({"dataDirectories":tyrano.directories,"evidence":"相邻的 tyrano/tyrano.js 和 tyrano/plugins/kag/kag.js。按 TyranoScript 检查 data/scenario 剧本的实际编码和标签，区分对白、插件示例和脚本注释。"});
+    let mut report = json!({"revision":DISCOVERY_REVISION,"filesScanned":scanned,"partial":partial,"candidates":supplemental_report.candidates,"components":supplemental_report.components,"warnings":warnings});
+    report
+        .as_object_mut()
+        .unwrap()
+        .extend(supplemental_report.fields);
+    for (key, evidence) in families::layout_evidence(root, &files) {
+        report[key] = evidence;
     }
     Ok(report)
 }
@@ -1023,12 +632,8 @@ pub(crate) fn ensure_builtin_discovery(
 
 pub(crate) fn knowledge_candidates(state: &Session) -> Vec<String> {
     let mut keys = BTreeSet::new();
-    if state
-        .extra
-        .get("builtinDiscovery")
-        .is_some_and(|report| report["tyranoScript"].is_object())
-    {
-        keys.insert("TyranoScript".into());
+    if let Some(report) = state.extra.get("builtinDiscovery") {
+        keys.extend(families::layout_knowledge_keys(report).map(str::to_owned));
     }
     if let Some(candidates) = state
         .extra
@@ -1433,7 +1038,11 @@ mod tests {
         }
         fs::write(root.path().join("paired/tblstr.arc"), b"table header").unwrap();
         fs::write(root.path().join("paired/TBLSTR.ARI"), b"index header").unwrap();
-        fs::write(root.path().join("missing-index/TBLSTR.ARC"), b"table header").unwrap();
+        fs::write(
+            root.path().join("missing-index/TBLSTR.ARC"),
+            b"table header",
+        )
+        .unwrap();
         fs::write(root.path().join("embedded/TBLSTR.ARC"), b"UF01").unwrap();
         let result = inspect_builtin_discovery(root.path(), &CancellationToken::new()).unwrap();
         let components = result["components"].as_array().unwrap();
@@ -1484,7 +1093,11 @@ mod tests {
         pak[magic + 16] = 255;
         fs::write(dir.path().join("broken.pak"), pak).unwrap();
         fs::write(dir.path().join("index.utoc"), b"-==--==--==--==-").unwrap();
-        fs::write(dir.path().join("text.locres"), b"\x0e\x14\x74\x75\x67\x4a\x03\xfc\x4a\x15\x90\x9d\xc3\x37\x7f\x1b\x03").unwrap();
+        fs::write(
+            dir.path().join("text.locres"),
+            b"\x0e\x14\x74\x75\x67\x4a\x03\xfc\x4a\x15\x90\x9d\xc3\x37\x7f\x1b\x03",
+        )
+        .unwrap();
         fs::write(dir.path().join("ui.bundle"), b"UnityFS\0").unwrap();
         let bundle = |prefix: usize, player: &[u8], engine: &[u8]| {
             let mut bytes = vec![0xab; prefix];

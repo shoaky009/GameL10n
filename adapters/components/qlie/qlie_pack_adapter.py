@@ -494,6 +494,15 @@ def check_volume(install, path, output, changes):
                           install.game_key, changes, limit=max(MAX_SCRIPT, max(map(len, changes.values()))))
 
 
+def host_probe(request):
+    result = execute(request)
+    if request.get("templateId") == "qlie-pack31-imos":
+        uninstall = support.inspect_uninstall_archive(Path(request["sourceDirectory"]), request["resourceFiles"])
+        if uninstall is not None:
+            result["uninstallArchive"] = uninstall
+    return result
+
+
 def execute(request):
     root = Path(request["sourceDirectory"])
     operation = request["operation"]

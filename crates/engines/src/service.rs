@@ -1,10 +1,12 @@
 //! UI-neutral engine execution and independent resource verification.
 
+pub(crate) mod builtins;
 mod discover;
 mod display;
 pub(crate) mod font_advice;
 pub(crate) mod glyph_repair;
 mod verification;
+mod verification_policy;
 
 pub(crate) const VERIFIER_REVISION: u32 = 28;
 
@@ -20,7 +22,7 @@ use std::{
 
 use gamel10n_translation::{
     TokenUsage, TranslationUnit,
-    files::{hash_bytes, hash_file, hash_text, read_json, write_json},
+    files::{hash_file, hash_text, read_json, write_json},
     storage::SHA256_HEX_LEN,
 };
 use serde::{Deserialize, Serialize};
@@ -31,8 +33,8 @@ use crate::{
     discovery::{Inventory, PACKAGE_MANIFEST_FILE, resolve_relative},
     native_tools::RUNTIME_MANIFEST,
     protocol::{
-        AdapterRequest, AdapterResponse, BuildMode, EXE_EXTENSION, ExtractionResult, OP_EXTRACT,
-        OP_PROBE, OP_VALIDATE, PROTOCOL_VERSION, ProbeResult, STAGE_EXTRACTION,
+        AdapterRequest, AdapterResponse, BuildMode, ExtractionResult, OP_EXTRACT, OP_PROBE,
+        OP_VALIDATE, PROTOCOL_VERSION, ProbeResult, STAGE_EXTRACTION,
     },
     python::{ISOLATED_FLAG, MAX_PYTHON_TIMEOUT_SECS, PYTHON_BASE_ARGS, PythonAdapter},
     research::GIT_SHA1_HEX_LEN,
@@ -42,12 +44,6 @@ use crate::{
 pub(crate) const ADAPTER_COMPONENTS_DIR: &str = "adapters/components";
 pub(super) const BOUNDED_PROBE_BUDGET: Duration = Duration::from_secs(45);
 pub(super) const LE_CONFIG_SUFFIX: &str = ".le.config";
-pub(super) const SFA16_ARCHIVE: &str = "scr.aos";
-pub(super) const SFA16_EXE: &str = "sfa16.exe";
-pub(super) const SFA16_PATCHED_EXE: &str = "sfa16.zh.exe";
-pub(super) const SFA16_LE_CONFIG: &str = "sfa16.exe.le.config";
-pub(super) const SIGLUS_SCENE_PACK: &str = "scene.pck";
-pub(super) const SIGLUS_GAMEEXE: &str = "gameexe.dat";
 
 const HOST_HELPER_FILE: &str = "rust-host-v1.py";
 const READONLY_INPUTS_FILE: &str = "readonly_inputs.py";
@@ -55,34 +51,6 @@ const ISOLATION_FILE: &str = "isolation.py";
 const ENGINE_TOOLS_DIR: &str = "engine-tools";
 pub(crate) const ENGINE_REFERENCE_PIN: &str = "tools/engine-reference.json";
 
-const ADAPTER_ENTRY_FILE: &str = "adapter.py";
-const SFA16_SOURCE: &str = include_str!("../python/sfa16.py");
-const KIRIKIRI_SMIL_FILES: &[(&str, &[u8])] = &[
-    (
-        ADAPTER_ENTRY_FILE,
-        include_bytes!("../../../adapters/kirikiri/smil_adapter.py"),
-    ),
-    (
-        "xp3_adler.py",
-        include_bytes!("../../../adapters/components/kirikiri/xp3_adler.py"),
-    ),
-    (
-        "xp3_smil.py",
-        include_bytes!("../../../adapters/components/kirikiri/xp3_smil.py"),
-    ),
-    (
-        "kirikiri_scn_text.py",
-        include_bytes!("../../../adapters/components/kirikiri/kirikiri_scn_text.py"),
-    ),
-    (
-        "kirikiri_text.py",
-        include_bytes!("../../../adapters/kirikiri/kirikiri_text.py"),
-    ),
-    (
-        "gamel10n_host.py",
-        include_bytes!("../../../adapters/components/shared/gamel10n_host.py"),
-    ),
-];
 const WORK_DIR: &str = "work";
 const HELPER_TIMEOUT_GRACE_SECS: u64 = 10;
 const PROBE_HEADER_BYTES: u64 = 65_536;
@@ -271,7 +239,7 @@ pub struct VerificationResult {
     pub verified_extraction: Option<Arc<VerifiedExtraction>>,
 }
 
-/// Inputs for reproducing a partial translation failure in a small PFS fixture.
+/// Inputs for reproducing a partial translation failure in a small archive fixture.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveMemberRetry {
@@ -287,8 +255,8 @@ impl ArchiveMemberRetry {
         units: &[TranslationUnit],
         translations: &BTreeMap<String, String>,
     ) -> Option<Self> {
-        if !unit.resource_path.to_ascii_lowercase().ends_with(".pfs")
-            || issue.code != crate::VerificationIssueCode::IdentityMismatch
+        let spec = crate::adaptation_assets::archive_member_retry_spec(&unit.resource_path)?;
+        if issue.code != crate::VerificationIssueCode::IdentityMismatch
             || issue.field_differences.len() != 1
             || issue.field_differences[0].field != "speaker"
             || translations.is_empty()
@@ -298,10 +266,10 @@ impl ArchiveMemberRetry {
             return None;
         }
         let member = |unit: &TranslationUnit| {
-            let (member, _) = unit.locator.rsplit_once(":block:")?;
-            (unit.resource_path == issue.resource_path.as_deref()?
-                && member.to_ascii_lowercase().ends_with(".ast"))
-            .then(|| member.to_owned())
+            if unit.resource_path != issue.resource_path.as_deref()? {
+                return None;
+            }
+            (spec.member_name)(&unit.locator).map(str::to_owned)
         };
         let mut members = BTreeSet::from([member(unit)?]);
         for id in translations.keys() {
@@ -602,18 +570,13 @@ impl EngineService {
                 return verified_file_hash(entry, false).map(Some);
             }
             AdapterHandle::Native { .. } => self.create_native_pin()?,
-            AdapterHandle::BuiltinSfa16 => return Ok(Some(hash_bytes(SFA16_SOURCE.as_bytes()))),
-            AdapterHandle::BuiltinSiglus => {
-                self.siglus(cancellation).await?["librarySha256"].clone()
-            }
-            AdapterHandle::BuiltinKirikiriSmil => {
-                let components: BTreeMap<_, _> = KIRIKIRI_SMIL_FILES
-                    .iter()
-                    .map(|(name, bytes)| (*name, hash_bytes(bytes)))
-                    .collect();
-                let reference = self.current_reference()?;
-                self.reference_library(&reference)?;
-                json!([components, reference["librarySha256"]])
+            bundled => {
+                let registration = bundled
+                    .bundled_registration()
+                    .ok_or_else(|| EngineError::Protocol("未登记的内置适配器。".into()))?;
+                return (registration.fingerprint)(self, cancellation)
+                    .await
+                    .map(Some);
             }
         };
         Ok(Some(hash_text(&inputs.to_string())))
@@ -795,47 +758,6 @@ impl EngineService {
             ));
         }
         Ok(response["result"].clone())
-    }
-
-    pub(crate) async fn siglus(
-        &self,
-        cancellation: &CancellationToken,
-    ) -> Result<Value, EngineError> {
-        self.siglus_checked(false, cancellation).await
-    }
-
-    async fn siglus_checked(
-        &self,
-        force_rehash: bool,
-        cancellation: &CancellationToken,
-    ) -> Result<Value, EngineError> {
-        let reference = self.current_reference_for_kind(ReferenceKind::Siglus)?;
-        let library = self
-            .reference_library_checked(&reference, force_rehash)
-            .await?;
-        self.helper(&json!({"operation":"prepare_siglus_zip","library":library,"shared":self.shared_directory,"reference":reference}), cancellation).await
-    }
-
-    pub(crate) fn sfa16_entry(&self) -> Result<PathBuf, EngineError> {
-        let root = self.shared_directory.join("builtins/sfa16-v2");
-        fs::create_dir_all(&root)?;
-        let entry = root.join(ADAPTER_ENTRY_FILE);
-        if fs::read_to_string(&entry).ok().as_deref() != Some(SFA16_SOURCE) {
-            fs::write(&entry, SFA16_SOURCE)?;
-        }
-        Ok(entry)
-    }
-
-    pub(crate) fn kirikiri_smil_entry(&self) -> Result<PathBuf, EngineError> {
-        let root = self.shared_directory.join("builtins/kirikiri-smil-v1");
-        fs::create_dir_all(&root)?;
-        for (name, source) in KIRIKIRI_SMIL_FILES {
-            let path = root.join(name);
-            if fs::read(&path).ok().as_deref() != Some(*source) {
-                fs::write(path, source)?;
-            }
-        }
-        Ok(root.join(ADAPTER_ENTRY_FILE))
     }
 
     pub(crate) fn current_reference(&self) -> Result<Value, EngineError> {
@@ -1093,27 +1015,24 @@ impl EngineService {
                 }
             }
         }
-        let source_hashes = if matches!(
-            adapter,
-            AdapterHandle::Python { .. } | AdapterHandle::BuiltinKirikiriSmil
-        ) && request.operation != OP_PROBE
-        {
-            match request.resource_files.as_ref() {
-                Some(files) => Some(match expected_source_hashes {
-                    Some(expected) => selected_hashes(expected, files)?,
-                    None => {
-                        let source_dir = request.source_directory.clone();
-                        let files = files.clone();
-                        tokio::task::spawn_blocking(move || hashes(&source_dir, &files))
-                            .await
-                            .map_err(|error| EngineError::Protocol(error.to_string()))??
-                    }
-                }),
-                None => None,
-            }
-        } else {
-            None
-        };
+        let source_hashes =
+            if builtins::checks_resource_scope(adapter) && request.operation != OP_PROBE {
+                match request.resource_files.as_ref() {
+                    Some(files) => Some(match expected_source_hashes {
+                        Some(expected) => selected_hashes(expected, files)?,
+                        None => {
+                            let source_dir = request.source_directory.clone();
+                            let files = files.clone();
+                            tokio::task::spawn_blocking(move || hashes(&source_dir, &files))
+                                .await
+                                .map_err(|error| EngineError::Protocol(error.to_string()))??
+                        }
+                    }),
+                    None => None,
+                }
+            } else {
+                None
+            };
         let patch_hashes = if matches!(request.operation.as_str(), OP_VALIDATE | OP_EXTRACT) {
             match request.output_directory.as_ref() {
                 Some(output) => Some(match expected_patch_hashes {
@@ -1132,11 +1051,12 @@ impl EngineService {
         };
         // Only the paired validator may reuse build-time proofs. Source hashes are already
         // available for resource integrity, including for replace-mode builds.
-        let readback_scope = || json!([adapter, source_hashes, request.output_directory]);
+        let readback_scope =
+            |output_directory: &Option<PathBuf>| json!([adapter, source_hashes, output_directory]);
         if let Some(mut bound) = request.extra.remove("memberReadback")
             && request.operation == OP_VALIDATE
             && source_hashes.is_some()
-            && bound.get("scope") == Some(&readback_scope())
+            && bound.get("scope") == Some(&readback_scope(&request.output_directory))
             && let Some(record) = bound.get_mut("record")
         {
             request.extra.insert("memberReadback".into(), record.take());
@@ -1172,38 +1092,11 @@ impl EngineService {
                     .execute_with_assets(self, &request, cancellation)
                     .await
             }
-            AdapterHandle::BuiltinSiglus => {
-                let prepared = self.siglus(cancellation).await?;
-                let entry = PathBuf::from(
-                    prepared["entry"]
-                        .as_str()
-                        .ok_or_else(|| EngineError::Protocol("Siglus 入口无效。".into()))?,
-                );
-                let mut paths = self.host_tool_paths();
-                paths["engineLibrary"] = json!(prepared["library"]);
-                request.extra.insert("toolPaths".into(), paths);
-                PythonAdapter::new(&self.tools, &entry)?
-                    .with_execution_isolation(false)
-                    .execute(&request, cancellation)
-                    .await
-            }
-            AdapterHandle::BuiltinSfa16 => {
-                PythonAdapter::new(&self.tools, &self.sfa16_entry()?)?
-                    .with_execution_isolation(false)
-                    .execute(&request, cancellation)
-                    .await
-            }
-            AdapterHandle::BuiltinKirikiriSmil => {
-                let entry = self.kirikiri_smil_entry()?;
-                let reference = self.current_reference()?;
-                let library = self.reference_library(&reference)?;
-                let mut paths = self.host_tool_paths();
-                paths["engineLibrary"] = json!(library);
-                request.extra.insert("toolPaths".into(), paths);
-                PythonAdapter::new(&self.tools, &entry)?
-                    .with_execution_isolation(false)
-                    .execute(&request, cancellation)
-                    .await
+            bundled => {
+                let registration = bundled
+                    .bundled_registration()
+                    .ok_or_else(|| EngineError::Protocol("未登记的内置适配器。".into()))?;
+                registration.execute(self, &mut request, cancellation).await
             }
         };
         if response
@@ -1249,7 +1142,8 @@ impl EngineService {
             && let Some(record) = build.member_readback.take()
             && source_hashes.is_some()
         {
-            build.member_readback = Some(json!({"scope": readback_scope(), "record": record}));
+            build.member_readback =
+                Some(json!({"scope": readback_scope(&request.output_directory), "record": record}));
         }
         // A script may report its implementation version; project pins use the immutable package version.
         if let (
@@ -1302,10 +1196,7 @@ impl EngineService {
         }
         if let Some(extraction) = &mut response.extraction {
             validate_raw_units(&extraction.units, &request.source_directory)?;
-            if matches!(
-                adapter,
-                AdapterHandle::Python { .. } | AdapterHandle::BuiltinKirikiriSmil
-            ) {
+            if builtins::checks_resource_scope(adapter) {
                 let allowed: BTreeSet<_> = if let Some(resources) = &request.resource_files {
                     resources
                         .iter()
@@ -1427,13 +1318,10 @@ impl EngineService {
                     let original = resolve_relative(&request.source_directory, &file.path)?
                         .is_file()
                         .then(|| request.source_directory.join(&file.path));
-                    let original = if matches!(adapter, AdapterHandle::BuiltinSfa16)
-                        && file.path.eq_ignore_ascii_case(SFA16_PATCHED_EXE)
-                    {
-                        Some(request.source_directory.join(SFA16_EXE))
-                    } else {
-                        original
-                    };
+                    let original =
+                        (verification_policy::for_adapter(adapter).original_executable)(&file.path)
+                            .map(|path| request.source_directory.join(path))
+                            .or(original);
                     let checked=self.inspect_native(&json!({"operation":"executable_check","path":path,"original":original}),cancellation).await?;
                     if checked["passed"].as_bool() != Some(true) {
                         return Err(EngineError::Rejected(format!(
@@ -1928,14 +1816,6 @@ fn selected_hashes(
                 .ok_or_else(|| EngineError::Protocol(format!("验收资源缺少内容哈希：{path}")))
         })
         .collect()
-}
-
-fn verification_key(adapter: &AdapterHandle, unit: &TranslationUnit) -> String {
-    if matches!(adapter, AdapterHandle::BuiltinSfa16) {
-        format!("{}\n{}\n{}", unit.resource_path, unit.locator, unit.kind)
-    } else {
-        unit.id.clone()
-    }
 }
 
 fn token_set(unit: &TranslationUnit) -> BTreeSet<&str> {
@@ -3291,8 +3171,8 @@ with open(r['responseFile'],'w',encoding='utf-8') as output:
         // Omit the shared reference library so BuiltinKirikiriSmil probe returns Rejected;
         // discovery must record a diagnostic and continue to the matching package.
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let service = EngineService::new(&repo, tools)
-            .with_shared_directory(root.path().join("shared"));
+        let service =
+            EngineService::new(&repo, tools).with_shared_directory(root.path().join("shared"));
         let discovered = service
             .discover(&game, &[package], &CancellationToken::new(), None)
             .await

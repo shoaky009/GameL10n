@@ -13,7 +13,7 @@ from reference_test_library import reference_library
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT), str(reference_library())]
 
-from adapters.components import engine_archive as archive, willplus_wsc
+from adapters.components import archive_samples, engine_archive as archive, willplus_wsc
 from adapters.components.member_readback import build_readback, expected_members, record_members, verify_member
 from python.archives import bgi, bgi_writer, pfs, yuris_482
 from python.engines.bgi import MAGIC as BGI_SCRIPT_MAGIC
@@ -76,6 +76,21 @@ class IndexedArchivesTest(unittest.TestCase):
                 self.assertEqual(result["readBytes"] - result["indexBytes"], len(b"script"))
                 self.assertEqual((output / script.replace("\\", "/")).read_bytes(), b"script")
                 self.assertIsNone(result["entries"][1]["sha256"])
+
+    def test_registered_pfs_sampling_preserves_member_names_in_retry_fixture(self):
+        member = "scripts\\scene.ast"
+        self.source.write_bytes(pfs.build([(member, b"script"), ("media.bin", b"media")]))
+        request = dict(format="ArtemisAst", archive=str(self.source), directory=str(self.root))
+        result = archive_samples.execute(request)
+        self.assertEqual(result["samples"], [dict(member=member, path="0.ast", bytes=6)])
+        self.assertEqual((self.root / "0.ast").read_bytes(), b"script")
+
+        result = archive_samples.execute(dict(request, members=[member]))
+        self.assertEqual(result["status"], "sampled")
+        with (self.root / "fixture.pfs").open("rb") as stream:
+            index = pfs.read_index(stream)
+            self.assertEqual([entry.name for entry in index.entries], [member])
+            self.assertEqual(pfs.read_member(stream, index, index.entries[0]).data, b"script")
 
     def test_bgi_rebuild_preserves_member_codec_and_index_metadata(self):
         script = BGI_SCRIPT_MAGIC + b"original"

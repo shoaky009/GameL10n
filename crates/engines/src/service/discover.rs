@@ -7,15 +7,14 @@ use gamel10n_translation::files::hash_file;
 
 use super::{
     BOUNDED_PROBE_BUDGET, BuiltinAdapterProbeObservation, DiscoveryResult, DiscoveryVerification,
-    EngineService, GeneratedAdapterReuseFailure, ProgressCallback, SFA16_ARCHIVE, SFA16_EXE,
-    SFA16_LE_CONFIG, SIGLUS_GAMEEXE, SIGLUS_SCENE_PACK,
+    EngineService, GeneratedAdapterReuseFailure, ProgressCallback,
+    builtins::{DiscoveryPhase, ProbeMode, REGISTERED},
 };
 use crate::{
     AdapterHandle, CancellationToken, EngineError, PackageManifest,
-    discovery::{
-        ADAPTER_SRC_DIR, BUILTIN_KIRIKIRI_SMIL_ID, Inventory, RecognitionStatus, native_candidates,
-    },
-    protocol::{AdapterRequest, EXE_EXTENSION, OP_EXTRACT, OP_PROBE, ProbeResult, STAGE_PROBE},
+    discovery::{ADAPTER_SRC_DIR, Inventory, RecognitionStatus},
+    protocol::{AdapterRequest, OP_EXTRACT, OP_PROBE, ProbeResult, STAGE_PROBE},
+    vntextpatch::native_candidates,
 };
 
 const MAX_REUSE_FAILURES: usize = 6;
@@ -72,16 +71,18 @@ impl EngineService {
             selected,
         };
         let package_only = selected.is_some() && !packages.is_empty();
-        let mut matched = if package_only {
+        let mut matched = if package_only || self.ordered_packages_only {
             None
         } else {
-            search.probe_smil().await?
+            search
+                .probe_builtins(DiscoveryPhase::BeforePackages)
+                .await?
         };
         if matched.is_none() {
             matched = search.probe_packages(packages, previous_failures).await?;
         }
         if matched.is_none() && !self.ordered_packages_only && !package_only {
-            matched = search.probe_builtins().await?;
+            matched = search.probe_builtins(DiscoveryPhase::Fallback).await?;
         }
         let (adapter, probe) = matched.unzip();
         Ok(DiscoveryResult {
@@ -154,95 +155,6 @@ impl Discovery<'_> {
             .await;
         self.probe_elapsed += budget.active_elapsed();
         result.map(|(probe, _)| probe)
-    }
-
-    async fn probe_smil(&mut self) -> Result<Option<(AdapterHandle, ProbeResult)>, EngineError> {
-        let id = BUILTIN_KIRIKIRI_SMIL_ID;
-        if self.service.ordered_packages_only
-            || self.selected.is_some_and(|version| version != (id, "1"))
-            || self
-                .service
-                .preferred_adapter
-                .as_deref()
-                .is_some_and(|preferred| preferred != id)
-            || self.service.disabled_families.contains(id)
-        {
-            return Ok(None);
-        }
-        let is_archive = |path: &str| path.to_lowercase().ends_with(".xp3");
-        let files = &self.inventory.files;
-        if !files.iter().any(|file| is_archive(&file.path))
-            || self
-                .service
-                .excluded_adapters
-                .contains(&(id.into(), "1".into()))
-        {
-            return Ok(None);
-        }
-        let resources: Vec<_> = files
-            .iter()
-            .filter(|file| is_archive(&file.path))
-            .map(|file| file.path.clone())
-            .collect();
-        let adapter = AdapterHandle::BuiltinKirikiriSmil;
-        EngineService::report(
-            self.progress,
-            "检查内置解析器",
-            "正在检查 KiriKiri SMIL 映射、过滤器及脚本样本。",
-        );
-        let probe = match self
-            .probe_with_remaining_budget(&adapter, &resources)
-            .await
-        {
-            Ok(probe) => probe,
-            Err(error @ (EngineError::Cancelled | EngineError::Isolation(_))) => {
-                return Err(error);
-            }
-            Err(error @ (EngineError::Io(_) | EngineError::ToolMissing(_)))
-                if self.verification == DiscoveryVerification::ProbeOnly =>
-            {
-                return Err(error);
-            }
-            Err(error) => {
-                let message = format!("内置解析器 {} 检查失败：{error}", adapter.id());
-                EngineService::report(self.progress, "适配器检查未通过", &message);
-                self.diagnostics.push(message);
-                return Ok(None);
-            }
-        };
-        let Some(probe) = probe else { return Ok(None) };
-        if self.verification == DiscoveryVerification::ProbeOnly {
-            return Ok(Some((adapter, probe)));
-        }
-        let mut request = AdapterRequest::new(OP_EXTRACT, self.source);
-        request.set_probe_context(&probe);
-        request.resource_files = Some(probe.required_files.clone());
-        let original = self.original_builtin_source(&adapter, &mut request)?;
-        if let Some(original) = &original {
-            request.source_directory = original.directory().to_owned();
-        }
-        match self
-            .service
-            .execute(&adapter, &request, self.cancellation)
-            .await
-        {
-            Ok(response)
-                if response
-                    .extraction
-                    .as_ref()
-                    .is_some_and(|result| !result.units.is_empty()) =>
-            {
-                Ok(Some((adapter, probe)))
-            }
-            Ok(_) => Ok(None),
-            Err(error @ (EngineError::Cancelled | EngineError::Isolation(_))) => Err(error),
-            Err(error) => {
-                let message = format!("内置解析器 {} 提取失败：{error}", adapter.id());
-                EngineService::report(self.progress, "适配器检查未通过", &message);
-                self.diagnostics.push(message);
-                Ok(None)
-            }
-        }
     }
 
     fn package_candidates(&mut self, packages: &[PathBuf]) -> Vec<PackageCandidate> {
@@ -348,7 +260,7 @@ impl Discovery<'_> {
                     )?;
                 }
                 if self.verification == DiscoveryVerification::ProbeOnly
-                    && super::display::QlieDisplay::detect(
+                    && super::display::detect(
                         &handle,
                         self.source,
                         &probe.required_files,
@@ -555,21 +467,41 @@ impl Discovery<'_> {
 
     async fn probe_builtins(
         &mut self,
+        phase: DiscoveryPhase,
     ) -> Result<Option<(AdapterHandle, ProbeResult)>, EngineError> {
         let inventory = self.inventory;
         let mut recorded_incomplete_native = false;
-        for (adapter, native_resources) in builtin_candidates(inventory) {
-            let format = match &adapter {
-                AdapterHandle::Native { format } => Some(format.as_str()),
-                AdapterHandle::BuiltinSiglus => Some("Siglus"),
-                _ => None,
-            };
-            let family = match &adapter {
-                AdapterHandle::Native { format } => crate::vntextpatch::adapter_id(format),
-                _ => adapter.id().to_string(),
+        for (adapter, resources) in builtin_candidates(inventory, phase) {
+            let bundled = adapter.bundled_registration();
+            let (family, format) = match &adapter {
+                AdapterHandle::Native { format } => (
+                    crate::vntextpatch::adapter_id(format),
+                    Some(format.as_str()),
+                ),
+                _ => (
+                    adapter.id().to_owned(),
+                    bundled.and_then(|entry| entry.failure_format),
+                ),
             };
             if self.service.disabled_families.contains(&family)
                 || self.selected.is_some_and(|(id, _)| id != family)
+            {
+                continue;
+            }
+            if let Some(entry) = bundled
+                && phase == DiscoveryPhase::BeforePackages
+                && (self
+                    .selected
+                    .is_some_and(|(_, version)| version != entry.version)
+                    || self
+                        .service
+                        .preferred_adapter
+                        .as_deref()
+                        .is_some_and(|preferred| preferred != family)
+                    || self
+                        .service
+                        .excluded_adapters
+                        .contains(&(family.clone(), entry.version.into())))
             {
                 continue;
             }
@@ -578,37 +510,51 @@ impl Discovery<'_> {
                 "检查内置解析器",
                 format!("正在检查 {}。", adapter.id()),
             );
-            let mut request = AdapterRequest::new(OP_PROBE, self.source);
-            if let Some(resources) = native_resources {
-                if let Err(error) = inventory.require_complete_native_inventory() {
-                    if !recorded_incomplete_native {
-                        let message = error.to_string();
-                        EngineService::report(self.progress, "适配器检查未通过", &message);
-                        self.diagnostics.push(message);
-                        recorded_incomplete_native = true;
-                    }
-                    continue;
+            let native = matches!(&adapter, AdapterHandle::Native { .. });
+            if native && let Err(error) = inventory.require_complete_native_inventory() {
+                if !recorded_incomplete_native {
+                    let message = error.to_string();
+                    EngineService::report(self.progress, "适配器检查未通过", &message);
+                    self.diagnostics.push(message);
+                    recorded_incomplete_native = true;
                 }
-                request.resource_files = Some(resources.into_iter().map(str::to_owned).collect());
+                continue;
             }
-            let original = self.original_builtin_source(&adapter, &mut request)?;
-            if let Some(original) = &original {
-                request.source_directory = original.directory().to_owned();
-            }
-            let probe = match self
-                .service
-                .execute(&adapter, &request, self.cancellation)
-                .await
-            {
-                Ok(response) => response.probe,
+            let bounded = bundled.is_some_and(|entry| entry.probe_mode == ProbeMode::Bounded);
+            let mut request = AdapterRequest::new(OP_PROBE, self.source);
+            let mut original = None;
+            let probe = if bounded {
+                let resources: Vec<_> = resources.into_iter().map(str::to_owned).collect();
+                self.probe_with_remaining_budget(&adapter, &resources).await
+            } else {
+                if native {
+                    request.resource_files =
+                        Some(resources.iter().map(|path| (*path).to_owned()).collect());
+                }
+                original = self.original_builtin_source(&mut request, &resources)?;
+                if let Some(original) = &original {
+                    request.source_directory = original.directory().to_owned();
+                }
+                self.service
+                    .execute(&adapter, &request, self.cancellation)
+                    .await
+                    .map(|response| response.probe)
+            };
+            let probe = match probe {
+                Ok(probe) => probe,
                 Err(error @ (EngineError::Cancelled | EngineError::Isolation(_))) => {
                     return Err(error);
                 }
-                Err(
-                    error @ (EngineError::Io(_)
-                    | EngineError::ToolMissing(_)
-                    | EngineError::Timeout),
-                ) if self.verification == DiscoveryVerification::ProbeOnly => return Err(error),
+                Err(error @ (EngineError::Io(_) | EngineError::ToolMissing(_)))
+                    if self.verification == DiscoveryVerification::ProbeOnly =>
+                {
+                    return Err(error);
+                }
+                Err(error @ EngineError::Timeout)
+                    if !bounded && self.verification == DiscoveryVerification::ProbeOnly =>
+                {
+                    return Err(error);
+                }
                 Err(error) => {
                     self.record_builtin_failure(&adapter, format, "检查", &error);
                     continue;
@@ -634,20 +580,28 @@ impl Discovery<'_> {
             if self.verification == DiscoveryVerification::ProbeOnly {
                 return Ok(Some((adapter, probe)));
             }
-
             let mut extract = AdapterRequest::new(OP_EXTRACT, &request.source_directory);
             extract.set_probe_context(&probe);
             extract.resource_files = Some(probe.required_files.clone());
+            if bounded {
+                // A bounded probe has seen only samples. Extract from the full original files.
+                original = self.original_builtin_source(&mut extract, &[])?;
+                if let Some(original) = &original {
+                    extract.source_directory = original.directory().to_owned();
+                }
+            }
             EngineService::report(
                 self.progress,
                 "检查文本提取",
                 format!("{} 已识别资源，正在检查文本提取。", adapter.id()),
             );
-            match self
+            let response = self
                 .service
                 .execute(&adapter, &extract, self.cancellation)
-                .await
-            {
+                .await;
+            // Keep any staged original files available for the entire extraction.
+            drop(original);
+            match response {
                 Ok(response) => {
                     if response.extraction.is_some_and(|result| {
                         result
@@ -669,8 +623,8 @@ impl Discovery<'_> {
 
     fn original_builtin_source(
         &self,
-        adapter: &AdapterHandle,
         request: &mut AdapterRequest,
+        candidate_resources: &[&str],
     ) -> Result<Option<crate::ReadOnlySource>, EngineError> {
         let inputs = &self.service.discovery_inputs;
         if inputs.files.is_empty() && inputs.excluded.is_empty() {
@@ -679,27 +633,9 @@ impl Discovery<'_> {
         // With a patch installed, probe and extract must see the same original resources.
         // Stage only the candidate parser's files when the backups have different names.
         let paths = request.resource_files.get_or_insert_with(|| {
-            self.inventory
-                .files
+            candidate_resources
                 .iter()
-                .filter(|file| {
-                    let path = file.path.to_ascii_lowercase();
-                    match adapter {
-                        AdapterHandle::BuiltinSfa16 => matches!(
-                            path.as_str(),
-                            SFA16_ARCHIVE | SFA16_EXE | SFA16_LE_CONFIG
-                        ),
-                        AdapterHandle::BuiltinSiglus => {
-                            matches!(path.as_str(), SIGLUS_SCENE_PACK | SIGLUS_GAMEEXE)
-                                || (!path.contains('/')
-                                    && (path.ends_with(EXE_EXTENSION)
-                                        || path.ends_with(".exe.le.config")))
-                                || (path.starts_with("g00/_moji_") && path.ends_with(".g00"))
-                        }
-                        _ => false,
-                    }
-                })
-                .map(|file| file.path.clone())
+                .map(|path| (*path).to_owned())
                 .collect()
         });
         let files = paths
@@ -745,32 +681,21 @@ impl Discovery<'_> {
 
 fn builtin_candidates(
     inventory: &Inventory,
-) -> impl Iterator<Item = (AdapterHandle, Option<Vec<&str>>)> {
-    let has_file = |name: &str| {
-        inventory
-            .files
-            .iter()
-            .any(|file| file.path.eq_ignore_ascii_case(name))
-    };
-    let mut builtins = Vec::new();
-    if has_file(SFA16_ARCHIVE) && has_file(SFA16_EXE) {
-        builtins.push(AdapterHandle::BuiltinSfa16);
-    }
-    if has_file(SIGLUS_SCENE_PACK) && has_file(SIGLUS_GAMEEXE) {
-        builtins.push(AdapterHandle::BuiltinSiglus);
-    }
-    let native = native_candidates(inventory).map(|(format, resources)| {
+    phase: DiscoveryPhase,
+) -> impl Iterator<Item = (AdapterHandle, Vec<&str>)> {
+    let bundled = REGISTERED
+        .iter()
+        .filter(move |entry| entry.phase == phase)
+        .filter_map(|entry| Some((entry.handle.clone(), entry.candidate_resources(inventory)?)));
+    let native = (phase == DiscoveryPhase::Fallback).then(|| native_candidates(inventory));
+    bundled.chain(native.into_iter().flatten().map(|(format, resources)| {
         (
             AdapterHandle::Native {
                 format: format.into(),
             },
-            Some(resources),
+            resources,
         )
-    });
-    builtins
-        .into_iter()
-        .map(|adapter| (adapter, None))
-        .chain(native)
+    }))
 }
 
 fn record_builtin_probe(

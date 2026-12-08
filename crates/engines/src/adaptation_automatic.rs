@@ -689,35 +689,52 @@ fn resolve_component_sample<'a>(
         Some(discovery) => discovery.paths(file),
         None => BTreeMap::from([("input".into(), file.to_owned())]),
     };
-    let paths = files.into_iter().map(|(role, mut relative)| {
-        if role != "input" {
-            if let Some(known) = known_files.iter().find(|known| known.eq_ignore_ascii_case(&relative)) {
-                relative = known.clone();
-            } else {
-                // Preserve the disk spelling of companion paths even on case-insensitive hosts.
-                let logical = resolve_relative(root, &relative)?;
-                let name = logical.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-                if let Some(parent) = logical.parent()
-                    && let Ok(entries) = fs::read_dir(parent)
+    let paths = files
+        .into_iter()
+        .map(|(role, mut relative)| {
+            if role != "input" {
+                if let Some(known) = known_files
+                    .iter()
+                    .find(|known| known.eq_ignore_ascii_case(&relative))
                 {
-                    let mut matches = entries.filter_map(Result::ok)
-                        .filter(|entry| entry.file_name().to_str().is_some_and(|file| file.eq_ignore_ascii_case(name)));
-                    if let Some(entry) = matches.next() {
-                        if matches.next().is_some() {
-                            return Err(reject(format!("伴随资源路径存在多个大小写匹配项：{relative}")));
+                    relative = known.clone();
+                } else {
+                    // Preserve the disk spelling of companion paths even on case-insensitive hosts.
+                    let logical = resolve_relative(root, &relative)?;
+                    let name = logical
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or_default();
+                    if let Some(parent) = logical.parent()
+                        && let Ok(entries) = fs::read_dir(parent)
+                    {
+                        let mut matches = entries.filter_map(Result::ok).filter(|entry| {
+                            entry
+                                .file_name()
+                                .to_str()
+                                .is_some_and(|file| file.eq_ignore_ascii_case(name))
+                        });
+                        if let Some(entry) = matches.next() {
+                            if matches.next().is_some() {
+                                return Err(reject(format!(
+                                    "伴随资源路径存在多个大小写匹配项：{relative}"
+                                )));
+                            }
+                            relative = Path::new(&relative)
+                                .with_file_name(entry.file_name())
+                                .to_string_lossy()
+                                .replace('\\', "/");
                         }
-                        relative = Path::new(&relative).with_file_name(entry.file_name())
-                            .to_string_lossy().replace('\\', "/");
                     }
                 }
             }
-        }
-        let path = resolve(&relative)?;
-        if !path.is_file() {
-            return Err(reject(format!("小样缺少必需资源：{relative}")));
-        }
-        Ok((role, (relative, path)))
-    }).collect::<Result<_, EngineError>>()?;
+            let path = resolve(&relative)?;
+            if !path.is_file() {
+                return Err(reject(format!("小样缺少必需资源：{relative}")));
+            }
+            Ok((role, (relative, path)))
+        })
+        .collect::<Result<_, EngineError>>()?;
     Ok(ComponentSample { format, paths })
 }
 
@@ -732,9 +749,13 @@ async fn try_component_sample(
 ) -> Result<Value, EngineError> {
     let (directory, relative) = file.split_once('/').ok_or_else(|| reject("小样路径无效。"))?;
     let known_files = component_known_files(state, directory);
-    let sample = resolve_component_sample(format, relative, &workspace.join(directory), &known_files, |relative| {
-        resources::file(workspace, state, &format!("{directory}/{relative}"))
-    })?;
+    let sample = resolve_component_sample(
+        format,
+        relative,
+        &workspace.join(directory),
+        &known_files,
+        |relative| resources::file(workspace, state, &format!("{directory}/{relative}")),
+    )?;
     check_component_sample(service, workspace, state, directory, &sample, checks, token).await
 }
 
@@ -768,9 +789,12 @@ async fn check_component_sample(
     }
     let _input_handles = crate::source::lock_inputs(&inputs, token)?;
     let started = Instant::now();
-    let hash_samples = || inputs.iter().map(|(file, path)| {
-        Ok((file.clone(), checked_hash(path, lengths[file], token)?))
-    }).collect::<Result<BTreeMap<_, _>, EngineError>>();
+    let hash_samples = || {
+        inputs
+            .iter()
+            .map(|(file, path)| Ok((file.clone(), checked_hash(path, lengths[file], token)?)))
+            .collect::<Result<BTreeMap<_, _>, EngineError>>()
+    };
     let outcome = async {
         let hashes = hash_samples()?;
         let reference = service.adaptation_reference(workspace, state)?;
@@ -823,7 +847,14 @@ async fn check_component_sample(
         remember_trial(state, directory, &inputs.keys().cloned().collect::<Vec<_>>(), &result);
         Ok(result)
     }.await;
-    state.sample_checks.record(started, inputs.len(), size, outcome.as_ref().is_ok_and(|result| result["cached"] == true));
+    state.sample_checks.record(
+        started,
+        inputs.len(),
+        size,
+        outcome
+            .as_ref()
+            .is_ok_and(|result| result["cached"] == true),
+    );
     outcome
 }
 pub(super) async fn component_trials(
@@ -846,14 +877,28 @@ pub(super) async fn component_trials(
     let discovery = components::sample_discovery(format)?;
     let (known_directory, _) = files[0].split_once('/').ok_or_else(|| reject("小样路径无效。"))?;
     let mut known_files = component_known_files(state, known_directory);
-    known_files.extend(files.iter().filter_map(|file| file.split_once('/').map(|(_, relative)| relative.to_owned())));
-    let groups = files.iter()
-        .filter(|file| !discovery.as_ref().is_some_and(|discovery| discovery.is_companion(file)))
+    known_files.extend(files.iter().filter_map(|file| {
+        file.split_once('/')
+            .map(|(_, relative)| relative.to_owned())
+    }));
+    let groups = files
+        .iter()
+        .filter(|file| {
+            !discovery
+                .as_ref()
+                .is_some_and(|discovery| discovery.is_companion(file))
+        })
         .map(|file| {
-            let (directory, relative) = file.split_once('/').ok_or_else(|| reject("小样路径无效。"))?;
-            let sample = resolve_component_sample(format, relative, &workspace.join(directory), &known_files, |relative| {
-                resources::file(workspace, state, &format!("{directory}/{relative}"))
-            })?;
+            let (directory, relative) = file
+                .split_once('/')
+                .ok_or_else(|| reject("小样路径无效。"))?;
+            let sample = resolve_component_sample(
+                format,
+                relative,
+                &workspace.join(directory),
+                &known_files,
+                |relative| resources::file(workspace, state, &format!("{directory}/{relative}")),
+            )?;
             Ok((directory, sample))
         })
         .collect::<Result<Vec<_>, EngineError>>()?;
@@ -863,7 +908,9 @@ pub(super) async fn component_trials(
     if groups.is_empty() || groups.iter().map(|(_, sample)| sample.paths.len()).sum::<usize>() > MAX_TRIAL_FILES
         || total > MAX_TRIAL_SAMPLE_BYTES
     {
-        return Err(reject("请选择完整的主样本及伴随资源，合计不得超过 12 文件／64 MiB。"));
+        return Err(reject(
+            "请选择完整的主样本及伴随资源，合计不得超过 12 文件／64 MiB。",
+        ));
     }
     let checks = (
         boolean(args, "checkRoundtrip", true)?,
@@ -1184,9 +1231,13 @@ pub(super) async fn inspect_samples(
                     continue;
                 };
                 let known_files = component_known_files(state, directory);
-                let sample = match resolve_component_sample(id, relative, &workspace.join(directory), &known_files, |relative| {
-                    bindings.file(workspace, &format!("{directory}/{relative}"))
-                }) {
+                let sample = match resolve_component_sample(
+                    id,
+                    relative,
+                    &workspace.join(directory),
+                    &known_files,
+                    |relative| bindings.file(workspace, &format!("{directory}/{relative}")),
+                ) {
                     Ok(sample) => sample,
                     Err(_) => continue,
                 };
@@ -1195,7 +1246,16 @@ pub(super) async fn inspect_samples(
                     continue;
                 }
                 selected_bytes += size;
-                let trial = check_component_sample(service, workspace, state, directory, &sample, (true, true), token).await?;
+                let trial = check_component_sample(
+                    service,
+                    workspace,
+                    state,
+                    directory,
+                    &sample,
+                    (true, true),
+                    token,
+                )
+                .await?;
                 result["trials"]
                     .as_array_mut()
                     .ok_or_else(|| reject("试用结果列表无效。"))?
@@ -1300,6 +1360,26 @@ pub(super) async fn inspect_workspace(
     Ok(())
 }
 
+type ArchivePreparationFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<Option<Value>, EngineError>> + Send + 'a>,
+>;
+
+struct ArchivePreparation {
+    format: &'static str,
+    inspect: for<'a, 'request> fn(
+        &'a EngineService,
+        &'a AdaptationRequest<'request>,
+        &'a Inventory,
+        &'a Path,
+        &'a mut Session,
+        &'a CancellationToken,
+    ) -> ArchivePreparationFuture<'a>,
+}
+
+// Preparations refresh family trials on continuation. Bounded member sampling
+// runs before model analysis, while registered index checks can also refresh.
+const ARCHIVE_PREPARATIONS: &[ArchivePreparation] = &[qlie::PREPARATION];
+
 pub(super) async fn inspect_archives(
     service: &EngineService,
     request: &AdaptationRequest<'_>,
@@ -1308,38 +1388,19 @@ pub(super) async fn inspect_archives(
     state: &mut Session,
     cancellation: &CancellationToken,
 ) -> Result<(), EngineError> {
-    let qlie = qlie::inspect(service, request, inventory, workspace, state, cancellation).await?;
-    let first_preparation = state.total_turns == 0 && state.pending_calls.is_empty();
-    let mut reports = if let Some(Value::Array(mut saved)) = state.extra.remove("automaticArchiveTrials") {
-        saved.retain(|report| {
-            if report["format"] == qlie::FORMAT {
-                return false;
-            }
-            if report.get("inspectionComponent").is_none() {
-                return !first_preparation;
-            }
-            let Some(archive) = report["archive"].as_str() else {
-                return false;
-            };
-            let Some(inspection) = report["format"].as_str().and_then(crate::adaptation_assets::archive_index_inspection) else {
-                return false;
-            };
-            if request.inputs.excludes(archive) {
-                return false;
-            }
-            request.inputs.file(&request.game_directory, archive)
-                .and_then(|path| archive_index_source_identity(&path, inspection))
-                .is_ok_and(|identity| report["indexSourceIdentity"] == identity)
-        });
-        saved
-    } else {
-        Vec::new()
-    };
-    let inspected = inspect_archive_samples(service, request, inventory, workspace, state, cancellation, !first_preparation, &reports).await?;
-    reports.extend(inspected);
-    if let Some(report) = qlie {
-        reports.insert(0, report);
+    let mut prepared = Vec::new();
+    for preparation in ARCHIVE_PREPARATIONS {
+        if let Some(report) =
+            (preparation.inspect)(service, request, inventory, workspace, state, cancellation)
+                .await?
+        {
+            prepared.push(report);
+        }
     }
+    let mut reports =
+        inspect_archive_samples(service, request, inventory, workspace, state, cancellation).await?;
+    prepared.append(&mut reports);
+    let reports = prepared;
     if reports.is_empty() {
         state.extra.remove("automaticArchiveTrials");
     } else {
@@ -1363,87 +1424,91 @@ async fn inspect_archive_samples(
     workspace: &Path,
     state: &mut Session,
     cancellation: &CancellationToken,
-    index_only: bool,
-    previous_reports: &[Value],
 ) -> Result<Vec<Value>, EngineError> {
-    let eagls = candidates(state)
-        .into_iter()
-        .find(|candidate| candidate["format"] == "Eagls");
-    let archives: Vec<_> = eagls
-        .iter()
-        .flat_map(|candidate| candidate["archivePairs"].as_array().into_iter().flatten())
-        .filter_map(|pair| {
-            Some((
-                "eagls-script",
-                pair["archive"].as_str()?,
-                Some(pair["index"].as_str()?),
-            ))
-        })
-        .chain(
-            state.record.extra["builtinDiscovery"]["pfsArchives"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|path| Some(("ArtemisAst", path.as_str()?, None))),
-        )
-        .chain(
-            state.record.extra["builtinDiscovery"]["scriptArchives"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|candidate| {
-                    Some((
-                        candidate["format"].as_str()?,
-                        candidate["archive"].as_str()?,
-                        None,
-                    ))
-                }),
-        )
-        .filter(|(format, archive, _)| {
-            let inspection = crate::adaptation_assets::archive_index_inspection(format);
-            (!index_only || inspection.is_some())
-                && !previous_reports.iter().any(|report| {
-                    inspection.is_some()
-                        && report["format"] == *format
-                        && report["archive"] == *archive
-                        && report.get("indexInspection").is_some()
-                })
-        })
-        .filter(|(format, archive, index)| {
-            let code = if service
-                .disabled_families
-                .contains(&crate::vntextpatch::adapter_id(format))
+    let first_preparation = state.total_turns == 0 && state.pending_calls.is_empty();
+    let mut reports = if let Some(Value::Array(mut saved)) =
+        state.extra.remove("automaticArchiveTrials")
+    {
+        saved.retain(|report| {
+            if ARCHIVE_PREPARATIONS
+                .iter()
+                .any(|preparation| report["format"] == preparation.format)
             {
-                "family-disabled"
-            } else if request.inputs.excludes(archive)
-                || index.is_some_and(|path| request.inputs.excludes(path))
-            {
-                "resource-excluded"
-            } else {
-                return true;
+                return false;
+            }
+            if report.get("inspectionComponent").is_none() {
+                return !first_preparation;
+            }
+            let Some(archive) = report["archive"].as_str() else {
+                return false;
             };
-            state.preparation_skips.push(preparation_skip(
-                "archive-trial",
-                code,
-                json!({"format":format,"archive":archive,"index":index}),
-            ));
-            false
-        })
-        .take(MAX_AUTOMATIC_TRIALS_PER_PASS)
-        .map(|(format, archive, index)| {
-            (
-                format.to_owned(),
-                archive.to_owned(),
-                index.map(str::to_owned),
-            )
-        })
-        .collect();
+            let Some(inspection) = report["format"]
+                .as_str()
+                .and_then(crate::adaptation_assets::archive_index_inspection)
+            else {
+                return false;
+            };
+            if request.inputs.excludes(archive) {
+                return false;
+            }
+            request
+                .inputs
+                .file(&request.game_directory, archive)
+                .and_then(|path| archive_index_source_identity(&path, inspection))
+                .is_ok_and(|identity| report["indexSourceIdentity"] == identity)
+        });
+        saved
+    } else {
+        Vec::new()
+    };
+    let archives: Vec<_> =
+        crate::adaptation_context::archive_samples(&state.record.extra["builtinDiscovery"])
+            .into_iter()
+            .map(|sample| (sample.format, sample.archive, sample.index))
+            .filter(|(format, archive, _)| {
+                let inspection = crate::adaptation_assets::archive_index_inspection(format);
+                (first_preparation || inspection.is_some())
+                    && !reports.iter().any(|report| {
+                        inspection.is_some()
+                            && report["format"] == *format
+                            && report["archive"] == *archive
+                            && report.get("indexInspection").is_some()
+                    })
+            })
+            .filter(|(format, archive, index)| {
+                let code = if service
+                    .disabled_families
+                    .contains(&crate::vntextpatch::adapter_id(format))
+                {
+                    "family-disabled"
+                } else if request.inputs.excludes(archive)
+                    || index.is_some_and(|path| request.inputs.excludes(path))
+                {
+                    "resource-excluded"
+                } else {
+                    return true;
+                };
+                state.preparation_skips.push(preparation_skip(
+                    "archive-trial",
+                    code,
+                    json!({"format":format,"archive":archive,"index":index}),
+                ));
+                false
+            })
+            .take(MAX_AUTOMATIC_TRIALS_PER_PASS)
+            .map(|(format, archive, index)| {
+                (
+                    format.to_owned(),
+                    archive.to_owned(),
+                    index.map(str::to_owned),
+                )
+            })
+            .collect();
     if archives.is_empty() {
-        return Ok(Vec::new());
+        return Ok(reports);
     }
     let budget = Budget::new(cancellation, COMPONENT_PROBE_TIMEOUT);
     let token = &budget.token;
-    let mut reports = Vec::new();
     for (format, archive, index) in archives {
         let format = format.as_str();
         let sample_spec = crate::adaptation_assets::archive_sample_spec(format);
@@ -1606,7 +1671,9 @@ async fn inspect_archive_samples(
             }
             Err(EngineError::Isolation(error)) => return Err(EngineError::Isolation(error)),
             Err(EngineError::Cancelled | EngineError::Timeout) => json!({"status":"timed-out"}),
-            Err(error) => json!({"status":"unavailable","error":limit(&error.to_string(),ARCHIVE_ERROR_PREVIEW_CHARS)}),
+            Err(error) => {
+                json!({"status":"unavailable","error":limit(&error.to_string(),ARCHIVE_ERROR_PREVIEW_CHARS)})
+            }
         };
         report["format"] = json!(format);
         report["archive"] = json!(archive);
@@ -1843,15 +1910,7 @@ fn supported(
     template: &Value,
     extra_allowed_extensions: &[&str],
 ) -> Result<(), EngineError> {
-    let other: BTreeSet<_> = crate::vntextpatch::BUILTIN_FORMATS
-        .iter()
-        .flat_map(|format| format.extensions.iter().copied())
-        .filter(|extension| !matches!(*extension, "" | "txt" | "bin" | "dat" | "map"))
-        .chain([
-            "rpyc", "rpym", "rpymc", "scn", "xp3", "rpa", "arc", "pack", "pak", "ypf", "int",
-            "pfs", "pck",
-        ])
-        .collect();
+    let other = crate::adaptation_context::coverage_extensions();
     let unsupported: Vec<_> = paths
         .into_iter()
         .filter_map(|path| {
@@ -1871,7 +1930,7 @@ fn supported(
                 .iter()
                 .any(|allowed| allowed.eq_ignore_ascii_case(&extension));
             ((other.contains(extension.as_str()) && !selected && !allowed)
-                || path.to_lowercase().ends_with("_ren.py"))
+                || crate::adaptation_context::uncovered_script_name(path))
             .then(|| limit(path, 200))
         })
         .take(8)
@@ -1948,6 +2007,30 @@ pub(super) fn can_prepare_for_model(state: &Session) -> bool {
                 })
         })
 }
+
+type ProbeValidation = Box<dyn Fn(&Value, &mut Value) -> Result<(), EngineError> + Send>;
+
+struct TemplateInputPlan {
+    remaining: Vec<String>,
+    additional_files: Vec<String>,
+    validate_probe: Option<ProbeValidation>,
+}
+
+type QualifyTemplateInputs = fn(
+    &Path,
+    Vec<String>,
+    &[String],
+    &BTreeMap<String, u64>,
+    &CancellationToken,
+    &mut Value,
+) -> Result<TemplateInputPlan, EngineError>;
+
+struct TemplateInputPolicy {
+    template_id: &'static str,
+    qualify: QualifyTemplateInputs,
+}
+
+const TEMPLATE_INPUT_POLICIES: &[TemplateInputPolicy] = &[qlie::INPUT_POLICY];
 
 pub(super) async fn run_template(
     service: &EngineService,
@@ -2052,34 +2135,22 @@ pub(super) async fn run_template(
         if candidate_files.len() > candidate_limit {
             return Err(reject(format!("自动组合的待检查资源超过 {candidate_limit} 项")));
         }
-        let extra_paths = paths.keys().filter(|path| !template_input(path));
-        let (remaining, uninstall_archive) = if archive_template.is_some_and(|template| template.filter_qlie_ancillary) {
-            let ancillary = qlie::partition_ancillary(
-                &request.game_directory,
-                extra_paths,
-                &candidate_files,
-                &paths,
-                token,
-            )?;
-            if !ancillary.identical_copies.is_empty() {
-                report["identicalArchiveCopies"] = json!(ancillary.identical_copies);
-            }
-            (ancillary.remaining, ancillary.uninstall_archive)
+        let extra_paths = paths.keys().filter(|path| !template_input(path)).cloned().collect();
+        let input_plan = if let Some(policy) = TEMPLATE_INPUT_POLICIES.iter().find(|policy| policy.template_id == id) {
+            (policy.qualify)(&request.game_directory, extra_paths, &candidate_files, &paths, token, &mut report)?
         } else {
-            (extra_paths.cloned().collect(), None)
+            TemplateInputPlan { remaining: extra_paths, additional_files: Vec::new(), validate_probe: None }
         };
         let extra_allowed = bundle
             .as_ref()
             .map_or(&[][..], script_bundles::BundlePlan::allowed_extra_extensions);
-        if let Err(error) = supported(remaining, &template, extra_allowed) {
+        if let Err(error) = supported(input_plan.remaining, &template, extra_allowed) {
             if !archive_template.is_some_and(|template| template.allow_uncovered_resources) {
                 return Err(error);
             }
             report["coverageDiagnostic"] = json!(limit(&error.to_string(), 1000));
         }
-        if let Some(archive) = uninstall_archive.as_ref() {
-            candidate_files.push(archive.clone());
-        }
+        candidate_files.extend(input_plan.additional_files);
         let lengths: BTreeMap<_, _> = if let Some(profile) = archive_template {
             report["stage"] = json!(match profile.probe_report_kind {
                 ProbeReportKind::Movie => "swf-inspection",
@@ -2089,14 +2160,8 @@ pub(super) async fn run_template(
             let evidence =
                 probe_archive_template(service, request, workspace, state, profile, &candidate_files, token)
                     .await?;
-            if let Some(ancillary) = evidence.get("uninstallArchive") {
-                report["uninstallArchive"] = ancillary.clone();
-            }
-            if let Some(archive) = uninstall_archive.as_deref()
-                && (evidence["uninstallArchive"]["archive"] != archive
-                    || evidence["uninstallArchive"]["status"] != "confirmed")
-            {
-                return Err(reject(format!("未确认根目录封包的卸载用途：{archive}")));
+            if let Some(validate) = input_plan.validate_probe {
+                validate(&evidence, &mut report)?;
             }
             match profile.probe_report_kind {
                 ProbeReportKind::Movie => {
@@ -2239,18 +2304,18 @@ pub(super) async fn run_template(
         record(state, path, "automaticTemplate", report.clone()).await?;
         stage(&request.game_directory, workspace, state, &lengths, &hashes, token)?;
         if let Some(plan) = bundle.as_ref().filter(|plan| plan.has_archives()) {
-            template = script_bundles::inspect_archives(
+            template = script_bundles::inspect_archives(script_bundles::ArchiveInspection {
                 service,
                 workspace,
                 state,
-                path,
+                session_path: path,
                 plan,
                 template,
                 selected_bytes,
-                &mut report,
+                report: &mut report,
                 token,
                 progress,
-            )
+            })
             .await?;
         }
         report["stage"] = json!("compose");
@@ -2450,8 +2515,11 @@ mod tests {
         assert_eq!(report["components"][0]["id"], "kaguya-tblstr");
         state.extra.insert("builtinDiscovery".into(), report);
         let path = workspace.join("session.json");
-        run_trials(&service, &request, &workspace, &mut state, &path, &token, None)
-            .await.unwrap();
+        run_trials(
+            &service, &request, &workspace, &mut state, &path, &token, None,
+        )
+        .await
+        .unwrap();
         let trial = &state.extra["builtinTrials"][0];
         assert_eq!(trial["status"], "passed", "{trial}");
         assert_eq!(trial["unitCount"], 1);
@@ -2469,12 +2537,18 @@ mod tests {
         assert!(context.contains("kaguya-tblstr"));
         assert_eq!(state.sample_checks.sample_count, 2);
         assert_eq!(state.sample_checks.sample_bytes, 24);
-        run_trials(&service, &request, &workspace, &mut state, &path, &token, None)
-            .await.unwrap();
+        run_trials(
+            &service, &request, &workspace, &mut state, &path, &token, None,
+        )
+        .await
+        .unwrap();
         assert_eq!(state.sample_checks.cache_hits, 1);
         fs::write(ari, [2, 0, 0, 0, 5, 0, 0, 0]).unwrap();
-        run_trials(&service, &request, &workspace, &mut state, &path, &token, None)
-            .await.unwrap();
+        run_trials(
+            &service, &request, &workspace, &mut state, &path, &token, None,
+        )
+        .await
+        .unwrap();
         assert_eq!(state.sample_checks.cache_hits, 1);
         assert_eq!(state.sample_checks.sample_count, 6);
         assert_eq!(state.extra["builtinTrials"][0]["status"], "failed");

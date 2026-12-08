@@ -95,8 +95,9 @@ pub(super) async fn inspect_workspace_files(
     let workspace_root = args["root"].as_str().unwrap_or("workspace") == "workspace";
     params["workspaceRoot"] = json!(workspace_root);
     if workspace_root {
-        params["componentSourceDirectory"] =
-            json!(workspace_file(components::LAUNCHER_SOURCE_DIRECTORY));
+        params["componentSourceDirectories"] = json!(
+            components::release_source_directories().map(workspace_file).collect::<Vec<_>>()
+        );
     }
     let inputs = args["root"] == "game";
     params["inputFiles"] = if inputs && name == "read_file" {

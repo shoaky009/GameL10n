@@ -1,6 +1,7 @@
 use super::{
-    ARCHIVE_ERROR_PREVIEW_CHARS, Budget, MAX_AUTOMATIC_ARCHIVES, MAX_PROBE_EXECUTABLES, extension,
-    limit, preparation_skip,
+    ARCHIVE_ERROR_PREVIEW_CHARS, ArchivePreparation, Budget, MAX_AUTOMATIC_ARCHIVES,
+    MAX_PROBE_EXECUTABLES, TemplateInputPlan, TemplateInputPolicy, extension, limit,
+    preparation_skip, reject,
 };
 use crate::adaptation::{
     ARCHIVE_SAMPLE_HELPER_TIMEOUT_SECS, AdaptationRequest, COMPONENT_PROBE_TIMEOUT, Session,
@@ -21,7 +22,57 @@ use std::{
     path::Path,
 };
 
-pub(super) const FORMAT: &str = "Qlie";
+const FORMAT: &str = "Qlie";
+
+pub(super) const PREPARATION: ArchivePreparation = ArchivePreparation {
+    format: FORMAT,
+    inspect: |service, request, inventory, workspace, state, cancellation| {
+        Box::pin(inspect(
+            service,
+            request,
+            inventory,
+            workspace,
+            state,
+            cancellation,
+        ))
+    },
+};
+
+pub(super) const INPUT_POLICY: TemplateInputPolicy = TemplateInputPolicy {
+    template_id: QLIE_PACK31_TEMPLATE,
+    qualify: qualify_inputs,
+};
+
+fn qualify_inputs(
+    game: &Path,
+    candidates: Vec<String>,
+    volumes: &[String],
+    paths: &BTreeMap<String, u64>,
+    cancellation: &CancellationToken,
+    report: &mut Value,
+) -> Result<TemplateInputPlan, EngineError> {
+    let ancillary = partition_ancillary(game, &candidates, volumes, paths, cancellation)?;
+    if !ancillary.identical_copies.is_empty() {
+        report["identicalArchiveCopies"] = json!(ancillary.identical_copies);
+    }
+    let additional_files = ancillary.uninstall_archive.iter().cloned().collect();
+    Ok(TemplateInputPlan {
+        remaining: ancillary.remaining,
+        additional_files,
+        validate_probe: Some(Box::new(move |evidence, report| {
+            if let Some(archive) = evidence.get("uninstallArchive") {
+                report["uninstallArchive"] = archive.clone();
+            }
+            if let Some(archive) = ancillary.uninstall_archive.as_deref()
+                && (evidence["uninstallArchive"]["archive"] != archive
+                    || evidence["uninstallArchive"]["status"] != "confirmed")
+            {
+                return Err(reject(format!("未确认根目录封包的卸载用途：{archive}")));
+            }
+            Ok(())
+        })),
+    })
+}
 
 fn record_trial_skip(state: &mut Session, code: &str, mut details: Value) {
     if state
@@ -67,13 +118,13 @@ fn probe_revision(components: &Path) -> Result<String, EngineError> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-pub(super) struct AncillaryResources {
+struct AncillaryResources {
     pub(super) remaining: Vec<String>,
     pub(super) identical_copies: Vec<String>,
     pub(super) uninstall_archive: Option<String>,
 }
 
-pub(super) fn partition_ancillary<'a>(
+fn partition_ancillary<'a>(
     game: &Path,
     candidates: impl IntoIterator<Item = &'a String>,
     volumes: &[String],
@@ -134,7 +185,7 @@ fn identical_volume_copy(
         == super::checked_hash(&copy, length, cancellation)?)
 }
 
-pub(super) async fn inspect(
+async fn inspect(
     service: &EngineService,
     request: &AdaptationRequest<'_>,
     inventory: &Inventory,
@@ -144,11 +195,7 @@ pub(super) async fn inspect(
 ) -> Result<Option<Value>, EngineError> {
     let family = crate::vntextpatch::adapter_id("Qlie");
     if service.disabled_families.contains(&family) {
-        record_trial_skip(
-            state,
-            "family-disabled",
-            json!({"adapterId":family}),
-        );
+        record_trial_skip(state, "family-disabled", json!({"adapterId":family}));
         return Ok(None);
     }
     let files = || {
@@ -281,7 +328,9 @@ pub(super) async fn inspect(
         }
         Err(error @ EngineError::Isolation(_)) => return Err(error),
         Err(EngineError::Cancelled | EngineError::Timeout) => json!({"status":"timed-out"}),
-        Err(error) => json!({"status":"unavailable","error":limit(&error.to_string(),ARCHIVE_ERROR_PREVIEW_CHARS)}),
+        Err(error) => {
+            json!({"status":"unavailable","error":limit(&error.to_string(),ARCHIVE_ERROR_PREVIEW_CHARS)})
+        }
     };
     report["format"] = json!(FORMAT);
     report["runtimeStatus"] = json!("not-tested");

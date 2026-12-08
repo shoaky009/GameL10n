@@ -17,40 +17,9 @@ use std::{
 const VERSION: &str = "2.31.0";
 const SLOW_STAGE_MS: u64 = 10_000;
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
-use crate::adaptation_assets::QLIE_LAUNCHER_COMPONENT as QLIE_LAUNCHER;
-const QLIE_LAUNCHER_BINARY: &str = "tools/QlieLauncher.exe";
-pub(super) const LAUNCHER_SOURCE_DIRECTORY: &str = "tools/launcher-source";
-const QLIE_LAUNCHER_SOURCES: &[(&str, &[u8])] = &[
-    ("LICENSE", include_bytes!("../../../LICENSE")),
-    (
-        "Cargo.toml",
-        include_bytes!("../../../tools/GameL10n.QlieLauncher/Cargo.toml"),
-    ),
-    (
-        "Cargo.lock",
-        include_bytes!("../../../tools/GameL10n.QlieLauncher/Cargo.lock"),
-    ),
-    (
-        "src/main.rs",
-        include_bytes!("../../../tools/GameL10n.QlieLauncher/src/main.rs"),
-    ),
-    (
-        "src/config.rs",
-        include_bytes!("../../../tools/GameL10n.QlieLauncher/src/config.rs"),
-    ),
-    (
-        "src/font.rs",
-        include_bytes!("../../../tools/GameL10n.QlieLauncher/src/font.rs"),
-    ),
-    (
-        "src/windows.rs",
-        include_bytes!("../../../tools/GameL10n.QlieLauncher/src/windows.rs"),
-    ),
-    (
-        "src/self_test.rs",
-        include_bytes!("../../../tools/GameL10n.QlieLauncher/src/self_test.rs"),
-    ),
-];
+#[path = "adaptation_components/attached_sources.rs"]
+mod attached_sources;
+use attached_sources::REGISTRATIONS as ATTACHED_SOURCES;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -202,10 +171,11 @@ struct SourceBundle {
 }
 
 pub(super) fn is_release_source(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
-    let path = path.strip_prefix("src/").unwrap_or(&path);
-    path.strip_prefix(LAUNCHER_SOURCE_DIRECTORY)
-        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+    ATTACHED_SOURCES.iter().any(|source| source.contains(path))
+}
+
+pub(super) fn release_source_directories() -> impl Iterator<Item = &'static str> {
+    ATTACHED_SOURCES.iter().map(|source| source.directory)
 }
 
 pub(super) fn visible_release_files(
@@ -214,26 +184,18 @@ pub(super) fn visible_release_files(
     files.iter().filter(|file| !is_release_source(&file.path))
 }
 
-fn launcher_source(path: &str) -> Option<&'static [u8]> {
-    let relative = path
-        .strip_prefix("src/")?
-        .strip_prefix(LAUNCHER_SOURCE_DIRECTORY)?
-        .strip_prefix('/')?;
-    QLIE_LAUNCHER_SOURCES
-        .iter()
-        .find_map(|(name, content)| (*name == relative).then_some(*content))
-}
-
 pub(super) fn retain_release_sources(
     previous: &[ReleaseFile],
     selection: &mut Vec<ReleaseFile>,
 ) -> Result<(), EngineError> {
-    if selection
-        .iter()
-        .any(|file| file.path.eq_ignore_ascii_case(QLIE_LAUNCHER_BINARY))
-    {
-        for source in previous.iter().filter(|file| is_release_source(&file.path)) {
-            select_release(selection, source.clone())?;
+    for sources in ATTACHED_SOURCES {
+        if selection
+            .iter()
+            .any(|file| file.path.eq_ignore_ascii_case(sources.artifact))
+        {
+            for source in previous.iter().filter(|file| sources.contains(&file.path)) {
+                select_release(selection, source.clone())?;
+            }
         }
     }
     Ok(())
@@ -399,7 +361,10 @@ pub(super) fn matches_shipped_dependency(
     path: &str,
     sha256: &str,
 ) -> Result<bool, EngineError> {
-    if let Some(content) = launcher_source(path) {
+    if let Some(content) = ATTACHED_SOURCES
+        .iter()
+        .find_map(|sources| sources.source(path))
+    {
         return Ok(hash_bytes(content) == sha256);
     }
     let components = catalog()?;
@@ -851,8 +816,10 @@ pub(super) fn inspect(
         return Ok(description);
     };
     let path = path.replace('\\', "/");
-    if component.id == QLIE_LAUNCHER
-        && let Some(content) = launcher_source(&path)
+    if let Some(content) = ATTACHED_SOURCES
+        .iter()
+        .filter(|sources| sources.component == component.id)
+        .find_map(|sources| sources.source(&path))
     {
         return page(id, &path, &String::from_utf8_lossy(content), args);
     }
@@ -999,12 +966,15 @@ fn copy_files(
             };
             files.push((file.path.clone(), content));
         }
-        if component.id == QLIE_LAUNCHER {
-            for (name, content) in QLIE_LAUNCHER_SOURCES {
-                files.push((
-                    workspace_file(&format!("{LAUNCHER_SOURCE_DIRECTORY}/{name}")),
-                    content.to_vec(),
-                ));
+        for sources in ATTACHED_SOURCES
+            .iter()
+            .filter(|sources| sources.component == component.id)
+        {
+            for (name, content) in sources.files {
+                let path = workspace_file(&format!("{}/{name}", sources.directory));
+                if destinations.insert(path.to_lowercase()) {
+                    files.push((path, content.to_vec()));
+                }
             }
         }
     }

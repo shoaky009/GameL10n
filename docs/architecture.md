@@ -13,6 +13,8 @@
 
 Rust 管理模型会话、预算、工具调度和验收。Python 负责格式调查和资源解析。正式适配器通过 UTF-8 JSON CLI v1 与宿主通信。[适配器协议](adapters/protocol.md)
 
+内置解析器按注册信息接入发现与执行流程。智能适配的格式特征、样本选择、模板准备和独立验收由对应的格式或引擎模块提供。共享流程负责读取预算、取消、候选排序、执行和验收结果。[内置解析器注册](../crates/engines/src/service/builtins.rs) · [资源发现规则](../crates/engines/src/adaptation_context/families.rs) · [组件清单](../crates/engines/prompts/adapter-components.json)
+
 自研原生工具位于 `tools/`，FFI 和平台 API 封装在独立组件，通过进程协议或明确 ABI 接入。现有 VNTextPatch 使用 NativeAOT，执行隔离工具使用 AppContainer 限制生成代码的权限。[原生工具](../tools) · [执行隔离](adapters/execution-isolation.md)
 
 ## 任务与数据

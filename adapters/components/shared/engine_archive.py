@@ -5,7 +5,7 @@ in python.archives; this file supplies bounded file I/O, rebuilds and IPC.
 """
 import hashlib
 import importlib
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import io
 import json
 import os
@@ -15,6 +15,7 @@ import shutil
 import stat
 import struct
 import sys
+from typing import Callable
 import unicodedata
 import zlib
 
@@ -723,16 +724,42 @@ def bgi_v1_sample(name, data):
                 unitCount=sum(1 for row in rows for text in row.values() if text.strip()))
 
 
+@dataclass(frozen=True)
+class ScriptSampleProfile:
+    component: str
+    extensions: frozenset[str]
+    signatures: tuple[bytes, ...] = ()
+    signature_optional_extensions: frozenset[str] = frozenset()
+    excluded_names: frozenset[str] = frozenset()
+    companion_name: str | None = None
+    missing_companion: str = ""
+    candidate_limit: int = 3
+    diagnostic: tuple[str, Callable[[str, bytes], dict]] | None = None
+
+    def accepts(self, name, data):
+        return (not self.signatures or Path(name).suffix.lower() in self.signature_optional_extensions
+                or data.startswith(self.signatures))
+
+
+BGI_SIGNATURE = b"BurikoCompiledScriptVer1.00\0"
+SCRIPT_SAMPLE_PROFILES = {
+    "Ethornell": ScriptSampleProfile("archive.bgi", frozenset({".bgi", "._bs", ""}),
+                                    (BGI_SIGNATURE,), frozenset({".bgi"}),
+                                    candidate_limit=6, diagnostic=("bgiV1Samples", bgi_v1_sample)),
+    "CatSystem": ScriptSampleProfile("archive.kif", frozenset({".cst"}), (b"CatScene",)),
+    "Yuris": ScriptSampleProfile("archive.ypf", frozenset({".ybn"}), (b"YSTB",),
+                                excluded_names=frozenset({"ysc.ybn"}), companion_name="ysc.ybn",
+                                missing_companion="YU-RIS command table ysc.ybn is missing next to the script"),
+    "willplus-wsc": ScriptSampleProfile("archive.will-v1", frozenset({".wsc"})),
+    "NekoSDK": ScriptSampleProfile("archive.nekopack4a", frozenset({".txt"}), (b"NEKOSDK_ADVSCRIPT2\0",)),
+}
+
+
 def script_samples(format_name, source, output, executables=None):
-    component, extensions = {
-        "Ethornell": ("archive.bgi", {".bgi", "._bs", ""}),
-        "CatSystem": ("archive.kif", {".cst"}),
-        "Yuris": ("archive.ypf", {".ybn"}),
-        "willplus-wsc": ("archive.will-v1", {".wsc"}),
-        "NekoSDK": ("archive.nekopack4a", {".txt"}),
-    }[format_name]
+    profile = SCRIPT_SAMPLE_PROFILES[format_name]
+    component = profile.component
     maximum, target_size = 2 << 20, 64 << 10
-    samples, errors, bgi_v1_samples = [], [], []
+    samples, errors, diagnostics = [], [], []
     with checked_path(source).open("rb") as raw:
         stream = ArchiveInput(raw)
         key_executable = None
@@ -748,33 +775,27 @@ def script_samples(format_name, source, output, executables=None):
             script_size = getattr(entry, "unpacked_size", entry.size)
             name = Path(member_name(entry.name))
             if (0 < entry.size <= maximum and 0 < script_size <= maximum
-                    and name.suffix.lower() in extensions and name.name.lower() != "ysc.ybn"):
+                    and name.suffix.lower() in profile.extensions
+                    and name.name.lower() not in profile.excluded_names):
                 eligible.append((abs(script_size - target_size), entry))
         eligible.sort(key=lambda item: (item[0], item[1].name))
         if component in SCRIPT_VOLUMES:
             prioritize = getattr(script_volume_profile(component), "prioritize_script_sample", None)
             if prioritize:
                 prioritize(eligible, by_name, read, version, target_size)
-        for _, entry in eligible[:6 if format_name == "Ethornell" else 3]:
+        for _, entry in eligible[:profile.candidate_limit]:
             name = member_name(entry.name)
             try:
                 data = read(entry, maximum)
-                if (format_name == "Ethornell" and Path(name).suffix.lower() != ".bgi"
-                        and not data.startswith(b"BurikoCompiledScriptVer1.00\0")):
-                    continue
-                if format_name == "CatSystem" and not data.startswith(b"CatScene"):
-                    continue
-                if format_name == "NekoSDK" and not data.startswith(b"NEKOSDK_ADVSCRIPT2\0"):
+                if not profile.accepts(name, data):
                     continue
                 members = {name: data}
-                if format_name == "Yuris":
-                    if not data.startswith(b"YSTB"):
-                        continue
-                    command_table = Path(name).with_name("ysc.ybn").as_posix()
-                    companion = by_name.get(command_table.casefold())
+                if profile.companion_name:
+                    companion_path = Path(name).with_name(profile.companion_name).as_posix()
+                    companion = by_name.get(companion_path.casefold())
                     if companion is None:
-                        raise ValueError("YU-RIS command table ysc.ybn is missing next to the script")
-                    members[command_table] = read(companion, maximum)
+                        raise ValueError(profile.missing_companion)
+                    members[companion_path] = read(companion, maximum)
             except (ValueError, OSError) as error:
                 errors.append(str(error)[:160])
                 continue
@@ -785,15 +806,15 @@ def script_samples(format_name, source, output, executables=None):
                 with destination.open("xb") as target:
                     target.write(payload)
             samples.append(dict(member=entry.name, path=str(len(samples)), files=list(members)))
-            if format_name == "Ethornell" and data.startswith(b"BurikoCompiledScriptVer1.00\0"):
-                bgi_v1_samples.append(bgi_v1_sample(entry.name, data))
+            if profile.diagnostic and data.startswith(profile.signatures):
+                diagnostics.append(profile.diagnostic[1](entry.name, data))
             if len(samples) == 3:
                 break
     status = "sampled" if samples else "sample-unavailable" if errors else "no-script-member"
     report = dict(status=status, version=version, indexBytes=index_bytes, samples=samples,
                   memberBytesRead=stream.bytes_read - index_bytes, diagnostics=errors[:3])
-    if bgi_v1_samples:
-        report["bgiV1Samples"] = bgi_v1_samples
+    if profile.diagnostic and diagnostics:
+        report[profile.diagnostic[0]] = diagnostics
     if key_executable:
         report["keyExecutable"] = key_executable
     return report

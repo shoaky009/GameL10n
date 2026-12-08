@@ -124,13 +124,12 @@ pub(crate) struct ArchiveMemberRetrySpec {
     pub(crate) extension: &'static str,
     pub(crate) format: &'static str,
     pub(crate) fixture_file: &'static str,
+    pub(crate) member_name: fn(&str) -> Option<&str>,
 }
 
-const ARCHIVE_MEMBER_RETRY_SPECS: &[ArchiveMemberRetrySpec] = &[ArchiveMemberRetrySpec {
-    extension: ".pfs",
-    format: "ArtemisAst",
-    fixture_file: "fixture.pfs",
-}];
+mod artemis;
+
+const ARCHIVE_MEMBER_RETRY_SPECS: &[ArchiveMemberRetrySpec] = &[artemis::MEMBER_RETRY];
 
 pub(crate) fn archive_member_retry_spec(resource: &str) -> Option<&'static ArchiveMemberRetrySpec> {
     let lower = resource.to_ascii_lowercase();
@@ -441,7 +440,6 @@ pub(crate) struct ArchiveTemplate {
     pub(crate) exclusive_format_candidate: bool,
     pub(crate) candidate_limit: usize,
     pub(crate) allow_uncovered_resources: bool,
-    pub(crate) filter_qlie_ancillary: bool,
     pub(crate) probe_report_kind: ProbeReportKind,
     pub(crate) extra_runtime_checks: &'static [&'static str],
     pub(crate) prepared_next_action: &'static str,
@@ -468,7 +466,6 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         exclusive_format_candidate: false,
         candidate_limit: DEFAULT_TEMPLATE_CANDIDATE_LIMIT,
         allow_uncovered_resources: true,
-        filter_qlie_ancillary: false,
         probe_report_kind: ProbeReportKind::Ain,
         extra_runtime_checks: &["核对 MSG1 之外的 STR0、EX 字段，以及游戏实际使用的编码和字体。"],
         prepared_next_action: "沿用已验收的 MSG1 读写，只调查其他文字覆盖、字库和显示路径",
@@ -493,7 +490,6 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         exclusive_format_candidate: true,
         candidate_limit: 1024,
         allow_uncovered_resources: false,
-        filter_qlie_ancillary: false,
         probe_report_kind: ProbeReportKind::Movie,
         extra_runtime_checks: &["确认 AVM1 外层脚本以外的界面、嵌套影片和启动程序内文字覆盖。"],
         prepared_next_action: DEFAULT_PREPARED_NEXT_ACTION,
@@ -518,7 +514,6 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         exclusive_format_candidate: false,
         candidate_limit: DEFAULT_TEMPLATE_CANDIDATE_LIMIT,
         allow_uncovered_resources: false,
-        filter_qlie_ancillary: false,
         probe_report_kind: ProbeReportKind::Archive,
         extra_runtime_checks: &[],
         prepared_next_action: DEFAULT_PREPARED_NEXT_ACTION,
@@ -543,7 +538,6 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         exclusive_format_candidate: false,
         candidate_limit: DEFAULT_TEMPLATE_CANDIDATE_LIMIT,
         allow_uncovered_resources: false,
-        filter_qlie_ancillary: false,
         probe_report_kind: ProbeReportKind::Archive,
         extra_runtime_checks: &[],
         prepared_next_action: DEFAULT_PREPARED_NEXT_ACTION,
@@ -575,7 +569,6 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         exclusive_format_candidate: false,
         candidate_limit: DEFAULT_TEMPLATE_CANDIDATE_LIMIT,
         allow_uncovered_resources: false,
-        filter_qlie_ancillary: false,
         probe_report_kind: ProbeReportKind::Archive,
         extra_runtime_checks: &[],
         prepared_next_action: DEFAULT_PREPARED_NEXT_ACTION,
@@ -606,7 +599,6 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         exclusive_format_candidate: false,
         candidate_limit: DEFAULT_TEMPLATE_CANDIDATE_LIMIT,
         allow_uncovered_resources: false,
-        filter_qlie_ancillary: true,
         probe_report_kind: ProbeReportKind::Archive,
         extra_runtime_checks: &[],
         prepared_next_action: DEFAULT_PREPARED_NEXT_ACTION,
@@ -1416,6 +1408,9 @@ mod tests {
         let retry = archive_member_retry_spec("root.PFS").unwrap();
         assert_eq!(retry.format, "ArtemisAst");
         assert_eq!(retry.fixture_file, "fixture.pfs");
+        assert_eq!((retry.member_name)("scene.AST:block:42"), Some("scene.AST"));
+        assert_eq!((retry.member_name)("scene.txt:block:42"), None);
+        assert_eq!((retry.member_name)("scene.ast:42"), None);
         assert!(archive_member_retry_spec("archive.rpa").is_none());
 
         assert!(archive_sample_spec("CatSystem").scan_sibling_executables);

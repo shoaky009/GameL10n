@@ -24,18 +24,22 @@ fn is_other_translation_script(member: &str) -> bool {
     false
 }
 
+type InspectFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, EngineError>> + Send + 'a>>;
+type InspectArchives = for<'a> fn(ArchiveInspection<'a>) -> InspectFuture<'a>;
+
 pub(super) struct BundlePlan {
     pub(super) template_id: &'static str,
-    pub(super) archives: Vec<String>,
-    loose_renpy: usize,
+    archives: Vec<String>,
+    loose_sources: usize,
     loose_compiled: usize,
-    loose_kirikiri: usize,
-    mixed: bool,
+    archive_extensions: &'static [&'static str],
+    inspect_archives: Option<InspectArchives>,
 }
 
 impl BundlePlan {
     pub(super) fn loose_scripts(&self) -> usize {
-        self.loose_renpy + self.loose_compiled + self.loose_kirikiri
+        self.loose_sources + self.loose_compiled
     }
 
     pub(super) fn archive_count(&self) -> usize {
@@ -47,84 +51,156 @@ impl BundlePlan {
     }
 
     pub(super) fn allowed_extra_extensions(&self) -> &'static [&'static str] {
-        if self.has_archives() { &["rpa"] } else { &[] }
+        if self.has_archives() {
+            self.archive_extensions
+        } else {
+            &[]
+        }
     }
 
     pub(super) fn is_packed_resource(&self, path: &str) -> bool {
-        self.has_archives() && extension(path) == "rpa"
+        self.has_archives() && self.archive_extensions.contains(&extension(path).as_str())
+    }
+
+    fn mixed(&self) -> bool {
+        self.loose_sources > 0 && self.loose_compiled > 0
+            || self.has_archives() && self.loose_scripts() > 0
     }
 }
 
+type PlanBundle = fn(&BTreeMap<String, u64>) -> Result<Option<BundlePlan>, EngineError>;
+
+struct BundlePlanner {
+    format: &'static str,
+    plan: PlanBundle,
+}
+
+const BUNDLE_PLANNERS: &[BundlePlanner] = &[
+    BundlePlanner {
+        format: "KirikiriKs",
+        plan: plan_kirikiri,
+    },
+    BundlePlanner {
+        format: "Renpy",
+        plan: plan_renpy,
+    },
+];
+
 pub(super) fn has_eligible_candidate(candidates: &[Value]) -> bool {
-    candidates
-        .iter()
-        .any(|candidate| matches!(candidate["format"].as_str(), Some("Renpy" | "KirikiriKs")))
+    candidates.iter().any(|candidate| {
+        BUNDLE_PLANNERS
+            .iter()
+            .any(|planner| candidate["format"] == planner.format)
+    })
 }
 
 pub(super) fn plan(paths: &BTreeMap<String, u64>) -> Result<BundlePlan, EngineError> {
-    let by_extension = |ext: &str| {
-        paths
-            .keys()
-            .filter(|path| extension(path) == ext)
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let xp3 = by_extension("xp3");
+    let mut selected = None;
+    for planner in BUNDLE_PLANNERS {
+        if let Some(plan) = (planner.plan)(paths)? {
+            if selected.is_some() {
+                return Err(reject("发现不同引擎的资源混用，需先确认加载范围。"));
+            }
+            selected = Some(plan);
+        }
+    }
+    selected.ok_or_else(|| reject("未发现模板支持的脚本或封包。"))
+}
+
+fn by_extension(paths: &BTreeMap<String, u64>, ext: &str) -> Vec<String> {
+    paths
+        .keys()
+        .filter(|path| extension(path) == ext)
+        .cloned()
+        .collect()
+}
+
+fn plan_kirikiri(paths: &BTreeMap<String, u64>) -> Result<Option<BundlePlan>, EngineError> {
+    let xp3 = by_extension(paths, "xp3");
     if !xp3.is_empty() {
         return Err(reject(format!(
             "XP3 缺少独立的无过滤器证据，不能根据零标记或可解包推断 filter=none；保留模型流程确认：{}",
             xp3.iter().take(8).cloned().collect::<Vec<_>>().join("、")
         )));
     }
-    let archives = by_extension("rpa");
-    let renpy = by_extension("rpy");
-    let compiled = by_extension("rpyc");
-    let kirikiri = by_extension("ks");
-    if !kirikiri.is_empty() && (!archives.is_empty() || !renpy.is_empty() || !compiled.is_empty()) {
-        return Err(reject("发现不同引擎的资源混用，需先确认加载范围。"));
-    }
-    let mixed = !renpy.is_empty() && !compiled.is_empty()
-        || !archives.is_empty() && (!renpy.is_empty() || !compiled.is_empty());
-    let template_id = if mixed {
-        RENPY_MIXED_TEMPLATE
-    } else if !archives.is_empty() {
-        RPA3_RENPY_TEMPLATE
-    } else if !compiled.is_empty() {
-        LOOSE_RENPY_RPYC_TEMPLATE
-    } else if !renpy.is_empty() {
-        LOOSE_RENPY_TEMPLATE
-    } else {
-        LOOSE_KIRIKIRI_KS_TEMPLATE
-    };
-    Ok(BundlePlan {
-        template_id,
-        archives,
-        loose_renpy: renpy.len(),
-        loose_compiled: compiled.len(),
-        loose_kirikiri: kirikiri.len(),
-        mixed,
-    })
+    let scripts = by_extension(paths, "ks").len();
+    Ok((scripts > 0).then(|| BundlePlan {
+        template_id: LOOSE_KIRIKIRI_KS_TEMPLATE,
+        archives: Vec::new(),
+        loose_sources: scripts,
+        loose_compiled: 0,
+        archive_extensions: &[],
+        inspect_archives: None,
+    }))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn inspect_archives(
-    service: &EngineService,
-    workspace: &Path,
-    state: &mut Session,
-    session_path: &Path,
-    plan: &BundlePlan,
-    mut template: Value,
-    mut selected_bytes: u64,
-    report: &mut Value,
-    token: &CancellationToken,
-    progress: crate::ProgressCallback<'_>,
-) -> Result<Value, EngineError> {
+fn plan_renpy(paths: &BTreeMap<String, u64>) -> Result<Option<BundlePlan>, EngineError> {
+    let archives = by_extension(paths, "rpa");
+    let sources = by_extension(paths, "rpy").len();
+    let compiled = by_extension(paths, "rpyc").len();
+    if archives.is_empty() && sources == 0 && compiled == 0 {
+        return Ok(None);
+    }
+    let mut plan = BundlePlan {
+        template_id: LOOSE_RENPY_TEMPLATE,
+        archives,
+        loose_sources: sources,
+        loose_compiled: compiled,
+        archive_extensions: &["rpa"],
+        inspect_archives: Some(|context| Box::pin(inspect_renpy_archives(context))),
+    };
+    plan.template_id = if plan.mixed() {
+        RENPY_MIXED_TEMPLATE
+    } else if plan.has_archives() {
+        RPA3_RENPY_TEMPLATE
+    } else if compiled > 0 {
+        LOOSE_RENPY_RPYC_TEMPLATE
+    } else {
+        LOOSE_RENPY_TEMPLATE
+    };
+    Ok(Some(plan))
+}
+
+pub(super) struct ArchiveInspection<'a> {
+    pub(super) service: &'a EngineService,
+    pub(super) workspace: &'a Path,
+    pub(super) state: &'a mut Session,
+    pub(super) session_path: &'a Path,
+    pub(super) plan: &'a BundlePlan,
+    pub(super) template: Value,
+    pub(super) selected_bytes: u64,
+    pub(super) report: &'a mut Value,
+    pub(super) token: &'a CancellationToken,
+    pub(super) progress: crate::ProgressCallback<'a>,
+}
+
+pub(super) async fn inspect_archives(context: ArchiveInspection<'_>) -> Result<Value, EngineError> {
+    if let Some(inspect) = context.plan.inspect_archives {
+        inspect(context).await
+    } else {
+        Err(reject("自动组合模板没有封包检查入口。"))
+    }
+}
+
+async fn inspect_renpy_archives(context: ArchiveInspection<'_>) -> Result<Value, EngineError> {
+    let ArchiveInspection {
+        service,
+        workspace,
+        state,
+        session_path,
+        plan,
+        mut template,
+        mut selected_bytes,
+        report,
+        token,
+        progress,
+    } = context;
     report["stage"] = json!("archive-inspection");
     report["archiveReadBytes"] = json!(0);
     record(state, session_path, "automaticTemplate", report.clone()).await?;
     let mut entries = 0_u64;
     let mut scripts = 0_u64;
-    let mut sources = plan.loose_renpy;
+    let mut sources = plan.loose_sources;
     let mut compiled = plan.loose_compiled;
     let mut media = 0_u64;
     let mut read = 0_u64;
@@ -236,11 +312,11 @@ pub(super) async fn inspect_archives(
     }
     let id = if sources > 0 && compiled > 0 {
         RENPY_MIXED_TEMPLATE
-    } else if scripts == 0 && plan.loose_renpy == 0 && plan.loose_compiled == 0 {
+    } else if scripts == 0 && plan.loose_sources == 0 && plan.loose_compiled == 0 {
         return Err(reject(
             "全部资源中都没有模板支持的 .rpy 或 RPYC2 编译脚本；未生成或发布适配器。",
         ));
-    } else if !plan.mixed && compiled > 0 {
+    } else if !plan.mixed() && compiled > 0 {
         RPA3_RENPY_RPYC_TEMPLATE
     } else {
         text(&template, "id")?

@@ -1,8 +1,7 @@
 //! Bounded directory evidence and reusable adapter discovery.
 
 use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::BTreeMap,
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
@@ -20,7 +19,7 @@ use serde_json::Value;
 use crate::{
     EngineError,
     protocol::{PROTOCOL_VERSION, ProbeResult},
-    vntextpatch::BUILTIN_FORMATS,
+    vntextpatch::{BUILTIN_FORMATS, native_candidates},
 };
 
 mod filter;
@@ -34,31 +33,8 @@ pub const PYTHON_MANIFEST_VERSION: u32 = 4;
 pub const PACKAGE_MANIFEST_FILE: &str = "package.json";
 pub const ADAPTER_ENTRY_PATH: &str = "src/adapter.py";
 pub const ADAPTER_SRC_DIR: &str = "src";
-pub(crate) struct BundledAdapter {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub version: &'static str,
-}
-
-pub(crate) const SIGLUS: BundledAdapter = BundledAdapter {
-    id: "engine.siglus",
-    name: "Siglus / Scene.pck",
-    version: "1.0.0",
-};
-const SFA16: BundledAdapter = BundledAdapter {
-    id: "engine.sfa16.aos-v2",
-    name: "LiLiM SFA16 / AOS v2 / SCR",
-    version: "2.0.4",
-};
-const KIRIKIRI_SMIL: BundledAdapter = BundledAdapter {
-    id: "engine.kirikiri-smil-smile",
-    name: "KiriKiri / SMIL / SmileCrypt / PSB SCN",
-    version: "1",
-};
-
-const BUILTIN_SIGLUS_ID: &str = SIGLUS.id;
-const BUILTIN_SFA16_ID: &str = SFA16.id;
-pub(crate) const BUILTIN_KIRIKIRI_SMIL_ID: &str = KIRIKIRI_SMIL.id;
+use crate::service::builtins::REGISTERED;
+pub(crate) use crate::service::builtins::SIGLUS;
 
 /// Installed engine families presented by the library and their bundled versions.
 pub struct BuiltinFamily {
@@ -73,7 +49,7 @@ pub fn builtin_families() -> impl Iterator<Item = BuiltinFamily> {
         name,
         version: crate::vntextpatch::ADAPTER_VERSION,
     });
-    native.chain([SIGLUS, SFA16, KIRIKIRI_SMIL].into_iter().map(|adapter| {
+    native.chain(REGISTERED.iter().map(|adapter| {
         BuiltinFamily {
             key: adapter
                 .id
@@ -119,23 +95,27 @@ pub enum AdapterHandle {
 impl AdapterHandle {
     /// Resolve a probe's adapter ID when restoring a snapshot backed by a built-in adapter.
     pub fn builtin_from_id(id: &str) -> Option<Self> {
-        match id {
-            BUILTIN_SIGLUS_ID => Some(Self::BuiltinSiglus),
-            BUILTIN_SFA16_ID => Some(Self::BuiltinSfa16),
-            BUILTIN_KIRIKIRI_SMIL_ID => Some(Self::BuiltinKirikiriSmil),
-            _ => crate::vntextpatch::parse_format(id).map(|format| Self::Native {
-                format: format.into(),
-            }),
-        }
+        REGISTERED
+            .iter()
+            .find(|adapter| adapter.id == id)
+            .map(|adapter| adapter.handle.clone())
+            .or_else(|| {
+                crate::vntextpatch::parse_format(id).map(|format| Self::Native {
+                    format: format.into(),
+                })
+            })
     }
 
     pub fn id(&self) -> &str {
         match self {
             Self::Native { format } => format,
             Self::Python { id, .. } => id,
-            Self::BuiltinSiglus => BUILTIN_SIGLUS_ID,
-            Self::BuiltinSfa16 => BUILTIN_SFA16_ID,
-            Self::BuiltinKirikiriSmil => BUILTIN_KIRIKIRI_SMIL_ID,
+            builtin => {
+                builtin
+                    .bundled_registration()
+                    .expect("registered built-in handle")
+                    .id
+            }
         }
     }
 
@@ -1004,86 +984,6 @@ pub fn native_formats_for(inventory: &Inventory) -> Vec<&'static str> {
     native_candidates(inventory)
         .map(|(format, _)| format)
         .collect()
-}
-
-fn split_file_path(path: &str) -> (&str, &str) {
-    path.rsplit_once('/').unwrap_or(("", path))
-}
-
-fn native_extension(path: &str) -> Cow<'_, str> {
-    let (_, name) = split_file_path(path);
-    // Match the worker's Path.GetExtension, including names such as ".txt".
-    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-    if extension.bytes().any(|byte| byte.is_ascii_uppercase()) {
-        Cow::Owned(extension.to_ascii_lowercase())
-    } else {
-        Cow::Borrowed(extension)
-    }
-}
-
-pub(crate) fn native_candidates(
-    inventory: &Inventory,
-) -> impl Iterator<Item = (&'static str, Vec<&str>)> {
-    let mut files_by_extension: HashMap<_, Vec<_>> = BUILTIN_FORMATS
-        .iter()
-        .flat_map(|format| {
-            format
-                .extensions
-                .iter()
-                .map(|&extension| Cow::Borrowed(extension))
-                .chain(
-                    format
-                        .companions()
-                        .iter()
-                        .map(|name| native_extension(name)),
-                )
-        })
-        .map(|extension| (extension, Vec::new()))
-        .collect();
-    for file in &inventory.files {
-        if let Some(files) = files_by_extension.get_mut(native_extension(&file.path).as_ref())
-            && !is_documentation_file(&file.path)
-        {
-            files.push(file.path.as_str());
-        }
-    }
-
-    let tyrano = crate::tyrano::TyranoData::from_inventory(inventory, &files_by_extension["ks"]);
-    BUILTIN_FORMATS.iter().filter_map(move |format| {
-        let mut resources: Vec<_> = format
-            .extensions
-            .iter()
-            .flat_map(|&extension| files_by_extension[extension].iter().copied())
-            .collect();
-        if format.key == "KirikiriKs" {
-            resources.retain(|path| !tyrano.contains(path));
-        }
-        if resources.is_empty() {
-            return None;
-        }
-        if !format.companions().is_empty() {
-            let script_directories: BTreeSet<_> = resources
-                .iter()
-                .copied()
-                .map(|file| split_file_path(file).0)
-                .collect();
-            for companion in format.companions() {
-                resources.extend(
-                    files_by_extension[native_extension(companion).as_ref()]
-                        .iter()
-                        .copied()
-                        .filter(|path| {
-                            let (directory, name) = split_file_path(path);
-                            name.eq_ignore_ascii_case(companion)
-                                && script_directories.contains(directory)
-                        }),
-                );
-            }
-        }
-        resources.sort_unstable();
-        resources.dedup();
-        Some((format.key, resources))
-    })
 }
 
 /// Exact documentation names are excluded from automatic resource candidates only.

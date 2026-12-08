@@ -853,6 +853,7 @@ async fn replay_archive_member(
     let library = service.reference_library(&reference)?;
     let sample = service.helper(
         &json!({"operation":"archive_samples","format":retry_spec.format,"archive":archive,
+            "components":service.asset_root.join(crate::service::ADAPTER_COMPONENTS_DIR),
             "members":retry.members,"directory":scratch.path(),"library":library,"timeoutSeconds":ARCHIVE_SAMPLE_HELPER_TIMEOUT_SECS}),
         cancellation,
     ).await?;

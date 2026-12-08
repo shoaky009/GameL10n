@@ -1,4 +1,8 @@
-use std::{collections::{BTreeMap, BTreeSet}, path::Path};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::Path,
+};
 
 use gamel10n_translation::TranslationUnit;
 use gamel10n_translation::text::FixedOutputEncoding;
@@ -6,7 +10,7 @@ use serde_json::Value;
 
 use crate::{
     AdapterHandle, CancellationToken, EngineError, ToolPaths, ToolProcess,
-    discovery::Inventory,
+    discovery::{Inventory, is_documentation_file},
     protocol::{AdapterRequest, AdapterResponse, ProbeResult},
 };
 
@@ -21,11 +25,10 @@ pub enum PatchTextPolicy {
 
 impl PatchTextPolicy {
     pub fn for_native_format(format: &str) -> Self {
-        if format.eq_ignore_ascii_case("Majiro") {
-            Self::SourceBoundedWhitespace
-        } else {
-            Self::Verbatim
-        }
+        BUILTIN_FORMATS
+            .iter()
+            .find(|candidate| candidate.key.eq_ignore_ascii_case(format))
+            .map_or(Self::Verbatim, |format| format.patch_text_policy)
     }
 
     pub fn for_package(directory: &Path, engine_id: &str) -> Self {
@@ -162,7 +165,37 @@ pub(crate) struct BuiltinFormat {
     pub key: &'static str,
     pub name: &'static str,
     pub extensions: &'static [&'static str],
+    // Only formats whose native parser writes strict CP932 unconditionally
+    // declare a fixed encoding. Others require resource-specific evidence.
+    output_encoding: Option<FixedOutputEncoding>,
+    companions: &'static [&'static str],
+    resource_exclusion: Option<&'static ResourceExclusion>,
+    patch_text_policy: PatchTextPolicy,
 }
+
+type ExcludeFromInventory = for<'a> fn(&Inventory, &mut Vec<&'a str>);
+type ExcludeFromPaths = fn(&[String], &mut dyn FnMut(&str) -> bool) -> BTreeSet<String>;
+
+struct ResourceExclusion {
+    from_inventory: ExcludeFromInventory,
+    from_paths: ExcludeFromPaths,
+}
+
+const EXCLUDE_TYRANO_DATA: ResourceExclusion = ResourceExclusion {
+    from_inventory: |inventory, resources| {
+        let tyrano = crate::tyrano::TyranoData::from_inventory(inventory, resources);
+        resources.retain(|path| !tyrano.contains(path));
+    },
+    from_paths: |resources, exists| {
+        let tyrano =
+            crate::tyrano::TyranoData::detect(resources.iter().map(String::as_str), exists);
+        resources
+            .iter()
+            .filter(|path| tyrano.contains(path))
+            .cloned()
+            .collect()
+    },
+};
 
 // Shared format metadata for native discovery and intelligent adaptation.
 pub(crate) const BUILTIN_FORMATS: &[BuiltinFormat] = &[
@@ -170,184 +203,272 @@ pub(crate) const BUILTIN_FORMATS: &[BuiltinFormat] = &[
         key: "AdvHd",
         name: "WillPlus AdvHD / WS2",
         extensions: &["ws2"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "ArtemisAsb",
         name: "Artemis / ASB",
         extensions: &["asb"],
+        output_encoding: None,
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "ArtemisAst",
         name: "Artemis / AST",
         extensions: &["ast"],
+        output_encoding: None,
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "ArtemisTxt",
         name: "Artemis / text",
         extensions: &["art", "txt"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "Age",
         name: "ArcGameEngine / BIN",
         extensions: &["bin"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &["CHINIT.BIN"],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "CatSystem",
         name: "CatSystem2 / CST",
         extensions: &["cst"],
+        output_encoding: None,
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "CSystem",
         name: "Cyberworks C,system / A0",
         extensions: &["a0"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "Ethornell",
         name: "Ethornell / BGI",
         extensions: &["bgi", ""],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "Kaguya",
         name: "KaGuYa / message.dat",
         extensions: &["dat"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "KirikiriKs",
         name: "Kirikiri / KS",
         extensions: &["ks", "txt"],
+        output_encoding: None,
+        companions: &[],
+        resource_exclusion: Some(&EXCLUDE_TYRANO_DATA),
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "KirikiriSoc",
         name: "Kirikiri / SOC",
         extensions: &["soc"],
+        output_encoding: None,
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "KirikiriTjs",
         name: "Kirikiri / compiled TJS",
         extensions: &["tjs"],
+        output_encoding: None,
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "Majiro",
         name: "Majiro / MJO",
         extensions: &["mjo"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::SourceBoundedWhitespace,
     },
     BuiltinFormat {
         key: "Musica",
         name: "Musica / SC",
         extensions: &["sc"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "Mware",
         name: "Mware / NUT",
         extensions: &["nut"],
+        output_encoding: None,
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "Propeller",
         name: "Propeller / Stuff Script Engine / MSC",
         extensions: &["msc"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "Qlie",
         name: "QLIE / S",
         extensions: &["s"],
+        output_encoding: None,
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "RealLive",
         name: "RealLive / scenario",
         extensions: &["rl", "txt"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "Renpy",
         name: "Ren'Py / RPY",
         extensions: &["rpy"],
+        output_encoding: None,
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "ShSystem",
         name: "ShSystem / HST",
         extensions: &["hst"],
+        output_encoding: None,
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "SilkysMap",
         name: "Silky's / AI6WIN / MAP",
         extensions: &["map"],
+        output_encoding: None,
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "SilkysMes",
         name: "Silky's / AI6WIN / MES",
         extensions: &["mes"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "Softpal",
         name: "Softpal / SRC + DAT",
         extensions: &["src"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &["TEXT.DAT", "POINT.DAT"],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "SystemNnnDev",
         name: "SystemNNN / NNN",
         extensions: &["nnn"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "SystemNnnRelease",
         name: "SystemNNN / SPT",
         extensions: &["spt"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "TmrHiroAdvSystemCode",
         name: "TmrHiroAdvSystem / SRP",
         extensions: &["srp"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "TmrHiroAdvSystemText",
         name: "TmrHiroAdvSystem / text table",
         extensions: &["", "dat", "txt"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "Whale",
         name: "Whale / text",
         extensions: &["txt", ""],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &[],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
         key: "Yuris",
         name: "YU-RIS / YBN",
         extensions: &["ybn"],
+        output_encoding: Some(FixedOutputEncoding::Cp932),
+        companions: &["ysc.ybn"],
+        resource_exclusion: None,
+        patch_text_policy: PatchTextPolicy::Verbatim,
     },
 ];
 
 impl BuiltinFormat {
     pub(crate) fn fixed_output_encoding(&self) -> Option<FixedOutputEncoding> {
-        // These native parsers write translated text directly through strict CP932.
-        // Formats with resource-dependent codecs or alternate character encodings
-        // (including CatSystem's numeric escapes) need their own capability evidence.
-        match self.key {
-            "AdvHd"
-            | "Age"
-            | "ArtemisTxt"
-            | "CSystem"
-            | "Ethornell"
-            | "Kaguya"
-            | "Majiro"
-            | "Musica"
-            | "Propeller"
-            | "RealLive"
-            | "SilkysMes"
-            | "Softpal"
-            | "SystemNnnDev"
-            | "SystemNnnRelease"
-            | "TmrHiroAdvSystemCode"
-            | "TmrHiroAdvSystemText"
-            | "Whale"
-            | "Yuris" => Some(FixedOutputEncoding::Cp932),
-            _ => None,
-        }
+        self.output_encoding
     }
 
     pub(crate) fn companions(&self) -> &'static [&'static str] {
-        match self.key {
-            "Age" => &["CHINIT.BIN"],
-            "Softpal" => &["TEXT.DAT", "POINT.DAT"],
-            "Yuris" => &["ysc.ybn"],
-            _ => &[],
-        }
+        self.companions
     }
 }
 
@@ -407,21 +528,99 @@ pub(crate) fn trial_diagnostic(diagnostic: &Value) -> Value {
     summary
 }
 
+fn split_file_path(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+fn native_extension(path: &str) -> Cow<'_, str> {
+    let (_, name) = split_file_path(path);
+    // Match the worker's Path.GetExtension, including names such as ".txt".
+    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    if extension.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Owned(extension.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(extension)
+    }
+}
+
+pub(crate) fn native_candidates(
+    inventory: &Inventory,
+) -> impl Iterator<Item = (&'static str, Vec<&str>)> {
+    let mut files_by_extension: HashMap<_, Vec<_>> = BUILTIN_FORMATS
+        .iter()
+        .flat_map(|format| {
+            format
+                .extensions
+                .iter()
+                .map(|&extension| Cow::Borrowed(extension))
+                .chain(
+                    format
+                        .companions()
+                        .iter()
+                        .map(|name| native_extension(name)),
+                )
+        })
+        .map(|extension| (extension, Vec::new()))
+        .collect();
+    for file in &inventory.files {
+        if let Some(files) = files_by_extension.get_mut(native_extension(&file.path).as_ref())
+            && !is_documentation_file(&file.path)
+        {
+            files.push(file.path.as_str());
+        }
+    }
+
+    BUILTIN_FORMATS.iter().filter_map(move |format| {
+        let mut resources: Vec<_> = format
+            .extensions
+            .iter()
+            .flat_map(|&extension| files_by_extension[extension].iter().copied())
+            .collect();
+        if let Some(exclusion) = format.resource_exclusion {
+            (exclusion.from_inventory)(inventory, &mut resources);
+        }
+        if resources.is_empty() {
+            return None;
+        }
+        if !format.companions().is_empty() {
+            let script_directories: BTreeSet<_> = resources
+                .iter()
+                .copied()
+                .map(|file| split_file_path(file).0)
+                .collect();
+            for companion in format.companions() {
+                resources.extend(
+                    files_by_extension[native_extension(companion).as_ref()]
+                        .iter()
+                        .copied()
+                        .filter(|path| {
+                            let (directory, name) = split_file_path(path);
+                            name.eq_ignore_ascii_case(companion)
+                                && script_directories.contains(directory)
+                        }),
+                );
+            }
+        }
+        resources.sort_unstable();
+        resources.dedup();
+        Some((format.key, resources))
+    })
+}
+
 /// A paged extraction can retain the observed marker files and recheck them on reopen.
 pub fn incompatible_resources_with(
     format: &str,
     resources: &[String],
-    exists: impl FnMut(&str) -> bool,
+    mut exists: impl FnMut(&str) -> bool,
 ) -> BTreeSet<String> {
-    if format != "KirikiriKs" {
-        return BTreeSet::new();
-    }
-    let tyrano = crate::tyrano::TyranoData::detect(resources.iter().map(String::as_str), exists);
-    resources
+    let Some(exclusion) = BUILTIN_FORMATS
         .iter()
-        .filter(|path| tyrano.contains(path))
-        .cloned()
-        .collect()
+        .find(|candidate| candidate.key == format)
+        .and_then(|candidate| candidate.resource_exclusion)
+    else {
+        return BTreeSet::new();
+    };
+    (exclusion.from_paths)(resources, &mut exists)
 }
 
 #[derive(Clone, Debug)]
@@ -543,7 +742,9 @@ mod tests {
             ("dialogue".into(), " 译文\r\n第二行\r\n".into()),
             ("literal".into(), " 译文 ".into()),
         ]);
-        let native = AdapterHandle::Native { format: "Majiro".into() };
+        let native = AdapterHandle::Native {
+            format: "Majiro".into(),
+        };
         let wrapped = AdapterHandle::Python {
             entry: root.path().join("adapter.py"),
             package_directory: Some(root.path().into()),
@@ -552,12 +753,25 @@ mod tests {
         };
         for adapter in [native, wrapped] {
             let mut effective = translations.clone();
-            assert_eq!(normalize_patch_translations(&adapter, Some(&probe), &units, &mut effective), 1);
+            assert_eq!(
+                normalize_patch_translations(&adapter, Some(&probe), &units, &mut effective),
+                1
+            );
             assert_eq!(effective["dialogue"], "译文\r\n第二行");
             assert_eq!(effective["literal"], " 译文 ");
         }
         let mut unrelated = translations.clone();
-        assert_eq!(normalize_patch_translations(&AdapterHandle::Native { format: "Yuris".into() }, None, &units, &mut unrelated), 0);
+        assert_eq!(
+            normalize_patch_translations(
+                &AdapterHandle::Native {
+                    format: "Yuris".into()
+                },
+                None,
+                &units,
+                &mut unrelated
+            ),
+            0
+        );
         assert_eq!(unrelated, translations);
     }
 
