@@ -478,7 +478,7 @@ impl Workbench {
         limit: usize,
         current: &dyn Fn() -> bool,
     ) -> Result<WorkbenchPage, CoreError> {
-        let query = filter.query.to_lowercase();
+        let query = query::Keywords::new(&filter.query);
         let source = filter.source_query.to_lowercase();
         let translation = filter.translation_query.to_lowercase();
         let selected: Option<HashSet<_>> = filter
@@ -625,7 +625,7 @@ fn matches_filter(
     unit: &TranslationUnit,
     row: &RowState,
     filter: &WorkbenchFilter,
-    query: &str,
+    query: &query::Keywords,
     source: &str,
     translation: &str,
     selected: Option<&HashSet<&str>>,
@@ -648,17 +648,13 @@ fn matches_filter(
     {
         return false;
     }
+    let contains = |text: &str| query.matches(text.to_lowercase().as_bytes());
     query.is_empty()
-        || unit.source_text.to_lowercase().contains(query)
-        || row
-            .text()
-            .is_some_and(|text| text.to_lowercase().contains(query))
-        || unit.resource_path.to_lowercase().contains(query)
-        || unit.locator.to_lowercase().contains(query)
-        || unit
-            .speaker
-            .as_ref()
-            .is_some_and(|speaker| speaker.to_lowercase().contains(query))
+        || contains(&unit.source_text)
+        || row.text().is_some_and(contains)
+        || contains(&unit.resource_path)
+        || contains(&unit.locator)
+        || unit.speaker.as_deref().is_some_and(contains)
 }
 
 pub(crate) fn policy(settings: &Value) -> TranslationPolicy {
@@ -877,7 +873,7 @@ impl Application {
                 .selected_ids
                 .as_ref()
                 .map(|ids| ids.iter().map(String::as_str).collect());
-            let query = filter.query.to_lowercase();
+            let query = query::Keywords::new(&filter.query);
             let source = filter.source_query.to_lowercase();
             let translation = filter.translation_query.to_lowercase();
             analysis
@@ -920,7 +916,7 @@ impl Application {
             .selected_ids
             .as_ref()
             .map(|ids| ids.iter().map(String::as_str).collect());
-        let query = filter.query.to_lowercase();
+        let query = query::Keywords::new(&filter.query);
         let source = filter.source_query.to_lowercase();
         let translation = filter.translation_query.to_lowercase();
         let current_index = workbench.index(units, current);
@@ -1487,7 +1483,9 @@ mod tests {
             .check_patch_copies(&id, &BTreeMap::from([(unit.id.clone(), "试译".into())]))
             .await
             .unwrap_err();
-        assert!(matches!(&conflict, CoreError::PatchTextLocation { unit_ids, .. } if unit_ids == std::slice::from_ref(&unit.id)));
+        assert!(
+            matches!(&conflict, CoreError::PatchTextLocation { unit_ids, .. } if unit_ids == std::slice::from_ref(&unit.id))
+        );
         assert!(conflict.to_string().contains("译文「新译文」"));
         assert_eq!(
             app.saved_translations(&id, Some(std::slice::from_ref(&unit.id)), true)

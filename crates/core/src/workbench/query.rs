@@ -69,9 +69,44 @@ pub(super) struct Overlay {
     pub(super) status: Status,
     pub(super) text: Option<String>,
 }
+
+pub(super) struct Keywords(Vec<Finder<'static>>);
+
+impl Keywords {
+    pub(super) fn new(mut input: &str) -> Self {
+        let mut terms = Vec::new();
+        loop {
+            input = input.trim_start();
+            if input.is_empty() {
+                break;
+            }
+            let (term, rest) =
+                if let Some(quoted) = input.strip_prefix('"').and_then(|s| s.split_once('"')) {
+                    quoted
+                } else {
+                    let end = input.find(char::is_whitespace).unwrap_or(input.len());
+                    input.split_at(end)
+                };
+            if !term.is_empty() {
+                terms.push(Finder::new(term.to_lowercase().as_bytes()).into_owned());
+            }
+            input = rest;
+        }
+        Self(terms)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn matches(&self, lower: &[u8]) -> bool {
+        self.0.iter().all(|f| f.find(lower).is_some())
+    }
+}
+
 pub(super) struct Query<'a> {
     filter: &'a WorkbenchFilter,
-    query: Option<Finder<'static>>,
+    query: Keywords,
     source: Option<Finder<'static>>,
     translation: Option<Finder<'static>>,
     selected: Option<HashSet<&'a str>>,
@@ -83,7 +118,7 @@ impl<'a> Query<'a> {
         };
         Self {
             filter: f,
-            query: finder(&f.query),
+            query: Keywords::new(&f.query),
             source: finder(&f.source_query),
             translation: finder(&f.translation_query),
             selected: f
@@ -96,10 +131,11 @@ impl<'a> Query<'a> {
         // An edit can introduce a match absent from the immutable search block.
         self.source.as_ref().is_none_or(|f| f.find(block).is_some())
             && (contains_edits
-                || [self.query.as_ref(), self.translation.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .all(|f| f.find(block).is_some()))
+                || self.query.matches(block)
+                    && self
+                        .translation
+                        .as_ref()
+                        .is_none_or(|f| f.find(block).is_some()))
     }
     pub(super) fn matches(&self, r: &Record, edit: Option<&Overlay>) -> bool {
         let status = edit.map_or_else(|| Status::base(r), |e| e.status);
@@ -121,8 +157,8 @@ impl<'a> Query<'a> {
                 .translation
                 .as_ref()
                 .is_none_or(|f| status.translated && f.find(translated.as_bytes()).is_some())
-            && self.query.as_ref().is_none_or(|f| {
-                [
+            && (self.query.is_empty()
+                || [
                     r.source.lower,
                     translated,
                     r.path.lower,
@@ -130,7 +166,6 @@ impl<'a> Query<'a> {
                     r.speaker.lower,
                 ]
                 .iter()
-                .any(|s| f.find(s.as_bytes()).is_some())
-            })
+                .any(|s| self.query.matches(s.as_bytes())))
     }
 }

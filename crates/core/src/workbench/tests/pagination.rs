@@ -102,6 +102,95 @@ async fn category_filters_match_stored_adapter_kinds() {
 }
 
 #[tokio::test]
+async fn keyword_search_matches_all_terms_within_one_field_on_disk_and_live_workbench() {
+    use gamel10n_translation::files::{read_json, write_json};
+    let (_root, app, id, _) = fixture().await;
+    let path = app
+        .project_directory(&id)
+        .unwrap()
+        .join("extraction/native.json");
+    let mut analysis: crate::StoredAnalysis = read_json(&path).unwrap();
+    let units = &mut analysis.extraction.units;
+    units[0].source_text = "魔法使いの少女 Alice".into();
+    units[1].source_text = "少女".into();
+    units[1].resource_path = "魔法 Alice".into();
+    units.push(TranslationUnit {
+        id: "4".into(),
+        locator: "4".into(),
+        source_text: "魔法 少女 Alice".into(),
+        ..units[0].clone()
+    });
+    write_json(&path, &analysis).unwrap();
+    app.save_translation_edit(&id, "3", "琥珀は海の中".into(), false)
+        .await
+        .unwrap();
+
+    for live in [false, true] {
+        let _task = if live {
+            Some(
+                app.begin(&id, crate::task_op::TRANSLATE, "翻译中")
+                    .await
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        assert_eq!(app.live_workbench(&id).await, live);
+        for (query, expected) in [
+            (" 少女\u{3000}ALICE\t魔法 ", &["1", "4"][..]),
+            ("\"魔法 少女\" Alice", &["4"][..]),
+            ("海 琥珀", &["3"][..]),
+            (" \t ", &["1", "2", "3", "4"][..]),
+        ] {
+            let filter = WorkbenchFilter {
+                query: query.into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                app.matching_text_ids(&id, &filter).await.unwrap(),
+                expected,
+                "query {query:?}, live={live}"
+            );
+            let page = app.workbench_page(&id, &filter, 0, 100).await.unwrap();
+            assert_eq!(page.total, expected.len());
+            assert_eq!(
+                page.rows
+                    .iter()
+                    .map(|r| r.unit.id.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+        let filter = WorkbenchFilter {
+            query: "少女 魔法".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            app.adjacent_text(&id, &filter, "1", 1).await.unwrap(),
+            Some(("4".into(), 1))
+        );
+        let literal_source = WorkbenchFilter {
+            source_query: "魔法 少女".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            app.matching_text_ids(&id, &literal_source).await.unwrap(),
+            ["4"]
+        );
+        let literal_translation = WorkbenchFilter {
+            translation_query: "海 琥珀".into(),
+            ..Default::default()
+        };
+        assert!(
+            app.matching_text_ids(&id, &literal_translation)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
 async fn filtered_pages_keep_extraction_order_across_edits_and_index_recovery() {
     use gamel10n_translation::files::{read_json, write_json};
     use std::fs;
