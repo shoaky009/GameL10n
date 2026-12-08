@@ -30,8 +30,6 @@ RPA_MAX_ARCHIVE = (1 << 64) - 1
 MAX_INDEX = 8 << 20
 SCRIPT_VOLUMES = {"archive.will-v1": "willplus_wsc", "archive.ypf": "yuris_ypf474",
                   "archive.ypf474": "yuris_ypf474"}
-INDEXED_COMPONENTS = ("archive.bgi", "archive.kif", "archive.pfs8", "archive.nekopack4a",
-                      "archive.ypf482", *SCRIPT_VOLUMES)
 
 
 class ArchiveInput:
@@ -228,74 +226,89 @@ def script_volume_index(component, stream, record_offsets=None):
     return profile, index
 
 
+def open_bgi_index(component, stream, key_executable):
+    from python.archives import bgi
+    index = bgi.read_index(stream, max_index_size=MAX_INDEX, max_entries=MAX_ENTRIES)
+
+    def read(entry, maximum):
+        member = bgi.read_member(stream, index, entry, max_stored_size=maximum)
+        return bgi.decode_member(member, max_output_size=maximum, max_symbols=maximum)
+
+    validate_names(index.entries)
+    return index.version, index.entries, read
+
+
+def open_kif_index(component, stream, key_executable):
+    executables = {key_executable: key_executable} if key_executable else {}
+    version, entries, read, _ = open_kif(stream, executables)
+    return version, entries, read
+
+
+def open_script_volume_index(component, stream, key_executable):
+    profile, index = script_volume_index(component, stream)
+
+    def read(entry, maximum):
+        return profile.read_member(stream, index, entry, maximum)
+
+    validate_names(index.entries)
+    return index.version, index.entries, read
+
+
+def open_ypf482_index(component, stream, key_executable):
+    # Published adapters can use this reader with only engine_archive.py and library.zip.
+    from python.archives import yuris_482 as ypf
+    directory, entries, _ = ypf.read_index(stream, max_index_size=MAX_INDEX, max_entries=MAX_ENTRIES)
+    version, = struct.unpack_from("<I", directory, 4)
+    if version != 482:
+        raise ValueError(f"expected a YPF 482 archive, found {version}")
+
+    def read(entry, maximum):
+        if entry.size > maximum:
+            raise ValueError("YPF stored member exceeds the read budget")
+        return ypf.decode_member(b"".join(chunks(stream, entry.offset, entry.size)),
+                                 entry, max_output=maximum)
+
+    validate_names(entries)
+    return version, entries, read
+
+
+def open_pfs_index(component, stream, key_executable):
+    from python.archives import pfs
+    index = pfs8_index(stream)
+
+    def read(entry, maximum):
+        return pfs.read_member(stream, index, entry, max_stored_size=maximum).data
+
+    return index.version, index.entries, read
+
+
+def open_nekopack_index(component, stream, key_executable):
+    from python.archives import nekopack
+    length = stream.seek(0, os.SEEK_END)
+    stream.seek(0)
+    header = stream.read(nekopack.HEADER_SIZE)
+    index_size = nekopack4a_index_size(header, length)
+    entries = nekopack4a_entries(stream.read(index_size), length, index_size)
+
+    def read(entry, maximum):
+        if entry.size > maximum:
+            raise ValueError("NEKOPACK stored member exceeds the read budget")
+        payload = b"".join(chunks(stream, entry.offset, entry.size))
+        unpacked, = struct.unpack_from("<I", payload, len(payload) - 4)
+        if unpacked > maximum:
+            raise ValueError("NEKOPACK decoded member exceeds the read budget")
+        return nekopack.read_member(payload, nekopack.PakEntry(entry.name, 0, entry.size))
+
+    validate_names(entries)
+    return "4A", entries, read
+
+
 def open_index(component, stream, *, key_executable=None):
     """Return the format revision, index entries, and a bounded member reader."""
-    limits = dict(max_index_size=MAX_INDEX, max_entries=MAX_ENTRIES)
-    if component == "archive.bgi":
-        from python.archives import bgi
-        index = bgi.read_index(stream, **limits)
-
-        def read(entry, maximum):
-            member = bgi.read_member(stream, index, entry, max_stored_size=maximum)
-            return bgi.decode_member(member, max_output_size=maximum, max_symbols=maximum)
-
-        version, entries = index.version, index.entries
-    elif component == "archive.kif":
-        executables = {key_executable: key_executable} if key_executable else {}
-        version, entries, read, _ = open_kif(stream, executables)
-        return version, entries, read
-    elif component in SCRIPT_VOLUMES:
-        profile, index = script_volume_index(component, stream)
-        version, entries = index.version, index.entries
-
-        def read(entry, maximum):
-            return profile.read_member(stream, index, entry, maximum)
-
-    elif component == "archive.ypf482":
-        # Published adapters can use this reader with only engine_archive.py and library.zip.
-        from python.archives import yuris_482 as ypf
-        directory, entries, _ = ypf.read_index(stream, **limits)
-        version, = struct.unpack_from("<I", directory, 4)
-        if version != 482:
-            raise ValueError(f"expected a YPF 482 archive, found {version}")
-
-        def read(entry, maximum):
-            if entry.size > maximum:
-                raise ValueError("YPF stored member exceeds the read budget")
-            return ypf.decode_member(b"".join(chunks(stream, entry.offset, entry.size)),
-                                     entry, max_output=maximum)
-
-    elif component == "archive.pfs8":
-        from python.archives import pfs
-        index = pfs8_index(stream)
-
-        def read(entry, maximum):
-            return pfs.read_member(stream, index, entry, max_stored_size=maximum).data
-
-        version, entries = index.version, index.entries
-    elif component == "archive.nekopack4a":
-        from python.archives import nekopack
-        length = stream.seek(0, os.SEEK_END)
-        stream.seek(0)
-        header = stream.read(nekopack.HEADER_SIZE)
-        index_size = nekopack4a_index_size(header, length)
-        entries = nekopack4a_entries(stream.read(index_size), length, index_size)
-
-        def read(entry, maximum):
-            if entry.size > maximum:
-                raise ValueError("NEKOPACK stored member exceeds the read budget")
-            payload = b"".join(chunks(stream, entry.offset, entry.size))
-            unpacked, = struct.unpack_from("<I", payload, len(payload) - 4)
-            if unpacked > maximum:
-                raise ValueError("NEKOPACK decoded member exceeds the read budget")
-            return nekopack.read_member(payload, nekopack.PakEntry(entry.name, 0, entry.size))
-
-        version = "4A"
-    else:
+    registration = ARCHIVE_COMPONENTS.get(component)
+    if registration is None or registration.reader is None:
         raise ValueError("unknown indexed archive component")
-    if component != "archive.pfs8":
-        validate_names(entries)
-    return version, entries, read
+    return registration.reader(component, stream, key_executable)
 
 
 def nekopack4a_index_size(header, length):
@@ -1190,28 +1203,8 @@ def execute_whale(request, source):
     return report
 
 
-def execute(request):
-    if request.get("protocolVersion") != VERSION:
-        raise ValueError("unsupported archive component protocol")
+def execute_xp3(request, source):
     component, operation = request["component"], request["operation"]
-    if operation not in ("inspect", "extract", "rebuild"):
-        raise ValueError("unsupported archive component operation")
-    source = checked_path(request["archive"])
-    if component == "archive.rpa3":
-        return execute_rpa(request, source)
-    if component == "archive.whale-dat":
-        return execute_whale(request, source)
-    if component == "archive.bgi" and operation == "rebuild":
-        return rebuild_bgi(request, source)
-    if component == "archive.kif" and operation == "rebuild":
-        kif = importlib.import_module(f"{__package__}.catsystem2_kif" if __package__ else "catsystem2_kif")
-        return kif.rebuild(request, source)
-    if component == "archive.pfs8" and operation == "rebuild":
-        return rebuild_pfs8_request(request, source)
-    if component in SCRIPT_VOLUMES and operation == "rebuild":
-        return rebuild_script_volume(request, source)
-    if component in INDEXED_COMPONENTS:
-        return execute_indexed(request, source)
     data = read_file(source, MAX_ARCHIVE)
     module, entries = load_archive(component, data, request.get("filter"))
     report = dict(protocolVersion=VERSION, success=True, component=component,
@@ -1269,6 +1262,47 @@ def execute(request):
             stream.write(rebuilt)
         report.update(outputSha256=digest(rebuilt), changedCount=len(changed), byteIdentical=rebuilt == data)
     return report
+
+
+def rebuild_kif(request, source):
+    kif = importlib.import_module(f"{__package__}.catsystem2_kif" if __package__ else "catsystem2_kif")
+    return kif.rebuild(request, source)
+
+
+@dataclass(frozen=True)
+class ArchiveComponent:
+    execute: Callable
+    reader: Callable | None = None
+    rebuild: Callable | None = None
+    signatures: tuple[bytes, ...] = ()
+
+
+ARCHIVE_COMPONENTS = {
+    "archive.rpa3": ArchiveComponent(execute_rpa, signatures=(b"RPA-3.0 ", b"ARC-3.0 ")),
+    "archive.xp3": ArchiveComponent(execute_xp3, signatures=(b"XP3\r\n \n\x1a\x8bg\x01",)),
+    "archive.whale-dat": ArchiveComponent(execute_whale),
+    "archive.bgi": ArchiveComponent(execute_indexed, open_bgi_index, rebuild_bgi),
+    "archive.kif": ArchiveComponent(execute_indexed, open_kif_index, rebuild_kif),
+    "archive.pfs8": ArchiveComponent(execute_indexed, open_pfs_index, rebuild_pfs8_request),
+    "archive.nekopack4a": ArchiveComponent(execute_indexed, open_nekopack_index),
+    "archive.ypf482": ArchiveComponent(execute_indexed, open_ypf482_index),
+    **{component: ArchiveComponent(execute_indexed, open_script_volume_index, rebuild_script_volume)
+       for component in SCRIPT_VOLUMES},
+}
+
+
+def execute(request):
+    if request.get("protocolVersion") != VERSION:
+        raise ValueError("unsupported archive component protocol")
+    component, operation = request["component"], request["operation"]
+    if operation not in ("inspect", "extract", "rebuild"):
+        raise ValueError("unsupported archive component operation")
+    source = checked_path(request["archive"])
+    registration = ARCHIVE_COMPONENTS.get(component)
+    if registration is None:
+        raise ValueError("unknown archive component")
+    handler = registration.rebuild if operation == "rebuild" and registration.rebuild else registration.execute
+    return handler(request, source)
 
 
 def main():

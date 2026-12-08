@@ -96,7 +96,9 @@ pub(super) async fn inspect_workspace_files(
     params["workspaceRoot"] = json!(workspace_root);
     if workspace_root {
         params["componentSourceDirectories"] = json!(
-            components::release_source_directories().map(workspace_file).collect::<Vec<_>>()
+            components::release_source_directories()
+                .map(workspace_file)
+                .collect::<Vec<_>>()
         );
     }
     let inputs = args["root"] == "game";
@@ -264,42 +266,6 @@ pub(super) async fn inspect_native_resource(
     Ok(result)
 }
 
-pub(super) async fn inspect_siglus_game(
-    service: &EngineService,
-    request: &AdaptationRequest<'_>,
-    args: &Value,
-    cancellation: &CancellationToken,
-) -> Result<Value, EngineError> {
-    number(args, "offset", 0, 0, i32::MAX as u64)?;
-    number(args, "length", 6000, 1, 12000)?;
-    for key in ["source", "query"] {
-        if optional_text(args, key, "")?.encode_utf16().count() > 256 {
-            return Err(EngineError::Protocol("源码名称或查询词过长。".into()));
-        }
-    }
-    let mut probe = AdapterRequest::new("inspect", &request.game_directory);
-    for key in ["source", "query", "offset", "length"] {
-        if let Some(value) = args.get(key) {
-            probe.extra.insert(key.into(), value.clone());
-        }
-    }
-    if !request.inputs.files.is_empty() || !request.inputs.excluded.is_empty() {
-        let inventory = request
-            .inputs
-            .inventory(Inventory::scan(&request.game_directory)?)?;
-        probe.resource_files = Some(inventory.files.into_iter().map(|file| file.path).collect());
-        probe
-            .extra
-            .insert("inspectionInputs".into(), json!(request.inputs.files));
-    }
-    let response = service
-        .execute(&AdapterHandle::BuiltinSiglus, &probe, cancellation)
-        .await?;
-    response
-        .inspection
-        .ok_or_else(|| EngineError::Protocol("Siglus 未返回检查结果。".into()))
-}
-
 pub(super) fn update_release_files(
     workspace: &Path,
     state: &mut Session,
@@ -370,6 +336,11 @@ pub(super) fn update_release_files(
 const REFERENCE_PROJECTS: &str = include_str!("../references/adaptation-sources.json");
 
 fn source_document(path: &str) -> Option<&'static str> {
+    if let Some((_, support)) = crate::service::builtins::adaptation_support()
+        .find(|(_, support)| support.source_document.0 == path)
+    {
+        return Some(support.source_document.1);
+    }
     Some(match path {
         "sources/yuris.md" => include_str!("../../../docs/adapters/engines/yuris.md"),
         "sources/system4-fnl.md" => {
@@ -390,7 +361,6 @@ fn source_document(path: &str) -> Option<&'static str> {
         "sources/nekosdk.md" => include_str!("../../../docs/adapters/engines/nekosdk.md"),
         "sources/whale-dat.md" => include_str!("../../../docs/adapters/engines/whale-dat.md"),
         "sources/ai5v-mes.md" => include_str!("../../../docs/adapters/engines/ai5v-mes.md"),
-        "sources/siglus.md" => include_str!("../../../docs/adapters/engines/siglus.md"),
         "sources/uif.md" => include_str!("../references/uif.md"),
         "sources/msg-tool.LICENSE" => {
             include_str!("../../../third_party/msg-tool/msg-tool-LICENSE.txt")
@@ -460,8 +430,10 @@ pub(super) async fn query_engine_reference(
         }
     }
     let mut result = service.helper(&params, cancellation).await?;
-    if result["capability"] == crate::discovery::SIGLUS.id {
-        result["capability"] = crate::adaptation_assets::siglus_description();
+    if let Some((_, support)) = crate::service::builtins::adaptation_support()
+        .find(|(adapter, _)| result["capability"] == adapter.id)
+    {
+        result["capability"] = (support.description)();
     }
     Ok(result)
 }
@@ -493,7 +465,12 @@ pub(super) async fn run_engine_python(
     params["resourcePaths"] = json!(resource_inputs.files);
     params["resourceFiles"] = json!(resource_inputs.files.keys().collect::<Vec<_>>());
     let mut extensions = automatic::sample_extensions();
-    if request.inputs.font_probe_language.as_deref().and_then(font::target_sample).is_some()
+    if request
+        .inputs
+        .font_probe_language
+        .as_deref()
+        .and_then(font::target_sample)
+        .is_some()
         && !state.extra.contains_key("fontFilesChecked")
     {
         extensions.extend(font::FONT_EXTENSIONS.iter().map(|ext| (*ext).to_owned()));

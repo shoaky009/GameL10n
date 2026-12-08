@@ -7,7 +7,6 @@ use super::*;
 const ARCHIVE: &str = "scr.aos";
 const SFA16_EXE: &str = "sfa16.exe";
 const SFA16_PATCHED_EXE: &str = "sfa16.zh.exe";
-const LE_CONFIG: &str = "sfa16.exe.le.config";
 const SOURCE: &str = include_str!("../../../python/sfa16.py");
 
 pub(super) static REGISTRATION: BundledAdapter = BundledAdapter {
@@ -18,9 +17,13 @@ pub(super) static REGISTRATION: BundledAdapter = BundledAdapter {
     phase: DiscoveryPhase::Fallback,
     probe_mode: ProbeMode::Direct,
     required_files: &[ARCHIVE, SFA16_EXE],
-    resource: |path| matches!(path, ARCHIVE | SFA16_EXE | LE_CONFIG),
+    resource: |path| {
+        matches!(path, ARCHIVE | SFA16_EXE)
+            || path.strip_suffix(crate::protocol::LOCALE_CONFIG_SUFFIX) == Some(SFA16_EXE)
+    },
     failure_format: None,
     checks_resource_scope: false,
+    adaptation: None,
     verification: &POLICY,
     prepare,
     fingerprint: |_, _| Box::pin(async { Ok(hash_bytes(SOURCE.as_bytes())) }),

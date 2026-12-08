@@ -9,6 +9,7 @@ use crate::{
 use gamel10n_engines::discovery::Inventory;
 use gamel10n_engines::protocol::{
     EXE_EXTENSION, GAME_ROOT_DIR, LaunchConfiguration, MAX_LAUNCH_ARGUMENTS_BYTES, ProbeResult,
+    locale_profile_path,
 };
 use gamel10n_translation::files::hash_text;
 use serde::{Deserialize, Serialize};
@@ -276,7 +277,7 @@ pub(crate) fn discover(
         && saved.detected.as_ref().is_some_and(|configuration| {
             project
                 .game_directory
-                .join(format!("{}.le.config", configuration.executable))
+                .join(locale_profile_path(&configuration.executable))
                 .is_file()
         });
     project.extra.insert(

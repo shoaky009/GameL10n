@@ -503,6 +503,16 @@ def host_probe(request):
     return result
 
 
+def host_patch_copies(request):
+    with ExitStack() as stack:
+        install = locate(Path(request["source"]), {}, request["resources"], stack)
+        with open(request["samplesFile"], encoding="utf-8") as stream:
+            additions = patch_copies(install, json.load(stream))
+    with open(request["output"], "w", encoding="utf-8") as stream:
+        json.dump(additions, stream, ensure_ascii=False)
+    return {}
+
+
 def execute(request):
     root = Path(request["sourceDirectory"])
     operation = request["operation"]

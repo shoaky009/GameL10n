@@ -3,6 +3,9 @@ use gamel10n_translation::files::hash_text;
 use super::*;
 use crate::{protocol::EXE_EXTENSION, service::ReferenceKind};
 
+mod adaptation;
+pub(crate) use adaptation::inspect_game;
+
 const SCENE_PACK: &str = "scene.pck";
 const GAMEEXE: &str = "gameexe.dat";
 
@@ -17,11 +20,12 @@ pub(crate) static REGISTRATION: BundledAdapter = BundledAdapter {
     resource: |path| {
         matches!(path, SCENE_PACK | GAMEEXE)
             || (!path.contains('/')
-                && (path.ends_with(EXE_EXTENSION) || path.ends_with(".exe.le.config")))
+                && (path.ends_with(EXE_EXTENSION) || crate::launch_companions::is_executable_profile(path)))
             || (path.starts_with("g00/_moji_") && path.ends_with(".g00"))
     },
     failure_format: Some("Siglus"),
     checks_resource_scope: false,
+    adaptation: Some(&adaptation::SUPPORT),
     verification: &crate::service::verification_policy::DEFAULT,
     prepare,
     fingerprint: |service, cancellation| {

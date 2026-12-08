@@ -18,6 +18,7 @@ pub const FIXED_OUTPUT_ENCODING_HINT: &str = "fixedOutputEncoding";
 pub const MAX_LAUNCH_ARGUMENTS_BYTES: usize = 30_000;
 pub const GAME_ROOT_DIR: &str = ".";
 pub const EXE_EXTENSION: &str = ".exe";
+pub(crate) const LOCALE_CONFIG_SUFFIX: &str = ".le.config";
 pub const OP_PROBE: &str = "probe";
 pub const OP_EXTRACT: &str = "extract";
 pub const OP_BUILD: &str = "build";
@@ -29,6 +30,11 @@ pub(crate) const STAGE_EXTRACTION: &str = "extraction";
 pub(crate) const STAGE_BUILD: &str = "build";
 pub(crate) const STAGE_VALIDATION: &str = "validation";
 pub(crate) const STAGE_RUNTIME: &str = "runtime";
+
+/// Relative path of the Locale Emulator configuration accompanying a program.
+pub fn locale_profile_path(executable: &str) -> String {
+    format!("{executable}{LOCALE_CONFIG_SUFFIX}")
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

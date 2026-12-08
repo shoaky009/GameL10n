@@ -3,28 +3,17 @@ use crate::{
     AdaptationRequest, CancellationToken, EngineError, EngineService,
     adaptation::{Session, text},
     adaptation_context::{BSSCRIPT_GUIDANCE, builtin_catalog},
-    discovery::{glob_match, resolve_relative},
+    discovery::glob_match,
     vntextpatch::BUILTIN_FORMATS,
 };
-use gamel10n_translation::files::hash_file;
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, io::Read, path::Path};
+
+mod parser_reference;
+pub(crate) use parser_reference::builtin_summary;
 
 const HELPER: &str = include_str!("../../../adapters/components/shared/gamel10n_host.py");
-const KIRIKIRI_REFERENCE: &str = include_str!("../references/Kirikiri_text_encoding.md");
-const KAGUYA_REFERENCE: &str = include_str!("../references/Kaguya_MESSAGE_v4_0_runtime.md");
-const YURIS_REFERENCE: &str = include_str!("../references/Yuris_text_encoding.md");
-const ARTEMIS_REFERENCE: &str = include_str!("../references/Artemis_pfs_overlay.md");
-const RENPY_REFERENCE: &str = include_str!("../references/Renpy_runtime.md");
-const BGI_REFERENCE: &str = include_str!("../references/Ethornell_runtime.md");
 const BGI_GUIDANCE: &str = "带头 V1 脚本优先复用固定 python.engines.bgi 的 scan_v1、export_v1、patch_v1，按成员处理 bgiV1Samples 中的结构和动态事件诊断。用 archive.bgi 的 rebuild 回填布局可逐字节复现的原卷。中文编码失败时先定位实际对白解码路径。检查脚本卷以外的初始化成员（如 ipl._bp）及字体名，沿实际字体选择核对字符集和本地化名称。详细接口和验证条件见 inspect_builtin_adapter(format='Ethornell',path='reference/Ethornell_runtime.md')。";
-const KAGUYA_WARNING: &str = "KaGuYa MESSAGE v4.0 内置适配器只提供 CP932 脚本提取和回填；可提取不代表已支持中文运行。CP932 无法表示的译文会报错，中文编码、字节遍历和字体绘制仍需验证。";
-const GRAPHICS_SHA256: &str = "E1292E3D47D1C65F4AE52A30B1159A476137422BD7A9272A5A2E0129F3CB0684";
 pub(crate) const ARTEMIS_PFS_TEMPLATE: &str = "artemis-pfs8-ast";
 pub(crate) const QLIE_PACK_TEMPLATE: &str = "qlie-pack3-imos";
 pub(crate) const QLIE_PACK31_TEMPLATE: &str = "qlie-pack31-imos";
@@ -298,8 +287,20 @@ pub(crate) struct ComponentPathArg {
     pub(crate) wrong_component_error: &'static str,
 }
 
+struct StandaloneBuild {
+    call: &'static str,
+    condition: &'static str,
+    fallback: &'static str,
+}
+
 pub(crate) struct ArchiveComponentSpec {
     pub(crate) id: &'static str,
+    pub(crate) version: u32,
+    format: &'static str,
+    module: &'static str,
+    pub(crate) operations: &'static [&'static str],
+    limitations: &'static [&'static str],
+    standalone_build: Option<StandaloneBuild>,
     pub(crate) max_input_bytes: Option<u64>,
     pub(crate) required_filter: Option<(&'static str, &'static str)>,
     pub(crate) extra_inputs: &'static [ComponentPathArg],
@@ -331,6 +332,15 @@ const WHALE_OUTPUT_FIELDS: &[(&str, &str)] = &[("filenameManifest", "filenames.j
 pub(crate) const ARCHIVE_COMPONENT_SPECS: &[ArchiveComponentSpec] = &[
     ArchiveComponentSpec {
         id: ARCHIVE_RPA3_COMPONENT,
+        version: 2,
+        format: "RPA/ARC 3.0 single-chunk",
+        module: "python.archives.rpa",
+        operations: &["inspect", "extract", "rebuild"],
+        limitations: &[
+            "RPA 2/4, multi-chunk entries and scrambled archives are unsupported; compiled scripts require the RPYC2 template.",
+            "Only a data-only pickle index is accepted; executable pickle operations are rejected.",
+        ],
+        standalone_build: None,
         max_input_bytes: None,
         required_filter: None,
         extra_inputs: &[],
@@ -338,6 +348,20 @@ pub(crate) const ARCHIVE_COMPONENT_SPECS: &[ArchiveComponentSpec] = &[
     },
     ArchiveComponentSpec {
         id: ARCHIVE_XP3_COMPONENT,
+        version: 1,
+        format: "Standard XP3 v1, filter=none",
+        module: "python.archives.xp3",
+        operations: &["inspect", "extract", "rebuild"],
+        limitations: &[
+            "Explicit filter=none is required from independent engine evidence; zero flags do not establish this.",
+            "Encrypted/filtered, chained, obfuscated and executable-overlay XP3 are unsupported.",
+            "Changed archives use standard v1 layout; game patch precedence and runtime compatibility require verification.",
+        ],
+        standalone_build: Some(StandaloneBuild {
+            call: "python.archives.xp3.build([(name, bytes), ...], filter_name='none')",
+            condition: "Use only with established unfiltered loading and override precedence; the writer does not establish either. Call the pinned API from Python, not run_engine_component.",
+            fallback: "Keep replace output when these facts are unavailable; no extra research solely for patch size.",
+        }),
         max_input_bytes: Some(MAX_XP3_ARCHIVE_BYTES),
         required_filter: Some((
             "none",
@@ -348,6 +372,16 @@ pub(crate) const ARCHIVE_COMPONENT_SPECS: &[ArchiveComponentSpec] = &[
     },
     ArchiveComponentSpec {
         id: "archive.bgi",
+        version: 1,
+        format: "PackFile / BURIKO ARC20",
+        module: "python.archives.bgi",
+        operations: &["inspect", "extract", "rebuild"],
+        limitations: &[
+            "Extract decodes raw and DSC members.",
+            "Rebuild accepts decoded headered BGI V1 script replacements in archives up to 64 MiB with a byte-reproducible layout and preserves the original raw/DSC mode.",
+            "Pass selected .bgi or extensionless scripts to Ethornell; confirm CP932 and runtime separately.",
+        ],
+        standalone_build: None,
         max_input_bytes: None,
         required_filter: None,
         extra_inputs: &[],
@@ -355,6 +389,15 @@ pub(crate) const ARCHIVE_COMPONENT_SPECS: &[ArchiveComponentSpec] = &[
     },
     ArchiveComponentSpec {
         id: "archive.kif",
+        version: 2,
+        format: "CatSystem2 KIF / INT",
+        module: "engine_archive",
+        operations: &["inspect", "extract", "rebuild"],
+        limitations: &[
+            "Encrypted script volumes require a staged keyExecutable with a filename key verified against CatScene members.",
+            "Rebuild replaces complete decoded members in the original contiguous or record-prefixed layout. Use catsystem2-kif in adapters. Try selected CST members with CatSystem.",
+        ],
+        standalone_build: None,
         max_input_bytes: None,
         required_filter: None,
         extra_inputs: KIF_EXTRA_INPUTS,
@@ -362,6 +405,14 @@ pub(crate) const ARCHIVE_COMPONENT_SPECS: &[ArchiveComponentSpec] = &[
     },
     ArchiveComponentSpec {
         id: "archive.ypf",
+        version: 1,
+        format: "YU-RIS YPF 466/474/481/482/487 with FF name XOR",
+        module: "engine_archive",
+        operations: &["inspect", "extract", "rebuild"],
+        limitations: &[
+            "Select complete decoded replacement members. Pair each YSTB scene with the ysc.ybn in the same directory. The archive format does not determine script encoding or font support.",
+        ],
+        standalone_build: None,
         max_input_bytes: None,
         required_filter: None,
         extra_inputs: &[],
@@ -369,6 +420,12 @@ pub(crate) const ARCHIVE_COMPONENT_SPECS: &[ArchiveComponentSpec] = &[
     },
     ArchiveComponentSpec {
         id: "archive.ypf474",
+        version: 2,
+        format: "YU-RIS YPF 474, 32-bit offsets, FF name XOR, CRC32 names and Adler32 payloads",
+        module: "engine_archive",
+        operations: &["inspect", "extract", "rebuild"],
+        limitations: &["Version-specific entry point. Use archive.ypf across supported versions."],
+        standalone_build: None,
         max_input_bytes: None,
         required_filter: None,
         extra_inputs: &[],
@@ -376,6 +433,15 @@ pub(crate) const ARCHIVE_COMPONENT_SPECS: &[ArchiveComponentSpec] = &[
     },
     ArchiveComponentSpec {
         id: "archive.ypf482",
+        version: 1,
+        format: "YU-RIS YPF 482 with Murmur2 and FF name XOR",
+        module: "python.archives.yuris_482",
+        operations: &["inspect", "extract"],
+        limitations: &[
+            "Use a proven scheme for other YPF versions or layouts.",
+            "Pass YSTB scripts with their same-directory ysc.ybn; encrypted YBN needs separate evidence.",
+        ],
+        standalone_build: None,
         max_input_bytes: None,
         required_filter: None,
         extra_inputs: &[],
@@ -383,6 +449,14 @@ pub(crate) const ARCHIVE_COMPONENT_SPECS: &[ArchiveComponentSpec] = &[
     },
     ArchiveComponentSpec {
         id: "archive.will-v1",
+        version: 1,
+        format: "Will ARC v1, extension groups with 13-byte base names",
+        module: "engine_archive",
+        operations: &["inspect", "extract", "rebuild"],
+        limitations: &[
+            "Member payloads retain their stored rotation. Use willplus-wsc on complete stored WSC members. Rebuild volumes up to 64 MiB.",
+        ],
+        standalone_build: None,
         max_input_bytes: None,
         required_filter: None,
         extra_inputs: &[],
@@ -390,6 +464,14 @@ pub(crate) const ARCHIVE_COMPONENT_SPECS: &[ArchiveComponentSpec] = &[
     },
     ArchiveComponentSpec {
         id: ARCHIVE_PFS8_COMPONENT,
+        version: 1,
+        format: "Artemis PFS v8",
+        module: "python.archives.pfs",
+        operations: &["inspect", "extract", "rebuild"],
+        limitations: &[
+            "Member reads use the index-derived key; streaming rebuild preserves index layout and untouched members within the 32-bit PFS address space; verify the script layout and load order separately.",
+        ],
+        standalone_build: None,
         max_input_bytes: None,
         required_filter: None,
         extra_inputs: &[],
@@ -397,6 +479,14 @@ pub(crate) const ARCHIVE_COMPONENT_SPECS: &[ArchiveComponentSpec] = &[
     },
     ArchiveComponentSpec {
         id: ARCHIVE_NEKOPACK4A_COMPONENT,
+        version: 1,
+        format: "NekoSDK NEKOPACK4A",
+        module: "engine_archive",
+        operations: &["inspect", "extract"],
+        limitations: &[
+            "Inspect reads only the index. Select .txt members and verify ADVSCRIPT2 with nekosdk-script. Combine with the nekopack4a-advscript2 template for CP932 script replacement.",
+        ],
+        standalone_build: None,
         max_input_bytes: None,
         required_filter: None,
         extra_inputs: &[],
@@ -404,12 +494,34 @@ pub(crate) const ARCHIVE_COMPONENT_SPECS: &[ArchiveComponentSpec] = &[
     },
     ArchiveComponentSpec {
         id: "archive.whale-dat",
+        version: 1,
+        format: "Whale DAT v2 with CRC64 index",
+        module: "whale_dat",
+        operations: &["inspect", "extract", "rebuild"],
+        limitations: &[
+            "Provide exact gameTitle for compressed scripts. Extracted scripts can produce filenameManifest, a candidate list for matching asset hashes in other DAT volumes. Unresolved names are counted in inspection. Rebuild supports script-only DAT volumes.",
+        ],
+        standalone_build: None,
         max_input_bytes: None,
         required_filter: None,
         extra_inputs: WHALE_EXTRA_INPUTS,
         output_path_fields: WHALE_OUTPUT_FIELDS,
     },
 ];
+
+impl ArchiveComponentSpec {
+    fn description(&self) -> Value {
+        let mut result = json!({
+            "id": self.id, "version": self.version, "format": self.format,
+            "module": self.module, "operations": self.operations, "limitations": self.limitations,
+        });
+        if let Some(build) = &self.standalone_build {
+            result["standaloneBuild"] =
+                json!({"call":build.call,"condition":build.condition,"fallback":build.fallback});
+        }
+        result
+    }
+}
 
 pub(crate) fn archive_component_spec(id: &str) -> Option<&'static ArchiveComponentSpec> {
     ARCHIVE_COMPONENT_SPECS.iter().find(|spec| spec.id == id)
@@ -419,6 +531,21 @@ pub(crate) fn declared_component_extra_args() -> impl Iterator<Item = &'static C
     ARCHIVE_COMPONENT_SPECS
         .iter()
         .flat_map(|spec| spec.extra_inputs.iter())
+}
+
+enum TemplateRecognition {
+    Patterns(&'static [&'static str]),
+    Header(&'static str),
+}
+
+impl TemplateRecognition {
+    fn description(&self, patterns: &[&str]) -> Value {
+        let required = match self {
+            Self::Patterns(patterns) => json!({"patterns":patterns}),
+            Self::Header(hex) => json!({"patterns":patterns,"signatures":[{"offset":0,"hex":hex}]}),
+        };
+        json!({"schemaVersion":1,"required":[required]})
+    }
 }
 
 /// An archive-specific adapter can qualify its own input before common verification.
@@ -435,6 +562,8 @@ pub(crate) struct ArchiveTemplate {
     pub(crate) component_files: &'static [&'static str],
     pub(crate) optional_components: &'static [&'static str],
     pub(crate) discovery_key: Option<&'static str>,
+    recognition: Option<TemplateRecognition>,
+    script_component: Option<&'static str>,
     pub(crate) sample_component: Option<&'static str>,
     pub(crate) prepare_for_model: bool,
     pub(crate) exclusive_format_candidate: bool,
@@ -461,6 +590,8 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         component_files: &["system4_ain_adapter.py", "system4_ain.py"],
         optional_components: &[],
         discovery_key: Some("ainScripts"),
+        recognition: Some(TemplateRecognition::Header("41493200")),
+        script_component: Some("system4-ain"),
         sample_component: None,
         prepare_for_model: true,
         exclusive_format_candidate: false,
@@ -485,6 +616,8 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         component_files: &["flash_avm1_adapter.py", "flash_avm1.py"],
         optional_components: &[],
         discovery_key: Some("flashMovies"),
+        recognition: None,
+        script_component: Some("flash-avm1"),
         sample_component: None,
         prepare_for_model: true,
         exclusive_format_candidate: true,
@@ -509,6 +642,8 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         component_files: &["artemis_pfs_adapter.py"],
         optional_components: &[],
         discovery_key: Some("pfsArchives"),
+        recognition: Some(TemplateRecognition::Header("706638")),
+        script_component: None,
         sample_component: None,
         prepare_for_model: false,
         exclusive_format_candidate: false,
@@ -533,6 +668,8 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         component_files: &["nekosdk_adapter.py", "nekosdk_script.py"],
         optional_components: &[],
         discovery_key: None,
+        recognition: None,
+        script_component: None,
         sample_component: Some("nekosdk-script"),
         prepare_for_model: true,
         exclusive_format_candidate: false,
@@ -553,7 +690,7 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
             "GameData/*.pack",
             QLIE_KEY_FILE,
             "*.exe",
-            "*.exe.le.config",
+            crate::launch_companions::PROFILE_PATTERN,
             "GameData/System/config.txt",
             "qlie-l10n/*",
         ],
@@ -564,6 +701,8 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         component_files: QLIE_TEMPLATE_SOURCES,
         optional_components: &[QLIE_LAUNCHER_COMPONENT],
         discovery_key: None,
+        recognition: Some(TemplateRecognition::Patterns(&["GameData/*.pack"])),
+        script_component: None,
         sample_component: None,
         prepare_for_model: true,
         exclusive_format_candidate: false,
@@ -583,7 +722,7 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         patterns: &[
             "GameData/*.pack",
             "*.exe",
-            "*.exe.le.config",
+            crate::launch_companions::PROFILE_PATTERN,
             "GameData/System/config.txt",
             "qlie-l10n/*",
         ],
@@ -594,6 +733,8 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         component_files: QLIE_TEMPLATE_SOURCES,
         optional_components: &[QLIE_LAUNCHER_COMPONENT],
         discovery_key: None,
+        recognition: Some(TemplateRecognition::Patterns(&["GameData/*.pack"])),
+        script_component: None,
         sample_component: None,
         prepare_for_model: true,
         exclusive_format_candidate: false,
@@ -789,118 +930,55 @@ pub(crate) fn check_reused_archive_scope(
     Ok(())
 }
 
+fn template_description(
+    id: &str,
+    format: &str,
+    archive: Option<&str>,
+    extensions: &[&str],
+    patterns: &[&str],
+    name: &str,
+) -> Value {
+    json!({"id":id,"version":1,"format":format,"archiveComponent":archive,
+        "scriptExtensions":extensions,"resourcePatterns":patterns,
+        "family":{"kind":"template","key":id,"name":name,"adapterId":format!("template.{id}")}})
+}
+
 pub(crate) fn template_catalog() -> Vec<Value> {
     let bundled = BUNDLED_TEMPLATES.iter().map(|template| {
-        (
+        template_description(
             template.id,
             template.format,
             template.archive_component,
-            template.extensions.to_vec(),
-            template.patterns.to_vec(),
+            template.extensions,
+            template.patterns,
             template.name,
         )
     });
     let archives = ARCHIVE_TEMPLATES.iter().map(|template| {
-        (
+        let mut description = template_description(
             template.id,
             template.format,
             template.archive_component,
-            template.extensions.to_vec(),
-            template.patterns.to_vec(),
+            template.extensions,
+            template.patterns,
             template.name,
-        )
+        );
+        if let Some(recognition) = &template.recognition {
+            description["recognition"] = recognition.description(template.patterns);
+        }
+        if let Some(component) = template.script_component {
+            description["scriptComponent"] = json!(component);
+        }
+        description
     });
-    bundled.into_iter().chain(archives).map(|(id, format, archive, extensions, patterns, name)| {
-        let mut template = json!({"id":id,"version":1,"format":format,"archiveComponent":archive,
-            "scriptExtensions":extensions,"resourcePatterns":patterns,
-            "family":{"kind":"template","key":id,"name":name,"adapterId":format!("template.{id}")}});
-        let required = match id {
-            QLIE_PACK_TEMPLATE | QLIE_PACK31_TEMPLATE => json!({"patterns":["GameData/*.pack"]}),
-            SYSTEM4_AIN_TEMPLATE => json!({"patterns":patterns,"signatures":[{"offset":0,"hex":"41493200"}]}),
-            ARTEMIS_PFS_TEMPLATE => json!({"patterns":patterns,"signatures":[{"offset":0,"hex":"706638"}]}),
-            _ => Value::Null,
-        };
-        if !required.is_null() {
-            template["recognition"] = json!({"schemaVersion":1,"required":[required]});
-        }
-        if id == FLASH_POOL_TEMPLATE {
-            template["scriptComponent"] = json!("flash-avm1");
-        } else if id == SYSTEM4_AIN_TEMPLATE {
-            template["scriptComponent"] = json!("system4-ain");
-        }
-        template
-    }).collect()
+    bundled.chain(archives).collect()
 }
 
 pub(crate) fn engine_components() -> Vec<Value> {
-    vec![
-        json!({"id":"archive.rpa3","version":2,"format":"RPA/ARC 3.0 single-chunk","module":"python.archives.rpa","operations":["inspect","extract","rebuild"],"limitations":["RPA 2/4, multi-chunk entries and scrambled archives are unsupported; compiled scripts require the RPYC2 template.","Only a data-only pickle index is accepted; executable pickle operations are rejected."]}),
-        json!({"id":"archive.xp3","version":1,"format":"Standard XP3 v1, filter=none","module":"python.archives.xp3","operations":["inspect","extract","rebuild"],"standaloneBuild":{"call":"python.archives.xp3.build([(name, bytes), ...], filter_name='none')","condition":"Use only with established unfiltered loading and override precedence; the writer does not establish either. Call the pinned API from Python, not run_engine_component.","fallback":"Keep replace output when these facts are unavailable; no extra research solely for patch size."},"limitations":["Explicit filter=none is required from independent engine evidence; zero flags do not establish this.","Encrypted/filtered, chained, obfuscated and executable-overlay XP3 are unsupported.","Changed archives use standard v1 layout; game patch precedence and runtime compatibility require verification."]}),
-        json!({"id":"archive.bgi","version":1,"format":"PackFile / BURIKO ARC20","module":"python.archives.bgi","operations":["inspect","extract","rebuild"],"limitations":["Extract decodes raw and DSC members.", "Rebuild accepts decoded headered BGI V1 script replacements in archives up to 64 MiB with a byte-reproducible layout and preserves the original raw/DSC mode.", "Pass selected .bgi or extensionless scripts to Ethornell; confirm CP932 and runtime separately."]}),
-        json!({"id":"archive.kif","version":2,"format":"CatSystem2 KIF / INT","module":"engine_archive","operations":["inspect","extract","rebuild"],"limitations":["Encrypted script volumes require a staged keyExecutable with a filename key verified against CatScene members.", "Rebuild replaces complete decoded members in the original contiguous or record-prefixed layout. Use catsystem2-kif in adapters. Try selected CST members with CatSystem."]}),
-        json!({"id":"archive.ypf","version":1,"format":"YU-RIS YPF 466/474/481/482/487 with FF name XOR","module":"engine_archive","operations":["inspect","extract","rebuild"],"limitations":["Select complete decoded replacement members. Pair each YSTB scene with the ysc.ybn in the same directory. The archive format does not determine script encoding or font support."]}),
-        json!({"id":"archive.ypf474","version":2,"format":"YU-RIS YPF 474, 32-bit offsets, FF name XOR, CRC32 names and Adler32 payloads","module":"engine_archive","operations":["inspect","extract","rebuild"],"limitations":["Version-specific entry point. Use archive.ypf across supported versions."]}),
-        json!({"id":"archive.ypf482","version":1,"format":"YU-RIS YPF 482 with Murmur2 and FF name XOR","module":"python.archives.yuris_482","operations":["inspect","extract"],"limitations":["Use a proven scheme for other YPF versions or layouts.", "Pass YSTB scripts with their same-directory ysc.ybn; encrypted YBN needs separate evidence."]}),
-        json!({"id":"archive.will-v1","version":1,"format":"Will ARC v1, extension groups with 13-byte base names","module":"engine_archive","operations":["inspect","extract","rebuild"],"limitations":["Member payloads retain their stored rotation. Use willplus-wsc on complete stored WSC members. Rebuild volumes up to 64 MiB."]}),
-        json!({"id":"archive.pfs8","version":1,"format":"Artemis PFS v8","module":"python.archives.pfs","operations":["inspect","extract","rebuild"],"limitations":["Member reads use the index-derived key; streaming rebuild preserves index layout and untouched members within the 32-bit PFS address space; verify the script layout and load order separately."]}),
-        json!({"id":"archive.nekopack4a","version":1,"format":"NekoSDK NEKOPACK4A","module":"engine_archive","operations":["inspect","extract"],"limitations":["Inspect reads only the index. Select .txt members and verify ADVSCRIPT2 with nekosdk-script. Combine with the nekopack4a-advscript2 template for CP932 script replacement."]}),
-        json!({"id":"archive.whale-dat","version":1,"format":"Whale DAT v2 with CRC64 index","module":"whale_dat","operations":["inspect","extract","rebuild"],"limitations":["Provide exact gameTitle for compressed scripts. Extracted scripts can produce filenameManifest, a candidate list for matching asset hashes in other DAT volumes. Unresolved names are counted in inspection. Rebuild supports script-only DAT volumes."]}),
-    ]
-}
-
-pub(crate) fn siglus_description() -> Value {
-    let wheel: Value = serde_json::from_str(include_str!("../../../third_party/SiglusSSU/current.json"))
-        .expect("bundled Siglus wheel manifest");
-    let upstream = format!(
-        "SiglusSceneScriptUtility {} (Unlicense OR 0BSD)",
-        wheel["version"].as_str().expect("Siglus wheel version")
-    );
-    json!({"id":crate::discovery::SIGLUS.id,"version":crate::discovery::SIGLUS.version,"name":crate::discovery::SIGLUS.name,"upstream":upstream,
-        "capabilities":["Scene.pck 解包及重封包","内嵌源码查询","字节码参数字符串引用","变长 UTF-16 回填","GDI 字体检查及 FKDS 图片字库补字","独立中文启动入口"],
-        "templates":["标准 CD_TEXT/CD_NAME","FKDS 气泡对白"],
-        "sources":["gamel10n_siglus.py","siglus_binary.py","siglus_font.py","siglus_ssu/pck.py","siglus_ssu/dat.py","siglus_ssu/g00.py","siglus_ssu/disam.py","siglus_ssu/GEI.py"],
-        "usage":concat!("inspect_siglus_game 直接分析当前游戏，返回结构、已识别文本和待处理调用；source/query 按需读取内嵌源码。",
-            "copy_adapter id=engine.siglus/version=1.0.0 登记运行依赖并生成 JSON 调用桥。规则放在 src/tools/siglus-rules.json，",
-            "commandRules:[{command:'精确函数名',argument:1,kind:'dialogue'}] 的 argument 从 0 开始。",
-            "仅选择源码或已验证语义确认的显示参数；不要按字符串内容猜测引用。test_adapter 仍须通过。"),
-        "limits":"引擎版本、显示模板和 EXE 补丁特征分别检查；未识别的调用不自动翻译，游戏实际显示需试译确认。"})
-}
-
-fn namespace(format: &str) -> Option<&'static str> {
-    match format {
-        "AdvHd" => Some("AdvHd"),
-        "Age" => Some("ArcGameEngine"),
-        "ArtemisAsb" | "ArtemisAst" | "ArtemisTxt" => Some("Artemis"),
-        "Ethornell" => Some("Ethornell"),
-        "KirikiriKs" | "KirikiriSoc" | "KirikiriTjs" => Some("Kirikiri"),
-        "Majiro" => Some("Majiro"),
-        "Mware" => Some("Mware"),
-        "Propeller" => Some("Propeller"),
-        "RealLive" => Some("RealLive"),
-        "ShSystem" => Some("ShSystem"),
-        "SilkysMap" | "SilkysMes" => Some("Silkys"),
-        "Softpal" => Some("Softpal"),
-        "SystemNnnDev" | "SystemNnnRelease" => Some("SystemNnn"),
-        "TmrHiroAdvSystemCode" | "TmrHiroAdvSystemText" => Some("TmrHiroAdvSystem"),
-        "Yuris" => Some("Yuris"),
-        _ => None,
-    }
-}
-
-fn reference(format: &str) -> Option<(&'static str, &'static str)> {
-    match format {
-        "ArtemisAsb" | "ArtemisAst" | "ArtemisTxt" => {
-            Some(("reference/Artemis_pfs_overlay.md", ARTEMIS_REFERENCE))
-        }
-        "Kaguya" => Some(("reference/Kaguya_MESSAGE_v4_0_runtime.md", KAGUYA_REFERENCE)),
-        "Yuris" => Some(("reference/Yuris_text_encoding.md", YURIS_REFERENCE)),
-        "KirikiriKs" | "KirikiriSoc" => {
-            Some(("reference/Kirikiri_text_encoding.md", KIRIKIRI_REFERENCE))
-        }
-        "Renpy" => Some(("reference/Renpy_runtime.md", RENPY_REFERENCE)),
-        "Ethornell" => Some(("reference/Ethornell_runtime.md", BGI_REFERENCE)),
-        _ => None,
-    }
+    ARCHIVE_COMPONENT_SPECS
+        .iter()
+        .map(ArchiveComponentSpec::description)
+        .collect()
 }
 
 fn page_source(
@@ -929,27 +1007,6 @@ fn page_source(
     )
 }
 
-async fn read_siglus_source(
-    service: &EngineService,
-    prepared: &Value,
-    path: &str,
-    args: &Value,
-    cancellation: &CancellationToken,
-) -> Result<Value, EngineError> {
-    let library = Path::new(text(prepared, "library")?);
-    let mut params = args.clone();
-    params["path"] = json!(path);
-    if library.is_file() {
-        params["operation"] = json!("library");
-        params["library"] = json!(library);
-    } else {
-        params["operation"] = json!("read_file");
-        params["root"] = json!(library);
-        params["encoding"] = json!("utf8");
-    }
-    service.helper(&params, cancellation).await
-}
-
 pub(crate) async fn inspect_builtin(
     service: &EngineService,
     request: &AdaptationRequest<'_>,
@@ -958,12 +1015,10 @@ pub(crate) async fn inspect_builtin(
     cancellation: &CancellationToken,
 ) -> Result<Value, EngineError> {
     let key = text(args, "format")?;
-    if key.eq_ignore_ascii_case("Siglus") || key == crate::discovery::SIGLUS.id {
-        if let Some(path) = args.get("path").and_then(Value::as_str) {
-            let prepared = service.siglus(cancellation).await?;
-            return read_siglus_source(service, &prepared, path, args, cancellation).await;
-        }
-        return Ok(siglus_description());
+    if let Some((_, support)) = crate::service::builtins::adaptation_support()
+        .find(|(adapter, support)| key.eq_ignore_ascii_case(support.format) || key == adapter.id)
+    {
+        return support.inspect(service, args, cancellation).await;
     }
     if key.eq_ignore_ascii_case("NekoSDK") {
         return Ok(
@@ -980,12 +1035,8 @@ pub(crate) async fn inspect_builtin(
         .find(|format| format.key.eq_ignore_ascii_case(key))
         .ok_or_else(|| EngineError::Protocol(format!("未知内置脚本格式：{key}")))?;
     let key = format.key;
-    let parser_type = format!(
-        "VNTextPatch.Shared.Scripts.{}{key}Script",
-        namespace(key)
-            .map(|namespace| format!("{namespace}."))
-            .unwrap_or_default()
-    );
+    let knowledge = parser_reference::knowledge(key);
+    let parser_type = knowledge.parser_type(key);
     let binary = service.tools.vntextpatch();
     let bundle = binary
         .parent()
@@ -999,8 +1050,9 @@ pub(crate) async fn inspect_builtin(
         if path == "tools/gamel10n_host.py" {
             return page_source(key, &path, HELPER, args);
         }
-        if let Some((reference, content)) =
-            reference(key).filter(|(reference, _)| *reference == path)
+        if let Some((reference, content)) = knowledge
+            .reference
+            .filter(|(reference, _)| *reference == path)
         {
             return page_source(key, reference, content, args);
         }
@@ -1028,75 +1080,19 @@ pub(crate) async fn inspect_builtin(
         .cloned()
         .unwrap_or_default();
     files.push(json!({"path":"tools/gamel10n_host.py","bytes":HELPER.len()}));
-    if let Some((path, content)) = reference(key) {
+    if let Some((path, content)) = knowledge.reference {
         files.push(json!({"path":path,"bytes":content.len()}));
     }
     files.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
     let issue=source.as_ref().err().map(|error|json!({"code":if bundle.is_file(){"corrupt"}else{"missing"},"asset":"sources.zip","message":error.to_string(),"recovery":"源码包故障不代表引擎不受支持。binaryAvailable=true 时，继续用 try_builtin_adapter 验证兼容性，并以 copy_adapter 复用固定解析器；恢复源码包后可读取结构参考，新增逻辑使用 Python。"}));
-    let mut limitations = vec![
+    let limitations = [
         "仅提供已解包脚本的提取、回填和复提校验；资源包的解包/重打包、运行时编码补丁、启动代理及字体支持需要由适配器实现并验证。",
-        if matches!(key, "KirikiriKs" | "KirikiriSoc") {
-            "KS/SOC 支持读取 CP932、带 BOM 的 UTF-8/UTF-16，修改后写 UTF-16；须验证游戏实际脚本加载路径接受该编码，原文无修改仍保留原字节。"
-        } else if key == "Yuris" {
-            "默认读写严格 CP932，包括上游名称为 SjisTunnelEncoding 的默认实现。显式 yurisEncoding 可使用固定 sjis-tunnel 映射读写；不自动生成映射、代理或字体，不证明游戏运行兼容。"
-        } else if matches!(key, "Majiro" | "AdvHd") {
-            "默认严格 CP932。已确定运行时使用 VNTextProxy 时，可通过 engineGuidance.encoding 中的参数传入固定字符映射。"
-        } else {
-            "保留内置解析器的原编码约束；Shift-JIS 无法表示的中文会明确报错，不生成未验证的 sjis_ext.bin。"
-        },
+        knowledge.encoding_limit,
         "生成适配器的 probe 只获得最多 65536 字节文件头，必须由 Python 按签名、长度和版本识别；调用桥禁止直接使用整文件解析器执行 probe。",
         "解析器源码仅供了解格式；发行包不含 C# 编译器，需要修改的适配逻辑使用 Python，固定解析器通过预编译组件调用。",
+        knowledge.format_limit,
     ];
-    limitations.push(match key {
-        "Kaguya"=>KAGUYA_WARNING,"Renpy"=>"Ren’Py 仅处理单行对白、旁白和菜单；Python、界面及动态表达式不在此解析器范围。",
-        "Yuris"=>"YSTB 的指令、属性描述、值、行号区分别重置 XOR 游标；属性描述为 12 字节，类型位于 +2，值长度 +4，值区相对偏移 +8。无属性的脚本不含可提取文本，也无法用首属性推断密钥，应保留原字节。命令和属性含义以当前 ysc.ybn 为准；清点文本请复用 YurisCommandList/YurisScenarioScript，勿把资源路径或变量标识作为显示文字。YPF 容器和中文运行支持仍需单独验证。",
-        "KirikiriTjs"|"Mware"=>"编译脚本沿用上游文本识别规则并排除明显资源路径，试译前需要复核变量和表达式。",
-        "TmrHiroAdvSystemText"=>"文本表没有引擎签名，只验证记录和文本结构；不能仅凭兼容记录认定游戏引擎。",_=>"解析器版本兼容性与游戏实际加载行为仍须针对当前游戏验证。",
-    });
-    let guidance = if key == "Kaguya" {
-        kaguya_guidance(kaguya_inspection(
-            &request.game_directory,
-            state,
-            cancellation,
-        )?)
-    } else if matches!(key, "KirikiriKs" | "KirikiriSoc") {
-        kirikiri_guidance()
-    } else if key == "Ethornell" {
-        json!({"runtimePlan":BGI_GUIDANCE,"referenceSource":"reference/Ethornell_runtime.md"})
-    } else if matches!(key, "ArtemisAsb" | "ArtemisAst" | "ArtemisTxt") {
-        json!({
-            "patchArchives":"现有证据已确认独立 PFS 覆盖卷与加载优先级时，复用 python.archives.pfs.build 写入修改成员及必要伴随资源，build.mode='overlay'；按原资源＋补丁复提，保留公共文本身份。原文无修改可返回空 files。接入见 reference/Artemis_pfs_overlay.md。未知规则保留 replace，不为体积增加研究、下载、Hook 开发或验收阶段。",
-            "naming":"bounded probe 从候选文件名选取同族最大数字卷之后的路径，放入 buildHints，后续构建稳定复用。媒体卷只需名称或索引时不加入 requiredFiles，不复制整包。"
-        })
-    } else if matches!(key, "Majiro" | "AdvHd") {
-        let (option, script) = if key == "AdvHd" {
-            (
-                "advHdEncoding",
-                "原始 WS2 可直接提取和变长回填。小样仅因译文超出 CP932 而失败时，可沿用该解析器并按 encoding 传入映射。写入器保留未改文本字节、姓名前缀和对白尾部控制码，并重定位跳转。",
-            )
-        } else {
-            (
-                "majiroEncoding",
-                "将原始 MJO 直接交给解析器。它处理静态对白、可定位的菜单文字和注音，保留运行时计算的参数，并修正变长写入后的跳转。",
-            )
-        };
-        json!({
-            "script":script,
-            "encoding":format!("运行时已确定使用 VNTextProxy 时，通过 sjis-tunnel 组件为所有脚本规划同一映射。parser(request, '{key}', operation='build', {option}={{'source':'cp932','output':'sjis-tunnel','mapping':''.join(tunnel.chars)}}, ...) 和 validate 传相同设置。复提产物用 source='sjis-tunnel' 和同一 mapping。随补丁写入 tunnel.serialize() 到 sjis_ext.bin 并提供匹配的代理。")
-        })
-    } else if key == "Yuris" {
-        json!({
-            "textSources":"需要区分显示文字与内部字段时，调用 parser(request, 'Yuris', operation='extract', includeYurisSources=True)。响应每条 unit 的 yurisSource 提供 groupIndex、role，以及 attributes 中的 commandIndex/command/attributeIndex/attributeId/attribute/attributeType；索引从 0 起，attributeIndex 为脚本属性描述符序号。姓名与正文共享 groupIndex，YSCF 标题为 role=caption、attributes=[]。默认提取省略此字段，ID、locator、context 和文本数量不变。",
-            "selection":"先在小样中按当前 ysc.ybn 核对显示字段的正反例。GOSUB 的可提取参数附带 subroutine，可区分 ES.SEL.SET 选项与 ES.CHAR.NAME 姓名；核对 MENU.NAME、DIALOG.STR/CAPTION 和实际引用这些显示位置的赋值。路径与字体名不因含日文而入选，LET/STR 也不能一律排除。复用同次提取的来源信息，保留原 ID、locator、context 与分组。",
-            "roundtrip":"原生回填依据原姓名/正文分组保留边界，支持括号独白的前后缀及整句改写。出现复提差异时，先按诊断中的脚本和 string:N 做局部回填、复提对比，再执行完整 test_adapter；原文逐字节一致、译文准确、未修改项不变均须验证。",
-            "encoding":"将原始解包脚本直接交给固定解析器，不准备 Shadow 副本。有修改且需隧道时，先用 sjis-tunnel 组件统一规划映射，再传 yurisEncoding={'source':'cp932','output':'sjis-tunnel','mapping':''.join(tunnel.chars)}；原生不新增槽位，按 output 复提核对。已有隧道输入用 source='sjis-tunnel' 及原映射。接入示例见 reference/Yuris_text_encoding.md。",
-            "unchangedBuild":"先校验译文 ID，再剔除等于原文的条目。无实际修改时，直接调用原生 build，source/output 均沿用输入编码及已有映射；跳过新映射规划和全脚本转换，保留原字节与既有伴随文件，不安装新运行组件。封包无成员修改时复制原包，仍执行所需验收。复用一次提取的 yurisSource，勿逐条重新解密脚本。",
-            "dependency":"新适配器由 copy_adapter 登记当前解析器；已有适配器继续保留原 pin。旧版本缺少接口时，保留 src、ID 和译文并报告能力缺口，不重建适配器、不重置源码或身份、不手改依赖 hash；仅经受支持的显式依赖更新并重新验收后使用新接口。",
-            "runtime":"YPF 容器、字符遍历、中文字体与代理加载仍需验证。inspect_adapter_component(id='vntextproxy-runtime') 提供固定官方代理包、成员、字体规则和准备入口；它不代表当前游戏运行通过。映射必须跨脚本共用且保留已有槽位顺序，不能逐文件重建。"
-        })
-    } else {
-        Value::Null
-    };
+    let guidance = knowledge.guidance(&request.game_directory, state, cancellation)?;
     let catalog = builtin_catalog()
         .into_iter()
         .find(|format| format["format"] == key)
@@ -1114,159 +1110,10 @@ pub(crate) async fn inspect_builtin(
     )
 }
 
-fn kirikiri_guidance() -> Value {
-    json!({"parserReuse":crate::adaptation_context::KIRIKIRI_SUMMARY,
-        "ksFields":"KS 小样若漏掉标签内的选项或把跳转目标当成译文，可用 kirikiri-kag-fields 按已确认的标签和属性读写静态显示值。普通对白仍沿用原入口，每个字段只提取和回填一次。",
-        "scn":"PSB / KAGEX SCN 使用现有 kirikiri-scn-text 组件：inspect_adapter_component(id='kirikiri-scn-text')，复制后对已解密样本运行其 verify 入口。混合 PSB 卷用 SceneText.try_open(data) 直接取得场景，None 表示合法非场景。PSB 头或头部校验通过不能证明全文已解密；先依据解析器的具体错误定位过滤器或布局缺口，不重新实现字符串池、偏移表及场景语义。KS/SOC/TJS 则分别试用对应内置解析器。",
-        "smilProfile":"File/smil 索引先用 xp3-smil 恢复名称并保留原始别名；同名启动成员可能含保护用伪条目。SMIL 不代表某个固定过滤器，须对多个实际成员验证参数及明文校验，再区分 TJS2100、TJS 源码、KS 和 PSB SCN。内置 SMIL/SmileCrypt 配置只接受其有界样本验证通过的变体。",
-        "senReadback":{
-            "condition":"已确认 XP3 v2 的 sen: 名称段，写入器保留原卷并追加修改成员、名称表和索引。普通补丁校验可复用已验证成员的构建记录，只解码修改成员。",
-            "inspectCall":{"tool":"inspect_adapter_component","arguments":{"id":"xp3-sen-readback"}},
-            "copyCall":{"tool":"copy_adapter_components","arguments":{"ids":["xp3-sen-readback"]}}
-        },
-        "archiveSupport":"XP3 容器、脚本语义、中文编码和字体是不同能力。现有适配器失败时先检查可复制的源码；容器组件拒绝过滤标记或超出预算，不代表 KS 解析器不可复用。TJS 源码与 TJS2100 编译脚本分别处理。",
-        "patchArchives":"若现有初始化脚本或已验证的同类运行时资料已明确 patch 卷或裸文件覆盖及搜索优先级，优先复用已有 writer 与加载路径输出修改脚本、配置和必要字体。已掌握过滤器时沿用，不能为做小包改成无过滤器或另加 DLL；仅已确认无过滤器时可用 python.archives.xp3.build。规则或现成能力不明时保留 replace，不为体积另开研究、下载、Hook 开发或额外验收。",
-        "minimalTrial":"先选一个短 KS 和含姓名/选项的代表样本：原文往返、少量中文及保留符号（如 ♪、・）、局部修改后复提。比较实际译文、ID、位置和所有未修改项；封包重建另核对修改与未修改条目的清单及内容。小样通过后再完整 test_adapter。",
-        "runtimeEvidence":"确认脚本字节缓冲实际到达的解码函数及编码选择条件。导入表、宿主 ACP、几种指令字节未命中或自定义 encoder/decoder 往返，都不能证明游戏的脚本编码或显示支持。",
-        "fontLayout":"Unicode 脚本可读写不等于原日文字体覆盖中文。检查实际 userFace/defaultFace、System.addFont、mapPrerenderedFont 及 font/reset/restore 路径；先用 windows-font-metrics 在同高度/宽度/charset 下比较原字体和覆盖中文的候选字体。缺字时 getTextWidth 与 drawText 可能使用不同回退或度量，造成个别字重叠；需让测宽和绘制使用同一套已覆盖的字形。优先使用引擎已有字体配置或集中字体选择点，保留原字号、风格及正常日文/符号/ASCII；不要插空格、改译文、全局加 pitch、缩小全文或套 QLIE 专用度量。核对 chDefaultFace 等系统设置及读档恢复是否覆盖新配置，不删除用户存档；必要时只迁移已确认的原字体值。原文构建仍须逐字节一致；中文构建才按已确认条件修改字体配置，并独立核对配置已写入实际生效资源。预渲染字库/GDI 以外后端须单独检查；独立测量通过仍需试译确认游戏内排版。",
-        "referenceSource":"reference/Kirikiri_text_encoding.md"})
-}
-
-fn kaguya_guidance(inspection: Value) -> Value {
-    json!({"scriptFormat":"[SCR-MESSAGE]ver4.0","parserReuse":"优先复用现有 KaguyaScript / BuiltinScriptParser 的提取、回填和复提校验，不重写 MESSAGE 解析器。仅确认版本或结构不兼容时才编辑源码。",
-        "translationMemory":"沿用原提取结果的 UnitId（协议 id）、ResourcePath、Locator、Context、Speaker 和 Kind；包装适配器不得重新编号或按显示类型重新分类，以免已有翻译记忆失效。保留 sharedTextGroup，同一消息组重复出现的姓名采用一致译文。","runtimeSupport":KAGUYA_WARNING,
-        "publicReferences":"参考文档收录 Kaguya_Tool 的 GBK 回填和 MESSAGE 4.x 读写、GalTransl 的资源结构和 JIS 映射研究，以及 VNTranslationTools 的通用 SJIS tunnel 运行方案。结合当前运行库验证各方案适用性。",
-        "nextSteps":["在补丁生成时对实际输出的 Unicode 文本统计 CP932 不可编码字符和可用码位；没有译文时先用少量代表中文验证方案，不要求用户先全量翻译。数量随译文变化，不能固化样本缺字数，也不能把映射后的占位字符存回翻译记忆。","F040/F041 在已调查运行库中是玩家姓名控制码；不要分配给中文字形。其他 PUA 码位仍须验证字节遍历、控制码冲突和绘制路径。","先确认实际运行库和 GDI 导入，再协调编码、TextOutA 字节解释与字体方案；仅换字体或把 CP932 改成 CP936 不能证明游戏已支持中文。","未知运行库须沿导入和 TextInitialize/绘制调用链重新定位；静态线索和独立 GDI 字宽测量都不等于游戏内验收。"],
-        "runtimeInspection":inspection,"referenceSource":"reference/Kaguya_MESSAGE_v4_0_runtime.md"})
-}
-
-fn kaguya_inspection(
-    game: &Path,
-    state: &Session,
-    cancellation: &CancellationToken,
-) -> Result<Value, EngineError> {
-    let candidates = state
-        .extra
-        .get("builtinDiscovery")
-        .and_then(|discovery| discovery["candidates"].as_array())
-        .into_iter()
-        .flatten()
-        .filter(|candidate| {
-            candidate["format"]
-                .as_str()
-                .is_some_and(|format| format.eq_ignore_ascii_case("Kaguya"))
-        })
-        .flat_map(|candidate| candidate["sampleFiles"].as_array().into_iter().flatten());
-    let probes = state
-        .extra
-        .get("builtinProbes")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|probe| {
-            probe["format"]
-                .as_str()
-                .is_some_and(|format| format.eq_ignore_ascii_case("Kaguya"))
-        })
-        .flat_map(|probe| probe["resources"].as_array().into_iter().flatten());
-    let mut seen = BTreeSet::new();
-    let resources: Vec<_> = candidates
-        .chain(probes)
-        .filter_map(Value::as_str)
-        .filter(|path| seen.insert(path.to_lowercase()))
-        .take(8)
-        .collect();
-    let mut messages = Vec::new();
-    let mut directories = Vec::<PathBuf>::new();
-    let mut diagnostics = Vec::new();
-    let root = game.canonicalize()?;
-    for resource in resources {
-        if cancellation.is_cancelled() {
-            return Err(EngineError::Cancelled);
-        }
-        let result = (|| -> Result<(), EngineError> {
-            let path = resolve_relative(&root, resource)?;
-            let mut file = fs::File::open(&path)?;
-            let mut header = [0; b"[SCR-MESSAGE]ver4.0".len()];
-            if file.metadata()?.len() < header.len() as u64 {
-                return Ok(());
-            }
-            file.read_exact(&mut header)?;
-            if header != *b"[SCR-MESSAGE]ver4.0" {
-                return Ok(());
-            }
-            messages.push(resource.replace('\\', "/"));
-            for directory in path.parent().into_iter().flat_map(Path::ancestors) {
-                if !directories.iter().any(|known| {
-                    known
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case(&directory.to_string_lossy())
-                }) {
-                    directories.push(directory.into());
-                }
-                if directory == root || directories.len() >= 24 {
-                    break;
-                }
-            }
-            Ok(())
-        })();
-        if let Err(error) = result
-            && diagnostics.len() < 3
-        {
-            diagnostics.push(format!("无法检查 MESSAGE 样本：{error}"));
-        }
-    }
-    let mut libraries = Vec::new();
-    let mut known = Value::Null;
-    let mut seen = BTreeSet::new();
-    for directory in directories.iter().take(24) {
-        for suffix in ["Graphics.dll", "Lib/Graphics.dll"] {
-            if cancellation.is_cancelled() {
-                return Err(EngineError::Cancelled);
-            }
-            let candidate = directory.join(suffix);
-            if !seen.insert(candidate.to_string_lossy().to_lowercase()) {
-                continue;
-            }
-            let result = (|| -> Result<(), EngineError> {
-                let relative = candidate
-                    .strip_prefix(&root)
-                    .map_err(|error| EngineError::Protocol(error.to_string()))?
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let path = resolve_relative(&root, &relative)?;
-                if !path.is_file() {
-                    return Ok(());
-                }
-                if path.metadata()?.len() > 16 * 1024 * 1024 {
-                    libraries.push(json!({"path":relative,"status":"size-limit","sha256":null}));
-                    return Ok(());
-                }
-                let hash = hash_file(&path)
-                    .map_err(|error| EngineError::Protocol(error.to_string()))?
-                    .to_uppercase();
-                let matched = !messages.is_empty() && hash == GRAPHICS_SHA256;
-                libraries.push(json!({"path":relative,"status":if matched{"known-runtime"}else{"unknown-runtime"},"sha256":hash}));
-                if matched {
-                    known = json!({"profile":"MESSAGE-v4.0/Graphics-sha256-E1292E3D","graphicsSha256":GRAPHICS_SHA256,"textInitializeChainRva":["TextInitialize","0x3A8E0","0x3AC20"],"crtIsmbbleadCallRva":"0x3AD8A","originalCrtIsmbbleadTargetRva":"0x41248","playerNameControls":["0xF040","0xF041"],"application":"以上 RVA 仅是该原始 SHA256 对应运行库的静态调查线索，不能作为可直接应用的补丁。修改前核对原指令和调用关系；其他 SHA256 必须重新定位。","runtimeStatus":"not-tested"});
-                }
-                Ok(())
-            })();
-            if let Err(error) = result
-                && diagnostics.len() < 3
-            {
-                diagnostics.push(format!("无法检查相邻 Graphics.dll：{error}"));
-            }
-        }
-    }
-    Ok(
-        json!({"status":if !known.is_null(){"known-runtime-static-evidence"}else if !messages.is_empty(){"message40-only"}else{"no-confirmed-message40"},"messageFiles":messages,"graphicsLibraries":libraries,"knownRuntime":known,"diagnostics":diagnostics,"runtimeStatus":"not-tested","scope":"只读取已发现的最多 8 个 Kaguya 样本文件头；在最多 24 个相邻/祖先目录中仅检查 Graphics.dll 和 Lib/Graphics.dll 两个固定路径，不递归搜索，不修改游戏。"}),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn kaguya_inspects_only_discovered_samples_and_neighbor_libraries() {
@@ -1289,7 +1136,9 @@ mod tests {
             "builtinDiscovery".into(),
             json!({"candidates":[{"format":"Kaguya","sampleFiles":["script/message.dat"]}]}),
         );
-        let result = kaguya_inspection(root.path(), &state, &CancellationToken::new()).unwrap();
+        let result =
+            parser_reference::kaguya_inspection(root.path(), &state, &CancellationToken::new())
+                .unwrap();
         assert_eq!(result["status"], "message40-only");
         assert_eq!(result["graphicsLibraries"].as_array().unwrap().len(), 1);
         assert_eq!(result["graphicsLibraries"][0]["path"], "Graphics.dll");
@@ -1439,10 +1288,14 @@ mod tests {
                 .unwrap()
                 .contains("archive.kif")
         );
-        let (path, content) = reference("Renpy").expect("renpy runtime reference");
+        let (path, content) = parser_reference::knowledge("Renpy")
+            .reference
+            .expect("renpy runtime reference");
         assert_eq!(path, "reference/Renpy_runtime.md");
         assert!(content.contains("force_archives"));
-        let (path, content) = reference("Ethornell").expect("BGI runtime reference");
+        let (path, content) = parser_reference::knowledge("Ethornell")
+            .reference
+            .expect("BGI runtime reference");
         assert_eq!(path, "reference/Ethornell_runtime.md");
         assert!(content.contains("PROFILE_VNTEXTPATCH"));
         assert!(

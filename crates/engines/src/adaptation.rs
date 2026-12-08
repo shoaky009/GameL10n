@@ -54,8 +54,8 @@ mod verification;
 #[path = "adaptation_workflow.rs"]
 mod workflow;
 
-pub use failure::{AdaptationFailure, AdaptationFailureCategory};
 pub use decision::visit_repair_reports;
+pub use failure::{AdaptationFailure, AdaptationFailureCategory};
 pub use resources::AdaptationInputs;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1371,7 +1371,8 @@ impl EngineService {
                     .await
             }
             "inspect_siglus_game" => {
-                tools::inspect_siglus_game(self, request, args, cancellation).await
+                crate::service::builtins::inspect_siglus_game(self, request, args, cancellation)
+                    .await
             }
             "stage_resources" => {
                 let files = strings(args, "files")?;
@@ -1814,9 +1815,17 @@ impl EngineService {
                     .contains(item["adapterId"].as_str().unwrap_or(""))
             });
         }
-        Ok(
-            json!({"candidates":candidates,"observedAt":state.extra.get("builtinDiscoveryObservedAt"),"regularProbes":state.extra.get("builtinProbes").cloned().unwrap_or(json!([])),"published":packages,"builtIns":builtins,"siglus":if !self.disabled_families.contains(crate::discovery::SIGLUS.id)&&(query.is_empty()||"siglus engine.siglus scene.pck fkds".contains(&query)){crate::adaptation_assets::siglus_description()}else{Value::Null},"components":components,"engineComponents":engine_components,"templates":templates,"usage":"候选是本地线索，不代表兼容验证。已发布实现可用 inspect_adapter_source 定向读源码，copy_adapter(files=[发布路径]) 将选定模块参考复制到 work/，不覆盖已有 src。按容器、过滤、脚本、编码、字体和加载分别复用，仅调查不兼容部分。内置解析器用 inspect_builtin_adapter、try_builtin_adapter 小样验证后 copy_adapter。封包用 inspect_engine_component / run_engine_component；文本及运行组件用 inspect_adapter_component、copy_adapter_components。复用仍须当前游戏验收。"}),
-        )
+        let mut result = json!({"candidates":candidates,"observedAt":state.extra.get("builtinDiscoveryObservedAt"),"regularProbes":state.extra.get("builtinProbes").cloned().unwrap_or(json!([])),"published":packages,"builtIns":builtins,"components":components,"engineComponents":engine_components,"templates":templates,"usage":"候选是本地线索，不代表兼容验证。已发布实现可用 inspect_adapter_source 定向读源码，copy_adapter(files=[发布路径]) 将选定模块参考复制到 work/，不覆盖已有 src。按容器、过滤、脚本、编码、字体和加载分别复用，仅调查不兼容部分。内置解析器用 inspect_builtin_adapter、try_builtin_adapter 小样验证后 copy_adapter。封包用 inspect_engine_component / run_engine_component；文本及运行组件用 inspect_adapter_component、copy_adapter_components。复用仍须当前游戏验收。"});
+        for (adapter, support) in crate::service::builtins::adaptation_support() {
+            let visible = !self.disabled_families.contains(adapter.id)
+                && (query.is_empty() || support.list_search.contains(&query));
+            result[support.list_key] = if visible {
+                (support.description)()
+            } else {
+                Value::Null
+            };
+        }
+        Ok(result)
     }
 
     async fn fetch_url(
@@ -2025,41 +2034,30 @@ impl EngineService {
         }
         let scoped = args.get("resourceFiles").is_some();
         if !scoped
-            && id == crate::discovery::SIGLUS.id
-            && version == crate::discovery::SIGLUS.version
+            && let Some((adapter, support)) = crate::service::builtins::adaptation_support()
+                .find(|(adapter, _)| adapter.id == id && adapter.version == version)
         {
-            let files = [
-                (
-                    "src/adapter.py",
-                    "import runpy\nrunpy.run_module('tools.adapter', run_name='__main__', alter_sys=True)\n",
-                ),
-                (
-                    "src/tools/adapter.py",
-                    "import sys\nfrom gamel10n_siglus import main\nsys.exit(main())\n",
-                ),
-                ("src/tools/siglus-rules.json", "{\"commandRules\":[]}\n"),
-            ];
-            for (relative, content) in &files {
-                preflight_unmodified(&workspace.join(relative), content.as_bytes())?;
+            for file in support.files {
+                preflight_unmodified(
+                    &workspace.join(workspace_file(file.path)),
+                    file.content.as_bytes(),
+                )?;
             }
-            let prepared = self.siglus(cancellation).await?;
-            self.bind_reference(workspace,state,Some(json!({"revision":prepared["revision"],"sourceSha256":prepared["sourceSha256"],"librarySha256":prepared["librarySha256"],"kind":"siglus"})),false,cancellation)?;
-            for (relative, content) in files {
-                write_unmodified(&workspace.join(relative), content)?;
-            }
-            register_python(state, "src/adapter.py")?;
-            for path in ["tools/adapter.py", "tools/siglus-rules.json"] {
+            let reference = support.prepare_reference(self, cancellation).await?;
+            self.bind_reference(workspace, state, Some(reference), false, cancellation)?;
+            for file in support.files {
+                write_unmodified(&workspace.join(workspace_file(file.path)), file.content)?;
                 register_release(
                     state,
                     ReleaseFile {
-                        path: path.into(),
-                        role: "runtime".into(),
-                        purpose: "共享 Siglus 协议桥与显示调用规则。".into(),
+                        path: file.path.into(),
+                        role: file.role.into(),
+                        purpose: file.purpose.into(),
                     },
                 )?;
             }
             return Ok(
-                json!({"success":true,"id":id,"nextAction":"可在 src/tools/siglus-rules.json 增补已证实显示调用；完成后 test_adapter。"}),
+                json!({"success": true, "id": adapter.id, "nextAction": support.next_action}),
             );
         }
         if !scoped
@@ -2181,21 +2179,12 @@ impl EngineService {
         cancellation: &CancellationToken,
     ) -> Result<Value, EngineError> {
         let component = text(args, "id")?;
-        let definition = crate::adaptation_assets::engine_components()
-            .into_iter()
-            .find(|entry| entry["id"] == component)
-            .ok_or_else(|| EngineError::Protocol("未知封包组件。".into()))?;
-        let operation = text(args, "operation")?;
-        if !definition["operations"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|supported| supported == operation)
-        {
-            return Err(EngineError::Protocol("不支持的封包组件操作。".into()));
-        }
         let spec = crate::adaptation_assets::archive_component_spec(component)
             .ok_or_else(|| EngineError::Protocol("未知封包组件。".into()))?;
+        let operation = text(args, "operation")?;
+        if !spec.operations.contains(&operation) {
+            return Err(EngineError::Protocol("不支持的封包组件操作。".into()));
+        }
         if let Some((required, message)) = spec.required_filter
             && args["filter"].as_str() != Some(required)
         {
@@ -2251,9 +2240,7 @@ impl EngineService {
                 .iter()
                 .find(|entry| entry.arg == declared.arg)
             else {
-                return Err(EngineError::Protocol(
-                    declared.wrong_component_error.into(),
-                ));
+                return Err(EngineError::Protocol(declared.wrong_component_error.into()));
             };
             let relative = text(args, allowed.arg)?.replace('\\', "/");
             let scope_ok = (allowed.allow_resources && relative.starts_with("resources/"))
@@ -2309,7 +2296,7 @@ impl EngineService {
         } else {
             "failed"
         });
-        response["version"] = definition["version"].clone();
+        response["version"] = json!(spec.version);
         response["revision"] = reference["revision"].clone();
         response["manifest"] = json!(format!("{output_relative}/manifest.json"));
         response["runtimeStatus"] = json!("not-tested");
@@ -2648,24 +2635,18 @@ impl EngineService {
                 "游戏必需资源或探测上下文发生变化，请重新暂存并完整验收。".into(),
             ));
         }
-        for executable in resources
-            .iter()
-            .filter(|path| path.to_ascii_lowercase().ends_with(".exe"))
+        if let Some(profile) =
+            crate::launch_companions::missing_locale_profile(&resources, |path| {
+                Ok(!request.inputs.excludes(path)
+                    && request
+                        .inputs
+                        .file(&request.game_directory, path)?
+                        .is_file())
+            })?
         {
-            let profile = format!("{executable}.le.config");
-            if !request.inputs.excludes(&profile)
-                && request
-                    .inputs
-                    .file(&request.game_directory, &profile)?
-                    .is_file()
-                && !resources
-                    .iter()
-                    .any(|path| path.eq_ignore_ascii_case(&profile))
-            {
-                return Err(EngineError::Rejected(format!(
-                    "所选程序有转区配置尚未纳入验证，请 stage_resources 并声明资源发现规则：{profile}"
-                )));
-            }
+            return Err(EngineError::Rejected(format!(
+                "所选程序有转区配置尚未纳入验证，请 stage_resources 并声明资源发现规则：{profile}"
+            )));
         }
         let destination = resolve_relative(
             &request.package_directory.join("packages"),
@@ -2972,7 +2953,13 @@ pub(crate) fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, EngineErro
         .and_then(Value::as_str)
         .ok_or_else(|| EngineError::Protocol(format!("缺少字符串参数：{key}")))
 }
-fn number(args: &Value, key: &str, default: u64, min: u64, max: u64) -> Result<u64, EngineError> {
+pub(crate) fn number(
+    args: &Value,
+    key: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> Result<u64, EngineError> {
     let value = args
         .get(key)
         .map(|value| {
@@ -3388,7 +3375,11 @@ fn read_session_history(state: &Session, args: &Value) -> Result<Value, EngineEr
     Ok(json!({"found":false,"nextMessageIndex":total,"totalMessages":total}))
 }
 
-fn optional_text<'a>(args: &'a Value, key: &str, default: &'a str) -> Result<&'a str, EngineError> {
+pub(crate) fn optional_text<'a>(
+    args: &'a Value,
+    key: &str,
+    default: &'a str,
+) -> Result<&'a str, EngineError> {
     args.get(key)
         .map(|value| {
             value
@@ -3766,8 +3757,7 @@ fn apply_coverage(state: &mut Session, args: &Value) -> Result<(), EngineError> 
             let list: Vec<String> = serde_json::from_value(value.clone())?;
             if list.len() > MAX_COVERAGE_CHECK_ITEMS
                 || list.iter().any(|item| {
-                    item.trim().is_empty()
-                        || item.encode_utf16().count() > MAX_SHORT_TEXT_FIELD_LEN
+                    item.trim().is_empty() || item.encode_utf16().count() > MAX_SHORT_TEXT_FIELD_LEN
                 })
                 || list
                     .iter()
@@ -4229,6 +4219,30 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(description["id"], "engine.siglus");
+        for format in ["siglus", "engine.siglus"] {
+            let alias = crate::adaptation_assets::inspect_builtin(
+                &service,
+                &request,
+                &state,
+                &json!({"format":format}),
+                &cancel,
+            )
+            .await
+            .unwrap();
+            assert_eq!(alias, description);
+        }
+        for query in ["", "Siglus", "FKDS", "scene.pck"] {
+            let listed = service
+                .adapter_list(&request, &mut state, &json!({"query":query}), &cancel)
+                .unwrap();
+            assert_eq!(listed["siglus"], description);
+        }
+        let omitted = service
+            .clone()
+            .with_disabled_families(["engine.siglus".into()])
+            .adapter_list(&request, &mut state, &json!({"query":"Siglus"}), &cancel)
+            .unwrap();
+        assert!(omitted["siglus"].is_null());
         let search = async |state: &mut Session, query: &str| {
             tools::query_engine_reference(
                 &service,
@@ -4268,6 +4282,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn registered_siglus_copy_binds_runtime_and_registers_release_files() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        if !service.tools.python().is_file() {
+            return;
+        }
+        fs::remove_file(workspace.join("src/adapter.py")).unwrap();
+        state.release_files.clear();
+        let args = json!({"id":"engine.siglus","version":"1.0.0"});
+        let cancellation = CancellationToken::new();
+        let result = service
+            .copy_adapter(&request, &workspace, &mut state, &args, &cancellation)
+            .await
+            .unwrap();
+        assert_eq!(result["id"], "engine.siglus");
+        let pin: Value = read_json(&workspace.join("src/tools/engine-reference.json")).unwrap();
+        assert_eq!(pin["reference"]["kind"], "siglus");
+        for (path, role) in [
+            ("src/adapter.py", "source"),
+            ("tools/adapter.py", "runtime"),
+            ("tools/siglus-rules.json", "runtime"),
+            ("tools/engine-reference.json", "runtime"),
+        ] {
+            assert!(workspace.join(workspace_file(path)).is_file(), "{path}");
+            assert!(
+                state
+                    .release_files
+                    .iter()
+                    .any(|file| file.path == path && file.role == role),
+                "{path}"
+            );
+        }
+        let repeat = service
+            .copy_adapter(&request, &workspace, &mut state, &args, &cancellation)
+            .await
+            .unwrap();
+        assert_eq!(result, repeat);
+    }
+
+    #[tokio::test]
     async fn siglus_probes_preserve_the_sessions_galtransl_catalog() {
         let root = tempfile::tempdir().unwrap();
         let (service, request, workspace, mut state) = fixture(root.path());
@@ -4290,7 +4344,9 @@ mod tests {
             service.adaptation_reference(&workspace, &state).unwrap(),
             current
         );
-        state.extra.insert("engineReference".into(), catalog.clone());
+        state
+            .extra
+            .insert("engineReference".into(), catalog.clone());
         let failed = tools::run_engine_python(
             &service,
             &request,
@@ -4707,9 +4763,10 @@ mod tests {
         state
             .extra
             .insert("verificationCache".into(), json!({"passed":true}));
-        state.record
-            .extra
-            .insert("lastBreakthrough".into(), state.record.progress_note.clone());
+        state.record.extra.insert(
+            "lastBreakthrough".into(),
+            state.record.progress_note.clone(),
+        );
         state.workflow.verification_args = Some(
             json!({"kind":"engine","key":"fixture","name":"Fixture","resourcePatterns":["*.dat"]}),
         );
@@ -5411,21 +5468,48 @@ mod tests {
         let cancellation = CancellationToken::new();
         for (repo, id, keyword) in [
             ("krkrz/krkr2", "krkr2", "System.exePath"),
-            ("pantsudev/krkrz_ecosystem_guide", "krkrz-ecosystem", "KAGParserEx"),
+            (
+                "pantsudev/krkrz_ecosystem_guide",
+                "krkrz-ecosystem",
+                "KAGParserEx",
+            ),
             ("xmoezzz/KrkrzExtract", "krkrzextract", "list_members"),
         ] {
-            let hit = service.adaptation_tool(
-                &request, &workspace, &mut state, "fetch_url",
-                &json!({"url":format!("https://github.com/{repo}")}), &cancellation, None,
-            ).await.unwrap();
+            let hit = service
+                .adaptation_tool(
+                    &request,
+                    &workspace,
+                    &mut state,
+                    "fetch_url",
+                    &json!({"url":format!("https://github.com/{repo}")}),
+                    &cancellation,
+                    None,
+                )
+                .await
+                .unwrap();
             assert_eq!(hit["networkUsed"], false, "{repo}");
-            let project = hit["projects"].as_array().unwrap().iter()
-                .find(|project| project["id"] == id).unwrap();
-            let page = service.adaptation_tool(
-                &request, &workspace, &mut state, "inspect_engine_reference",
-                &json!({"path":project["manual"], "query":keyword}), &cancellation, None,
-            ).await.unwrap();
-            assert!(page["content"].as_str().unwrap().contains(keyword), "{repo}");
+            let project = hit["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|project| project["id"] == id)
+                .unwrap();
+            let page = service
+                .adaptation_tool(
+                    &request,
+                    &workspace,
+                    &mut state,
+                    "inspect_engine_reference",
+                    &json!({"path":project["manual"], "query":keyword}),
+                    &cancellation,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert!(
+                page["content"].as_str().unwrap().contains(keyword),
+                "{repo}"
+            );
         }
     }
 
@@ -5434,8 +5518,19 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (service, request, workspace, mut state) = fixture(root.path());
         let cancellation = CancellationToken::new();
-        components::copy(&service, &workspace, &mut state, &json!({"ids":["xp3-yuz-cx"]})).unwrap();
-        assert!(state.release_files.iter().any(|f| f.path == "tools/msg-tool-LICENSE.txt" && f.role == "license"));
+        components::copy(
+            &service,
+            &workspace,
+            &mut state,
+            &json!({"ids":["xp3-yuz-cx"]}),
+        )
+        .unwrap();
+        assert!(
+            state
+                .release_files
+                .iter()
+                .any(|f| f.path == "tools/msg-tool-LICENSE.txt" && f.role == "license")
+        );
         let content = r#"
 from io import BytesIO
 from tools.xp3_yuz import Cipher, scene_index
@@ -5451,8 +5546,18 @@ except ValueError:
 else:
     raise AssertionError("unrecognized archive accepted")
 "#;
-        let result = service.adaptation_tool(&request, &workspace, &mut state, "run_engine_python",
-            &json!({"script":"work/probe.py","content":content}), &cancellation, None).await.unwrap();
+        let result = service
+            .adaptation_tool(
+                &request,
+                &workspace,
+                &mut state,
+                "run_engine_python",
+                &json!({"script":"work/probe.py","content":content}),
+                &cancellation,
+                None,
+            )
+            .await
+            .unwrap();
         assert_eq!(result["success"], true, "{result}");
     }
 

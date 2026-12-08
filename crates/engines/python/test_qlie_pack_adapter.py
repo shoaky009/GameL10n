@@ -1,6 +1,7 @@
 """Keyed QLIE extraction, replacements and readback across independent volumes."""
 import json
 from pathlib import Path
+import runpy
 import sys
 import tempfile
 import unittest
@@ -423,7 +424,10 @@ class QlieAvgScenarioTest(unittest.TestCase):
                                        install.external_key, install.game_key,
                                        {"script/config/default.txt": f"FontName={sans}\r\n".encode("cp932"),
                                         "script/config/value.s": val_patched})
-        evidence = qlie_display.verify(req)
+        host = runpy.run_path(str(REPO / "crates/engines/python/host.py"))["execute"]
+        evidence = host(dict(req, operation="component_operation", handler="qlie_display",
+                             components=str(REPO / "adapters/components"),
+                             library=str(TOOLS / "references" / PIN["revision"] / "library.zip")))
         self.assertEqual(evidence["aliases"], {"\ue000": "汉"})
         self.assertEqual({f["face"] for f in evidence["fonts"]}, {sans, serif})
 

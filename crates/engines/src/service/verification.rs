@@ -1,6 +1,9 @@
 //! Extraction compatibility and resource roundtrip verification.
 use super::*;
-use crate::protocol::{BuildResult, EXE_EXTENSION, OP_BUILD, VALIDATION_CONTEXT_VERSION};
+use crate::{
+    launch_companions,
+    protocol::{BuildResult, OP_BUILD, VALIDATION_CONTEXT_VERSION},
+};
 use gamel10n_translation::SharedTextGroups;
 
 const PHASE_ORIGINAL_RESOURCE_CHECK: &str = "original-resource-check";
@@ -255,20 +258,12 @@ impl EngineService {
         let preparation_started = Instant::now();
         Self::report(progress, "准备验收资源", "正在校验原始资源。");
         fs::create_dir_all(directory)?;
-        for resource in resources
-            .iter()
-            .filter(|path| path.to_lowercase().ends_with(EXE_EXTENSION))
-        {
-            let profile = format!("{resource}{LE_CONFIG_SUFFIX}");
-            if resolve_relative(source, &profile)?.is_file()
-                && !resources
-                    .iter()
-                    .any(|path| path.eq_ignore_ascii_case(&profile))
-            {
-                return Err(EngineError::Rejected(format!(
-                    "原程序的转区配置未纳入必需资源：{profile}"
-                )));
-            }
+        if let Some(profile) = launch_companions::missing_locale_profile(resources, |path| {
+            Ok(resolve_relative(source, path)?.is_file())
+        })? {
+            return Err(EngineError::Rejected(format!(
+                "原程序的转区配置未纳入必需资源：{profile}"
+            )));
         }
         // Only reuse hashes calculated by this invocation's input inspection, not
         // hashes from a previous verification or a metadata-only file check.
@@ -902,7 +897,7 @@ impl Verification<'_> {
                     "原文回填改变了资源字节：{relative}"
                 )));
             }
-            if relative.to_lowercase().ends_with(LE_CONFIG_SUFFIX)
+            if launch_companions::is_locale_config(relative)
                 && hash_file(&target).map_err(|error| EngineError::Protocol(error.to_string()))?
                     != self.before[relative]
             {

@@ -43,7 +43,6 @@ use crate::{
 
 pub(crate) const ADAPTER_COMPONENTS_DIR: &str = "adapters/components";
 pub(super) const BOUNDED_PROBE_BUDGET: Duration = Duration::from_secs(45);
-pub(super) const LE_CONFIG_SUFFIX: &str = ".le.config";
 
 const HOST_HELPER_FILE: &str = "rust-host-v1.py";
 const READONLY_INPUTS_FILE: &str = "readonly_inputs.py";

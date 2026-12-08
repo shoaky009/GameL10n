@@ -6,6 +6,7 @@ mod adaptation_assets;
 mod adaptation_context;
 mod adapter_assets;
 pub mod discovery;
+mod launch_companions;
 mod native_tools;
 mod process;
 pub mod protocol;

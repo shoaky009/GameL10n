@@ -216,7 +216,7 @@ fn patch_copies<'a>(
         let samples = write_samples(units, translations, true)?;
         let output = tempfile::NamedTempFile::new()?;
         service.helper(&json!({
-            "operation":"qlie_patch_copies", "components":service.asset_root.join(ADAPTER_COMPONENTS_DIR),
+            "operation":"component_operation", "handler":"qlie_patch_copies", "components":service.asset_root.join(ADAPTER_COMPONENTS_DIR),
             "library":service.reference_library(&service.current_reference()?)?, "source":source,
             "resources":files, "samplesFile":samples.path(), "output":output.path(),
         }), cancellation).await?;
@@ -255,7 +255,7 @@ impl DisplayCheck for QlieDisplay {
                 })
                 .map(|launch| &launch.configuration.executable);
             let evidence: DisplayEvidence = serde_json::from_value(service.helper(&json!({
-            "operation":"qlie_display", "components":service.asset_root.join(ADAPTER_COMPONENTS_DIR),
+            "operation":"component_operation", "handler":"qlie_display", "components":service.asset_root.join(ADAPTER_COMPONENTS_DIR),
             "library":service.reference_library(&service.current_reference()?)?, "output":output,
             "template":self.template, "source":request.source_directory, "resources":request.resource_files,
             "mode":build.mode, "files":build.files, "samplesFile":samples.path(), "launcher":launcher,

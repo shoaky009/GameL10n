@@ -16,7 +16,7 @@ mod kirikiri_smil;
 mod sfa16;
 mod siglus;
 
-pub(crate) use siglus::REGISTRATION as SIGLUS;
+pub(crate) use siglus::{REGISTRATION as SIGLUS, inspect_game as inspect_siglus_game};
 
 pub(crate) static REGISTERED: &[&BundledAdapter] =
     &[&sfa16::REGISTRATION, &SIGLUS, &kirikiri_smil::REGISTRATION];
@@ -50,9 +50,64 @@ pub(crate) struct BundledAdapter {
     resource: fn(&str) -> bool,
     pub(super) failure_format: Option<&'static str>,
     pub(super) checks_resource_scope: bool,
+    pub(crate) adaptation: Option<&'static BundledAdaptation>,
     pub(super) verification: &'static VerificationPolicy,
     prepare: Prepare,
     pub(super) fingerprint: Fingerprint,
+}
+
+// Bundled adapters can expose reusable references independently of discovery/execution.
+pub(crate) struct BundledAdaptation {
+    pub(crate) format: &'static str,
+    pub(crate) list_key: &'static str,
+    pub(crate) list_search: &'static str,
+    pub(crate) description: fn() -> Value,
+    pub(crate) source_document: (&'static str, &'static str),
+    read_source: for<'a> fn(
+        &'a EngineService,
+        &'a str,
+        &'a Value,
+        &'a CancellationToken,
+    ) -> BuiltinFuture<'a, Value>,
+    pub(crate) files: &'static [BundledCopyFile],
+    reference: for<'a> fn(&'a EngineService, &'a CancellationToken) -> BuiltinFuture<'a, Value>,
+    pub(crate) next_action: &'static str,
+}
+
+pub(crate) struct BundledCopyFile {
+    pub(crate) path: &'static str,
+    pub(crate) content: &'static str,
+    pub(crate) role: &'static str,
+    pub(crate) purpose: &'static str,
+}
+
+pub(crate) fn adaptation_support()
+-> impl Iterator<Item = (&'static BundledAdapter, &'static BundledAdaptation)> {
+    REGISTERED
+        .iter()
+        .filter_map(|adapter| Some((*adapter, adapter.adaptation?)))
+}
+
+impl BundledAdaptation {
+    pub(crate) async fn inspect(
+        &self,
+        service: &EngineService,
+        args: &Value,
+        cancellation: &CancellationToken,
+    ) -> Result<Value, EngineError> {
+        match args["path"].as_str() {
+            Some(path) => (self.read_source)(service, path, args, cancellation).await,
+            None => Ok((self.description)()),
+        }
+    }
+
+    pub(crate) async fn prepare_reference(
+        &self,
+        service: &EngineService,
+        cancellation: &CancellationToken,
+    ) -> Result<Value, EngineError> {
+        (self.reference)(service, cancellation).await
+    }
 }
 
 struct PreparedBuiltin {

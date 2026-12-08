@@ -1,5 +1,6 @@
 //! Packaging and verification shared by model-driven adapter tools.
 use super::*;
+use crate::launch_companions;
 use crate::protocol::{BuildMode, ProbeResult};
 
 pub(super) use crate::service::VERIFIER_REVISION;
@@ -234,13 +235,11 @@ fn failed_build_translations<'a>(
         .baseline_units
         .iter()
         .filter(|unit| {
-            trial.iter().any(|file| {
-                file.eq_ignore_ascii_case(&unit.resource_path.replace('\\', "/"))
-            })
+            trial
+                .iter()
+                .any(|file| file.eq_ignore_ascii_case(&unit.resource_path.replace('\\', "/")))
         })
-        .filter_map(|unit| {
-            Some((unit.id.clone(), translations.get(&unit.id)?.clone()))
-        })
+        .filter_map(|unit| Some((unit.id.clone(), translations.get(&unit.id)?.clone())))
         .collect::<BTreeMap<_, _>>();
     (!selected.is_empty()).then_some(Cow::Owned(selected))
 }
@@ -416,7 +415,10 @@ async fn discover_inputs(
             patterns.extend(rule.patterns.iter().cloned());
         }
     }
-    patterns.extend(["**/*.exe.le.config".into(), "*.exe.le.config".into()]);
+    patterns.extend([
+        format!("**/{}", launch_companions::PROFILE_PATTERN),
+        launch_companions::PROFILE_PATTERN.into(),
+    ]);
     let game_candidates = candidate_inventory(&game, &patterns);
     let staged_candidates = candidate_inventory(&staged, &patterns);
     stats.candidate_files = game_candidates.len() + staged_candidates.len();
@@ -497,14 +499,6 @@ async fn discover_inputs(
             "真实游戏与暂存样本的原启动入口不一致。".into(),
         ));
     }
-    let launch_files = |inventory: &Inventory| {
-        inventory
-            .files
-            .iter()
-            .filter(|file| file.path.to_lowercase().ends_with(".exe.le.config"))
-            .map(|file| file.path.clone())
-            .collect()
-    };
     // Probe only sees bounded copies; its actual reads and candidate set cover discovery
     // changes without reading the unrelated bodies of unselected archives.
     Ok(DiscoveryInputs {
@@ -521,8 +515,8 @@ async fn discover_inputs(
             launch: actual.launch.or(sample.launch),
             ..actual
         },
-        game_launch_files: launch_files(&game),
-        staged_launch_files: launch_files(&staged),
+        game_launch_files: launch_companions::profile_files(&game),
+        staged_launch_files: launch_companions::profile_files(&staged),
         complete: game.complete && staged.complete,
     })
 }
@@ -1352,7 +1346,9 @@ impl AdapterTest<'_, '_> {
         let resources = discovery.resources;
         self.probe = Some(discovery.probe);
         let cached = self.package.cached.as_ref().filter(|cached| {
-            self.package.reused_package && cached["result"].is_object() && !legacy_exit_only_failure(cached)
+            self.package.reused_package
+                && cached["result"].is_object()
+                && !legacy_exit_only_failure(cached)
         });
         let previous_full_verification = previous_full_verification.filter(|previous| {
             cached.is_some_and(|cached| {
@@ -1362,7 +1358,10 @@ impl AdapterTest<'_, '_> {
             })
         });
         if let Some(cached) = cached
-            && self.input.as_ref().is_some_and(|input| cached["fingerprint"] == *input)
+            && self
+                .input
+                .as_ref()
+                .is_some_and(|input| cached["fingerprint"] == *input)
         {
             self.reused = true;
             if !self.scope.discovery_only {
@@ -1432,7 +1431,9 @@ impl AdapterTest<'_, '_> {
                     result.verified_extraction = None;
                     state.coverage_retry = Some(previous);
                     // Keep the resource evidence available for a corrected sample.
-                    state.extra.insert(VERIFICATION_CACHE_KEY.into(), cached.clone());
+                    state
+                        .extra
+                        .insert(VERIFICATION_CACHE_KEY.into(), cached.clone());
                     (false, result)
                 }
             };
@@ -2047,10 +2048,18 @@ mod tests {
             assert_eq!(replay["reused"], false);
             assert_eq!(
                 replay["issues"][0]["stage"],
-                if full { "full-translation-build" } else { "partial-translation-build" }
+                if full {
+                    "full-translation-build"
+                } else {
+                    "partial-translation-build"
+                }
             );
             assert!(state.verified_package.is_none());
-            assert!(replay["diagnostics"].to_string().contains("previous actual patch failed"));
+            assert!(
+                replay["diagnostics"]
+                    .to_string()
+                    .contains("previous actual patch failed")
+            );
             let changed = Arc::make_mut(request.inputs.failed_build_translations.as_mut().unwrap());
             changed.insert("1".into(), "真实译文".into());
             let corrected = service
@@ -2059,7 +2068,11 @@ mod tests {
                 .unwrap();
             assert_eq!(corrected["passed"], true, "{corrected}");
             assert_eq!(corrected["reused"], false);
-            assert!(corrected["diagnostics"].to_string().contains("真实译文回填与回读验收"));
+            assert!(
+                corrected["diagnostics"]
+                    .to_string()
+                    .contains("真实译文回填与回读验收")
+            );
         }
     }
 
@@ -2117,7 +2130,10 @@ mod tests {
         );
         assert!(state.verified_package.is_none());
         assert!(state.verified_fingerprint.is_none());
-        assert_eq!(state.extra[VERIFICATION_CACHE_KEY]["result"]["passed"], true);
+        assert_eq!(
+            state.extra[VERIFICATION_CACHE_KEY]["result"]["passed"],
+            true
+        );
 
         args["coverageSamples"][0] = json!(
             {"resourcePath":"text.json","locator":"1","sourceText":"second"}
@@ -3277,7 +3293,11 @@ mod tests {
             )
             .expect("filler");
         }
-        fs::write(request.game_directory.join("text.json"), "[\"原文\",\"二\"]").expect("target");
+        fs::write(
+            request.game_directory.join("text.json"),
+            "[\"原文\",\"二\"]",
+        )
+        .expect("target");
         fs::copy(
             request.game_directory.join("text.json"),
             workspace.join("resources/text.json"),

@@ -37,13 +37,6 @@ const EXCLUDED: &[&str] = &[
     "outputs",
     "patches",
 ];
-pub(crate) const KIRIKIRI_SUMMARY: &str = concat!(
-    "回写 XP3 时，若显示名对应多条记录，用该格式的成员 ID 或内部别名等信息唯一定位待改条目后再写入。其余索引记录按原顺序原样保留，包括同名条目。",
-    "Kirikiri KS/SOC 内置解析器可读 CP932、带 BOM 的 UTF-8/UTF-16，修改后写 UTF-16；先用 try_builtin_adapter 验证少量解包样本，再 copy_adapter 复用。",
-    "运行时是否接受 Unicode 须沿实际脚本加载路径确认，未搜到 BOM 常量不能排除支持。不要用 CP932/CP936 混写加私有注释标记代替游戏端解码支持；小样须逐条比较译文与未修改项，编码失败必须明确失败。",
-    "首次试译优先用已定位的对白字体核对译文字形。索引与样式配置仍无法定位且无异常证据时，记录样句供实机确认。发现缺字时比较候选的笔画粗细，",
-    "沿对白图层核对测宽、绘制及存档恢复后的字体。按名称换系统字体时核对当前启动环境可识别的家族名，详见 reference/Kirikiri_text_encoding.md。",
-);
 /// Attach renderer-specific checks only when the returned import page supplies evidence.
 pub(crate) fn annotate_font_imports(result: &mut Value) {
     let imports: Vec<_> = result["imports"]
@@ -469,7 +462,10 @@ fn inspect_builtin_files(
                 continue;
             }
             let paths = discovery.paths(path);
-            if paths.values().all(|file| inputs.file(root, file).is_ok_and(|file| file.is_file())) {
+            if paths
+                .values()
+                .all(|file| inputs.file(root, file).is_ok_and(|file| file.is_file()))
+            {
                 let samples = declared_samples.entry(id.clone()).or_default();
                 if samples.len() < 2 {
                     samples.push(path.clone());
@@ -648,7 +644,9 @@ pub(crate) fn knowledge_candidates(state: &Session) -> Vec<String> {
             }
         }
     }
-    if let Some(components) = state.extra.get("builtinDiscovery")
+    if let Some(components) = state
+        .extra
+        .get("builtinDiscovery")
         .and_then(|report| report["components"].as_array())
     {
         for component in components {
@@ -841,25 +839,22 @@ pub(crate) fn knowledge_context(
 }
 
 pub(crate) fn builtin_guidance(state: &Session, disabled: &BTreeSet<String>) -> &'static str {
-    if state
+    state
         .extra
         .get("builtinDiscovery")
-        .and_then(|r| r["candidates"].as_array())
-        .is_some_and(|candidates| {
-            candidates.iter().any(|candidate| {
-                matches!(
-                    candidate["format"].as_str(),
-                    Some("KirikiriKs" | "KirikiriSoc")
-                ) && !candidate["adapterId"]
-                    .as_str()
-                    .is_some_and(|id| disabled.contains(id))
-            })
+        .and_then(|report| report["candidates"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|candidate| {
+            !candidate["adapterId"]
+                .as_str()
+                .is_some_and(|id| disabled.contains(id))
         })
-    {
-        KIRIKIRI_SUMMARY
-    } else {
-        ""
-    }
+        .filter_map(|candidate| {
+            crate::adaptation_assets::builtin_summary(candidate["format"].as_str()?)
+        })
+        .next()
+        .unwrap_or("")
 }
 
 const TRIAL_SUMMARY_CHARACTERS: usize = 6144;
@@ -1046,9 +1041,15 @@ mod tests {
         fs::write(root.path().join("embedded/TBLSTR.ARC"), b"UF01").unwrap();
         let result = inspect_builtin_discovery(root.path(), &CancellationToken::new()).unwrap();
         let components = result["components"].as_array().unwrap();
-        let paired = components.iter().find(|item| item["id"] == "kaguya-tblstr").unwrap();
+        let paired = components
+            .iter()
+            .find(|item| item["id"] == "kaguya-tblstr")
+            .unwrap();
         assert_eq!(paired["sampleFiles"], json!(["paired/tblstr.arc"]));
-        let embedded = components.iter().find(|item| item["id"] == "kaguya-uf01").unwrap();
+        let embedded = components
+            .iter()
+            .find(|item| item["id"] == "kaguya-uf01")
+            .unwrap();
         assert_eq!(embedded["sampleFiles"], json!(["embedded/TBLSTR.ARC"]));
     }
 
@@ -1147,7 +1148,10 @@ mod tests {
         let named = |name: &str| entries.iter().find(|row| row["name"] == name).unwrap();
         assert_eq!(named("Pak")["sampleFiles"], json!(["valid.pak"]));
         assert_eq!(named("IoStore")["sampleFiles"], json!(["index.utoc"]));
-        assert_eq!(named("LocRes")["inspectCall"]["arguments"]["id"], "unreal-locres");
+        assert_eq!(
+            named("LocRes")["inspectCall"]["arguments"]["id"],
+            "unreal-locres"
+        );
         assert_eq!(
             named("UnityFS")["sampleFiles"],
             json!(["ui.bundle", "wrapped.bundle"])
@@ -1156,8 +1160,14 @@ mod tests {
             named("UnityFS")["inspectCall"]["arguments"]["id"],
             "unityfs-bundle"
         );
-        assert_eq!(named("SerializedFile v22")["sampleFiles"], json!(["main.assets"]));
-        assert_eq!(named("SerializedFile v20")["sampleFiles"], json!(["level0"]));
+        assert_eq!(
+            named("SerializedFile v22")["sampleFiles"],
+            json!(["main.assets"])
+        );
+        assert_eq!(
+            named("SerializedFile v20")["sampleFiles"],
+            json!(["level0"])
+        );
         assert_eq!(named("FNL 点阵字库")["sampleFiles"], json!(["font.fnl"]));
         assert_eq!(
             named("FNL 点阵字库")["inspectCall"]["arguments"]["id"],
@@ -1496,7 +1506,7 @@ mod tests {
         assert!(!context.contains("resources/0"));
         assert!(context.contains("resources/3"));
         assert!(context.contains("仅修复未通过的阶段"));
-        assert!(context.contains(KIRIKIRI_SUMMARY));
+        assert!(context.contains(crate::adaptation_assets::builtin_summary("KirikiriKs").unwrap()));
         assert!(!context.contains("privateDetail"));
         assert!(
             builtin_guidance(

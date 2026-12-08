@@ -10,6 +10,23 @@ from .gamel10n_host import parser, write_response
 from .validation_units import run_with_validation_context
 
 
+def check_renpy_source_scripts(report, scripts):
+    compiled = {archive.member_name(entry['name']).casefold() for entry in report.get('entries', [])
+                if entry['name'].lower().endswith('.rpyc')}
+    shadowed = [member for member in scripts
+                if member.lower().endswith('.rpy') and (member + 'c').casefold() in compiled]
+    if shadowed:
+        raise ValueError(
+            'RPA 封包中存在同名 .rpyc 编译脚本；Ren’Py 不会加载封包内的 .rpy 源码，请改用 rpa3-renpy-rpyc 或 renpy-mixed 模板：'
+            + ', '.join(shadowed[:8])
+        )
+
+
+CONTAINER_CHECKS = {
+    ('archive.rpa3', 'Renpy'): check_renpy_source_scripts,
+}
+
+
 def selected(root, request, config):
     files = request.get('resourceFiles')
     if files is None:
@@ -27,6 +44,7 @@ def selected(root, request, config):
 def containers(root, files, config, scratch):
     result = []
     packed = config.get('archiveComponent')
+    check = CONTAINER_CHECKS.get((packed, config.get('format')))
     for index, resource in enumerate(files):
         source = archive.checked_path(root / resource)
         if packed:
@@ -35,16 +53,8 @@ def containers(root, files, config, scratch):
                                           archive=str(source), outputDirectory=str(destination),
                                           filter=config.get('filter'), extensions=config['scriptExtensions']))
             scripts = report.get('extractedFiles', [])
-            if packed == 'archive.rpa3' and config.get('format') == 'Renpy':
-                compiled = {archive.member_name(entry['name']).casefold() for entry in report.get('entries', [])
-                            if entry['name'].lower().endswith('.rpyc')}
-                shadowed = [member for member in scripts
-                            if member.lower().endswith('.rpy') and (member + 'c').casefold() in compiled]
-                if shadowed:
-                    raise ValueError(
-                        'RPA 封包中存在同名 .rpyc 编译脚本；Ren’Py 不会加载封包内的 .rpy 源码，请改用 rpa3-renpy-rpyc 或 renpy-mixed 模板：'
-                        + ', '.join(shadowed[:8])
-                    )
+            if check:
+                check(report, scripts)
             result.append((resource, destination, scripts))
         else:
             result.append((None, root, [resource]))
@@ -99,14 +109,14 @@ def dispatch(request, context):
     if request['operation'] == 'probe':
         # Only bounded signatures: complete parsing belongs to extract/build.
         packed = config.get('archiveComponent')
+        registration = archive.ARCHIVE_COMPONENTS.get(packed)
+        signatures = registration.signatures if registration else ()
         matched = []
         for resource in files:
             with (root / resource).open('rb') as stream:
                 header = stream.read(64)
-            if packed == 'archive.rpa3':
-                valid = header.startswith((b'RPA-3.0 ', b'ARC-3.0 '))
-            elif packed == 'archive.xp3':
-                valid = header.startswith(b'XP3\r\n \n\x1a\x8bg\x01')
+            if signatures:
+                valid = header.startswith(signatures)
             else:
                 valid = Path(resource).suffix.lower() in config['scriptExtensions']
             if valid:

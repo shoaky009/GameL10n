@@ -43,6 +43,7 @@ pub(super) static REGISTRATION: BundledAdapter = BundledAdapter {
     resource: |path| path.ends_with(".xp3"),
     failure_format: None,
     checks_resource_scope: true,
+    adaptation: None,
     verification: &crate::service::verification_policy::DEFAULT,
     prepare,
     fingerprint: |service, _| {
