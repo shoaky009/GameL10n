@@ -50,7 +50,11 @@ impl ParserKnowledge {
         } else {
             files.push(format!("vendor/Scripts/{key}Script.cs"));
         }
-        json!({"files":files,"prefixes":prefixes,"directories":["vendor/"]})
+        json!({
+            "files": files,
+            "prefixes": prefixes,
+            "directories": ["vendor/"],
+        })
     }
 
     pub(super) fn guidance(
@@ -317,7 +321,8 @@ fn tunnel_guidance(key: &str, option: &str, script: &str) -> Value {
 }
 
 fn kirikiri_guidance() -> Value {
-    json!({"parserReuse":crate::reference_knowledge::guidance_note("kirikiri"),
+    json!({
+        "parserReuse": crate::reference_knowledge::guidance_note("kirikiri"),
         "ksFields":"KS 小样若漏掉标签内的选项或把跳转目标当成译文，可用 kirikiri-kag-fields 按已确认的标签和属性读写静态显示值。普通对白仍沿用原入口，每个字段只提取和回填一次。",
         "scn":"PSB / KAGEX SCN 使用现有 kirikiri-scn-text 组件：inspect_adapter_component(id='kirikiri-scn-text')，复制后对已解密样本运行其 verify 入口。混合 PSB 卷用 SceneText.try_open(data) 直接取得场景，None 表示合法非场景。PSB 头或头部校验通过不能证明全文已解密；先依据解析器的具体错误定位过滤器或布局缺口，不重新实现字符串池、偏移表及场景语义。KS/SOC/TJS 则分别试用对应内置解析器。",
         "smilProfile":"File/smil 索引先用 xp3-smil 恢复名称并保留原始别名；同名启动成员可能含保护用伪条目。SMIL 不代表某个固定过滤器，须对多个实际成员验证参数及明文校验，再区分 TJS2100、TJS 源码、KS 和 PSB SCN。内置 SMIL/SmileCrypt 配置只接受其有界样本验证通过的变体。",
@@ -331,7 +336,8 @@ fn kirikiri_guidance() -> Value {
         "minimalTrial":"先选一个短 KS 和含姓名/选项的代表样本：原文往返、少量中文及保留符号（如 ♪、・）、局部修改后复提。比较实际译文、ID、位置和所有未修改项；封包重建另核对修改与未修改条目的清单及内容。小样通过后再完整 test_adapter。",
         "runtimeEvidence":"确认脚本字节缓冲实际到达的解码函数及编码选择条件。导入表、宿主 ACP、几种指令字节未命中或自定义 encoder/decoder 往返，都不能证明游戏的脚本编码或显示支持。",
         "fontLayout":"Unicode 脚本可读写不等于原日文字体覆盖中文。检查实际 userFace/defaultFace、System.addFont、mapPrerenderedFont 及 font/reset/restore 路径；先用 windows-font-metrics 在同高度/宽度/charset 下比较原字体和覆盖中文的候选字体。缺字时 getTextWidth 与 drawText 可能使用不同回退或度量，造成个别字重叠；需让测宽和绘制使用同一套已覆盖的字形。优先使用引擎已有字体配置或集中字体选择点，保留原字号、风格及正常日文/符号/ASCII；不要插空格、改译文、全局加 pitch、缩小全文或套 QLIE 专用度量。核对 chDefaultFace 等系统设置及读档恢复是否覆盖新配置，不删除用户存档；必要时只迁移已确认的原字体值。原文构建仍须逐字节一致；中文构建才按已确认条件修改字体配置，并独立核对配置已写入实际生效资源。预渲染字库/GDI 以外后端须单独检查；独立测量通过仍需试译确认游戏内排版。",
-        "referenceSource":"reference/Kirikiri_text_encoding.md"})
+        "referenceSource":"reference/Kirikiri_text_encoding.md"
+    })
 }
 
 fn kaguya_guidance(inspection: Value) -> Value {

@@ -98,10 +98,23 @@ pub(crate) fn sample_output_patterns() -> Result<SampleOutputPatterns, EngineErr
     let mut file_names = BTreeSet::new();
     for registration in crate::adaptation::components::sample_discoveries()? {
         let discovery = registration.discovery;
-        extensions.extend(discovery.extensions.iter().map(|extension| extension_key(extension)));
-        file_names.extend(discovery.file_names.iter().map(|name| name.to_ascii_lowercase()));
+        extensions.extend(
+            discovery
+                .extensions
+                .iter()
+                .map(|extension| extension_key(extension)),
+        );
+        file_names.extend(
+            discovery
+                .file_names
+                .iter()
+                .map(|name| name.to_ascii_lowercase()),
+        );
     }
-    Ok(SampleOutputPatterns { extensions, file_names })
+    Ok(SampleOutputPatterns {
+        extensions,
+        file_names,
+    })
 }
 
 fn extension(path: &str) -> String {
@@ -390,7 +403,9 @@ fn inspect_builtin_files(
                 let ext = extension(&name);
                 if families::wants_file(&name, &ext)
                     || resource_routes::wants_file(&name, &ext)
-                    || sample_discoveries.iter().any(|registration| registration.discovery.wants_file(&name, &ext))
+                    || sample_discoveries
+                        .iter()
+                        .any(|registration| registration.discovery.wants_file(&name, &ext))
                     || families::CONTAINER_EXTENSIONS.contains(&ext.as_str())
                     || BUILTIN_FORMATS
                         .iter()
@@ -616,10 +631,19 @@ fn inspect_builtin_files(
     }
     for registration in &sample_discoveries {
         if let Some(sample_files) = declared_samples.get(&registration.id) {
-            supplemental_report.components.push(registration.report(sample_files));
+            supplemental_report
+                .components
+                .push(registration.report(sample_files));
         }
     }
-    let mut report = json!({"revision":DISCOVERY_REVISION,"filesScanned":scanned,"partial":partial,"candidates":supplemental_report.candidates,"components":supplemental_report.components,"warnings":warnings});
+    let mut report = json!({
+        "revision": DISCOVERY_REVISION,
+        "filesScanned": scanned,
+        "partial": partial,
+        "candidates": supplemental_report.candidates,
+        "components": supplemental_report.components,
+        "warnings": warnings,
+    });
     report
         .as_object_mut()
         .unwrap()
@@ -1096,7 +1120,10 @@ mod tests {
             fs::write(root.path().join(name), bytes).unwrap();
         }
         let report = inspect_builtin_discovery(root.path(), &CancellationToken::new()).unwrap();
-        let components: BTreeMap<_, _> = report["components"].as_array().unwrap().iter()
+        let components: BTreeMap<_, _> = report["components"]
+            .as_array()
+            .unwrap()
+            .iter()
             .map(|component| (component["id"].as_str().unwrap(), &component["sampleFiles"]))
             .collect();
         assert_eq!(components["system4-ain"], &json!(["good.AIN"]));

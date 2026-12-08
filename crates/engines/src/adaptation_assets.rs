@@ -1049,9 +1049,11 @@ pub(crate) async fn inspect_builtin(
         );
     }
     if key.eq_ignore_ascii_case("BSScriptRev6") || key == "reference.bsscript-rev6" {
-        return Ok(
-            json!({"format":"BSScriptRev6","status":"reference-only","usage":crate::reference_knowledge::guidance_note("bsscript")}),
-        );
+        return Ok(json!({
+            "format": "BSScriptRev6",
+            "status": "reference-only",
+            "usage": crate::reference_knowledge::guidance_note("bsscript"),
+        }));
     }
     let format = BUILTIN_FORMATS
         .iter()
@@ -1089,7 +1091,11 @@ pub(crate) async fn inspect_builtin(
     }
     let source = service
         .helper(
-            &json!({"operation":"builtin_sources","bundle":bundle,"sourceScope":knowledge.source_scope(key)}),
+            &json!({
+                "operation": "builtin_sources",
+                "bundle": bundle,
+                "sourceScope": knowledge.source_scope(key),
+            }),
             cancellation,
         )
         .await;
@@ -1107,7 +1113,14 @@ pub(crate) async fn inspect_builtin(
         files.push(json!({"path":path,"bytes":content.len()}));
     }
     files.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
-    let issue=source.as_ref().err().map(|error|json!({"code":if bundle.is_file(){"corrupt"}else{"missing"},"asset":"sources.zip","message":error.to_string(),"recovery":"源码包故障不代表引擎不受支持。binaryAvailable=true 时，继续用 try_builtin_adapter 验证兼容性，并以 copy_adapter 复用固定解析器；恢复源码包后可读取结构参考，新增逻辑使用 Python。"}));
+    let issue = source.as_ref().err().map(|error| {
+        json!({
+            "code": if bundle.is_file() { "corrupt" } else { "missing" },
+            "asset": "sources.zip",
+            "message": error.to_string(),
+            "recovery": "源码包故障不代表引擎不受支持。binaryAvailable=true 时，继续用 try_builtin_adapter 验证兼容性，并以 copy_adapter 复用固定解析器；恢复源码包后可读取结构参考，新增逻辑使用 Python。",
+        })
+    });
     let limitations = [
         "仅提供已解包脚本的提取、回填和复提校验；资源包的解包/重打包、运行时编码补丁、启动代理及字体支持需要由适配器实现并验证。",
         knowledge.encoding_limit,
@@ -1128,9 +1141,23 @@ pub(crate) async fn inspect_builtin(
     let example = format!(
         "from tools.gamel10n_host import parser, write_response\n# Implement bounded probe separately; this full parser handles extract/build/validate.\nresponse = parser(request, \"{key}\", sourceDirectory=unpacked_scripts_directory,\n                  resourceFiles=script_relative_paths, responseFile=None)\n# Build also needs outputDirectory and translationsFile (or translations).\n# Repack into the game's resource format and return final resource paths before write_response."
     );
-    Ok(
-        json!({"format":key,"name":format.name,"parserType":parser_type,"upstreamCommit":"c173e4d6aa73090fef9da66229a1eee06eed675f","extensions":catalog["extensions"],"companionFileNames":catalog["companions"],"operations":["extract","build","validate"],"binaryAvailable":binary.is_file(),"sourceAvailable":source.is_ok(),"sourceBundleIssue":issue,"sourceFiles":files,"limitations":limitations,"usage":usage,"example":example,"engineGuidance":guidance}),
-    )
+    Ok(json!({
+        "format": key,
+        "name": format.name,
+        "parserType": parser_type,
+        "upstreamCommit": "c173e4d6aa73090fef9da66229a1eee06eed675f",
+        "extensions": catalog["extensions"],
+        "companionFileNames": catalog["companions"],
+        "operations": ["extract", "build", "validate"],
+        "binaryAvailable": binary.is_file(),
+        "sourceAvailable": source.is_ok(),
+        "sourceBundleIssue": issue,
+        "sourceFiles": files,
+        "limitations": limitations,
+        "usage": usage,
+        "example": example,
+        "engineGuidance": guidance,
+    }))
 }
 
 #[cfg(test)]

@@ -207,9 +207,11 @@ struct SampleRule {
 // and format tables below can contribute independently to the same resource.
 const SAMPLE_RULES: &[SampleRule] = &[
     SampleRule {
-        matches: |s| s.head.starts_with(b"NEKOPACK4A")
-            || s.head.starts_with(b"NEKOPACK4S")
-            || s.components.contains(&"nekosdk-script"),
+        matches: |s| {
+            s.head.starts_with(b"NEKOPACK4A")
+                || s.head.starts_with(b"NEKOPACK4S")
+                || s.components.contains(&"nekosdk-script")
+        },
         limit: usize::MAX,
         claim: Claim::Always,
         describe: describe_neko,
@@ -396,7 +398,13 @@ impl Default for Samples {
 
 impl Samples {
     /// Returns whether the supplementary observations identify this path.
-    pub(super) fn observe(&mut self, path: &str, extension: &str, head: &[u8], components: &[&str]) -> bool {
+    pub(super) fn observe(
+        &mut self,
+        path: &str,
+        extension: &str,
+        head: &[u8],
+        components: &[&str],
+    ) -> bool {
         let sample = FileSample {
             extension,
             head,
@@ -685,8 +693,21 @@ fn describe_bsscript(samples: &[String], report: &mut SupplementalReport) {
     if samples.is_empty() {
         return;
     }
-    report.candidates.insert(0,json!({"format":"BSScriptRev6","adapterId":"reference.bsscript-rev6","name":"BSScript Rev.6","evidenceKind":"script-signature",
-            "evidence":["文件头匹配 BSScript Rev.6；这是格式线索，尚未内置完整适配器。",crate::reference_knowledge::guidance_note("bsscript")],"sampleFiles":samples,"missingCapabilities":["指令引用分类、变长回填和中文运行支持仍需验证。"]}));
+    report.candidates.insert(
+        0,
+        json!({
+            "format": "BSScriptRev6",
+            "adapterId": "reference.bsscript-rev6",
+            "name": "BSScript Rev.6",
+            "evidenceKind": "script-signature",
+            "evidence": [
+                "文件头匹配 BSScript Rev.6；这是格式线索，尚未内置完整适配器。",
+                crate::reference_knowledge::guidance_note("bsscript"),
+            ],
+            "sampleFiles": samples,
+            "missingCapabilities": ["指令引用分类、变长回填和中文运行支持仍需验证。"],
+        }),
+    );
 }
 fn describe_whale(samples: &[String], report: &mut SupplementalReport) {
     if samples.is_empty() {

@@ -86,22 +86,31 @@ impl SamplePredicate {
     fn matches(self, path: &Path, header: &[u8]) -> bool {
         match self {
             Self::Ai5vDictionary => {
-                let Some(size) = header.first_chunk::<2>().map(|raw| u16::from_le_bytes(*raw)) else {
+                let Some(size) = header
+                    .first_chunk::<2>()
+                    .map(|raw| u16::from_le_bytes(*raw))
+                else {
                     return false;
                 };
                 let size = usize::from(size);
-                (4..=258).contains(&size) && size % 2 == 0 && header.get(2..size).is_some_and(|dictionary| {
-                    dictionary.chunks_exact(2).all(|pair| {
-                        matches!(pair[0], 0x81..=0x9f | 0xe0..=0xfc)
-                            && matches!(pair[1], 0x40..=0x7e | 0x80..=0xfc)
+                (4..=258).contains(&size)
+                    && size % 2 == 0
+                    && header.get(2..size).is_some_and(|dictionary| {
+                        dictionary.chunks_exact(2).all(|pair| {
+                            matches!(pair[0], 0x81..=0x9f | 0xe0..=0xfc)
+                                && matches!(pair[1], 0x40..=0x7e | 0x80..=0xfc)
+                        })
                     })
-                })
             }
             Self::WhaleScript => {
-                !header.is_empty() && !header.contains(&0)
-                    && path.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| {
-                        stem.len() == 16 && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
+                !header.is_empty()
+                    && !header.contains(&0)
+                    && path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .is_some_and(|stem| {
+                            stem.len() == 16 && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
             }
             Self::PuppetDialogue => {
                 let marker = b"PuppetEngine";
@@ -120,7 +129,8 @@ impl SampleDiscovery {
         self.file_names
             .iter()
             .any(|known| known.eq_ignore_ascii_case(name))
-            || self.extensions
+            || self
+                .extensions
                 .iter()
                 .any(|known| known.eq_ignore_ascii_case(extension))
     }
@@ -130,8 +140,10 @@ impl SampleDiscovery {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             return false;
         };
-        (self.wants_file(name, path.extension().and_then(|ext| ext.to_str()).unwrap_or(""))
-            || self.magic_only && self.magic_hex.is_some())
+        (self.wants_file(
+            name,
+            path.extension().and_then(|ext| ext.to_str()).unwrap_or(""),
+        ) || self.magic_only && self.magic_hex.is_some())
             && self.magic_hex.as_ref().is_none_or(|magic| {
                 magic.len() % 2 == 0
                     && header.get(..magic.len() / 2).is_some_and(|prefix| {
@@ -142,7 +154,9 @@ impl SampleDiscovery {
                             .eq_ignore_ascii_case(magic)
                     })
             })
-            && self.predicate.is_none_or(|predicate| predicate.matches(path, header))
+            && self
+                .predicate
+                .is_none_or(|predicate| predicate.matches(path, header))
     }
 
     pub(crate) fn is_companion(&self, file: &str) -> bool {
@@ -175,12 +189,20 @@ pub(crate) struct ComponentSampleDiscovery {
 
 impl ComponentSampleDiscovery {
     pub(crate) fn report(&self, sample_files: &[String]) -> Value {
-        let mut report = json!({"id":self.id,"sampleFiles":sample_files,
-            "evidence":self.discovery.evidence.as_deref().unwrap_or("文件名、声明的文件头及伴随资源符合组件探测条件，须用完整样本确认。")});
+        let evidence = self.discovery.evidence.as_deref().unwrap_or(
+            "文件名、声明的文件头及伴随资源符合组件探测条件，须用完整样本确认。",
+        );
+        let mut report = json!({
+            "id": self.id,
+            "sampleFiles": sample_files,
+            "evidence": evidence,
+        });
         if self.sample_check {
-            report["inspectCall"] = json!({"tool":"inspect_adapter_component","arguments":{"id":self.id}});
+            report["inspectCall"] =
+                json!({"tool":"inspect_adapter_component","arguments":{"id":self.id}});
         } else {
-            report["copyCall"] = json!({"tool":"copy_adapter_components","arguments":{"ids":[self.id]}});
+            report["copyCall"] =
+                json!({"tool":"copy_adapter_components","arguments":{"ids":[self.id]}});
         }
         if let Some(next_action) = &self.discovery.next_action {
             report["nextAction"] = json!(next_action);

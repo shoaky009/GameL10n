@@ -385,7 +385,10 @@ pub(super) async fn query_engine_reference(
     args: &Value,
     cancellation: &CancellationToken,
 ) -> Result<Value, EngineError> {
-    let mut params = json!({"operation":name,"referenceKnowledge":crate::reference_knowledge::knowledge()});
+    let mut params = json!({
+        "operation": name,
+        "referenceKnowledge": crate::reference_knowledge::knowledge(),
+    });
     for key in [
         "query",
         "source",
