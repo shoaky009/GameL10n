@@ -5,6 +5,7 @@ from importlib import import_module
 OPERATIONS = {
     "qlie_patch_copies": ("qlie_pack_adapter", "host_patch_copies"),
     "qlie_display": ("qlie_display", "verify"),
+    "prepare_siglus_zip": ("siglus_runtime", "prepare_siglus_zip"),
 }
 
 

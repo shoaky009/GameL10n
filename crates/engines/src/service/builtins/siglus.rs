@@ -93,6 +93,6 @@ impl EngineService {
         let library = self
             .reference_library_checked(reference, force_rehash)
             .await?;
-        self.helper(&json!({"operation":"prepare_siglus_zip","library":library,"shared":self.shared_directory,"reference":reference}), cancellation).await
+        self.helper(&json!({"operation":"component_operation","handler":"prepare_siglus_zip","components":self.asset_root.join(crate::service::ADAPTER_COMPONENTS_DIR),"library":library,"shared":self.shared_directory,"reference":reference}), cancellation).await
     }
 }

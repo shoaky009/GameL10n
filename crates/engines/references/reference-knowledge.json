@@ -1,0 +1,151 @@
+{
+  "aliases": {
+    "system4": "alicesoft",
+    "system40": "alicesoft"
+  },
+  "guidance": [
+    {
+      "exact": [
+        "kag"
+      ],
+      "terms": [
+        "kirikiri",
+        "krkr",
+        "xp3",
+        "吉里吉里",
+        "hxv4",
+        "kagex",
+        "psb",
+        "scn"
+      ],
+      "topic": "Kirikiri 脚本编码",
+      "localPath": "engines/kirikiri.md",
+      "note": "回写 XP3 时，若显示名对应多条记录，用该格式的成员 ID 或内部别名等信息唯一定位待改条目后再写入。其余索引记录按原顺序原样保留，包括同名条目。Kirikiri KS/SOC 内置解析器可读 CP932、带 BOM 的 UTF-8/UTF-16，修改后写 UTF-16；先用 try_builtin_adapter 验证少量解包样本，再 copy_adapter 复用。运行时是否接受 Unicode 须沿实际脚本加载路径确认，未搜到 BOM 常量不能排除支持。不要用 CP932/CP936 混写加私有注释标记代替游戏端解码支持；小样须逐条比较译文与未修改项，编码失败必须明确失败。首次试译优先用已定位的对白字体核对译文字形。索引与样式配置仍无法定位且无异常证据时，记录样句供实机确认。有内置日文字体、缺字或个别字重叠时，用 windows-font-metrics 比较候选的笔画粗细，沿对白图层核对字体回退、测宽、绘制及存档恢复后的字体，不以全局加字距掩盖缺字。按名称换系统字体时核对当前启动环境可识别的家族名，详见 reference/Kirikiri_text_encoding.md。",
+      "id": "kirikiri"
+    },
+    {
+      "exact": [],
+      "terms": [
+        "qlie",
+        "imos"
+      ],
+      "topic": "QLIE 方言",
+      "localPath": "engines/qlie.md",
+      "note": "先确认 PACK/Hash 版本与脚本方言。核对内部姓名和显示姓名（＠）、多行对白、^select 与跳转命令、^savetext；[pc,...] 可能是布局命令或显示文本，按实际语法判断，不能一律翻译或冻结。"
+    },
+    {
+      "exact": [
+        "bsx"
+      ],
+      "terms": [
+        "bishop",
+        "bsscript"
+      ],
+      "topic": "Bishop 格式区别",
+      "localPath": "engines/bishop.md",
+      "note": "BSScript Rev.6 不是 Bishop GSC 或 KaGuYa 的同一脚本格式，不能按厂商或可见日文直接套解析器。先确认头部各段边界、字符串偏移表与池；已有读写和原字节往返结论时直接复用，继续按指令引用区分对白、名称、选择项与资源路径。严格 CP932 无法编码简体中文是预期限制；用 inspect_pe_imports 查询实际字体/编码导入和候选调用位置，再确认字节遍历、字符范围及字形路径。可检查 cp932-glyph-map 组件，但须验证当前引擎的可用码位和字体映射，不能仅改成 CP936 或把尚未实现的环节判为不支持。",
+      "id": "bsscript"
+    },
+    {
+      "exact": [],
+      "terms": [
+        "nekosdk",
+        "nekopack"
+      ],
+      "topic": "NekoSDK 的解析与显示分别验证",
+      "localPath": "engines/nekosdk.md",
+      "note": "先调用 python.archives.nekopack 的 open_pak/read_member/build_pak，以及 python.engines.nekosdk 的 extract_fields/replace_fields。字段为空可能是命令记录变体，不代表无文本；用已解包样本确认结构后只补变体。容器和往返通过后集中处理当前显示路径，避免重新搜索已解决的解包算法。若采用 VNTextProxy，固定代理版本，核对映射表索引、过滤字节和实际 EXE 字符遍历边界，再批量测试边界码位及容量；单个字形探针不证明游戏运行兼容。"
+    },
+    {
+      "exact": [
+        "sdt"
+      ],
+      "terms": [
+        "valkyria"
+      ],
+      "topic": "Valkyria SDT 与字体创建",
+      "localPath": "engines/valkyria.md",
+      "note": "DAT/SDT 先复用固定库的容器与字符串结构，定长回写能力不代表已支持 VM 变长重定位。采用追加指令时，须用实际指令解析或调度路径核对跳转基准、返回位置和原入口；从输出实际跳转目标解析正文/姓名/选项，再比较预期译文，sidecar 偏移须与该处一致。生成的 sidecar 能复提译文不证明引擎会执行它；译文放在不可达尾缀而原指令仍含日文的产物应验收失败。中文字体先检查 EXE 实际创建/测量/绘制调用：若使用 GDI+，运行 windows-font-metrics（renderer=\"gdiplus\"）对比原字体与候选。VNTextProxy v0.0.41 只钩取 GDI/Direct2D，私有 GDI 注册不等于 GDI+ 字体创建。若 fromDC/fromLogfont 失败而 privateCollection 成功，应处理创建入口及集合生命周期，不能因 NotTrueTypeFont 就反复下载或转换字体。此时先 inspect_adapter_component(id=\"gdiplus-font-bridge\")：固定 x86 组件支持普通导入的 GdipCreateFontFromDC/LogfontA/W，复用私有集合并保留原名 EXE、IAT 地址和 ASLR；不生成机器码补丁。动态/延迟调用或特殊字体变换须另查，不能按厂商套用固定地址。",
+      "id": "valkyria"
+    },
+    {
+      "exact": [],
+      "terms": [
+        "cp932",
+        "sjis",
+        "shiftjis",
+        "jis",
+        "字体",
+        "编码",
+        "alicesoft",
+        "ain",
+        "qlie",
+        "imos"
+      ],
+      "topic": "中文编码与字符映射",
+      "localPath": "guides/jis-substitution.md",
+      "note": "先证明脚本确为 CP932。映射在整个补丁范围统一规划，避开未翻译正文、姓名、界面字及已有映射；译文缓存保留真实中文。重提取实际产物并比对修改与未修改项。编码可逆不证明原引擎接受私用码位或游戏内字形正确；不能默认部署参考项目的 DLL。"
+    }
+  ],
+  "profiles": {
+    "kirikiri": {
+      "aliases": [
+        "Hxv4",
+        "KAGEX",
+        "PSB SCN"
+      ],
+      "details": {
+        "fontLayout": "Unicode 脚本可读写不等于原日文字体覆盖中文。检查实际 userFace/defaultFace、System.addFont、mapPrerenderedFont 及 font/reset/restore 路径；先用 windows-font-metrics 在同高度/宽度/charset 下比较原字体和覆盖中文的候选字体。缺字时 getTextWidth 与 drawText 可能使用不同回退或度量，造成个别字重叠；需让测宽和绘制使用同一套已覆盖的字形。优先使用引擎已有字体配置或集中字体选择点，保留原字号、风格及正常日文/符号/ASCII；不要插空格、改译文、全局加 pitch、缩小全文或套 QLIE 专用度量。核对 chDefaultFace 等系统设置及读档恢复是否覆盖新配置，不删除用户存档；必要时只迁移已确认的原字体值。原文构建仍须逐字节一致；中文构建才按已确认条件修改字体配置，并独立核对配置已写入实际生效资源。预渲染字库/GDI 以外后端须单独检查；独立测量通过仍需试译确认游戏内排版。"
+      },
+      "patchDelivery": {
+        "module": "python.archives.xp3",
+        "call": "build([(name, bytes), ...], filter_name='none')",
+        "condition": "现有证据已确认无过滤器及覆盖加载优先级。过滤型 XP3 沿用已验证的对应 writer，不能默认用明文包替代。"
+      },
+      "readySupport": {
+        "component": "kirikiri-scn-text",
+        "condition": "已解密 PSB v2/v3 的 KAGEX SCN。yuz: 名称段可用 xp3-yuz-cx。已认证 Hxv4 且回填反复解密大量场景时可用 xp3-hxv4-scn。",
+        "next": "inspect_adapter_component(id=kirikiri-scn-text)，copy_adapter_components 后直接 run_engine_python 运行组件的 verify JSON CLI，先验证一个原始解包样本。",
+        "semanticLayer": "正文、显示名、选项才是独立译文；朗读/搜索缓存与可见长度由现成 kirikiri_scn writer 同步重算，禁止对它们独立翻译。未知布局要报告具体不兼容项，只扩展该层。",
+        "existingApis": [
+          "python.engines.kirikiri_hxv4_text",
+          "python.engines.kirikiri_scn",
+          "python.engines.kirikiri_psb"
+        ],
+        "moduleEntry": "run_engine_python(module=python.engines.kirikiri_hxv4_text, arguments=[--help]) 可直接查看现成 CLI，无需编写 runpy 脚本。高层 extract/pack 只解决其声明范围；最终整包重建、字体、脚本覆盖顺序仍需验证。",
+        "fontCheck": "Unicode 读写成功后仍需检查原字体的中文覆盖。内置字体或个别字重叠时，inspect_adapter_component(id=windows-font-metrics) 后直接调用诊断脚本，核对字体回退及旧设置恢复。"
+      },
+      "includeSummarySupport": true
+    },
+    "artemis": {
+      "patchDelivery": {
+        "module": "python.archives.pfs",
+        "call": "build([(name, bytes, unknown), ...], version=observed_version, name_encoding=observed_encoding)",
+        "condition": "现有证据已确认独立 PFS 数字卷及加载优先级，沿用已确认的卷版本、命名和路径规则。"
+      }
+    },
+    "valkyria": {
+      "runtimeGuidance": "valkyria"
+    },
+    "eagls": {
+      "readySupport": {
+        "component": "eagls-script",
+        "verifyCall": {
+          "tool": "try_builtin_adapter",
+          "arguments": {
+            "format": "eagls-script",
+            "directory": "work",
+            "files": [
+              "sample.dat"
+            ]
+          }
+        },
+        "archiveModule": "python.archives.eagls",
+        "runtimeReference": "https://github.com/vagmr/Eagls_engine_tool/blob/b7e4c68c71e8796c0e215c9559ef375fbfdde863/src/codec/exe_patch.cpp",
+        "runtimeCondition": "GBK 显示补丁是已知程序特征的参考实现；先确认实际解码、字符集与匹配条件，不按引擎名称直接套用。",
+        "usage": "先按索引 offset/size 取完整加密脚本成员，复用组件的 ScriptText.fields/build；只补未支持的界面字段和当前编码/运行路径。",
+        "identity": "resourcePath 指外层 PAK，成员放入 locator/context。speaker_refs 表示姓名字段或变量引用；译后姓名不能直接充当稳定 speaker 身份。"
+      }
+    }
+  }
+}

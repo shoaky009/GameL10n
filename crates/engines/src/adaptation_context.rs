@@ -19,7 +19,7 @@ use crate::{
 mod families;
 mod kirikiri;
 pub(crate) use families::{
-    BSSCRIPT_GUIDANCE, QLIE_FILEPACK_FOOTER_BYTES, archive_samples, coverage_extensions,
+    QLIE_FILEPACK_FOOTER_BYTES, archive_samples, coverage_extensions,
     filepack_version, uncovered_script_name,
 };
 mod resource_routes;

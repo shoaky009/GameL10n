@@ -246,7 +246,6 @@ def search_text(request):
 REFERENCE_STOP_WORDS = frozenset(('archive', 'archives', 'engine', 'engines', 'python', 'py',
                                   'format', 'formats', 'script', 'scripts', 'file', 'files',
                                   'reference', 'references', 'tool', 'tools', 'extract', 'extractor', 'unpack', 'unpacker'))
-REFERENCE_ALIASES = {'system4': 'alicesoft', 'system40': 'alicesoft'}
 REFERENCE_ROOT = 'https://raw.githubusercontent.com/GalTransl/GalTransl-GalGameReverse-Skill/main/'
 REFERENCE_SEARCH_USAGE = ('资料命中不代表已验证支持。优先 inspect_engine_reference(engine=id) 读取当前引擎指南与 API；共享源码库随安装包更新，所有项目本地复用，不在分析时补下载。'
                           '用 run_engine_python 调用现成 Python 模块验证样本，避免阅读/改写整套算法；use_engine_reference 可供正式适配器复用。'
@@ -256,14 +255,6 @@ REFERENCE_INSPECT_USAGE = ('先用现成 CLI（run_engine_python 的 module 参�
                            '模块接口按引擎和版本不同，请按 publicSymbols/指南定位，不要把整个算法改写为 C#。'
                            '只补资源选择、容器与脚本连接及版本差异。需要正式复用时 use_engine_reference 登记共享库依赖和 Python 组件接口，'
                            '将 JSON CLI 入口放到 src/adapter.py，再通过 test_adapter 验收。可选第三方模块不自动安装，缺依赖需明确报告。')
-KIRIKIRI_SUMMARY = 'Kirikiri KS/SOC 内置解析器可读 CP932、带 BOM 的 UTF-8/UTF-16，修改后写 UTF-16；先用 try_builtin_adapter 验证少量解包样本，再 copy_adapter 复用。运行时是否接受 Unicode 须沿实际脚本加载路径确认，未搜到 BOM 常量不能排除支持。不要用 CP932/CP936 混写加私有注释标记代替游戏端解码支持；小样须逐条比较译文与未修改项，编码失败必须明确失败。Unicode 写回后仍要检查原字体是否覆盖中文；有内置日文字体或个别字重叠时，使用 windows-font-metrics 组件并沿字体回退、测宽/绘制及存档设置恢复路径修复，不以全局加字距掩盖缺字。'
-KIRIKIRI_FONT_LAYOUT = 'Unicode 脚本可读写不等于原日文字体覆盖中文。检查实际 userFace/defaultFace、System.addFont、mapPrerenderedFont 及 font/reset/restore 路径；先用 windows-font-metrics 在同高度/宽度/charset 下比较原字体和覆盖中文的候选字体。缺字时 getTextWidth 与 drawText 可能使用不同回退或度量，造成个别字重叠；需让测宽和绘制使用同一套已覆盖的字形。优先使用引擎已有字体配置或集中字体选择点，保留原字号、风格及正常日文/符号/ASCII；不要插空格、改译文、全局加 pitch、缩小全文或套 QLIE 专用度量。核对 chDefaultFace 等系统设置及读档恢复是否覆盖新配置，不删除用户存档；必要时只迁移已确认的原字体值。原文构建仍须逐字节一致；中文构建才按已确认条件修改字体配置，并独立核对配置已写入实际生效资源。预渲染字库/GDI 以外后端须单独检查；独立测量通过仍需试译确认游戏内排版。'
-BSSCRIPT_GUIDANCE = ('BSScript Rev.6 不是 Bishop GSC 或 KaGuYa 的同一脚本格式，不能按厂商或可见日文直接套解析器。'
-                     '先确认头部各段边界、字符串偏移表与池；已有读写和原字节往返结论时直接复用，继续按指令引用区分对白、名称、选择项与资源路径。'
-                     '严格 CP932 无法编码简体中文是预期限制；用 inspect_pe_imports 查询实际字体/编码导入和候选调用位置，再确认字节遍历、字符范围及字形路径。'
-                     '可检查 cp932-glyph-map 组件，但须验证当前引擎的可用码位和字体映射，不能仅改成 CP936 或把尚未实现的环节判为不支持。')
-
-
 def reference_argument(item, name, fallback=None):
     value = item.get(name)
     if isinstance(value, str):
@@ -289,47 +280,12 @@ def reference_limit(text, maximum):
     return encoded[:maximum * 2].decode('utf-16-le', errors='replace') + '\n[truncated]'
 
 
-def kirikiri_scn_support():
-    return dict(component='kirikiri-scn-text',
-                condition='已解密 PSB v2/v3 的 KAGEX SCN。yuz: 名称段可用 xp3-yuz-cx。已认证 Hxv4 且回填反复解密大量场景时可用 xp3-hxv4-scn。',
-                next='inspect_adapter_component(id=kirikiri-scn-text)，copy_adapter_components 后直接 run_engine_python 运行组件的 verify JSON CLI，先验证一个原始解包样本。',
-                semanticLayer='正文、显示名、选项才是独立译文；朗读/搜索缓存与可见长度由现成 kirikiri_scn writer 同步重算，禁止对它们独立翻译。未知布局要报告具体不兼容项，只扩展该层。',
-                existingApis=['python.engines.kirikiri_hxv4_text', 'python.engines.kirikiri_scn', 'python.engines.kirikiri_psb'],
-                moduleEntry='run_engine_python(module=python.engines.kirikiri_hxv4_text, arguments=[--help]) 可直接查看现成 CLI，无需编写 runpy 脚本。高层 extract/pack 只解决其声明范围；最终整包重建、字体、脚本覆盖顺序仍需验证。',
-                fontCheck='Unicode 读写成功后仍需检查原字体的中文覆盖。内置字体或个别字重叠时，inspect_adapter_component(id=windows-font-metrics) 后直接调用诊断脚本，核对字体回退及旧设置恢复。')
-
-
-VALKYRIA_GUIDANCE = (
-    'DAT/SDT 先复用固定库的容器与字符串结构，定长回写能力不代表已支持 VM 变长重定位。'
-    '采用追加指令时，须用实际指令解析或调度路径核对跳转基准、返回位置和原入口；从输出实际跳转目标解析正文/姓名/选项，再比较预期译文，sidecar 偏移须与该处一致。'
-    '生成的 sidecar 能复提译文不证明引擎会执行它；译文放在不可达尾缀而原指令仍含日文的产物应验收失败。'
-    '中文字体先检查 EXE 实际创建/测量/绘制调用：若使用 GDI+，运行 windows-font-metrics（renderer="gdiplus"）对比原字体与候选。'
-    'VNTextProxy v0.0.41 只钩取 GDI/Direct2D，私有 GDI 注册不等于 GDI+ 字体创建。'
-    '若 fromDC/fromLogfont 失败而 privateCollection 成功，应处理创建入口及集合生命周期，不能因 NotTrueTypeFont 就反复下载或转换字体。'
-    '此时先 inspect_adapter_component(id="gdiplus-font-bridge")：固定 x86 组件支持普通导入的 GdipCreateFontFromDC/LogfontA/W，复用私有集合并保留原名 EXE、IAT 地址和 ASLR；不生成机器码补丁。动态/延迟调用或特殊字体变换须另查，不能按厂商套用固定地址。')
-
-
-REFERENCE_GUIDANCE = (
-    (('kag',), ('kirikiri', 'krkr', 'xp3', '吉里吉里', 'hxv4', 'kagex', 'psb', 'scn'),
-     'Kirikiri 脚本编码', 'engines/kirikiri.md', KIRIKIRI_SUMMARY),
-    ((), ('qlie', 'imos'), 'QLIE 方言', 'engines/qlie.md',
-     '先确认 PACK/Hash 版本与脚本方言。核对内部姓名和显示姓名（＠）、多行对白、^select 与跳转命令、^savetext；[pc,...] 可能是布局命令或显示文本，按实际语法判断，不能一律翻译或冻结。'),
-    (('bsx',), ('bishop', 'bsscript'), 'Bishop 格式区别', 'engines/bishop.md', BSSCRIPT_GUIDANCE),
-    ((), ('nekosdk', 'nekopack'), 'NekoSDK 的解析与显示分别验证', 'engines/nekosdk.md',
-     '先调用 python.archives.nekopack 的 open_pak/read_member/build_pak，以及 python.engines.nekosdk 的 extract_fields/replace_fields。字段为空可能是命令记录变体，不代表无文本；用已解包样本确认结构后只补变体。容器和往返通过后集中处理当前显示路径，避免重新搜索已解决的解包算法。若采用 VNTextProxy，固定代理版本，核对映射表索引、过滤字节和实际 EXE 字符遍历边界，再批量测试边界码位及容量；单个字形探针不证明游戏运行兼容。'),
-    (('sdt',), ('valkyria',), 'Valkyria SDT 与字体创建', 'engines/valkyria.md', VALKYRIA_GUIDANCE),
-    ((), ('cp932', 'sjis', 'shiftjis', 'jis', '字体', '编码', 'alicesoft', 'ain', 'qlie', 'imos'),
-     '中文编码与字符映射', 'guides/jis-substitution.md',
-     '先证明脚本确为 CP932。映射在整个补丁范围统一规划，避开未翻译正文、姓名、界面字及已有映射；译文缓存保留真实中文。重提取实际产物并比对修改与未修改项。编码可逆不证明原引擎接受私用码位或游戏内字形正确；不能默认部署参考项目的 DLL。'),
-)
-
-
-def reference_guidance(query):
+def reference_guidance(query, knowledge):
     guidance = [dict(topic='缺口定位', localPath='guides/extending-engines.md',
                      note='分别确认容器、解码、文本语义、回填、打包、运行显示。缺 writer 或已知算法尚未实现时继续补齐当前层；没有搜索结果不是不支持的证据。')]
-    for exact, terms, topic, path, note in REFERENCE_GUIDANCE:
-        if query in exact or any(term in query for term in terms):
-            guidance.append(dict(topic=topic, localPath=path, note=note))
+    for item in knowledge['guidance']:
+        if query in item['exact'] or any(term in query for term in item['terms']):
+            guidance.append({key: item[key] for key in ('topic', 'localPath', 'note')})
     return guidance
 
 
@@ -419,11 +375,11 @@ def reference_terms(text):
                               if len(term) >= 2 and term not in REFERENCE_STOP_WORDS))
 
 
-def reference_rank(item, key, terms):
+def reference_rank(item, key, terms, profiles):
     identity = reference_argument(item, 'id', '')
     title = reference_argument(item, 'title', '')
     aliases = reference_strings(item, 'aliases')
-    aliases += REFERENCE_PROFILES.get(identity.lower(), {}).get('aliases', ())
+    aliases += profiles.get(identity.lower(), {}).get('aliases', ())
     exact = (3 if reference_key(identity) == key else
              2 if any(reference_key(alias) == key for alias in aliases) else
              1 if terms and reference_key(title) == key else 0)
@@ -442,8 +398,9 @@ def reference_rank(item, key, terms):
     return exact, matched, score
 
 
-def reference_summary(item, root):
+def reference_summary(item, root, profiles):
     identity = reference_argument(item, 'id')
+    profile = profiles.get(identity.lower(), {})
     return dict(id=identity, title=reference_limit(reference_argument(item, 'title'), 300),
                 aliases=reference_strings(item, 'aliases')[:12],
                 documentUrl=root + reference_path(reference_argument(item, 'document')),
@@ -452,7 +409,7 @@ def reference_summary(item, root):
                 publicSymbols=item.get('public_symbols'),
                 scope=reference_limit(reference_argument(item, 'scope', 'Read the engine page for version and stage limits.'), 1000),
                 evidence=reference_limit(reference_argument(item, 'evidence', 'Reference only; no game verification implied.'), 1000),
-                readySupport=REFERENCE_PROFILES.get(identity.lower(), {}).get('summarySupport'))
+                readySupport=profile.get('readySupport') if profile.get('includeSummarySupport') else None)
 
 
 def registry_rows(archive):
@@ -592,8 +549,10 @@ def search_engine_references(request):
                         **local_sources(request, query))
     if len(key) < 2:
         raise ValueError('查询必须包含引擎名称或格式标识。')
-    key = REFERENCE_ALIASES.get(key, key)
-    terms = [REFERENCE_ALIASES.get(term, term) for term in reference_terms(query)]
+    knowledge = request['referenceKnowledge']
+    aliases, profiles = knowledge['aliases'], knowledge['profiles']
+    key = aliases.get(key, key)
+    terms = [aliases.get(term, term) for term in reference_terms(query)]
     root = REFERENCE_ROOT
     upstream = request.get('upstreamRevision') or request.get('revision')
     if upstream:
@@ -613,11 +572,11 @@ def search_engine_references(request):
             if not isinstance(engines, list) or any(not isinstance(item, dict) for item in engines):
                 raise ValueError('引擎参考索引结构已变化。')
             files = related_reference_files(source, engines, query)
-        ranked = [(reference_rank(item, key, terms), item) for item in engines]
+        ranked = [(reference_rank(item, key, terms, profiles), item) for item in engines]
         ranked = [(rank, item) for rank, item in ranked if rank[0] or rank[1]]
         ranked.sort(key=lambda pair: (*(-value for value in pair[0]), pair[1]['id']))
         total = len(ranked)
-        matches = [reference_summary(item, root) for _, item in ranked[:6]]
+        matches = [reference_summary(item, root, profiles) for _, item in ranked[:6]]
     except (OSError, zipfile.BadZipFile, KeyError, ValueError) as exception:
         error = reference_limit(str(exception), 500)
     sources = local_sources(request, query, library=request.get('library'))
@@ -630,39 +589,10 @@ def search_engine_references(request):
                 retrievedAt=retrieved_at, reused=bool(content_hash), stale=False,
                 totalMatches=total, matches=matches, more=total > len(matches),
                 hint='请改用具体引擎名、别名或格式标识；archive、engine 等泛词不作为检索依据。未命中不代表不支持。' if error is None and total == 0 and not sources else None,
-                guidance=reference_guidance(key),
+                guidance=reference_guidance(key, knowledge),
                 furtherResearch=dict(engines='engines', guides='guides', modules='python',
                                      formatNotes='catalog/format-research.md', provenance='provenance/NOTICE.md'),
                 usage=REFERENCE_SEARCH_USAGE)
-
-
-def eagls_support():
-    return dict(component='eagls-script',
-                verifyCall=dict(tool='try_builtin_adapter', arguments=dict(format='eagls-script', directory='work', files=['sample.dat'])),
-                archiveModule='python.archives.eagls',
-                runtimeReference='https://github.com/vagmr/Eagls_engine_tool/blob/b7e4c68c71e8796c0e215c9559ef375fbfdde863/src/codec/exe_patch.cpp',
-                runtimeCondition='GBK 显示补丁是已知程序特征的参考实现；先确认实际解码、字符集与匹配条件，不按引擎名称直接套用。',
-                usage='先按索引 offset/size 取完整加密脚本成员，复用组件的 ScriptText.fields/build；只补未支持的界面字段和当前编码/运行路径。',
-                identity='resourcePath 指外层 PAK，成员放入 locator/context。speaker_refs 表示姓名字段或变量引用；译后姓名不能直接充当稳定 speaker 身份。')
-
-
-REFERENCE_PROFILES = {
-    'kirikiri': {
-        'aliases': ('Hxv4', 'KAGEX', 'PSB SCN'),
-        'summarySupport': kirikiri_scn_support(),
-        'details': dict(readySupport=kirikiri_scn_support(), fontLayout=KIRIKIRI_FONT_LAYOUT),
-        'patchDelivery': dict(module='python.archives.xp3',
-                              call="build([(name, bytes), ...], filter_name='none')",
-                              condition='现有证据已确认无过滤器及覆盖加载优先级。过滤型 XP3 沿用已验证的对应 writer，不能默认用明文包替代。'),
-    },
-    'artemis': {
-        'patchDelivery': dict(module='python.archives.pfs',
-                              call='build([(name, bytes, unknown), ...], version=observed_version, name_encoding=observed_encoding)',
-                              condition='现有证据已确认独立 PFS 数字卷及加载优先级，沿用已确认的卷版本、命名和路径规则。'),
-    },
-    'valkyria': {'details': dict(runtimeGuidance=VALKYRIA_GUIDANCE)},
-    'eagls': {'details': dict(readySupport=eagls_support())},
-}
 
 
 def inspect_engine_reference(request):
@@ -686,8 +616,14 @@ def inspect_engine_reference(request):
         result.update(engine=engine, publicSymbols=selected.get('public_symbols'),
                       pythonModules=reference_strings(selected, 'python_references'),
                       readySupport=None, fontLayout=None, usage=REFERENCE_INSPECT_USAGE)
-        result.update(REFERENCE_PROFILES.get(engine.lower(), {}).get('details', {}))
-        delivery = REFERENCE_PROFILES.get(reference_argument(selected, 'id').lower(), {}).get('patchDelivery')
+        knowledge = request['referenceKnowledge']
+        profile = knowledge['profiles'].get(reference_argument(selected, 'id').lower(), {})
+        result.update(profile.get('details', {}))
+        result['readySupport'] = profile.get('readySupport')
+        if profile.get('runtimeGuidance'):
+            result['runtimeGuidance'] = next(item['note'] for item in knowledge['guidance']
+                                             if item.get('id') == profile['runtimeGuidance'])
+        delivery = profile.get('patchDelivery')
         if delivery:
             result['patchDelivery'] = dict(delivery,
                 usage='仅输出修改成员及必要伴随资源，原资源＋补丁联合复提并保留文本身份；沿用现有验收阶段。',
@@ -702,18 +638,13 @@ def read_library_file(request):
 
 
 def builtin_sources(request):
-    parser = reference_argument(request, 'parserType').removeprefix('VNTextPatch.Shared.Scripts.')
-    namespace, separator, _ = parser.rpartition('.')
-    engine_path = 'vendor/Scripts/' + (namespace.replace('.', '/') + '/' if separator else parser + '.cs')
+    scope = request['sourceScope']
     def selected(path):
         return path.endswith('.cs') and (
-            path in ('worker/Worker.cs', 'worker/Formats.cs', 'worker/Protocol.cs', 'worker/Serialization/VnTextPatchJson.cs',
-                     'vendor/Scripts/PlainTextScript.cs', 'vendor/Scripts/Range.cs')
-            or namespace == 'Yuris' and path == 'worker/YurisTextEncoding.cs'
-            or namespace in ('AdvHd', 'Majiro', 'Yuris') and path == 'worker/ScriptTextEncoding.cs'
-            or path.startswith('vendor/Util/')
-            or path.startswith('vendor/') and '/' not in path[7:]
-            or (path.startswith(engine_path) if separator else path == engine_path))
+            path in scope['files']
+            or path.startswith(tuple(scope['prefixes']))
+            or any(path.startswith(directory) and '/' not in path[len(directory):]
+                   for directory in scope['directories']))
     with zipfile.ZipFile(request['bundle']) as archive:
         entries = sorted((item for item in archive.infolist() if selected(item.filename)), key=lambda item: item.filename)
         if 'path' not in request:
@@ -733,64 +664,6 @@ def builtin_sources(request):
         return dict(format=request.get('format'), path=path, offset=offset, length=end-offset,
                     totalLength=total, nextOffset=end, truncated=end < total,
                     content=encoded[2*offset:2*end].decode('utf-16-le', errors='replace'))
-
-
-def siglus_library_files(assets, wheel_manifest=None, wheel_directory=None):
-    directory = assets / 'third_party/SiglusSSU'
-    manifest = wheel_manifest or json.loads((directory / 'current.json').read_bytes())
-    wheel = (wheel_directory or directory) / manifest['filename']
-    wheel_hash = hashlib.sha256(wheel.read_bytes()).hexdigest()
-    if wheel_hash != manifest['sha256']:
-        raise ValueError('内置 Siglus 上游工具哈希不一致。')
-    patches = json.loads((assets / 'adapters/siglus/upstream-patches.json').read_text(encoding='utf-8-sig'))
-    files = {}
-    with zipfile.ZipFile(wheel) as source:
-        missing = patches.keys() - set(source.namelist())
-        if missing:
-            raise ValueError('Siglus 上游接口文件缺失：' + ', '.join(sorted(missing)))
-        for entry in source.infolist():
-            if entry.is_dir():
-                continue
-            name, data = entry.filename, source.read(entry)
-            if name in patches:
-                text = data.decode('utf-8').replace('\r\r\n', '\n').replace('\r\n', '\n')
-                for old, new in patches[name]:
-                    if text.count(old) != 1:
-                        raise ValueError('Siglus 上游接口发生变化。')
-                    text = text.replace(old, new)
-                data = text.encode('utf-8')
-            files[name] = data
-    files['glyph_rasterizer.py'] = (assets / 'adapters/components/shared/glyph_rasterizer.py').read_bytes()
-    for name in ('gamel10n_siglus.py', 'siglus_binary.py', 'siglus_font.py'):
-        files[name] = (assets / 'adapters/siglus' / name).read_bytes()
-    return wheel_hash, files
-
-
-def prepare_siglus_zip(request):
-    library = Path(request['library'])
-    root = Path(request['shared']) / 'references' / request['reference']['revision']
-    target = root / 'library.zip'
-    if target != library:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        data = library.read_bytes()
-        if target.exists() and target.read_bytes() != data:
-            raise ValueError('共享 Siglus 工具内容不一致。')
-        if not target.exists(): target.write_bytes(data)
-    if os.name == 'nt':
-        name = 'siglus_ssu/native_accel.cp314-win_amd64.pyd'
-        with zipfile.ZipFile(library) as archive:
-            data = archive.read(name)
-            if len(data) > MAX_REFERENCE_BYTES: raise ValueError('Siglus 原生加速模块大小异常。')
-        native = safe(root / 'native', name)
-        native.parent.mkdir(parents=True, exist_ok=True)
-        if native.exists() and native.read_bytes() != data:
-            raise ValueError('Siglus 原生加速模块内容已变化。')
-        if not native.exists(): native.write_bytes(data)
-    entry = root / 'adapter.py'
-    content = b'import sys\nfrom gamel10n_siglus import main\nsys.exit(main())\n'
-    if entry.exists() and entry.read_bytes() != content: raise ValueError('共享 Siglus 入口已变化。')
-    if not entry.exists(): entry.write_bytes(content)
-    return dict(request['reference'], entry=str(entry), library=str(target))
 
 
 PROBE_RUNNER = '''
@@ -1386,7 +1259,6 @@ def execute(request):
     if operation == 'library': return read_library_file(request)
     if operation == 'search_engine_references': return search_engine_references(request)
     if operation == 'inspect_engine_reference': return inspect_engine_reference(request)
-    if operation == 'prepare_siglus_zip': return prepare_siglus_zip(request)
     if operation == 'run': return run(request)
     if operation == 'run_tool': return run_tool(request)
     if operation == 'syntax':

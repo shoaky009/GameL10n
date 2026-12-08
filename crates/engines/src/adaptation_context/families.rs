@@ -603,13 +603,6 @@ fn will_wsc_directory(head: &[u8]) -> bool {
         })
 }
 
-pub(crate) const BSSCRIPT_GUIDANCE: &str = concat!(
-    "BSScript Rev.6 不是 Bishop GSC 或 KaGuYa 的同一脚本格式，不能按厂商或可见日文直接套解析器。",
-    "先确认头部各段边界、字符串偏移表与池；已有读写和原字节往返结论时直接复用，继续按指令引用区分对白、名称、选择项与资源路径。",
-    "严格 CP932 无法编码简体中文是预期限制；用 inspect_pe_imports 查询实际字体/编码导入和候选调用位置，再确认字节遍历、字符范围及字形路径。",
-    "可检查 cp932-glyph-map 组件，但须验证当前引擎的可用码位和字体映射，不能仅改成 CP936 或把尚未实现的环节判为不支持。"
-);
-
 pub(crate) const QLIE_FILEPACK_FOOTER_BYTES: usize = 28;
 
 pub(crate) fn filepack_version(tail: &[u8]) -> Option<&str> {
@@ -811,7 +804,7 @@ fn describe_bsscript(samples: &[String], report: &mut SupplementalReport) {
         return;
     }
     report.candidates.insert(0,json!({"format":"BSScriptRev6","adapterId":"reference.bsscript-rev6","name":"BSScript Rev.6","evidenceKind":"script-signature",
-            "evidence":["文件头匹配 BSScript Rev.6；这是格式线索，尚未内置完整适配器。",BSSCRIPT_GUIDANCE],"sampleFiles":samples,"missingCapabilities":["指令引用分类、变长回填和中文运行支持仍需验证。"]}));
+            "evidence":["文件头匹配 BSScript Rev.6；这是格式线索，尚未内置完整适配器。",crate::reference_knowledge::guidance_note("bsscript")],"sampleFiles":samples,"missingCapabilities":["指令引用分类、变长回填和中文运行支持仍需验证。"]}));
 }
 fn describe_whale(samples: &[String], report: &mut SupplementalReport) {
     if samples.is_empty() {

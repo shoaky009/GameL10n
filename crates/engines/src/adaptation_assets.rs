@@ -2,7 +2,7 @@
 use crate::{
     AdaptationRequest, CancellationToken, EngineError, EngineService,
     adaptation::{Session, text},
-    adaptation_context::{BSSCRIPT_GUIDANCE, builtin_catalog},
+    adaptation_context::builtin_catalog,
     discovery::glob_match,
     vntextpatch::BUILTIN_FORMATS,
 };
@@ -1027,7 +1027,7 @@ pub(crate) async fn inspect_builtin(
     }
     if key.eq_ignore_ascii_case("BSScriptRev6") || key == "reference.bsscript-rev6" {
         return Ok(
-            json!({"format":"BSScriptRev6","status":"reference-only","usage":BSSCRIPT_GUIDANCE}),
+            json!({"format":"BSScriptRev6","status":"reference-only","usage":crate::reference_knowledge::guidance_note("bsscript")}),
         );
     }
     let format = BUILTIN_FORMATS
@@ -1061,12 +1061,12 @@ pub(crate) async fn inspect_builtin(
         params["format"] = json!(key);
         params["path"] = json!(path);
         params["bundle"] = json!(bundle);
-        params["parserType"] = json!(parser_type);
+        params["sourceScope"] = knowledge.source_scope(key);
         return service.helper(&params, cancellation).await;
     }
     let source = service
         .helper(
-            &json!({"operation":"builtin_sources","bundle":bundle,"parserType":parser_type}),
+            &json!({"operation":"builtin_sources","bundle":bundle,"sourceScope":knowledge.source_scope(key)}),
             cancellation,
         )
         .await;

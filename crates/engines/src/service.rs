@@ -2895,7 +2895,8 @@ with open(r['responseFile'],'w',encoding='utf-8') as output:
             return;
         }
         let shared = root.path().join("shared");
-        let service = EngineService::new(root.path(), tools).with_shared_directory(shared);
+        let service = EngineService::new(tools.asset_root().to_path_buf(), tools)
+            .with_shared_directory(shared);
         let current = service
             .current_reference_for_kind(ReferenceKind::of(&json!({"kind":"siglus"})).unwrap())
             .unwrap();

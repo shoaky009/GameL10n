@@ -11,6 +11,7 @@ mod native_tools;
 mod process;
 pub mod protocol;
 pub mod python;
+mod reference_knowledge;
 mod research;
 pub mod review;
 pub mod service;

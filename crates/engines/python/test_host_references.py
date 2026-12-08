@@ -13,7 +13,12 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
 HOST = runpy.run_path(str(Path(__file__).with_name('host.py')))
-EXECUTE = HOST['execute']
+KNOWLEDGE = json.loads((ROOT / 'crates/engines/references/reference-knowledge.json').read_text(encoding='utf-8'))
+VALKYRIA_GUIDANCE = next(item['note'] for item in KNOWLEDGE['guidance'] if item.get('id') == 'valkyria')
+
+
+def EXECUTE(request):
+    return HOST['execute'](dict(referenceKnowledge=KNOWLEDGE, **request))
 
 
 class ReferenceToolsTest(unittest.TestCase):
@@ -84,11 +89,11 @@ class ReferenceToolsTest(unittest.TestCase):
     def test_valkyria_guidance_is_available_on_search_and_direct_inspection_only(self):
         result = self.call(query='Valkyria SDT')
         self.assertEqual(result['matches'][0]['id'], 'valkyria')
-        self.assertIn(HOST['VALKYRIA_GUIDANCE'], [item['note'] for item in result['guidance']])
+        self.assertIn(VALKYRIA_GUIDANCE, [item['note'] for item in result['guidance']])
         inspected = self.call(operation='inspect_engine_reference', engine='valkyria', length=256)
-        self.assertEqual(inspected['runtimeGuidance'], HOST['VALKYRIA_GUIDANCE'])
+        self.assertEqual(inspected['runtimeGuidance'], VALKYRIA_GUIDANCE)
         unrelated = self.call(query='kirikiri')
-        self.assertNotIn(HOST['VALKYRIA_GUIDANCE'], [item['note'] for item in unrelated['guidance']])
+        self.assertNotIn(VALKYRIA_GUIDANCE, [item['note'] for item in unrelated['guidance']])
 
     def test_invalid_queries_use_original_validation(self):
         for query in ['', '  ', 'x', '---', 'a' * 129]:
@@ -341,7 +346,9 @@ class BuiltinSourcesTest(unittest.TestCase):
                              'vendor/Scripts/Yuris/YurisScript.cs', 'vendor/Util/BinaryUtil.cs', 'worker/Worker.cs']:
                     archive.writestr(name, 'a😀b' + 'x' * 30000)
             request = dict(operation='builtin_sources', bundle=str(bundle), format='KirikiriKs',
-                           parserType='VNTextPatch.Shared.Scripts.Kirikiri.KirikiriKsScript')
+                           sourceScope=dict(files=['worker/Worker.cs'],
+                                            prefixes=['vendor/Util/', 'vendor/Scripts/Kirikiri/'],
+                                            directories=['vendor/']))
             index = EXECUTE(request)
             self.assertEqual(len(index['sourceFiles']), 4)
             self.assertFalse(any('Yuris' in entry['path'] for entry in index['sourceFiles']))

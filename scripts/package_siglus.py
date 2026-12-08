@@ -3,7 +3,6 @@ import argparse
 from pathlib import Path
 import hashlib
 import json
-import runpy
 import subprocess
 import sys
 import tempfile
@@ -16,12 +15,42 @@ from package_galtransl import publish_library
 
 ROOT = Path(__file__).resolve().parents[1]
 PINS = ROOT / "third_party/engine-tools"
-HOST = ROOT / "crates/engines/python/host.py"
+
+
+def siglus_library_files(assets, wheel_manifest=None, wheel_directory=None):
+    directory = assets / 'third_party/SiglusSSU'
+    manifest = wheel_manifest or json.loads((directory / 'current.json').read_bytes())
+    wheel = (wheel_directory or directory) / manifest['filename']
+    wheel_hash = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    if wheel_hash != manifest['sha256']:
+        raise ValueError('内置 Siglus 上游工具哈希不一致。')
+    patches = json.loads((assets / 'adapters/siglus/upstream-patches.json').read_text(encoding='utf-8-sig'))
+    files = {}
+    with zipfile.ZipFile(wheel) as source:
+        missing = patches.keys() - set(source.namelist())
+        if missing:
+            raise ValueError('Siglus 上游接口文件缺失：' + ', '.join(sorted(missing)))
+        for entry in source.infolist():
+            if entry.is_dir():
+                continue
+            name, data = entry.filename, source.read(entry)
+            if name in patches:
+                text = data.decode('utf-8').replace('\r\r\n', '\n').replace('\r\n', '\n')
+                for old, new in patches[name]:
+                    if text.count(old) != 1:
+                        raise ValueError('Siglus 上游接口发生变化。')
+                    text = text.replace(old, new)
+                data = text.encode('utf-8')
+            files[name] = data
+    files['glyph_rasterizer.py'] = (assets / 'adapters/components/shared/glyph_rasterizer.py').read_bytes()
+    for name in ('gamel10n_siglus.py', 'siglus_binary.py', 'siglus_font.py'):
+        files[name] = (assets / 'adapters/siglus' / name).read_bytes()
+    return wheel_hash, files
 
 
 def build_archive(manifest_path, destination):
     manifest = json.loads(manifest_path.read_bytes())
-    wheel_hash, files = runpy.run_path(str(HOST))["siglus_library_files"](
+    wheel_hash, files = siglus_library_files(
         ROOT, manifest, manifest_path.parent)
     destination.mkdir(parents=True, exist_ok=True)
     target = destination / "library.zip"

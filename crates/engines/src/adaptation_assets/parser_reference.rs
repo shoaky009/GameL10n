@@ -18,7 +18,8 @@ pub(super) struct ParserKnowledge {
     pub(super) encoding_limit: &'static str,
     pub(super) format_limit: &'static str,
     guide: Option<RuntimeGuidance>,
-    summary: Option<&'static str>,
+    source_files: &'static [&'static str],
+    summary_note: Option<&'static str>,
 }
 
 impl ParserKnowledge {
@@ -29,6 +30,27 @@ impl ParserKnowledge {
                 .map(|namespace| format!("{namespace}."))
                 .unwrap_or_default()
         )
+    }
+
+    /// Source browsing is limited to this parser's namespace and registered worker glue.
+    pub(super) fn source_scope(&self, key: &str) -> Value {
+        let mut paths = vec![
+            "worker/Worker.cs",
+            "worker/Formats.cs",
+            "worker/Protocol.cs",
+            "worker/Serialization/VnTextPatchJson.cs",
+            "vendor/Scripts/PlainTextScript.cs",
+            "vendor/Scripts/Range.cs",
+        ];
+        paths.extend_from_slice(self.source_files);
+        let mut files = paths.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let mut prefixes = vec!["vendor/Util/".to_owned()];
+        if let Some(namespace) = self.namespace {
+            prefixes.push(format!("vendor/Scripts/{}/", namespace.replace('.', "/")));
+        } else {
+            files.push(format!("vendor/Scripts/{key}Script.cs"));
+        }
+        json!({"files":files,"prefixes":prefixes,"directories":["vendor/"]})
     }
 
     pub(super) fn guidance(
@@ -50,20 +72,14 @@ const RENPY_REFERENCE: &str = include_str!("../../references/Renpy_runtime.md");
 const BGI_REFERENCE: &str = include_str!("../../references/Ethornell_runtime.md");
 const KAGUYA_WARNING: &str = "KaGuYa MESSAGE v4.0 内置适配器只提供 CP932 脚本提取和回填；可提取不代表已支持中文运行。CP932 无法表示的译文会报错，中文编码、字节遍历和字体绘制仍需验证。";
 const GRAPHICS_SHA256: &str = "E1292E3D47D1C65F4AE52A30B1159A476137422BD7A9272A5A2E0129F3CB0684";
-const KIRIKIRI_SUMMARY: &str = concat!(
-    "回写 XP3 时，若显示名对应多条记录，用该格式的成员 ID 或内部别名等信息唯一定位待改条目后再写入。其余索引记录按原顺序原样保留，包括同名条目。",
-    "Kirikiri KS/SOC 内置解析器可读 CP932、带 BOM 的 UTF-8/UTF-16，修改后写 UTF-16；先用 try_builtin_adapter 验证少量解包样本，再 copy_adapter 复用。",
-    "运行时是否接受 Unicode 须沿实际脚本加载路径确认，未搜到 BOM 常量不能排除支持。不要用 CP932/CP936 混写加私有注释标记代替游戏端解码支持；小样须逐条比较译文与未修改项，编码失败必须明确失败。",
-    "首次试译优先用已定位的对白字体核对译文字形。索引与样式配置仍无法定位且无异常证据时，记录样句供实机确认。发现缺字时比较候选的笔画粗细，",
-    "沿对白图层核对测宽、绘制及存档恢复后的字体。按名称换系统字体时核对当前启动环境可识别的家族名，详见 reference/Kirikiri_text_encoding.md。",
-);
 const DEFAULT_KNOWLEDGE: ParserKnowledge = ParserKnowledge {
     namespace: None,
     reference: None,
     encoding_limit: "保留内置解析器的原编码约束；Shift-JIS 无法表示的中文会明确报错，不生成未验证的 sjis_ext.bin。",
     format_limit: "解析器版本兼容性与游戏实际加载行为仍须针对当前游戏验证。",
     guide: None,
-    summary: None,
+    source_files: &[],
+    summary_note: None,
 };
 const COMPILED_LIMIT: &str =
     "编译脚本沿用上游文本识别规则并排除明显资源路径，试译前需要复核变量和表达式。";
@@ -79,6 +95,7 @@ const KNOWLEDGE: &[KnowledgeRegistration] = &[
         formats: &["AdvHd"],
         knowledge: ParserKnowledge {
             namespace: Some("AdvHd"),
+            source_files: &["worker/ScriptTextEncoding.cs"],
             encoding_limit: TUNNEL_LIMIT,
             guide: Some(|_, _, _| {
                 Ok(tunnel_guidance(
@@ -126,7 +143,7 @@ const KNOWLEDGE: &[KnowledgeRegistration] = &[
             reference: Some(("reference/Kirikiri_text_encoding.md", KIRIKIRI_REFERENCE)),
             encoding_limit: "KS/SOC 支持读取 CP932、带 BOM 的 UTF-8/UTF-16，修改后写 UTF-16；须验证游戏实际脚本加载路径接受该编码，原文无修改仍保留原字节。",
             guide: Some(|_, _, _| Ok(kirikiri_guidance())),
-            summary: Some(KIRIKIRI_SUMMARY),
+            summary_note: Some("kirikiri"),
             ..DEFAULT_KNOWLEDGE
         },
     },
@@ -157,6 +174,7 @@ const KNOWLEDGE: &[KnowledgeRegistration] = &[
         formats: &["Majiro"],
         knowledge: ParserKnowledge {
             namespace: Some("Majiro"),
+            source_files: &["worker/ScriptTextEncoding.cs"],
             encoding_limit: TUNNEL_LIMIT,
             guide: Some(|_, _, _| {
                 Ok(tunnel_guidance(
@@ -245,6 +263,10 @@ const KNOWLEDGE: &[KnowledgeRegistration] = &[
         formats: &["Yuris"],
         knowledge: ParserKnowledge {
             namespace: Some("Yuris"),
+            source_files: &[
+                "worker/ScriptTextEncoding.cs",
+                "worker/YurisTextEncoding.cs",
+            ],
             reference: Some(("reference/Yuris_text_encoding.md", YURIS_REFERENCE)),
             encoding_limit: "默认读写严格 CP932，包括上游名称为 SjisTunnelEncoding 的默认实现。显式 yurisEncoding 可使用固定 sjis-tunnel 映射读写；不自动生成映射、代理或字体，不证明游戏运行兼容。",
             format_limit: "YSTB 的指令、属性描述、值、行号区分别重置 XOR 游标；属性描述为 12 字节，类型位于 +2，值长度 +4，值区相对偏移 +8。无属性的脚本不含可提取文本，也无法用首属性推断密钥，应保留原字节。命令和属性含义以当前 ysc.ybn 为准；清点文本请复用 YurisCommandList/YurisScenarioScript，勿把资源路径或变量标识作为显示文字。YPF 容器和中文运行支持仍需单独验证。",
@@ -263,7 +285,9 @@ pub(super) fn knowledge(format: &str) -> &'static ParserKnowledge {
 }
 
 pub(crate) fn builtin_summary(format: &str) -> Option<&'static str> {
-    knowledge(format).summary
+    knowledge(format)
+        .summary_note
+        .map(crate::reference_knowledge::guidance_note)
 }
 
 fn artemis_guidance() -> Value {
@@ -293,7 +317,7 @@ fn tunnel_guidance(key: &str, option: &str, script: &str) -> Value {
 }
 
 fn kirikiri_guidance() -> Value {
-    json!({"parserReuse":KIRIKIRI_SUMMARY,
+    json!({"parserReuse":crate::reference_knowledge::guidance_note("kirikiri"),
         "ksFields":"KS 小样若漏掉标签内的选项或把跳转目标当成译文，可用 kirikiri-kag-fields 按已确认的标签和属性读写静态显示值。普通对白仍沿用原入口，每个字段只提取和回填一次。",
         "scn":"PSB / KAGEX SCN 使用现有 kirikiri-scn-text 组件：inspect_adapter_component(id='kirikiri-scn-text')，复制后对已解密样本运行其 verify 入口。混合 PSB 卷用 SceneText.try_open(data) 直接取得场景，None 表示合法非场景。PSB 头或头部校验通过不能证明全文已解密；先依据解析器的具体错误定位过滤器或布局缺口，不重新实现字符串池、偏移表及场景语义。KS/SOC/TJS 则分别试用对应内置解析器。",
         "smilProfile":"File/smil 索引先用 xp3-smil 恢复名称并保留原始别名；同名启动成员可能含保护用伪条目。SMIL 不代表某个固定过滤器，须对多个实际成员验证参数及明文校验，再区分 TJS2100、TJS 源码、KS 和 PSB SCN。内置 SMIL/SmileCrypt 配置只接受其有界样本验证通过的变体。",
