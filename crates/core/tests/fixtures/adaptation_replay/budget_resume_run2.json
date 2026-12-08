@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Run 2 of budget-exhaustion + compaction replay: resume via Application::resume_adaptation, reuse persisted src/adapter.py and checkpoint notes, pass test_adapter, and finish.",
+  "protocol": "ChatCompletions",
+  "turns": [
+    {
+      "note": "Verify persisted src/adapter.py from run 1 without re-staging or rewriting.",
+      "usage": { "inputTokens": 6000, "outputTokens": 95, "cachedTokens": 0 },
+      "calls": [
+        {
+          "id": "r2_verify",
+          "name": "test_adapter",
+          "arguments": {
+            "kind": "engine",
+            "key": "replay-rpl",
+            "name": "Replay RPL",
+            "resourcePatterns": ["story.rpl"]
+          }
+        }
+      ]
+    },
+    {
+      "note": "Finish publication after resumed verification passes.",
+      "usage": { "inputTokens": 7200, "outputTokens": 70, "cachedTokens": 5800 },
+      "calls": [
+        {
+          "id": "r2_finish",
+          "name": "finish",
+          "arguments": {
+            "summary": "Resumed adaptation verified and activated while retaining run-1 source and checkpoint."
+          }
+        }
+      ]
+    }
+  ]
+}

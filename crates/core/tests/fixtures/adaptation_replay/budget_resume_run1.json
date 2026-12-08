@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Run 1 of budget-exhaustion + compaction replay: stage resource, run a probe with large stdout, save checkpoint notes, read back retained tool output across two read_tool_result batches to cross the 192 KiB visible-history compaction boundary, write adapter source, and stop cleanly with BudgetExhausted.",
+  "protocol": "ChatCompletions",
+  "turns": [
+    {
+      "note": "Read adapter protocol.",
+      "usage": { "inputTokens": 3000, "outputTokens": 50, "cachedTokens": 0 },
+      "calls": [
+        { "id": "r1_proto", "name": "adapter_protocol", "arguments": {} }
+      ]
+    },
+    {
+      "note": "Stage story.rpl.",
+      "usage": { "inputTokens": 4000, "outputTokens": 50, "cachedTokens": 2800 },
+      "calls": [
+        { "id": "r1_stage", "name": "stage_resources", "arguments": { "files": ["story.rpl"] } }
+      ]
+    },
+    {
+      "note": "Run probe script emitting >20 KiB stdout so process preview trims it and read_tool_result can read back full pages.",
+      "usage": { "inputTokens": 5000, "outputTokens": 120, "cachedTokens": 3800 },
+      "calls": [
+        {
+          "id": "r1_probe",
+          "name": "run_engine_python",
+          "arguments": {
+            "script": "work/probe_rpl.py",
+            "content": "import json\ndata = json.loads(resource_paths['story.rpl'].read_text(encoding='utf-8'))\nprint('COUNT=' + str(len(data)))\nprint('A' * 20000)\n"
+          }
+        }
+      ]
+    },
+    {
+      "note": "Save checkpoint notes before automatic compaction fires.",
+      "usage": { "inputTokens": 6000, "outputTokens": 90, "cachedTokens": 4800 },
+      "calls": [
+        {
+          "id": "r1_chk",
+          "name": "checkpoint",
+          "arguments": {
+            "summary": "CONFIRMED_FACT: story.rpl is a UTF-8 JSON string array with 1000 entries; next step is writing src/adapter.py and verifying."
+          }
+        }
+      ]
+    },
+    {
+      "note": "First batch of 6 read_tool_result calls (not omitted by request preview, ~98 KiB visible).",
+      "usage": { "inputTokens": 7000, "outputTokens": 140, "cachedTokens": 5500 },
+      "calls": [
+        { "id": "r1_rt1", "name": "read_tool_result", "arguments": { "toolCallId": "r1_probe", "offset": 0, "length": 16384 } },
+        { "id": "r1_rt2", "name": "read_tool_result", "arguments": { "toolCallId": "r1_probe", "offset": 10, "length": 16384 } },
+        { "id": "r1_rt3", "name": "read_tool_result", "arguments": { "toolCallId": "r1_probe", "offset": 20, "length": 16384 } },
+        { "id": "r1_rt4", "name": "read_tool_result", "arguments": { "toolCallId": "r1_probe", "offset": 30, "length": 16384 } },
+        { "id": "r1_rt5", "name": "read_tool_result", "arguments": { "toolCallId": "r1_probe", "offset": 40, "length": 16384 } },
+        { "id": "r1_rt6", "name": "read_tool_result", "arguments": { "toolCallId": "r1_probe", "offset": 50, "length": 16384 } }
+      ]
+    },
+    {
+      "note": "Second batch of 6 read_tool_result calls pushing visible history past 192 KiB to trigger automatic history-compacted before the next turn.",
+      "usage": { "inputTokens": 32000, "outputTokens": 140, "cachedTokens": 6500 },
+      "calls": [
+        { "id": "r1_rt7", "name": "read_tool_result", "arguments": { "toolCallId": "r1_probe", "offset": 60, "length": 16384 } },
+        { "id": "r1_rt8", "name": "read_tool_result", "arguments": { "toolCallId": "r1_probe", "offset": 70, "length": 16384 } },
+        { "id": "r1_rt9", "name": "read_tool_result", "arguments": { "toolCallId": "r1_probe", "offset": 80, "length": 16384 } },
+        { "id": "r1_rt10", "name": "read_tool_result", "arguments": { "toolCallId": "r1_probe", "offset": 90, "length": 16384 } },
+        { "id": "r1_rt11", "name": "read_tool_result", "arguments": { "toolCallId": "r1_probe", "offset": 100, "length": 16384 } },
+        { "id": "r1_rt12", "name": "read_tool_result", "arguments": { "toolCallId": "r1_probe", "offset": 110, "length": 16384 } }
+      ]
+    },
+    {
+      "note": "After compaction, write src/adapter.py and bring cumulative usage to 199490/200000 so write_file executes and the next turn stops cleanly with BudgetExhausted.",
+      "usage": { "inputTokens": 141500, "outputTokens": 400, "cachedTokens": 4000 },
+      "calls": [
+        {
+          "id": "r1_write",
+          "name": "write_file",
+          "arguments": {
+            "path": "src/adapter.py",
+            "content": "import json, shutil, sys\nfrom pathlib import Path\n\ndef probe(req):\n    selected = [f['path'] for f in req.get('probeFiles', []) if f.get('path', '').endswith('.rpl')]\n    if not selected:\n        return {'protocolVersion': 1, 'success': True, 'probe': None}\n    return {'protocolVersion': 1, 'success': True, 'probe': {\n        'engineId': 'replay-rpl', 'adapterId': 'engine.replay-rpl',\n        'adapterVersion': '1', 'description': 'Replay .rpl adapter v1',\n        'requiredFiles': selected, 'buildHints': {'acceptsUnchangedBuild': True}}}\n\ndef extract(req):\n    root = Path(req['sourceDirectory'])\n    units = []\n    for name in req['resourceFiles']:\n        lines = json.loads((root / name).read_text(encoding='utf-8'))\n        for i, text in enumerate(lines):\n            loc = str(i)\n            units.append({'id': f'{name}:{loc}', 'resourcePath': name, 'locator': loc, 'sourceText': text, 'context': 'story', 'kind': 'dialogue'})\n    return {'protocolVersion': 1, 'success': True, 'extraction': {'units': units}}\n\ndef build(req):\n    root, out = Path(req['sourceDirectory']), Path(req['outputDirectory'])\n    trans = req.get('translations') or {}\n    if req.get('translationsFile'):\n        trans = json.loads(Path(req['translationsFile']).read_text(encoding='utf-8'))\n    by_file = {}\n    for uid, text in trans.items():\n        fname, loc = uid.split(':', 1)\n        by_file.setdefault(fname, {})[int(loc)] = text\n    for name in req['resourceFiles']:\n        src, dst = root / name, out / name\n        dst.parent.mkdir(parents=True, exist_ok=True)\n        edits = by_file.get(name)\n        if not edits:\n            shutil.copyfile(src, dst)\n            continue\n        lines = json.loads(src.read_text(encoding='utf-8'))\n        changed = False\n        for i, val in edits.items():\n            if lines[i] != val:\n                lines[i] = val\n                changed = True\n        if not changed:\n            shutil.copyfile(src, dst)\n        else:\n            dst.write_text(json.dumps(lines, ensure_ascii=False), encoding='utf-8')\n    return {'protocolVersion': 1, 'success': True, 'build': {'files': req['resourceFiles'], 'mode': 'replace'}}\n\ndef dispatch(req):\n    op = req.get('operation')\n    if op == 'probe': return probe(req)\n    if op == 'extract': return extract(req)\n    if op == 'build': return build(req)\n    if op == 'validate': return {'protocolVersion': 1, 'success': True, 'validation': {'passed': True, 'issues': [], 'runtimeStatus': 'not-tested'}}\n    raise ValueError('unsupported operation')\n\ndef main():\n    req = json.load(sys.stdin)\n    try:\n        res = dispatch(req)\n    except Exception as exc:\n        res = {'protocolVersion': 1, 'success': False, 'error': str(exc)}\n    if req.get('responseFile'):\n        Path(req['responseFile']).write_text(json.dumps(res, ensure_ascii=False), encoding='utf-8')\n    else:\n        json.dump(res, sys.stdout, ensure_ascii=False)\n\nif __name__ == '__main__':\n    main()\n"
+          }
+        }
+      ]
+    }
+  ]
+}

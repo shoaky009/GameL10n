@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Verify Core regular-recognition -> intelligent-adaptation handoff for an auxiliary hnfn XP3 archive: automatic index diagnostics reach turn 1, xp3-hnfn component executes and rebuilds via append, full host verification passes, and subsequent recognition reuses the activated package with zero model calls.",
+  "protocol": "Responses",
+  "turns": [
+    {
+      "note": "Read adapter protocol first.",
+      "reasoningId": "rs_hnfn_1",
+      "usage": { "inputTokens": 4200, "outputTokens": 60, "cachedTokens": 0 },
+      "calls": [
+        { "id": "call_proto", "name": "adapter_protocol", "arguments": {} }
+      ]
+    },
+    {
+      "note": "Stage synthetic XP3.",
+      "reasoningId": "rs_hnfn_2",
+      "usage": { "inputTokens": 4800, "outputTokens": 60, "cachedTokens": 4000 },
+      "calls": [
+        { "id": "call_stage", "name": "stage_resources", "arguments": { "files": ["data.xp3"] } }
+      ]
+    },
+    {
+      "note": "Copy xp3-hnfn component.",
+      "reasoningId": "rs_hnfn_3",
+      "usage": { "inputTokens": 5200, "outputTokens": 60, "cachedTokens": 4600 },
+      "calls": [
+        { "id": "call_copy", "name": "copy_adapter_components", "arguments": { "ids": ["xp3-hnfn"] } }
+      ]
+    },
+    {
+      "note": "Inspect hnfn real paths using copied xp3-hnfn CLI.",
+      "reasoningId": "rs_hnfn_4",
+      "usage": { "inputTokens": 5800, "outputTokens": 90, "cachedTokens": 5000 },
+      "calls": [
+        {
+          "id": "call_inspect",
+          "name": "run_engine_python",
+          "arguments": {
+            "script": "src/tools/xp3_hnfn.py",
+            "stdin": "{\"operation\":\"inspect\",\"input\":\"resources/data.xp3\"}"
+          }
+        }
+      ]
+    },
+    {
+      "note": "Write minimal adapter using tools.xp3_hnfn and invoke full host verification in one valid edit+verify batch.",
+      "reasoningId": "rs_hnfn_5",
+      "usage": { "inputTokens": 6800, "outputTokens": 420, "cachedTokens": 5600 },
+      "calls": [
+        {
+          "id": "call_write",
+          "name": "write_file",
+          "arguments": {
+            "path": "src/adapter.py",
+            "content": "import json, sys\nfrom pathlib import Path\nfrom tools.xp3_hnfn import find_members, read_index, read_raw_member, rebuild_append\n\nMAGIC = b'XP3\\r\\n \\n\\x1a\\x8bg\\x01'\nXOR_KEY = 0x5A\n\ndef xor_bytes(data):\n    return data.translate(bytes(i ^ XOR_KEY for i in range(256)))\n\ndef probe(req):\n    root = Path(req['sourceDirectory'])\n    selected = []\n    for f in req.get('probeFiles', []):\n        name = f.get('path', '')\n        if not name.lower().endswith('.xp3') or f.get('headerBytes', 0) < len(MAGIC):\n            continue\n        with (root / name).open('rb') as s:\n            if s.read(len(MAGIC)) == MAGIC:\n                selected.append(name)\n    if not selected:\n        return {'protocolVersion': 1, 'success': True, 'probe': None}\n    return {'protocolVersion': 1, 'success': True, 'probe': {\n        'engineId': 'replay-xp3-hnfn', 'adapterId': 'engine.replay-xp3-hnfn',\n        'adapterVersion': '1', 'description': 'Synthetic hnfn XP3 replay adapter',\n        'requiredFiles': selected, 'buildHints': {'acceptsUnchangedBuild': True}}}\n\ndef extract(req):\n    root = Path(req['sourceDirectory'])\n    units = []\n    for name in req['resourceFiles']:\n        with (root / name).open('rb') as s:\n            idx = read_index(s, retain_records=False)\n            for m in find_members(idx, ['*.dlg']):\n                raw = read_raw_member(s, m)\n                plain = xor_bytes(raw) if m.protected else raw\n                lines = json.loads(plain.decode('utf-8'))\n                for i, text in enumerate(lines):\n                    loc = f'{m.record_id}/{i}'\n                    units.append({'id': f'{name}:{loc}', 'resourcePath': name, 'locator': loc, 'sourceText': text, 'context': m.display_name, 'kind': 'dialogue'})\n    return {'protocolVersion': 1, 'success': True, 'extraction': {'units': units}}\n\ndef build(req):\n    root = Path(req['sourceDirectory'])\n    out = Path(req['outputDirectory'])\n    trans = req.get('translations') or {}\n    if req.get('translationsFile'):\n        trans = json.loads(Path(req['translationsFile']).read_text(encoding='utf-8'))\n    by_member = {}\n    for uid, text in trans.items():\n        vol, loc = uid.split(':', 1)\n        rec, pos = loc.split('/', 1)\n        by_member.setdefault((vol, int(rec)), {})[int(pos)] = text\n    for name in req['resourceFiles']:\n        src = root / name\n        dst = out / name\n        with src.open('rb') as s:\n            idx = read_index(s)\n            changes = {}\n            for m in find_members(idx, ['*.dlg']):\n                edits = by_member.get((name, m.record_id))\n                if not edits:\n                    continue\n                raw = read_raw_member(s, m)\n                lines = json.loads((xor_bytes(raw) if m.protected else raw).decode('utf-8'))\n                changed = False\n                for pos, val in edits.items():\n                    if lines[pos] != val:\n                        lines[pos] = val\n                        changed = True\n                if changed:\n                    enc = json.dumps(lines, ensure_ascii=False).encode('utf-8')\n                    changes[m.record_id] = xor_bytes(enc) if m.protected else enc\n        rebuild_append(src, dst, idx, changes)\n    return {'protocolVersion': 1, 'success': True, 'build': {'files': req['resourceFiles'], 'mode': 'replace'}}\n\ndef dispatch(req):\n    op = req.get('operation')\n    if op == 'probe': return probe(req)\n    if op == 'extract': return extract(req)\n    if op == 'build': return build(req)\n    if op == 'validate': return {'protocolVersion': 1, 'success': True, 'validation': {'passed': True, 'issues': [], 'runtimeStatus': 'not-tested'}}\n    raise ValueError('unsupported operation')\n\ndef main():\n    req = json.load(sys.stdin)\n    try:\n        res = dispatch(req)\n    except Exception as exc:\n        res = {'protocolVersion': 1, 'success': False, 'error': str(exc)}\n    if req.get('responseFile'):\n        Path(req['responseFile']).write_text(json.dumps(res, ensure_ascii=False), encoding='utf-8')\n    else:\n        json.dump(res, sys.stdout, ensure_ascii=False)\n\nif __name__ == '__main__':\n    main()\n"
+          }
+        },
+        {
+          "id": "call_verify",
+          "name": "test_adapter",
+          "arguments": {
+            "kind": "engine",
+            "key": "replay-xp3-hnfn",
+            "name": "Replay XP3 hnfn",
+            "resourcePatterns": ["data.xp3"]
+          }
+        }
+      ]
+    },
+    {
+      "note": "Finish publication after full host verification passes.",
+      "reasoningId": "rs_hnfn_6",
+      "usage": { "inputTokens": 7400, "outputTokens": 75, "cachedTokens": 6600 },
+      "calls": [
+        {
+          "id": "call_finish",
+          "name": "finish",
+          "arguments": {
+            "summary": "Replay hnfn XP3 adapter verified and activated."
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Repair an already-activated adapter through Application::adapt_with_issue while preserving all existing unit IDs, saved translations, and review flags.",
+  "protocol": "ChatCompletions",
+  "turns": [
+    {
+      "note": "Read existing src/adapter.py.",
+      "usage": { "inputTokens": 5200, "outputTokens": 70, "cachedTokens": 0 },
+      "calls": [
+        { "id": "rep_read", "name": "read_file", "arguments": { "root": "workspace", "path": "src/adapter.py", "encoding": "utf8" } }
+      ]
+    },
+    {
+      "note": "Make a non-ID-breaking repair edit; host automatically runs test_adapter on the already-registered entry.",
+      "usage": { "inputTokens": 6000, "outputTokens": 150, "cachedTokens": 4800 },
+      "calls": [
+        {
+          "id": "rep_edit",
+          "name": "replace_text",
+          "arguments": {
+            "path": "src/adapter.py",
+            "oldText": "'adapterVersion': '1', 'description': 'Replay .rpl adapter v1',",
+            "newText": "'adapterVersion': '2', 'description': 'Replay .rpl adapter v2 (repaired)', 'warnings': ['已确认 UTF-8 编码保持'],"
+          }
+        }
+      ]
+    },
+    {
+      "note": "Finish publication after host automatic test_adapter passes.",
+      "usage": { "inputTokens": 7000, "outputTokens": 80, "cachedTokens": 5600 },
+      "calls": [
+        {
+          "id": "rep_finish",
+          "name": "finish",
+          "arguments": {
+            "summary": "Repaired adapter v2 verified while preserving existing text IDs and translations."
+          }
+        }
+      ]
+    }
+  ]
+}

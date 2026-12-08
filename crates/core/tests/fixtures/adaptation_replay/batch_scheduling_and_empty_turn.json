@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Verify host batch scheduling contracts: read-only batches continue after a failing item, mixed read+stage batches are rejected before execution, sequential write batches short-circuit after an earlier edit fails, and text-only empty-tool turns receive a host continuation prompt instead of aborting.",
+  "protocol": "Responses",
+  "turns": [
+    {
+      "note": "Read-only batch where call 1 fails (unknown engine component) but calls 2 and 3 must still execute and succeed.",
+      "reasoningId": "rs_sched_1",
+      "usage": { "inputTokens": 2800, "outputTokens": 90, "cachedTokens": 0 },
+      "calls": [
+        { "id": "sched_bad_read", "name": "inspect_engine_component", "arguments": { "id": "nonexistent-replay-component" } },
+        { "id": "sched_ok_list", "name": "list_adapters", "arguments": { "query": "kirikiri" } },
+        { "id": "sched_ok_proto", "name": "adapter_protocol", "arguments": {} }
+      ]
+    },
+    {
+      "note": "Invalid mixed batch (read + stage_resources) must trigger tool-batch-rejected without running either tool.",
+      "reasoningId": "rs_sched_2",
+      "usage": { "inputTokens": 3800, "outputTokens": 75, "cachedTokens": 2400 },
+      "calls": [
+        { "id": "sched_mix_read", "name": "read_file", "arguments": { "root": "game", "path": "story.rpl", "encoding": "utf8" } },
+        { "id": "sched_mix_stage", "name": "stage_resources", "arguments": { "files": ["story.rpl"] } }
+      ]
+    },
+    {
+      "note": "Sequential write batch where edit 1 fails on missing file; edit 2 must be skipped without creating work/should_not_exist.txt.",
+      "reasoningId": "rs_sched_3",
+      "usage": { "inputTokens": 4400, "outputTokens": 95, "cachedTokens": 3200 },
+      "calls": [
+        {
+          "id": "sched_seq_fail",
+          "name": "replace_text",
+          "arguments": { "path": "src/missing.py", "oldText": "before", "newText": "after" }
+        },
+        {
+          "id": "sched_seq_skip",
+          "name": "write_file",
+          "arguments": { "path": "work/should_not_exist.txt", "content": "must not be written" }
+        }
+      ]
+    },
+    {
+      "note": "Text-only response with no tool calls; host must inject continuation guidance rather than aborting.",
+      "reasoningId": "rs_sched_4",
+      "usage": { "inputTokens": 4900, "outputTokens": 50, "cachedTokens": 4000 },
+      "text": "Interim summary without issuing a tool call.",
+      "calls": []
+    },
+    {
+      "note": "Stop cleanly via report_blocker after host continuation nudge.",
+      "reasoningId": "rs_sched_5",
+      "usage": { "inputTokens": 5300, "outputTokens": 110, "cachedTokens": 4400 },
+      "calls": [
+        {
+          "id": "sched_blocker",
+          "name": "report_blocker",
+          "arguments": {
+            "kind": "unsupported",
+            "canContinueLocally": false,
+            "evidence": "Synthetic fixture stopped cleanly after exercising batch scheduling and empty-turn continuation.",
+            "summary": "Scheduling and empty-turn continuation contracts verified.",
+            "reason": "Synthetic test intentionally stops via report_blocker.",
+            "nextAction": "No user action needed; fixture test complete."
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Verify Responses-protocol malformed tool-call batch retry and graceful report_blocker termination without crashing or mutating game resources.",
+  "protocol": "Responses",
+  "turns": [
+    {
+      "note": "Return malformed JSON tool arguments to exercise host tool-batch rejection and retry feedback.",
+      "reasoningId": "rs_retry_1",
+      "usage": { "inputTokens": 3100, "outputTokens": 60, "cachedTokens": 0 },
+      "calls": [
+        {
+          "id": "call_bad_json",
+          "name": "stage_resources",
+          "rawArguments": "{\"files\":[\"story.rpl\""
+        }
+      ]
+    },
+    {
+      "note": "Recover from format error feedback and report a clean unsupported blocker with required evidence.",
+      "reasoningId": "rs_retry_2",
+      "usage": { "inputTokens": 3800, "outputTokens": 110, "cachedTokens": 2800 },
+      "calls": [
+        {
+          "id": "call_blocker",
+          "name": "report_blocker",
+          "arguments": {
+            "kind": "unsupported",
+            "canContinueLocally": false,
+            "evidence": "Synthetic binary probe confirmed proprietary container format with no local decryption route.",
+            "summary": "Synthetic replay verified clean unsupported stop after invalid tool-batch recovery.",
+            "reason": "Synthetic proprietary format intentionally left unimplemented in retry regression test.",
+            "nextAction": "Provide format specification before retrying."
+          }
+        }
+      ]
+    }
+  ]
+}

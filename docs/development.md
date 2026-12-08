@@ -90,6 +90,24 @@ cargo run -p gamel10n-core -- --data-directory 'D:\GameL10n Data' audit
 
 `tool` 执行适配器协议请求，`audit` 只读核对已有项目与提取缓存。更多命令见 `cargo run -p gamel10n-core -- --help`。
 
+### 智能适配回放回归
+
+```powershell
+cargo test -p gamel10n-core --test adaptation_replay --locked
+```
+
+回放测试通过本地 SSE 模拟服务（支持 `ChatCompletions` 与 `Responses` 协议）和极简声明式剧本（`crates/core/tests/fixtures/adaptation_replay/*.json`），使用纯合成样本经 `Application` 正式识别、续接、修复与取消入口执行真实宿主与工具流程。验证重点是工具参数与返回契约、自动诊断与组件推荐、历史压缩与预算续接证据留存、多工具批次调度与空工具续推、子解释器并行与校验上下文复用、`probeReads` 分片探测、取消清理，以及修复前后文本 ID 和已有译文稳定；不做脆性的全量提示词或会话快照比对。
+
+需要从真实项目日志沉淀新的宿主回归时，用脚本提取最小调用序列后再改配纯合成样本，不提交真实游戏文件或完整会话快照：
+
+```powershell
+./scripts/run-dev.cmd python scripts/extract-adaptation-replay.py --project 'D:\GameL10n Data\games\项目ID' --output crates/core/tests/fixtures/adaptation_replay/case.json --purpose '回归目标说明'
+```
+
+提取脚本仅读取已提交历史前缀（`historyStorage.bytes`）或旧内嵌消息，去重压缩尾段并剥离加密 reasoning 与工具输出。[剧本提取脚本](../scripts/extract-adaptation-replay.py) · [回放测试入口](../crates/core/tests/adaptation_replay/main.rs)
+
+**测试边界**：固定响应回放只验证宿主在既定固定模型输出下的契约、上下文、调度与数据稳定性，不评估真实模型能力、提示词效果或实际 Token 消耗。真实模型与效率对照需单独用真实样本对比验证。
+
 ## GitHub 发布
 
 在 [CHANGELOG.md](../CHANGELOG.md) 整理 `[X.Y.Z]` 的变更条目。提交后推送 `vX.Y.Z` 发布正式版，推送 `vX.Y.Z-rcN` 发布候选版。自动发布仅构建 Windows x64 ZIP。

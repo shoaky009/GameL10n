@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "purpose": "End-to-end replay verifying automatic PSB sample trial recommending kirikiri-scn-parallel, use_engine_reference pinning, probeReads two-round offset probing, InterpreterPoolExecutor subinterpreter parallel extract/build, validation-units context reuse, and write_file(testArguments) automatic host test_adapter.",
+  "protocol": "Responses",
+  "turns": [
+    {
+      "note": "Stage both synthetic PSB archives and companion executable.",
+      "reasoningId": "rs_pscn_1",
+      "usage": { "inputTokens": 3200, "outputTokens": 70, "cachedTokens": 0 },
+      "calls": [
+        {
+          "id": "pscn_stage",
+          "name": "stage_resources",
+          "arguments": {
+            "files": ["data.psbpack", "patch.psbpack", "GameHost.bin"]
+          }
+        }
+      ]
+    },
+    {
+      "note": "Decode one synthetic PSB member to work/sample_a.scn and write a structured report so host builtinSamples auto-trials kirikiri-scn-text and recommends kirikiri-scn-parallel.",
+      "reasoningId": "rs_pscn_2",
+      "usage": { "inputTokens": 4200, "outputTokens": 140, "cachedTokens": 2800 },
+      "calls": [
+        {
+          "id": "pscn_probe",
+          "name": "run_engine_python",
+          "arguments": {
+            "script": "work/decode_sample.py",
+            "reportFile": "work/decode_report.json",
+            "content": "import struct\nexe = resource_paths['GameHost.bin'].read_bytes()\ntag = exe[0x20000:0x20011]\nassert tag.startswith(b'REPLAY_SCN_KEY='), tag\nkey = int(tag.split(b'=')[1], 16)\nraw = resource_paths['data.psbpack'].read_bytes()\nassert raw[:4] == b'PPK1'\npos = 8\nnlen = struct.unpack_from('<H', raw, pos)[0]; pos += 2\nname = raw[pos:pos + nlen].decode('utf-8'); pos += nlen\ndlen = struct.unpack_from('<I', raw, pos)[0]; pos += 4\ndecoded = bytes(b ^ key for b in raw[pos:pos + dlen])\nsave_sample('work/sample_a.scn', decoded)\nwrite_report(status='completed', tested=1, matched=1, summary=f'Decoded {name} ({len(decoded)} bytes) with key 0x{key:02x}')\nprint('DECODED', name, len(decoded))\n"
+          }
+        }
+      ]
+    },
+    {
+      "note": "Copy kirikiri-scn-text, host-recommended kirikiri-scn-parallel, and validation-units.",
+      "reasoningId": "rs_pscn_3",
+      "usage": { "inputTokens": 6200, "outputTokens": 80, "cachedTokens": 3900 },
+      "calls": [
+        {
+          "id": "pscn_copy",
+          "name": "copy_adapter_components",
+          "arguments": {
+            "ids": ["kirikiri-scn-text", "kirikiri-scn-parallel", "validation-units"]
+          }
+        }
+      ]
+    },
+    {
+      "note": "Pin GalTransl engine reference ZIP required by kirikiri-scn-text inside subinterpreters.",
+      "reasoningId": "rs_pscn_4",
+      "usage": { "inputTokens": 7800, "outputTokens": 50, "cachedTokens": 5800 },
+      "calls": [
+        {
+          "id": "pscn_ref",
+          "name": "use_engine_reference",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "note": "Write top-level parallel worker module and adapter entry with testArguments so host automatically runs test_adapter.",
+      "reasoningId": "rs_pscn_5",
+      "usage": { "inputTokens": 8600, "outputTokens": 680, "cachedTokens": 7400 },
+      "calls": [
+        {
+          "id": "pscn_write_scenes",
+          "name": "write_file",
+          "arguments": {
+            "path": "src/scenes.py",
+            "content": "import sys\nfrom tools.kirikiri_scn_text import SceneText, tokens, build_scene_task\n\ndef extract_task(task):\n    volume, name, data = task\n    scene = SceneText.try_open(data)\n    if scene is None:\n        return volume, name, [], id(sys.modules)\n    fields = [(p, t, k, tokens(t)) for p, t, k, _ in scene.fields if t and t.strip()]\n    return volume, name, fields, id(sys.modules)\n\ndef rebuild_task(task):\n    volume, name, data, edits = task\n    return build_scene_task((volume, name, data, edits, {}))\n"
+          }
+        },
+        {
+          "id": "pscn_write_adapter",
+          "name": "write_file",
+          "arguments": {
+            "path": "src/adapter.py",
+            "testArguments": {
+              "kind": "engine",
+              "key": "replay-parallel-scn",
+              "name": "Replay Parallel SCN",
+              "resourcePatterns": ["data.psbpack", "patch.psbpack", "GameHost.bin"]
+            },
+            "content": "import concurrent.futures\nimport json\nimport os\nimport shutil\nimport struct\nimport sys\nfrom pathlib import Path\nfrom scenes import extract_task, rebuild_task\nfrom tools.kirikiri_scn_parallel import map_scene_tasks\nfrom tools.validation_units import run_with_validation_context\n\nMAGIC = b'PPK1'\nKEY_OFFSET = 0x20000\nKEY_PREFIX = b'REPLAY_SCN_KEY='\n\ndef read_key(key_path):\n    with Path(key_path).open('rb') as stream:\n        stream.seek(KEY_OFFSET)\n        tag = stream.read(17)\n    if not tag.startswith(KEY_PREFIX):\n        raise ValueError('Missing key tag in GameHost.bin')\n    return int(tag[len(KEY_PREFIX):], 16)\n\ndef read_pack(path, key):\n    raw = Path(path).read_bytes()\n    if raw[:4] != MAGIC:\n        raise ValueError(f'Invalid pack header: {path}')\n    count = struct.unpack_from('<I', raw, 4)[0]\n    pos = 8\n    members = []\n    for _ in range(count):\n        nlen = struct.unpack_from('<H', raw, pos)[0]; pos += 2\n        name = raw[pos:pos + nlen].decode('utf-8'); pos += nlen\n        dlen = struct.unpack_from('<I', raw, pos)[0]; pos += 4\n        enc = raw[pos:pos + dlen]; pos += dlen\n        members.append((name, bytes(b ^ key for b in enc)))\n    return members\n\ndef write_pack(path, members, key):\n    out = bytearray(MAGIC + struct.pack('<I', len(members)))\n    for name, data in members:\n        nb = name.encode('utf-8')\n        out.extend(struct.pack('<H', len(nb)))\n        out.extend(nb)\n        out.extend(struct.pack('<I', len(data)))\n        out.extend(bytes(b ^ key for b in data))\n    Path(path).parent.mkdir(parents=True, exist_ok=True)\n    Path(path).write_bytes(bytes(out))\n\ndef probe(req):\n    root = Path(req['sourceDirectory'])\n    paths = req.get('resourceFiles', [])\n    archives = sorted(p for p in paths if p.lower().endswith('.psbpack') and (root / p).read_bytes()[:4] == MAGIC)\n    companions = [p for p in paths if p.lower().endswith('.bin') and (root / p).read_bytes()[:4] == b'GHST']\n    if not archives or not companions:\n        return {'probe': None}\n    ranges = {item['path']: item for item in req.get('probeRanges', [])}\n    needed = [\n        {'path': p, 'offset': KEY_OFFSET, 'length': 17}\n        for p in companions\n        for f in req.get('probeFiles', [])\n        if f['path'] == p and f['length'] >= KEY_OFFSET + 17 and p not in ranges\n    ]\n    if needed:\n        return {'probeReads': needed}\n    matched = [p for p in companions if p in ranges and Path(ranges[p]['dataPath']).read_bytes().startswith(KEY_PREFIX)]\n    if len(matched) != 1:\n        return {'probe': None}\n    key_file = matched[0]\n    return {\n        'probe': {\n            'engineId': 'replay-parallel-scn',\n            'adapterId': 'engine.replay-parallel-scn',\n            'adapterVersion': '1',\n            'description': 'Synthetic parallel PSB/SCN replay adapter',\n            'requiredFiles': archives + [key_file],\n            'buildHints': {'keyFile': key_file, 'acceptsUnchangedBuild': True},\n        }\n    }\n\ndef split_inputs(req):\n    paths = req['resourceFiles']\n    key_file = req.get('buildHints', {}).get('keyFile')\n    if not key_file:\n        key_file = next(p for p in paths if p.lower().endswith('.bin'))\n    archives = sorted(p for p in paths if p.lower().endswith('.psbpack'))\n    return key_file, archives\n\ndef extract(req):\n    root = Path(req['sourceDirectory'])\n    key_file, archives = split_inputs(req)\n    key = read_key(root / key_file)\n    tasks = []\n    for vol in archives:\n        for name, data in read_pack(root / vol, key):\n            tasks.append((vol, name, data))\n    units = []\n    worker_mod_ids = set()\n    for vol, name, fields, mod_id in map_scene_tasks(extract_task, iter(tasks), len(tasks)):\n        worker_mod_ids.add(mod_id)\n        for path, text, kind, tok in fields:\n            loc = f'{name}/{path}'\n            units.append({\n                'id': f'{vol}:{loc}',\n                'resourcePath': vol,\n                'locator': loc,\n                'sourceText': text,\n                'context': name,\n                'speaker': None,\n                'kind': kind,\n                'protectedTokens': tok,\n            })\n    if len(tasks) > 1 and hasattr(concurrent.futures, 'InterpreterPoolExecutor') and (os.process_cpu_count() or 1) > 1:\n        if not any(mid != id(sys.modules) for mid in worker_mod_ids):\n            raise RuntimeError('Expected kirikiri-scn-parallel to execute inside subinterpreters')\n    return {'units': units}\n\ndef build(req):\n    root, out = Path(req['sourceDirectory']), Path(req['outputDirectory'])\n    out.mkdir(parents=True, exist_ok=True)\n    key_file, archives = split_inputs(req)\n    key = read_key(root / key_file)\n    trans = json.loads(Path(req['translationsFile']).read_text(encoding='utf-8')) if req.get('translationsFile') else (req.get('translations') or {})\n    all_members = {vol: read_pack(root / vol, key) for vol in archives}\n    grouped = {}\n    seen = set()\n    for vol, members in all_members.items():\n        for name, data in members:\n            prefix = f'{vol}:{name}/'\n            edits = {k[len(prefix):]: v for k, v in trans.items() if k.startswith(prefix)}\n            if edits:\n                grouped[(vol, name)] = (data, edits)\n                seen.update(prefix + k for k in edits)\n    unknown = set(trans) - seen\n    if unknown:\n        raise ValueError('Unknown text ID: ' + next(iter(unknown)))\n    tasks = ((vol, name, data, edits) for (vol, name), (data, edits) in grouped.items())\n    changed_members = {vol: {} for vol in archives}\n    for vol, name, rebuilt in map_scene_tasks(rebuild_task, tasks, len(grouped)):\n        if rebuilt is not None:\n            changed_members[vol][name] = rebuilt\n    for vol in archives:\n        src, dst = root / vol, out / vol\n        dst.parent.mkdir(parents=True, exist_ok=True)\n        if not changed_members[vol]:\n            shutil.copyfile(src, dst)\n        else:\n            updated = [(name, changed_members[vol].get(name, data)) for name, data in all_members[vol]]\n            write_pack(dst, updated, key)\n    (out / key_file).parent.mkdir(parents=True, exist_ok=True)\n    shutil.copyfile(root / key_file, out / key_file)\n    return {'files': archives + [key_file], 'mode': 'replace'}\n\ndef validate(req, context):\n    translations = context['translations'] if context is not None else (json.loads(Path(req['translationsFile']).read_text(encoding='utf-8')) if req.get('translationsFile') else (req.get('translations') or {}))\n    if len(translations) >= 500 and context is None:\n        return {'passed': False, 'issues': [{'code': 'missing-validation-context', 'message': 'Host did not pass validationContextFile during full verification'}], 'runtimeStatus': 'not-tested'}\n    if context is not None:\n        actual = {u['id']: u['sourceText'] for u in context['outputUnits']}\n    else:\n        actual = {u['id']: u['sourceText'] for u in extract({**req, 'sourceDirectory': req['outputDirectory'], 'resourceFiles': req['outputFiles']})['units']}\n    issues = [{'code': 'text-mismatch', 'message': 'Re-extracted translation mismatch', 'unitId': k} for k, v in translations.items() if actual.get(k) != v]\n    return {'passed': not issues, 'issues': issues, 'runtimeStatus': 'not-tested'}\n\ndef dispatch(req, context):\n    op = req['operation']\n    if op == 'probe': return {'protocolVersion': 1, 'success': True, **probe(req)}\n    if op == 'extract': return {'protocolVersion': 1, 'success': True, 'extraction': extract(req)}\n    if op == 'build': return {'protocolVersion': 1, 'success': True, 'build': build(req)}\n    if op == 'validate': return {'protocolVersion': 1, 'success': True, 'validation': validate(req, context)}\n    raise ValueError('Unsupported operation')\n\ndef main():\n    req = json.load(sys.stdin)\n    try:\n        res = run_with_validation_context(req, dispatch)\n    except Exception as exc:\n        res = {'protocolVersion': 1, 'success': False, 'error': str(exc)}\n    if req.get('responseFile'):\n        Path(req['responseFile']).write_text(json.dumps(res, ensure_ascii=False), encoding='utf-8')\n    else:\n        json.dump(res, sys.stdout, ensure_ascii=False)\n\nif __name__ == '__main__':\n    main()\n"
+          }
+        }
+      ]
+    },
+    {
+      "note": "Finish publication after automatic host test_adapter passes.",
+      "reasoningId": "rs_pscn_6",
+      "usage": { "inputTokens": 9800, "outputTokens": 70, "cachedTokens": 8400 },
+      "calls": [
+        {
+          "id": "pscn_finish",
+          "name": "finish",
+          "arguments": {
+            "summary": "Parallel SCN adapter verified through auto-recommendation, probeReads, InterpreterPoolExecutor, and validation-units."
+          }
+        }
+      ]
+    }
+  ]
+}
