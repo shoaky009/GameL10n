@@ -1406,21 +1406,28 @@ fn archive_index_source_identity(path: &Path, inspection: &crate::adaptation_ass
     Ok(hash_text(&json!([path, metadata.len(), metadata.modified()?, crate::adaptation_context::DISCOVERY_REVISION, components::archive_index_version(inspection)?]).to_string()))
 }
 
+fn template_trials_disabled(
+    service: &EngineService,
+    matches: impl Fn(&ArchiveTemplate) -> bool,
+) -> bool {
+    // Component-only formats have no independently selectable adapter family.
+    let mut templates = ARCHIVE_TEMPLATES
+        .iter()
+        .filter(|template| matches(template))
+        .peekable();
+    templates.peek().is_some()
+        && templates.all(|template| {
+            service.disabled_families.contains(&format!("template.{}", template.id))
+        })
+}
+
 fn archive_trial_disabled(service: &EngineService, format: &str) -> bool {
     if crate::vntextpatch::FORMATS.contains(&format) {
         return service
             .disabled_families
             .contains(&crate::vntextpatch::adapter_id(format));
     }
-    // Component-only formats have no independently selectable adapter family.
-    let mut templates = ARCHIVE_TEMPLATES
-        .iter()
-        .filter(|template| template.format == format)
-        .peekable();
-    templates.peek().is_some()
-        && templates.all(|template| {
-            service.disabled_families.contains(&format!("template.{}", template.id))
-        })
+    template_trials_disabled(service, |template| template.format == format)
 }
 
 async fn inspect_archive_samples(
@@ -1763,7 +1770,12 @@ pub(super) async fn run_trials(
     let outcome=async{
         for component in declared_components {
             let id = text(&component, "id")?;
-            if service.disabled_families.contains(&format!("engine.{id}")) {
+            if template_trials_disabled(service, |template| template.uses_sample_component(id)) {
+                state.preparation_skips.push(preparation_skip(
+                    "script-trial",
+                    "family-disabled",
+                    json!({"componentId":id}),
+                ));
                 continue;
             }
             for file in component["sampleFiles"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -3702,6 +3714,36 @@ for name in select_script_samples({key: tree.keys() for key, tree in trees.items
             original
         );
         assert_eq!(coverage_list(&state, "runtimeChecks"), vec![RUNTIME_CHECK]);
+    }
+
+    #[tokio::test]
+    async fn disabled_template_families_skip_component_trials() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) =
+            fixture(root.path(), "NekoSDK", "scene.txt");
+        let service = service.with_disabled_families([
+            "template.nekopack4a-advscript2".into(),
+            "template.system4-ain-msg1".into(),
+        ]);
+        assert!(template_trials_disabled(&service, |template| {
+            template.uses_sample_component("system4-ain")
+        }));
+        assert!(!template_trials_disabled(&service, |template| {
+            template.uses_sample_component("kaguya-tblstr")
+        }));
+        fs::write(request.game_directory.join("scene.txt"), b"NEKOSDK_ADVSCRIPT2\0").unwrap();
+        state.extra.insert("builtinDiscovery".into(), json!({
+            "components":[{"id":"nekosdk-script","sampleFiles":["scene.txt"]}]
+        }));
+        run_trials(
+            &service, &request, &workspace, &mut state,
+            &workspace.join("session.json"), &CancellationToken::new(), None,
+        ).await.unwrap();
+        assert_eq!(state.sample_checks.checks, 0);
+        assert!(!state.extra.contains_key("builtinTrials"));
+        assert!(state.preparation_skips.iter().any(|skip| {
+            skip["code"] == "family-disabled" && skip["details"]["componentId"] == "nekosdk-script"
+        }));
     }
 
     #[tokio::test]

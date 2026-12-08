@@ -593,6 +593,12 @@ pub(crate) struct ArchiveTemplate {
     pub(crate) limitations: &'static str,
 }
 
+impl ArchiveTemplate {
+    pub(crate) fn uses_sample_component(&self, id: &str) -> bool {
+        self.script_component == Some(id) || self.sample_component == Some(id)
+    }
+}
+
 pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
     ArchiveTemplate {
         id: SYSTEM4_AIN_TEMPLATE,
