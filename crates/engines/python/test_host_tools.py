@@ -167,6 +167,17 @@ raise ValueError('later experiment failed')
         self.assertEqual(result['writtenFiles'], ['work/scene.scn'])
         self.assertIn('later experiment failed', result['stderr'])
 
+    def test_named_output_samples_do_not_require_a_matching_extension(self):
+        result = self.execute('run', script='work/decode.py', sampleFileNames=['story', 'table.arc'], content='''
+from pathlib import Path
+Path('work/STORY').write_bytes(b'story')
+Path('work/Table.ARC').write_bytes(b'table')
+Path('work/other.arc').write_bytes(b'other')
+''')
+        self.assertTrue(result['success'], result)
+        self.assertEqual(result['writtenFiles'], ['work/STORY', 'work/Table.ARC'])
+        self.assertFalse(result['writtenFilesPartial'])
+
     def test_memory_samples_are_registered_from_nested_working_directories(self):
         result = self.execute('run', script='work/decode.py', workingDirectory='work/nested', content='''
 assert save_sample('work/samples/scene.bin', memoryview(b'PSB sample')) == 'work/samples/scene.bin'

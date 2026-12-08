@@ -1,5 +1,5 @@
 //! Bounded recognition rules and sample descriptions supplied by engine families.
-use super::{diagnostic, priority, warn};
+use super::{diagnostic, kirikiri, priority, warn};
 use crate::{EngineError, discovery::resolve_relative};
 use serde_json::{Value, json};
 use std::{
@@ -95,7 +95,9 @@ pub(super) const EXTENSION_HINTS: &[ExtensionHint] = &[
 ];
 
 pub(super) fn wants_file(name: &str, ext: &str) -> bool {
-    matches!(ext, "scn" | "psb" | "script" | "swf" | "ain")
+    matches!(ext, "swf" | "ain")
+        || component_sample_extensions().any(|extension| extension == ext)
+        || component_sample_names().any(|known| known.eq_ignore_ascii_case(name))
         || name == "scpack.idx"
         || name.rsplit_once(".pfs.").is_some_and(|(_, suffix)| {
             suffix.len() == 3 && suffix.bytes().all(|byte| byte.is_ascii_digit())
@@ -197,6 +199,8 @@ enum Claim {
 }
 
 struct SampleRule {
+    component_extensions: &'static [&'static str],
+    component_names: &'static [&'static str],
     matches: fn(&FileSample<'_>) -> bool,
     limit: usize,
     claim: Claim,
@@ -208,6 +212,19 @@ struct SampleRule {
 // and format tables below can contribute independently to the same resource.
 const SAMPLE_RULES: &[SampleRule] = &[
     SampleRule {
+        component_extensions: &[],
+        component_names: &[kirikiri::DIALOGUE_FONT_FILE_NAME],
+        matches: |s| kirikiri::is_dialogue_font_sample(s.path, s.head),
+        limit: usize::MAX,
+        claim: Claim::None,
+        terminal: false,
+        describe: |samples, report| report.components.extend(
+            samples.iter().map(|path| kirikiri::describe_dialogue_font_sample(path)),
+        ),
+    },
+    SampleRule {
+        component_extensions: &["scn", "psb"],
+        component_names: &[],
         matches: |s| s.head.starts_with(b"PSB\0"),
         limit: 2,
         claim: Claim::Always,
@@ -215,6 +232,8 @@ const SAMPLE_RULES: &[SampleRule] = &[
         describe: describe_scn,
     },
     SampleRule {
+        component_extensions: &[],
+        component_names: &[],
         matches: |s| {
             [
                 b"NEKOPACK4A".as_slice(),
@@ -230,6 +249,8 @@ const SAMPLE_RULES: &[SampleRule] = &[
         describe: describe_neko,
     },
     SampleRule {
+        component_extensions: &[],
+        component_names: &[],
         matches: |s| {
             s.extension == "swf"
                 && s.head.len() >= 8
@@ -242,6 +263,8 @@ const SAMPLE_RULES: &[SampleRule] = &[
         describe: describe_flash,
     },
     SampleRule {
+        component_extensions: &[],
+        component_names: &[],
         matches: |s| s.extension == "ain" && s.head.starts_with(b"AI2\0"),
         limit: 4,
         claim: Claim::None,
@@ -249,6 +272,8 @@ const SAMPLE_RULES: &[SampleRule] = &[
         describe: describe_ain,
     },
     SampleRule {
+        component_extensions: &[],
+        component_names: &[],
         matches: |s| s.head.starts_with(b"pf8"),
         limit: 2,
         claim: Claim::None,
@@ -258,6 +283,8 @@ const SAMPLE_RULES: &[SampleRule] = &[
         },
     },
     SampleRule {
+        component_extensions: &[],
+        component_names: &[],
         matches: |s| s.head.starts_with(b"BSScript Rev.6\0"),
         limit: 4,
         claim: Claim::Always,
@@ -265,6 +292,8 @@ const SAMPLE_RULES: &[SampleRule] = &[
         describe: describe_bsscript,
     },
     SampleRule {
+        component_extensions: &["txt"],
+        component_names: &[],
         matches: |s| s.head.starts_with(b"NEKOSDK_ADVSCRIPT2\0"),
         limit: 4,
         claim: Claim::None,
@@ -272,6 +301,8 @@ const SAMPLE_RULES: &[SampleRule] = &[
         describe: describe_nekosdk,
     },
     SampleRule {
+        component_extensions: &["mes"],
+        component_names: &[],
         matches: |s| s.extension == "mes" && ai5v_dictionary_header(s.head),
         limit: 2,
         claim: Claim::None,
@@ -279,6 +310,8 @@ const SAMPLE_RULES: &[SampleRule] = &[
         describe: describe_ai5v,
     },
     SampleRule {
+        component_extensions: &[],
+        component_names: &[],
         matches: |s| s.extension == "dat" && whale_dat_header(s.head),
         limit: 4,
         claim: Claim::Retained,
@@ -286,6 +319,8 @@ const SAMPLE_RULES: &[SampleRule] = &[
         describe: describe_whale,
     },
     SampleRule {
+        component_extensions: &["script"],
+        component_names: &[],
         matches: |s| {
             s.extension == "script"
                 && !s.head.is_empty()
@@ -303,6 +338,18 @@ const SAMPLE_RULES: &[SampleRule] = &[
         describe: describe_whale_script,
     },
 ];
+
+pub(super) fn component_sample_extensions() -> impl Iterator<Item = &'static str> {
+    SAMPLE_RULES
+        .iter()
+        .flat_map(|rule| rule.component_extensions.iter().copied())
+}
+
+pub(super) fn component_sample_names() -> impl Iterator<Item = &'static str> {
+    SAMPLE_RULES
+        .iter()
+        .flat_map(|rule| rule.component_names.iter().copied())
+}
 
 struct ArchiveRule {
     format: &'static str,

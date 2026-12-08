@@ -24,7 +24,7 @@ pub(crate) use families::{
 };
 mod resource_routes;
 
-pub(crate) const DISCOVERY_REVISION: u64 = 27;
+pub(crate) const DISCOVERY_REVISION: u64 = 28;
 const GENERIC: &[&str] = &[
     "", "dat", "txt", "bin", "map", "s", "sc", "src", "nut", "tjs",
 ];
@@ -75,6 +75,36 @@ pub(crate) fn builtin_catalog() -> Vec<Value> {
         }).collect();
         json!({"id":adapter_id(format.key),"version":ADAPTER_VERSION,"format":format.key,"name":format.name,"extensions":extensions,"companions":companions})
     }).collect()
+}
+
+pub(crate) struct SampleOutputPatterns {
+    pub extensions: BTreeSet<String>,
+    pub file_names: BTreeSet<String>,
+}
+
+pub(crate) fn sample_output_patterns() -> Result<SampleOutputPatterns, EngineError> {
+    let extension_key = |extension: &str| {
+        if extension.is_empty() {
+            String::new()
+        } else {
+            format!(".{}", extension.to_ascii_lowercase())
+        }
+    };
+    let mut extensions: BTreeSet<_> = BUILTIN_FORMATS
+        .iter()
+        .filter(|format| crate::vntextpatch::FORMATS.contains(&format.key))
+        .flat_map(|format| format.extensions.iter().copied())
+        .chain(families::component_sample_extensions())
+        .map(extension_key)
+        .collect();
+    let mut file_names: BTreeSet<_> = families::component_sample_names()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    for (_, discovery) in crate::adaptation::components::sample_discoveries()? {
+        extensions.extend(discovery.extensions.iter().map(|extension| extension_key(extension)));
+        file_names.extend(discovery.file_names.iter().map(|name| name.to_ascii_lowercase()));
+    }
+    Ok(SampleOutputPatterns { extensions, file_names })
 }
 
 fn extension(path: &str) -> String {
@@ -266,6 +296,7 @@ fn inspect_builtin_files(
         );
     }
     let mut pending = Vec::new();
+    let sample_discoveries = crate::adaptation::components::sample_discoveries()?;
     if let Some(selected) = selected {
         for file in selected {
             if !inputs.file(root, file)?.is_file() {
@@ -362,6 +393,7 @@ fn inspect_builtin_files(
                 let ext = extension(&name);
                 if families::wants_file(&name, &ext)
                     || resource_routes::wants_file(&name, &ext)
+                    || sample_discoveries.iter().any(|(_, discovery)| discovery.wants_file(&name, &ext))
                     || families::CONTAINER_EXTENSIONS.contains(&ext.as_str())
                     || BUILTIN_FORMATS
                         .iter()
@@ -427,8 +459,6 @@ fn inspect_builtin_files(
     let mut candidates = BTreeMap::new();
     let mut identified = BTreeSet::new();
     let mut supplemental_samples = families::Samples::default();
-    let mut components = Vec::new();
-    let sample_discoveries = crate::adaptation::components::sample_discoveries()?;
     let mut declared_samples = BTreeMap::<String, Vec<String>>::new();
     let mut resource_routes = resource_routes::Routes::default();
     for (_, path) in samples {
@@ -475,9 +505,6 @@ fn inspect_builtin_files(
         if resource_routes.observe(path, &ext, &head, &tail, length) {
             identified.insert(path.to_lowercase());
             continue;
-        }
-        if let Some(component) = kirikiri::dialogue_font_sample(path, &head) {
-            components.push(component);
         }
         let (claimed, terminal) = supplemental_samples.observe(path, &ext, &head);
         if claimed {
@@ -567,7 +594,6 @@ fn inspect_builtin_files(
     });
     let mut supplemental_report = families::SupplementalReport {
         candidates: ordered.into_iter().take(6).map(Candidate::value).collect(),
-        components,
         ..Default::default()
     };
     supplemental_samples.finish(

@@ -802,6 +802,7 @@ sys.dont_write_bytecode = True
 sample_root = os.environ.get('GAMEL10N_SAMPLE_ROOT')
 sample_output = os.environ.get('GAMEL10N_SAMPLE_FILES')
 sample_extensions = set(json.loads(os.environ.get('GAMEL10N_SAMPLE_EXTENSIONS', '[]')))
+sample_file_names = set(json.loads(os.environ.get('GAMEL10N_SAMPLE_FILE_NAMES', '[]')))
 written_files = {}
 written_bytes = 0
 written_partial = False
@@ -849,7 +850,7 @@ def save_sample(path, data):
 
 def record_sample(event, args):
     global written_bytes, written_partial
-    if not sample_root or not sample_extensions:
+    if not sample_root or not (sample_extensions or sample_file_names):
         return
     if event == 'open' and len(args) == 3:
         path, mode, flags = args
@@ -863,7 +864,8 @@ def record_sample(event, args):
         return
     try:
         path = os.fsdecode(path)
-        if Path(path).suffix.lower() not in sample_extensions:
+        file = Path(path)
+        if file.suffix.lower() not in sample_extensions and file.name.lower() not in sample_file_names:
             return
         relative = os.path.relpath(os.path.abspath(path), sample_root).replace(os.sep, '/')
         if relative.split('/')[0] not in ('work', 'resources'):
@@ -941,6 +943,11 @@ def run(request):
     if (not isinstance(sample_extensions, list) or len(sample_extensions) > 64
             or any(not isinstance(ext, str) or len(ext) > 16 for ext in sample_extensions)):
         raise ValueError('样本扩展名列表无效。')
+    sample_file_names = request.get('sampleFileNames', [])
+    if (not isinstance(sample_file_names, list) or len(sample_file_names) > 64
+            or any(not isinstance(name, str) or not name or len(name.encode('utf-8')) > 512
+                   or '/' in name or '\\' in name for name in sample_file_names)):
+        raise ValueError('样本文件名列表无效。')
     report = request.get('reportFile')
     previous_report = None
     if report is not None:
@@ -997,7 +1004,8 @@ def run(request):
     environment = os.environ.copy()
     environment.pop('GAMEL10N_REPORT_FILE', None)
     environment.pop('GAMEL10N_QUESTION_ID', None)
-    for name in ('GAMEL10N_SAMPLE_ROOT', 'GAMEL10N_SAMPLE_FILES', 'GAMEL10N_SAMPLE_EXTENSIONS'):
+    for name in ('GAMEL10N_SAMPLE_ROOT', 'GAMEL10N_SAMPLE_FILES', 'GAMEL10N_SAMPLE_EXTENSIONS',
+                 'GAMEL10N_SAMPLE_FILE_NAMES'):
         environment.pop(name, None)
     paths = request.get('toolPaths') or {}
     for field, name in (('glyphRasterizer', 'GAMEL10N_GLYPH_RASTERIZER'), ('glyphFont', 'GAMEL10N_GLYPH_FONT')):
@@ -1022,7 +1030,8 @@ def run(request):
             paths=request.get('resourcePaths', {}))), encoding='utf8')
         environment['GAMEL10N_RESOURCE_INPUTS'] = str(input_path)
         environment.update(GAMEL10N_SAMPLE_ROOT=str(workspace), GAMEL10N_SAMPLE_FILES=str(sample_path),
-                           GAMEL10N_SAMPLE_EXTENSIONS=json.dumps(sample_extensions))
+                           GAMEL10N_SAMPLE_EXTENSIONS=json.dumps(sample_extensions),
+                           GAMEL10N_SAMPLE_FILE_NAMES=json.dumps(sample_file_names))
         result = run_process([sys.executable, '-I', '-B', '-X', 'utf8', '-c', code, *target, *arguments], workspace, request, environment)
         if sample_path.is_file():
             try:

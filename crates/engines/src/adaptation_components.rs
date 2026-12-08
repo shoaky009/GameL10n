@@ -53,20 +53,31 @@ struct Component {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SampleDiscovery {
-    file_names: Vec<String>,
+    #[serde(default)]
+    pub(crate) file_names: Vec<String>,
+    #[serde(default)]
+    pub(crate) extensions: Vec<String>,
     magic_hex: Option<String>,
     #[serde(default)]
     companions: BTreeMap<String, String>,
 }
 
 impl SampleDiscovery {
-    pub(crate) fn matches(&self, file: &str, header: &[u8]) -> bool {
-        let Some(name) = Path::new(file).file_name().and_then(|name| name.to_str()) else {
-            return false;
-        };
+    pub(crate) fn wants_file(&self, name: &str, extension: &str) -> bool {
         self.file_names
             .iter()
             .any(|known| known.eq_ignore_ascii_case(name))
+            || self.extensions
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(extension))
+    }
+
+    pub(crate) fn matches(&self, file: &str, header: &[u8]) -> bool {
+        let path = Path::new(file);
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        self.wants_file(name, path.extension().and_then(|ext| ext.to_str()).unwrap_or(""))
             && self.magic_hex.as_ref().is_none_or(|magic| {
                 magic.len() % 2 == 0
                     && header.get(..magic.len() / 2).is_some_and(|prefix| {
@@ -2093,6 +2104,21 @@ mod tests {
                 .iter()
                 .any(|file| file.path.ends_with(".cs"))
         );
+    }
+
+    #[test]
+    fn declared_sample_paths_match_names_or_extensions_before_checking_magic() {
+        let discovery: SampleDiscovery = serde_json::from_value(json!({
+            "fileNames":["STORY"],
+            "extensions":["storydata"],
+            "magicHex":"55463031",
+        })).unwrap();
+        assert!(discovery.wants_file("story", ""));
+        assert!(discovery.wants_file("part.StoryData", "StoryData"));
+        assert!(discovery.matches("nested/STORY", b"UF01payload"));
+        assert!(discovery.matches("nested/part.StoryData", b"UF01payload"));
+        assert!(!discovery.matches("nested/part.StoryData", b"other"));
+        assert!(!discovery.matches("nested/other", b"UF01payload"));
     }
 
     #[test]

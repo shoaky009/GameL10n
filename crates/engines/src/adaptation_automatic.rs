@@ -587,19 +587,6 @@ pub(super) fn sample_files(workspace: &Path, args: &Value) -> Result<Vec<String>
     Ok(files)
 }
 
-pub(super) fn sample_extensions() -> Vec<String> {
-    let mut extensions: BTreeSet<_> = crate::adaptation_context::builtin_catalog()
-        .into_iter()
-        .filter(|format| {
-            crate::vntextpatch::FORMATS.contains(&format["format"].as_str().unwrap_or(""))
-        })
-        .flat_map(|format| format["extensions"].as_array().cloned().unwrap_or_default())
-        .filter_map(|extension| extension.as_str().map(str::to_owned))
-        .collect();
-    extensions.extend([".scn".into(), ".psb".into()]);
-    extensions.into_iter().collect()
-}
-
 // Supplementary checks must not discard a completed extraction or experiment.
 pub(super) fn sample_result(outcome: Result<Value, EngineError>) -> Value {
     outcome.unwrap_or_else(|error| {
@@ -1296,12 +1283,14 @@ pub(super) async fn inspect_directory(
     let outcome = (|| {
         let root = resolve_relative(workspace, directory)?;
         let report = crate::adaptation_context::inspect_builtin_discovery(&root, cancellation)?;
+        let mut seen = BTreeSet::new();
         let files: Vec<_> = ["candidates", "components"]
             .into_iter()
             .flat_map(|key| report[key].as_array().into_iter().flatten())
             .flat_map(|candidate| candidate["sampleFiles"].as_array().into_iter().flatten())
             .filter_map(Value::as_str)
             .map(|file| format!("{directory}/{file}"))
+            .filter(|file| seen.insert(file.to_lowercase()))
             .take(MAX_TRIAL_FILES)
             .collect();
         sample_files(workspace, &json!({"sampleFiles":files}))
@@ -3054,6 +3043,29 @@ Path('work/result.json').write_text('{}', encoding='utf8')
         );
         assert_eq!(state.api_requests(), 0);
         assert!(!workspace.join("src").exists());
+    }
+
+    #[tokio::test]
+    async fn named_python_output_sample_is_checked_with_its_companion() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) =
+            fixture(root.path(), "unused", "game.arc");
+        if !service.tools.python().is_file() || service.current_reference().is_err() {
+            return;
+        }
+        let result = service.adaptation_tool(
+            &request, &workspace, &mut state, "run_engine_python",
+            &json!({
+                "script":"work/decode.py",
+                "content":format!("from pathlib import Path\nPath('work/TbLsTr.ArC').write_bytes(bytes({:?}))\nPath('work/TBLSTR.ARI').write_bytes(bytes([2, 0, 0, 0, 4, 0, 0, 0]))", paired_table())
+            }),
+            &CancellationToken::new(), None,
+        ).await.unwrap();
+        assert_eq!(result["builtinSamples"]["components"][0]["id"], "kaguya-tblstr", "{result}");
+        let trial = &result["builtinSamples"]["trials"][0];
+        assert_eq!(trial["status"], "passed", "{result}");
+        assert_eq!(trial["sourceHashes"].as_object().unwrap().len(), 2);
+        assert_eq!(state.sample_checks.sample_count, 2);
     }
 
     #[tokio::test]

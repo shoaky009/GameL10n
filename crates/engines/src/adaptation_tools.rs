@@ -465,7 +465,7 @@ pub(super) async fn run_engine_python(
     params["resourceDirectory"] = json!(request.game_directory);
     params["resourcePaths"] = json!(resource_inputs.files);
     params["resourceFiles"] = json!(resource_inputs.files.keys().collect::<Vec<_>>());
-    let mut extensions = automatic::sample_extensions();
+    let mut sample_patterns = crate::adaptation_context::sample_output_patterns()?;
     if request
         .inputs
         .font_probe_language
@@ -474,9 +474,10 @@ pub(super) async fn run_engine_python(
         .is_some()
         && !state.extra.contains_key("fontFilesChecked")
     {
-        extensions.extend(font::FONT_EXTENSIONS.iter().map(|ext| (*ext).to_owned()));
+        sample_patterns.extensions.extend(font::FONT_EXTENSIONS.iter().map(|ext| (*ext).to_owned()));
     }
-    params["sampleExtensions"] = json!(extensions);
+    params["sampleExtensions"] = json!(sample_patterns.extensions);
+    params["sampleFileNames"] = json!(sample_patterns.file_names);
     if params.get("questionId").is_none()
         && let Some(problem) = &state.decision.current_problem
     {
