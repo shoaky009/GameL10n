@@ -26,7 +26,10 @@ class FileRenderer:
         self.paths = tool_paths
 
     def glyphs(self, codes):
-        from .glyph_rasterizer import gray
+        if __package__:
+            from .glyph_rasterizer import gray
+        else:
+            from glyph_rasterizer import gray
         for g in gray(self.paths, map(chr, codes), self.size, font=self.font, face_index=self.face_index):
             advance = g["advanceX"]
             yield GlyphMetrics(g["width"], g["height"], g["originX"], g["originY"],

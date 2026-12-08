@@ -188,8 +188,11 @@ def supplement(data, codes, renderer):
 
 
 # Renderer imports are needed by the library API. The read-only CLI can inspect TFT alone.
-if __package__:
-    from .bitmap_renderer import FileRenderer as BitmapFileRenderer, GdiRenderer as BitmapGdiRenderer
+if __name__ != "__main__":
+    if __package__:
+        from .bitmap_renderer import FileRenderer as BitmapFileRenderer, GdiRenderer as BitmapGdiRenderer
+    else:
+        from bitmap_renderer import FileRenderer as BitmapFileRenderer, GdiRenderer as BitmapGdiRenderer
 
     def _tft_metrics(metrics):
         return Glyph(0, *metrics, metrics.inc_x, 0)

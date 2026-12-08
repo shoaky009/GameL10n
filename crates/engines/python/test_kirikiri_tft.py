@@ -3,6 +3,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -79,6 +80,39 @@ class TftTest(unittest.TestCase):
     def test_no_missing_glyph_is_byte_identical_without_a_renderer(self):
         raw = fixture()
         self.assertEqual(TFT.supplement(raw, [0x41, 0x43], None), raw)
+
+    def test_flat_component_import_exposes_renderers_and_glyph_metrics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            shared = ROOT / "adapters/components/shared"
+            for source in (COMPONENT, shared / "bitmap_renderer.py", shared / "glyph_rasterizer.py"):
+                shutil.copyfile(source, Path(directory) / source.name)
+            script = """
+import importlib.util
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import kirikiri_tft
+import bitmap_renderer
+import glyph_rasterizer
+
+def gray(*args, **kwargs):
+    yield dict(width=2, height=1, originX=-1, originY=3, advanceX=4, pixels=b'\\x04\\x40')
+
+glyph_rasterizer.gray = gray
+spec = importlib.util.spec_from_file_location(
+    "standalone_tft", Path(sys.argv[1]) / "kirikiri_tft.py")
+standalone = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(standalone)
+for module in (kirikiri_tft, standalone):
+    assert issubclass(module.GdiRenderer, bitmap_renderer.GdiRenderer)
+    item, pixels = module.FileRenderer("font.ttf", 24).glyph(0x4E2D)
+    assert item == module.Glyph(0, 2, 1, -1, 3, 4, 0, 4, 0)
+    assert pixels == b'\\x04\\x40'
+"""
+            process = subprocess.run([sys.executable, "-I", "-c", script, directory],
+                                     capture_output=True, text=True)
+            self.assertEqual(process.returncode, 0, process.stderr)
 
     def test_empty_glyph_keeps_its_advance(self):
         raw = single_glyph(b"", 0, 0)
