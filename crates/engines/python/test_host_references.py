@@ -99,9 +99,14 @@ class ReferenceToolsTest(unittest.TestCase):
 
     def test_eagls_reference_points_to_the_callable_script_component(self):
         archive = self.fixture([self.engine('eagls')], {'engines/eagls.md': 'EAGLS script support'})
-        result = EXECUTE(dict(operation='inspect_engine_reference', library=archive, engine='eagls'))
-        self.assertEqual(result['readySupport']['component'], 'eagls-script')
-        self.assertEqual(result['readySupport']['verifyCall']['arguments']['format'], 'eagls-script')
+        for engine in ['eagls', 'Eagls']:
+            with self.subTest(engine=engine):
+                result = EXECUTE(dict(operation='inspect_engine_reference', library=archive, engine=engine))
+                self.assertEqual(result['readySupport']['component'], 'eagls-script')
+                self.assertEqual(result['readySupport']['verifyCall']['arguments']['format'], 'eagls-script')
+        result = self.call('inspect_engine_reference', engine='Kirikiri', length=1)
+        self.assertEqual(result['readySupport']['component'], 'kirikiri-scn-text')
+        self.assertTrue(result['fontLayout'])
 
     def test_ranking_exact_alias_title_terms_weights_and_top_six(self):
         items = [self.engine(name) for name in ['only', 'x', 'alicesoft', 'alice', 'ain', 'y', 'z', 'alice-ain']]

@@ -138,7 +138,7 @@ print('original')
     def test_probe_discovers_written_samples_without_explicit_selection(self):
         (self.root / 'work/nested/read.scn').write_bytes(b'read only')
         result = self.execute('run', script='work/decode.py', workingDirectory='work/nested',
-                              sampleExtensions=['.ks', '.scn'], content='''
+                              sampleExtensions=['.KS', '.ScN'], content='''
 from pathlib import Path
 Path('read.scn').read_bytes()
 Path('台詞.ks').write_bytes(b'sample')
@@ -168,7 +168,7 @@ raise ValueError('later experiment failed')
         self.assertIn('later experiment failed', result['stderr'])
 
     def test_named_output_samples_do_not_require_a_matching_extension(self):
-        result = self.execute('run', script='work/decode.py', sampleFileNames=['story', 'table.arc'], content='''
+        result = self.execute('run', script='work/decode.py', sampleFileNames=['Story', 'TABLE.ARC'], content='''
 from pathlib import Path
 Path('work/STORY').write_bytes(b'story')
 Path('work/Table.ARC').write_bytes(b'table')

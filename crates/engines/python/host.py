@@ -423,7 +423,7 @@ def reference_rank(item, key, terms):
     identity = reference_argument(item, 'id', '')
     title = reference_argument(item, 'title', '')
     aliases = reference_strings(item, 'aliases')
-    aliases += REFERENCE_PROFILES.get(identity, {}).get('aliases', ())
+    aliases += REFERENCE_PROFILES.get(identity.lower(), {}).get('aliases', ())
     exact = (3 if reference_key(identity) == key else
              2 if any(reference_key(alias) == key for alias in aliases) else
              1 if terms and reference_key(title) == key else 0)
@@ -452,7 +452,7 @@ def reference_summary(item, root):
                 publicSymbols=item.get('public_symbols'),
                 scope=reference_limit(reference_argument(item, 'scope', 'Read the engine page for version and stage limits.'), 1000),
                 evidence=reference_limit(reference_argument(item, 'evidence', 'Reference only; no game verification implied.'), 1000),
-                readySupport=REFERENCE_PROFILES.get(identity, {}).get('summarySupport'))
+                readySupport=REFERENCE_PROFILES.get(identity.lower(), {}).get('summarySupport'))
 
 
 def registry_rows(archive):
@@ -686,7 +686,7 @@ def inspect_engine_reference(request):
         result.update(engine=engine, publicSymbols=selected.get('public_symbols'),
                       pythonModules=reference_strings(selected, 'python_references'),
                       readySupport=None, fontLayout=None, usage=REFERENCE_INSPECT_USAGE)
-        result.update(REFERENCE_PROFILES.get(engine, {}).get('details', {}))
+        result.update(REFERENCE_PROFILES.get(engine.lower(), {}).get('details', {}))
         delivery = REFERENCE_PROFILES.get(reference_argument(selected, 'id').lower(), {}).get('patchDelivery')
         if delivery:
             result['patchDelivery'] = dict(delivery,
@@ -801,8 +801,8 @@ sys.dont_write_bytecode = True
 
 sample_root = os.environ.get('GAMEL10N_SAMPLE_ROOT')
 sample_output = os.environ.get('GAMEL10N_SAMPLE_FILES')
-sample_extensions = set(json.loads(os.environ.get('GAMEL10N_SAMPLE_EXTENSIONS', '[]')))
-sample_file_names = set(json.loads(os.environ.get('GAMEL10N_SAMPLE_FILE_NAMES', '[]')))
+sample_extensions = {extension.lower() for extension in json.loads(os.environ.get('GAMEL10N_SAMPLE_EXTENSIONS', '[]'))}
+sample_file_names = {name.lower() for name in json.loads(os.environ.get('GAMEL10N_SAMPLE_FILE_NAMES', '[]'))}
 written_files = {}
 written_bytes = 0
 written_partial = False
