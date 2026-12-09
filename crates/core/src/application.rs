@@ -9,12 +9,12 @@ use std::{
 };
 
 use gamel10n_engines::{
-    protocol::{AdapterRequest, ExtractionResult, OP_BUILD, OP_EXTRACT, OP_VALIDATE},
-    vntextpatch::VnTextPatch,
+    protocol::{AdapterRequest, ExtractionResult, OP_BUILD, OP_VALIDATE},
+    AdapterHandle,
 };
 use gamel10n_translation::{
     SharedTextGroups, TranslationUnit,
-    files::{hash_file, hash_text, read_json, write_json},
+    files::{hash_text, read_json, write_json},
     text::FixedOutputEncoding,
     validate_units,
 };
@@ -126,7 +126,7 @@ pub struct StoredAnalysis {
     pub resource_files: Vec<String>,
     pub source_hashes: BTreeMap<String, String>,
     pub extraction: ExtractionResult,
-    #[serde(default, deserialize_with = "crate::extraction_adapter::read_reference")]
+    #[serde(default, deserialize_with = "gamel10n_engines::discovery::read_reference")]
     pub adapter: Option<crate::ExtractionAdapter>,
     #[serde(default)]
     pub probe: Option<gamel10n_engines::protocol::ProbeResult>,
@@ -140,7 +140,9 @@ impl StoredAnalysis {
         data: &Path,
     ) -> Result<gamel10n_engines::AdapterHandle, CoreError> {
         match &self.adapter {
-            Some(reference) => reference.resolve(data),
+            Some(reference) => reference.resolve(|id, version| {
+                crate::extraction_adapter::locate_package(data, id, version)
+            }),
             None => Ok(gamel10n_engines::AdapterHandle::Native {
                 format: self.format.clone(),
             }),
@@ -152,27 +154,11 @@ impl StoredAnalysis {
             return Ok(());
         }
         self.fixed_output_encoding = match &self.adapter {
-            // Published package snapshots with a digest already captured their encoding.
-            Some(crate::ExtractionAdapter::Package {
-                manifest_sha256: Some(_),
-                ..
-            }) => None,
-            Some(crate::ExtractionAdapter::Package { id, version, .. }) => {
-                let directory = crate::catalog::package_version_directory(
-                    &data.join(crate::catalog::EXTENSIONS_DIR),
-                    id,
-                    version,
-                )?;
-                gamel10n_engines::discovery::python_output_encoding(
-                    id,
-                    version,
-                    Some(&directory),
-                    self.probe.as_ref(),
-                )?
-            }
-            _ => self
-                .resolve_adapter(data)?
-                .fixed_output_encoding(self.probe.as_ref())?,
+            Some(reference) => reference.legacy_output_encoding(
+                self.probe.as_ref(),
+                |id, version| crate::extraction_adapter::locate_package(data, id, version),
+            )?,
+            None => self.resolve_adapter(data)?.fixed_output_encoding(self.probe.as_ref())?,
         };
         Ok(())
     }
@@ -224,9 +210,8 @@ pub(crate) fn load_analysis(
         if let Some(data) = directory.parent().and_then(Path::parent) {
             let _ = native.restore_output_encoding(data);
         }
-        if let Some(crate::ExtractionAdapter::Native { format }) = &native.adapter {
-            let excluded = gamel10n_engines::vntextpatch::incompatible_resources_with(
-                format,
+        if let Some(reference) = &native.adapter {
+            let excluded = reference.incompatible_resources_with(
                 &native.resource_files,
                 |file| {
                     let exists = gamel10n_engines::discovery::resolve_relative(
@@ -507,7 +492,6 @@ pub struct Application {
     pub(crate) store: Arc<ProjectStore>,
     write_ready: Arc<tokio::sync::OnceCell<()>>,
     pub(crate) discovery_catalog: Arc<std::sync::Mutex<crate::catalog::DiscoveryCatalogCache>>,
-    parser: VnTextPatch,
     analysis: Arc<Mutex<AnalysisCache>>,
     tasks: Arc<Mutex<HashMap<String, TaskEntry>>>,
     pub(crate) reviews: Arc<std::sync::Mutex<HashMap<String, crate::engine_review::ReviewTask>>>,
@@ -535,7 +519,6 @@ impl Application {
             store: Arc::new(ProjectStore::open(data_directory).await?),
             write_ready: Default::default(),
             discovery_catalog: Default::default(),
-            parser: VnTextPatch::new(tools),
             analysis: Arc::new(Mutex::new(AnalysisCache::default())),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             reviews: Default::default(),
@@ -1298,7 +1281,9 @@ impl Application {
         let cancellation = self
             .begin(id, task_op::EXTRACT, "正在检查脚本格式。")
             .await?;
-        let result = self.extract_inner(&project, format, &cancellation).await;
+        let result = self
+            .extract_native_adapter(&project, format, &cancellation)
+            .await;
         self.finish(
             id,
             task_op::EXTRACT,
@@ -1311,84 +1296,6 @@ impl Application {
         result
     }
 
-    async fn extract_inner(
-        &self,
-        project: &GameProject,
-        format: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<usize, CoreError> {
-        let response = self
-            .parser
-            .probe(&project.game_directory, format, cancellation)
-            .await?;
-        let probe = response.probe.ok_or_else(|| {
-            CoreError::InvalidData(
-                "该目录没有匹配的已解包脚本；封包或其他格式需要对应的引擎适配。".into(),
-            )
-        })?;
-        self.progress(&project.id, task_op::EXTRACT, "正在核对原始脚本。")
-            .await;
-        let project_directory = self.store.directory(&project.id)?;
-        let files = probe.required_files.clone();
-        if files.is_empty() {
-            return Err(CoreError::InvalidData("解析器未声明必需资源。".into()));
-        }
-        let source = project.game_directory.clone();
-        let selected = files.clone();
-        let token = cancellation.clone();
-        let (input, hashes) = self
-            .run_file_task(&project.id, task_op::EXTRACT, move |progress| {
-                crate::engine_tasks::prepare_source(
-                    &project_directory,
-                    &source,
-                    &selected,
-                    None,
-                    &token,
-                    Some(progress),
-                )
-            })
-            .await?;
-        self.progress(&project.id, task_op::EXTRACT, "正在提取脚本文本。")
-            .await;
-        let mut request = AdapterRequest::new(OP_EXTRACT, input.directory());
-        request.format = Some(format.into());
-        request.resource_files = Some(files.clone());
-        let response = self.parser.execute(&request, cancellation).await?;
-        let extraction = response
-            .extraction
-            .ok_or_else(|| CoreError::InvalidData("解析器未返回提取结果。".into()))?;
-        validate_units(&extraction.units)?;
-        self.progress(&project.id, task_op::EXTRACT, "正在验证原文字节回填。")
-            .await;
-        let roundtrip = tempfile::tempdir()?;
-        request.operation = OP_BUILD.into();
-        request.output_directory = Some(roundtrip.path().to_path_buf());
-        self.parser.execute(&request, cancellation).await?;
-        for (relative, expected) in &hashes {
-            if hash_file(&resolve_relative(roundtrip.path(), relative)?)? != *expected {
-                return Err(CoreError::InvalidData(format!(
-                    "原文回填改变了文件：{relative}"
-                )));
-            }
-        }
-        let count = extraction.units.len();
-        let stored = StoredAnalysis {
-            schema_version: ANALYSIS_SCHEMA_REFERENCE,
-            coverage_pending: false,
-            fixed_output_encoding: None,
-            format: format.into(),
-            source_directory: project.game_directory.clone(),
-            resource_files: files,
-            source_hashes: hashes,
-            extraction,
-            adapter: None,
-            probe: Some(probe),
-        };
-        self.commit_analysis(&project.id, stored).await?;
-        Ok(count)
-    }
-
-    /// Builds only inside the project domain. No files are installed in the game directory.
     pub async fn build_native(
         &self,
         id: &str,
@@ -1421,10 +1328,14 @@ impl Application {
             .await?
             .ok_or_else(|| CoreError::InvalidData("请先提取脚本文本。".into()))?;
         let analysis = cached.native()?;
+        let adapter = AdapterHandle::Native {
+            format: analysis.format.clone(),
+        };
+        let service = self.engine_service()?;
         SharedTextGroups::new(&analysis.extraction.units)?
             .expand_translations(&mut translations)?;
         gamel10n_engines::vntextpatch::normalize_patch_translations(
-            &gamel10n_engines::AdapterHandle::Native { format: analysis.format.clone() },
+            &adapter,
             analysis.probe.as_ref(),
             &analysis.extraction.units,
             &mut translations,
@@ -1459,15 +1370,14 @@ impl Application {
             .prefix("native-")
             .tempdir_in(&patch_root)?;
         let mut request = AdapterRequest::new(OP_BUILD, source.directory());
-        request.format = Some(analysis.format.clone());
         request.resource_files = Some(analysis.resource_files.clone());
         request.output_directory = Some(patch.path().to_path_buf());
         request.translations = Some(translations.into());
         self.progress(id, task_op::BUILD, "正在回填译文并检查脚本结构。")
             .await;
-        self.parser.execute(&request, cancellation).await?;
+        service.execute(&adapter, &request, cancellation).await?;
         request.operation = OP_VALIDATE.into();
-        let response = self.parser.execute(&request, cancellation).await?;
+        let response = service.execute(&adapter, &request, cancellation).await?;
         let validation = response
             .validation
             .ok_or_else(|| CoreError::InvalidData("解析器未返回验证结果。".into()))?;

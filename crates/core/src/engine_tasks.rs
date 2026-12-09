@@ -35,8 +35,7 @@ use gamel10n_engines::{
     },
     discovery::{ADAPTER_SRC_DIR, Inventory},
     protocol::{
-        AdapterRequest, BuildMode, GAME_ROOT_DIR, OP_BUILD, OP_EXTRACT, OP_PROBE, OP_VALIDATE,
-        ProbeResult,
+        AdapterRequest, BuildMode, GAME_ROOT_DIR, OP_BUILD, OP_EXTRACT, OP_VALIDATE, ProbeResult,
     },
     service::GeneratedAdapterReuseFailure,
     vntextpatch::PatchTextPolicy,
@@ -958,25 +957,13 @@ impl Application {
                 let probe = discovered
                     .probe
                     .ok_or_else(|| CoreError::InvalidData("适配器没有返回资源清单。".into()))?;
-                let (adapter_id, version, source_directory) = match &adapter {
-                    AdapterHandle::Python {
-                        id,
-                        version,
-                        package_directory,
-                        ..
-                    } => (
-                        id.clone(),
-                        version.clone(),
-                        package_directory
-                            .as_ref()
-                            .map(|path| path.join(ADAPTER_SRC_DIR)),
-                    ),
-                    _ => (
-                        probe.adapter_id.clone(),
-                        probe.adapter_version.clone(),
-                        None,
-                    ),
-                };
+                let (adapter_id, version) = adapter
+                    .version_identity(Some(&probe))
+                    .ok_or_else(|| CoreError::InvalidData("适配器没有返回版本信息。".into()))?;
+                let (adapter_id, version) = (adapter_id.to_owned(), version.to_owned());
+                let source_directory = adapter
+                    .package_directory()
+                    .map(|path| path.join(ADAPTER_SRC_DIR));
                 let candidate_known =
                     known_versions.contains(&(adapter_id.clone(), version.clone()));
                 let coverage = if candidate_known {
@@ -1064,6 +1051,42 @@ impl Application {
                 });
             }
         }
+    }
+
+    /// Explicit native-parser command used by the CLI.
+    pub(crate) async fn extract_native_adapter(
+        &self,
+        project: &crate::GameProject,
+        format: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<usize, CoreError> {
+        let adapter = AdapterHandle::Native {
+            format: format.into(),
+        };
+        let probe = self.engine_service()?
+            .probe_adapter(
+                &adapter,
+                &project.game_directory,
+                &AdaptationInputs::default(),
+                cancellation,
+            )
+            .await?
+            .ok_or_else(|| {
+                CoreError::InvalidData(
+                    "该目录没有匹配的已解包脚本；封包或其他格式需要对应的引擎适配。".into(),
+                )
+            })?;
+        self.extract_adapter(
+            &project.id,
+            adapter,
+            probe,
+            cancellation,
+            ExtractionCoverage::Confirmed,
+            PackageRegistration::ProjectOnly,
+            None,
+            None,
+        )
+        .await
     }
 
     #[expect(
@@ -1277,10 +1300,7 @@ impl Application {
             return Err(gamel10n_engines::EngineError::Cancelled.into());
         }
         self.commit_analysis(id, stored).await?;
-        if let AdapterHandle::Python {
-            package_directory: Some(package),
-            ..
-        } = &adapter
+        if let Some(package) = adapter.package_directory()
             && !coverage_pending
             && !incompatible_encoding
             && !matches!(registration, PackageRegistration::ProjectOnly)
@@ -1873,39 +1893,10 @@ impl Application {
         }
         let mut result = result?;
         if let Some(adapter) = &result.adapter {
-            let probe = if let AdapterHandle::Python {
-                package_directory: Some(package),
-                ..
-            } = adapter
-            {
-                let manifest = PackageManifest::load(package)?;
-                let inventory = request
-                    .inputs
-                    .inventory(Inventory::scan(&project.game_directory)?)?;
-                service
-                    .probe_bounded_with_inputs(
-                        adapter,
-                        &project.game_directory,
-                        &manifest.resources(&inventory),
-                        &request.inputs,
-                        cancellation,
-                    )
-                    .await?
-            } else if request.inputs.files.is_empty() && request.inputs.excluded.is_empty() {
-                service
-                    .execute(
-                        adapter,
-                        &AdapterRequest::new(OP_PROBE, &project.game_directory),
-                        cancellation,
-                    )
-                    .await?
-                    .probe
-            } else {
-                return Err(CoreError::InvalidData(
-                    "该适配器无法对已绑定的制作输入执行探测。".into(),
-                ));
-            }
-            .ok_or_else(|| CoreError::InvalidData("已发布适配器未匹配当前游戏。".into()))?;
+            let probe = service
+                .probe_adapter(adapter, &project.game_directory, &request.inputs, cancellation)
+                .await?
+                .ok_or_else(|| CoreError::InvalidData("已发布适配器未匹配当前游戏。".into()))?;
             let trial = result.status == gamel10n_engines::AdaptationStatus::Activated;
             let coverage = if trial
                 && !(request.objective.eq_ignore_ascii_case(task_op::REPAIR)
@@ -2366,16 +2357,12 @@ impl Application {
         let text_policy = PatchTextPolicy::for_adapter(&adapter, probe.as_ref());
         let normalized_count = text_policy.apply(units, &mut translations);
         let translations = Arc::new(translations);
-        let adapter_version = match &adapter {
-            AdapterHandle::Python { id, version, .. } => Some(AdapterVersion {
-                adapter_id: id.clone(),
-                version: version.clone(),
-            }),
-            _ => probe.as_ref().map(|probe| AdapterVersion {
-                adapter_id: probe.adapter_id.clone(),
-                version: probe.adapter_version.clone(),
-            }),
-        };
+        let adapter_version = adapter
+            .version_identity(probe.as_ref())
+            .map(|(id, version)| AdapterVersion {
+                adapter_id: id.into(),
+                version: version.into(),
+            });
         let root = self.project_directory(id)?;
         fs::create_dir_all(root.join(PATCHES_DIR))?;
         let failed_build_path = root.join(FAILED_BUILD_FILE);
@@ -2400,13 +2387,7 @@ impl Application {
             .filter(|p| p.uses_target_language())
             .map(|_| language.clone());
         let fingerprint = {
-            let adapter_identity = match &adapter {
-                AdapterHandle::Python {
-                    package_directory: Some(_),
-                    ..
-                } => json!(crate::ExtractionAdapter::capture(&adapter)?),
-                _ => json!(&adapter),
-            };
+            let adapter_identity = adapter.patch_identity()?;
             let mut inputs = json!({
                 "adapter": adapter_identity,
                 "sources": hashes,

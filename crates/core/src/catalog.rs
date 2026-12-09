@@ -202,10 +202,7 @@ pub struct ProjectAdapterOption {
 
 pub(crate) fn project_adapter(project: &crate::GameProject) -> Option<AdapterVersion> {
     let mut version = crate::adapter_feedback::current_adapter(&project.extra)?;
-    // The native worker reports vntextpatch-* while the library groups it under engine.*.
-    if let Some(id) = gamel10n_engines::vntextpatch::normalize_adapter_id(&version.adapter_id) {
-        version.adapter_id = id;
-    }
+    version.adapter_id = gamel10n_engines::discovery::canonical_catalog_id(&version.adapter_id);
     Some(version)
 }
 

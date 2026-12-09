@@ -24,8 +24,11 @@ use crate::{
 
 mod filter;
 mod game_layout;
+mod reference;
 pub use game_layout::{has_paired_game_resources, is_auxiliary_program, looks_like_game_resource};
 pub use filter::DiscoveryFilter;
+pub use reference::{AdapterReference, read_reference};
+pub use crate::vntextpatch::FORMATS as NATIVE_FORMATS;
 #[cfg(unix)]
 mod executable;
 #[cfg(unix)]
@@ -62,6 +65,11 @@ pub fn builtin_families() -> impl Iterator<Item = BuiltinFamily> {
             version: adapter.version,
         }
     }))
+}
+
+/// Normalize engine worker identities for catalog grouping.
+pub fn canonical_catalog_id(id: &str) -> String {
+    crate::vntextpatch::normalize_adapter_id(id).unwrap_or_else(|| id.to_owned())
 }
 
 const RULE_FILE_LIMIT: usize = 128;
@@ -118,6 +126,42 @@ impl AdapterHandle {
                     .expect("registered built-in handle")
                     .id
             }
+        }
+    }
+
+    /// Directory of the immutable published package, if one supplies this runtime.
+    pub fn package_directory(&self) -> Option<&Path> {
+        match self {
+            Self::Python { package_directory, .. } => package_directory.as_deref(),
+            Self::Native { .. }
+            | Self::BuiltinSiglus
+            | Self::BuiltinSfa16
+            | Self::BuiltinKirikiriSmil => None,
+        }
+    }
+
+    /// Catalog identity: a published version is authoritative over a probe's own version.
+    pub fn version_identity<'a>(
+        &'a self,
+        probe: Option<&'a ProbeResult>,
+    ) -> Option<(&'a str, &'a str)> {
+        match self {
+            Self::Python { id, version, .. } => Some((id, version)),
+            Self::Native { .. }
+            | Self::BuiltinSiglus
+            | Self::BuiltinSfa16
+            | Self::BuiltinKirikiriSmil => {
+                probe.map(|probe| (probe.adapter_id.as_str(), probe.adapter_version.as_str()))
+            }
+        }
+    }
+
+    /// Stable patch identity retains the existing representation for non-package runtimes.
+    pub fn patch_identity(&self) -> Result<Value, EngineError> {
+        if self.package_directory().is_some() {
+            Ok(serde_json::to_value(AdapterReference::capture(self)?)?)
+        } else {
+            Ok(serde_json::to_value(self)?)
         }
     }
 

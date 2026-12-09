@@ -1361,6 +1361,62 @@ impl EngineService {
         .await
     }
 
+    /// Probe a selected runtime against current logical game inputs.
+    pub async fn probe_adapter(
+        &self,
+        adapter: &AdapterHandle,
+        source: &Path,
+        inputs: &crate::adaptation::AdaptationInputs,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<ProbeResult>, EngineError> {
+        if let Some(package) = adapter.package_directory() {
+            let manifest = PackageManifest::load(package)?;
+            let inventory = inputs.inventory(Inventory::scan(source)?)?;
+            return self
+                .probe_bounded_with_inputs(
+                    adapter,
+                    source,
+                    &manifest.resources(&inventory),
+                    inputs,
+                    cancellation,
+                )
+                .await;
+        }
+        if !inputs.files.is_empty() || !inputs.excluded.is_empty() {
+            return Err(EngineError::Protocol(
+                "该适配器无法对已绑定的制作输入执行探测。".into(),
+            ));
+        }
+        Ok(self
+            .execute(adapter, &AdapterRequest::new(OP_PROBE, source), cancellation)
+            .await?
+            .probe)
+    }
+
+    /// Execute a developer request against an unpublished script using its supplied tool paths.
+    pub async fn execute_script_tool(
+        &self,
+        entry: &Path,
+        request: &AdapterRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<AdapterResponse, EngineError> {
+        PythonAdapter::new(&self.tools, entry)?
+            .with_execution_isolation(self.isolate_execution)
+            .execute(request, cancellation)
+            .await
+    }
+
+    /// Execute a developer request addressed to the native script worker.
+    pub async fn execute_native_tool(
+        &self,
+        request: &AdapterRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<AdapterResponse, EngineError> {
+        VnTextPatch::new(&self.tools)
+            .execute(request, cancellation)
+            .await
+    }
+
     pub async fn probe_bounded(
         &self,
         adapter: &AdapterHandle,

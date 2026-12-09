@@ -12,9 +12,8 @@ use gamel10n_core::{
 };
 use gamel10n_engines::{
     CancellationToken, EngineService, PackageManifest,
+    discovery::NATIVE_FORMATS,
     protocol::{AdapterRequest, PROTOCOL_VERSION, RESPONSE_FILE_KEY},
-    python::PythonAdapter,
-    vntextpatch::{FORMATS, VnTextPatch},
 };
 use gamel10n_translation::files::read_json;
 
@@ -95,7 +94,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => ToolPaths::for_application()?,
     };
     if let Operation::Formats = arguments.command {
-        println!("{}", FORMATS.join("\n"));
+        println!("{}", NATIVE_FORMATS.join("\n"));
         return Ok(());
     }
     if let Operation::Tool {
@@ -123,29 +122,25 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 GlobalSettings::default()
             };
+        let service = EngineService::new(tools.asset_root(), tools.clone())
+            .with_execution_isolation(settings.isolate_llm_execution)
+            .with_shared_directory(
+                arguments
+                    .data_directory
+                    .clone()
+                    .unwrap_or_else(default_data_directory)
+                    .join(ENGINE_TOOLS_DIR),
+            );
         let response = if let Some(package) = package {
             let (manifest, runtime) = PackageManifest::load_runtime(&package)?;
             let handle = manifest.handle(&runtime)?;
-            EngineService::new(tools.asset_root(), tools.clone())
-                .with_execution_isolation(settings.isolate_llm_execution)
-                .with_shared_directory(
-                    arguments
-                        .data_directory
-                        .clone()
-                        .unwrap_or_else(default_data_directory)
-                        .join(ENGINE_TOOLS_DIR),
-                )
-                .execute(&handle, &request, &cancellation)
-                .await?
+            service.execute(&handle, &request, &cancellation).await?
         } else if let Some(entry) = python_adapter {
-            PythonAdapter::new(&tools, &entry)?
-                .with_execution_isolation(settings.isolate_llm_execution)
-                .execute(&request, &cancellation)
+            service
+                .execute_script_tool(&entry, &request, &cancellation)
                 .await?
         } else {
-            VnTextPatch::new(&tools)
-                .execute(&request, &cancellation)
-                .await?
+            service.execute_native_tool(&request, &cancellation).await?
         };
         println!("{}", serde_json::to_string_pretty(&response)?);
         return Ok(());
