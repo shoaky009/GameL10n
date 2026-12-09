@@ -27,6 +27,12 @@ type Detect = fn(
     &crate::adaptation::AdaptationInputs,
 ) -> Result<Option<Box<dyn DisplayCheck>>, EngineError>;
 
+#[derive(Default)]
+pub struct PatchTranslationCopies {
+    pub translations: BTreeMap<String, String>,
+    pub warning: Option<String>,
+}
+
 type PatchCopies = for<'a> fn(
     &'a EngineService,
     &'a AdapterHandle,
@@ -35,7 +41,7 @@ type PatchCopies = for<'a> fn(
     &'a [TranslationUnit],
     &'a BTreeMap<String, String>,
     &'a CancellationToken,
-) -> Option<DisplayFuture<'a, BTreeMap<String, String>>>;
+) -> Option<DisplayFuture<'a, PatchTranslationCopies>>;
 
 struct DisplayExtension {
     detect: Detect,
@@ -96,7 +102,7 @@ impl EngineService {
         units: &[TranslationUnit],
         translations: &BTreeMap<String, String>,
         cancellation: &CancellationToken,
-    ) -> Result<BTreeMap<String, String>, EngineError> {
+    ) -> Result<PatchTranslationCopies, EngineError> {
         for extension in EXTENSIONS {
             if let Some(copies) = (extension.patch_copies)(
                 self,
@@ -110,7 +116,7 @@ impl EngineService {
                 return copies.await;
             }
         }
-        Ok(BTreeMap::new())
+        Ok(PatchTranslationCopies::default())
     }
 
     pub(super) fn display_cache(&self, key: &str) -> PathBuf {

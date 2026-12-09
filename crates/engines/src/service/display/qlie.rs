@@ -200,7 +200,7 @@ fn patch_copies<'a>(
     units: &'a [TranslationUnit],
     translations: &'a BTreeMap<String, String>,
     cancellation: &'a CancellationToken,
-) -> Option<DisplayFuture<'a, BTreeMap<String, String>>> {
+) -> Option<DisplayFuture<'a, PatchTranslationCopies>> {
     if !is_qlie_pack_adapter(adapter.id())
         || translations.len() == units.len()
         || files
@@ -220,9 +220,16 @@ fn patch_copies<'a>(
             "library":service.reference_library(&service.current_reference()?)?, "source":source,
             "resources":files, "samplesFile":samples.path(), "output":output.path(),
         }), cancellation).await?;
-        Ok(serde_json::from_reader(std::io::BufReader::new(
-            output.as_file(),
-        ))?)
+        let translations: BTreeMap<String, String> =
+            serde_json::from_reader(std::io::BufReader::new(output.as_file()))?;
+        let count = translations.len();
+        let warning = (count > 0).then(|| {
+            format!("已将译文同步到其他卷中内容完全相同的脚本，共 {count} 个额外文本位置。")
+        });
+        Ok(PatchTranslationCopies {
+            translations,
+            warning,
+        })
     }))
 }
 

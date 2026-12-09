@@ -1334,7 +1334,7 @@ impl Application {
         let service = self.engine_service()?;
         SharedTextGroups::new(&analysis.extraction.units)?
             .expand_translations(&mut translations)?;
-        gamel10n_engines::vntextpatch::normalize_patch_translations(
+        gamel10n_engines::protocol::normalize_patch_translations(
             &adapter,
             analysis.probe.as_ref(),
             &analysis.extraction.units,

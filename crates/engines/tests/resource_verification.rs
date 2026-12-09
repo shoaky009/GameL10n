@@ -217,6 +217,27 @@ async fn unchanged_build_opt_in_preserves_translation_checks_and_original_bytes(
             .expect("probe")
             .probe
             .expect("probe result");
+        let hashes = std::collections::BTreeMap::from([(
+            "text.json".to_owned(),
+            hash_file(&source.join("text.json")).unwrap(),
+        )]);
+        let extracted = service
+            .extract_with_original_roundtrip(&adapter, &source, &probe, &hashes, &token)
+            .await;
+        if corrupt_original {
+            assert!(
+                matches!(
+                    extracted,
+                    Err(gamel10n_engines::EngineError::Incompatible {
+                        stage: "original-roundtrip",
+                        ..
+                    })
+                ),
+                "{case}: {extracted:?}"
+            );
+        } else {
+            assert_eq!(extracted.unwrap().units.len(), 4, "{case}");
+        }
         let result = service
             .verify_probed(
                 &adapter,

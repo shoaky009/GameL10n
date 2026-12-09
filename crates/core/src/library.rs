@@ -6,7 +6,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use gamel10n_engines::vntextpatch::PatchTextPolicy;
+use gamel10n_engines::protocol::PatchTextPolicy;
 use gamel10n_translation::files::read_json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -274,8 +274,8 @@ fn legacy_patch_text_policy(
     let Some(id) = adapter["adapterId"].as_str() else {
         return PatchTextPolicy::Verbatim;
     };
-    if let Some(format) = gamel10n_engines::vntextpatch::parse_format(id) {
-        return PatchTextPolicy::for_native_format(format);
+    if let Some(policy) = PatchTextPolicy::for_adapter_id(id) {
+        return policy;
     }
     if let Some(current) = crate::adapter_feedback::current_adapter(&project.extra)
         && let Some(engine_id) = project

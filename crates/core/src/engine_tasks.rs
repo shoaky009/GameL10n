@@ -35,17 +35,16 @@ use gamel10n_engines::{
     },
     discovery::{ADAPTER_SRC_DIR, Inventory},
     protocol::{
-        AdapterRequest, BuildMode, GAME_ROOT_DIR, OP_BUILD, OP_EXTRACT, OP_VALIDATE, ProbeResult,
+        AdapterRequest, BuildMode, GAME_ROOT_DIR, OP_BUILD, OP_VALIDATE, PatchTextPolicy,
+        ProbeResult,
     },
     service::GeneratedAdapterReuseFailure,
-    vntextpatch::PatchTextPolicy,
 };
 use gamel10n_translation::{
     SharedTextGroups, ValidationIssue,
     files::{hash_file, hash_text, read_json, write_json, write_json_compact},
     provider::{ApiProtocol, OpenAiProvider, ProviderSettings, TranslationFormat},
     storage::SHA256_HEX_LEN,
-    validate_units,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -73,8 +72,6 @@ const MAX_REUSE_FAILURES: usize = 6;
 const MAX_EVIDENCE_EXCERPT_CHARS: usize = 200;
 const MAX_REPAIR_SAMPLES: usize = 3;
 const MAX_REPAIR_WARNINGS: usize = 4;
-const STAGE_EXTRACTION: &str = "extraction";
-const STAGE_ORIGINAL_ROUNDTRIP: &str = "original-roundtrip";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1120,20 +1117,22 @@ impl Application {
         let game = project.game_directory.clone();
         let resources = files.clone();
         let token = cancellation.clone();
-        let previous = self.cached_analysis(id).await?;
-        let legacy_source = previous
-            .as_ref()
-            .and_then(|cached| cached.native().ok())
-            .filter(|stored| stored.schema_version == ANALYSIS_SCHEMA_SNAPSHOT)
-            .filter(|stored| {
-                inputs.is_some_and(|inputs| {
+        let legacy_source = if let Some(inputs) = inputs.filter(|inputs| !inputs.files.is_empty()) {
+            self.cached_analysis(id)
+                .await?
+                .as_ref()
+                .and_then(|cached| cached.native().ok())
+                .filter(|stored| stored.schema_version == ANALYSIS_SCHEMA_SNAPSHOT)
+                .filter(|stored| {
                     inputs
                         .files
                         .values()
                         .any(|path| path.starts_with(&stored.source_directory))
                 })
-            })
-            .map(|stored| stored.source_directory.clone());
+                .map(|stored| stored.source_directory.clone())
+        } else {
+            None
+        };
         let inputs = inputs.cloned();
         let (source, hashes) = self
             .run_file_task(id, &operation, move |progress| {
@@ -1160,113 +1159,17 @@ impl Application {
                 .await;
             extraction
         } else {
-            let mut request = AdapterRequest::new(OP_EXTRACT, source.directory());
-            request.resource_files = Some(files.clone());
-            request.set_probe_context(&probe);
-            self.progress(id, &operation, "正在提取并校验文本身份。")
+            self.progress(id, &operation, "正在提取并验证原文回填。")
                 .await;
-            let mut extraction = service
-                .execute_with_hashes(&adapter, &request, Some(&hashes), None, cancellation)
+            service
+                .extract_with_original_roundtrip(
+                    &adapter,
+                    source.directory(),
+                    &probe,
+                    &hashes,
+                    cancellation,
+                )
                 .await?
-                .extraction
-                .ok_or_else(|| gamel10n_engines::EngineError::Incompatible {
-                    stage: STAGE_EXTRACTION,
-                    message: "适配器未返回提取结果。".into(),
-                })?;
-            extraction
-                .units
-                .retain(|unit| !unit.source_text.trim().is_empty());
-            validate_units(&extraction.units).map_err(|error| {
-                gamel10n_engines::EngineError::Incompatible {
-                    stage: STAGE_EXTRACTION,
-                    message: error.to_string(),
-                }
-            })?;
-            self.progress(id, &operation, "正在验证原文字节回填。")
-                .await;
-            let roundtrip = tempfile::tempdir()?;
-            request.operation = OP_BUILD.into();
-            request.output_directory = Some(roundtrip.path().to_path_buf());
-            let built = service
-                .execute_with_hashes(&adapter, &request, Some(&hashes), None, cancellation)
-                .await?
-                .build
-                .ok_or_else(|| gamel10n_engines::EngineError::Incompatible {
-                    stage: STAGE_ORIGINAL_ROUNDTRIP,
-                    message: "适配器未返回原文回填结果。".into(),
-                })?;
-            if built.mode == BuildMode::Overlay && !built.files.is_empty() {
-                let mut readback =
-                    built.extraction_request(source.directory(), roundtrip.path(), &files);
-                readback.set_probe_context(&probe);
-                let actual = service
-                    .execute_with_hashes(&adapter, &readback, Some(&hashes), None, cancellation)
-                    .await?
-                    .extraction
-                    .ok_or_else(|| gamel10n_engines::EngineError::Incompatible {
-                        stage: STAGE_ORIGINAL_ROUNDTRIP,
-                        message: "覆盖包未返回回读文本。".into(),
-                    })?;
-                let by_id: BTreeMap<_, _> = actual
-                    .units
-                    .iter()
-                    .filter(|unit| !unit.source_text.trim().is_empty())
-                    .map(|unit| (unit.id.as_str(), unit))
-                    .collect();
-                if by_id.len() != extraction.units.len()
-                    || extraction
-                        .units
-                        .iter()
-                        .any(|unit| by_id.get(unit.id.as_str()).copied() != Some(unit))
-                {
-                    return Err(gamel10n_engines::EngineError::Incompatible {
-                        stage: STAGE_ORIGINAL_ROUNDTRIP,
-                        message: "原文覆盖包改变了文本内容或身份。".into(),
-                    }
-                    .into());
-                }
-                request.operation = OP_VALIDATE.into();
-                built.set_output_context(&mut request);
-                let validation = service
-                    .execute_with_hashes(&adapter, &request, Some(&hashes), None, cancellation)
-                    .await?
-                    .validation
-                    .ok_or_else(|| gamel10n_engines::EngineError::Incompatible {
-                        stage: STAGE_ORIGINAL_ROUNDTRIP,
-                        message: "覆盖包未返回结构验证结果。".into(),
-                    })?;
-                if !validation.passed || !validation.issues.is_empty() {
-                    return Err(gamel10n_engines::EngineError::Incompatible {
-                        stage: STAGE_ORIGINAL_ROUNDTRIP,
-                        message: "原文覆盖包未通过结构验证。".into(),
-                    }
-                    .into());
-                }
-            }
-            let roundtrip_dir = roundtrip.path().to_path_buf();
-            let source_dir = source.directory().to_path_buf();
-            let expected_hashes = hashes.clone();
-            tokio::task::spawn_blocking(move || {
-                for (file, expected) in &expected_hashes {
-                    let rebuilt = resolve_relative(&roundtrip_dir, file)?;
-                    // Adapters may omit untouched files; every emitted source must round-trip exactly.
-                    if rebuilt.is_file() && hash_file(&rebuilt)? != *expected {
-                        return Err(gamel10n_engines::EngineError::Incompatible {
-                            stage: STAGE_ORIGINAL_ROUNDTRIP,
-                            message: format!("原文回填改变资源：{file}"),
-                        }
-                        .into());
-                    }
-                    if hash_file(&resolve_relative(&source_dir, file)?)? != *expected {
-                        return Err(CoreError::InvalidData(format!(
-                            "适配器修改了原始资源：{file}"
-                        )));
-                    }
-                }
-                Ok::<_, CoreError>(())
-            })
-            .await??;
-            extraction
         };
         for warning in &probe.warnings {
             if !extraction.warnings.contains(warning) {
@@ -2174,7 +2077,7 @@ impl Application {
         let snapshot = Arc::clone(baseline);
         match tokio::task::spawn_blocking(move || snapshot.native()?.resolve_adapter(&data)).await? {
             Ok(adapter) => {
-                gamel10n_engines::vntextpatch::normalize_patch_translations(
+                gamel10n_engines::protocol::normalize_patch_translations(
                     &adapter, stored.probe.as_ref(), units, &mut translations,
                 );
             }
@@ -2346,11 +2249,11 @@ impl Application {
         let copies = service
             .patch_translation_copies(&adapter, source, &files, units, &translations, cancellation)
             .await?;
-        let copy_count = copies.len();
-        let mut copied_unit_ids: Vec<String> = copies.keys().cloned().collect();
+        let copy_count = copies.translations.len();
+        let mut copied_unit_ids: Vec<String> = copies.translations.keys().cloned().collect();
         if copy_count > 0 {
-            self.check_patch_copies(id, &copies).await?;
-            translations.extend(copies);
+            self.check_patch_copies(id, &copies.translations).await?;
+            translations.extend(copies.translations);
             shared_unit_ids.extend(expand(&mut translations)?);
         }
         copied_unit_ids.extend(shared_unit_ids.iter().cloned());
@@ -2500,16 +2403,8 @@ impl Application {
                 return Err(error.into());
             }
         };
-        if copy_count > 0 {
-            built.warnings.push(format!(
-                "已将译文同步到其他卷中内容完全相同的脚本，共 {copy_count} 个额外文本位置。"
-            ));
-        }
-        if normalized_count > 0 {
-            built.warnings.push(format!(
-                "已按脚本文本范围规则处理 {normalized_count} 条译文额外的首尾空白。"
-            ));
-        }
+        built.warnings.extend(copies.warning);
+        built.warnings.extend(text_policy.warning(normalized_count));
         if !shared_unit_ids.is_empty() {
             built.warnings.push(format!(
                 "已将译文同步到引用同一物理文本字段的 {} 个额外位置。",
@@ -3512,6 +3407,31 @@ mod tests {
             adapter: None,
             probe: None,
         }
+    }
+
+    #[tokio::test]
+    async fn explicit_native_extraction_recovers_a_damaged_extraction_cache() {
+        let tools = crate::ToolPaths::development();
+        if !tools.vntextpatch().is_file() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir(&game).unwrap();
+        fs::write(game.join("script.rpy"), "label start:\n    \"Hello\"\n").unwrap();
+        let app = Application::open(root.path().join("data"), &tools)
+            .await
+            .unwrap();
+        let project = app.add_project(&game).await.unwrap();
+        let path = app
+            .project_directory(&project.id)
+            .unwrap()
+            .join(NATIVE_EXTRACTION_FILE);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"invalid JSON").unwrap();
+        assert_eq!(app.extract_native(&project.id, "Renpy").await.unwrap(), 1);
+        let restored: StoredAnalysis = read_json(&path).unwrap();
+        assert_eq!(restored.extraction.units[0].source_text, "Hello");
     }
 
     #[tokio::test]

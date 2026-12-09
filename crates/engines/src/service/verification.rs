@@ -9,6 +9,7 @@ use gamel10n_translation::SharedTextGroups;
 const PHASE_ORIGINAL_RESOURCE_CHECK: &str = "original-resource-check";
 const PHASE_INITIAL_EXTRACTION: &str = "initial-extraction";
 const PHASE_PARTIAL_REEXTRACTION: &str = "partial-translation-re-extraction";
+const STAGE_ORIGINAL_ROUNDTRIP: &str = "original-roundtrip";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VerificationMode {
@@ -32,6 +33,24 @@ impl RoundtripStage {
             Self::Original => "原文回填",
             Self::Partial => "部分试译",
             Self::Full => "中文修改",
+        }
+    }
+
+    fn mismatch(self, message: String) -> EngineError {
+        match self {
+            Self::Original => EngineError::Incompatible {
+                stage: STAGE_ORIGINAL_ROUNDTRIP,
+                message,
+            },
+            Self::Partial | Self::Full => EngineError::Rejected(message),
+        }
+    }
+
+    fn missing_result(self, message: &str) -> EngineError {
+        if self == Self::Original {
+            self.mismatch(message.into())
+        } else {
+            EngineError::Protocol(message.into())
         }
     }
 
@@ -114,6 +133,72 @@ struct Verification<'a> {
 }
 
 impl EngineService {
+    /// Extract texts from a source already bound to checked resource hashes, and
+    /// apply the original-roundtrip phase of full adapter verification.
+    pub async fn extract_with_original_roundtrip(
+        &self,
+        adapter: &AdapterHandle,
+        source: &Path,
+        probe: &ProbeResult,
+        source_hashes: &BTreeMap<String, String>,
+        cancellation: &CancellationToken,
+    ) -> Result<ExtractionResult, EngineError> {
+        if probe
+            .required_files
+            .iter()
+            .any(|path| !source_hashes.contains_key(path))
+        {
+            return Err(EngineError::Protocol("原文回填缺少资源哈希。".into()));
+        }
+        let directory = tempfile::tempdir()?;
+        let mut run = Verification {
+            service: self,
+            adapter,
+            source_directory: source,
+            resources: &probe.required_files,
+            directory: directory.path(),
+            before: source_hashes,
+            probe: Some(probe),
+            cancellation,
+            progress: None,
+            display_check: None,
+            glyph_repair: None,
+            failed_build_translations: None,
+            target_language: None,
+            replay_stage: None,
+            glyph_stage: None,
+            result: VerificationResult::default(),
+            phase: PHASE_INITIAL_EXTRACTION,
+            phase_started: Instant::now(),
+            issue: None,
+            cleanup_stage_outputs: false,
+        };
+        let (extraction, _) = run.extract_initial().await?;
+        gamel10n_translation::validate_units(&extraction.units).map_err(|error| {
+            EngineError::Incompatible {
+                stage: STAGE_EXTRACTION,
+                message: error.to_string(),
+            }
+        })?;
+        let stage = RoundtripStage::Original;
+        run.enter(stage.build_phase());
+        let translations = original_roundtrip_translations(Some(probe), &extraction.units);
+        run.roundtrip(stage, &extraction.units, Arc::new(translations))
+            .await?;
+
+        let source = source.to_path_buf();
+        let resources = probe.required_files.clone();
+        let actual = tokio::task::spawn_blocking(move || hashes(&source, &resources))
+            .await
+            .map_err(|error| EngineError::Protocol(error.to_string()))??;
+        if actual != *source_hashes {
+            return Err(EngineError::Rejected(
+                "适配器修改了原始资源；操作未被接受。".into(),
+            ));
+        }
+        Ok(extraction)
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "Coverage anchors are independent of resource and baseline verification inputs."
@@ -469,18 +554,9 @@ impl Verification<'_> {
         self.phase = phase;
     }
 
-    async fn verify<'a>(
+    async fn extract_initial(
         &mut self,
-        baseline: impl IntoIterator<Item = &'a TranslationUnit>,
-        coverage: &Value,
-        preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
-        full_build_only: bool,
-    ) -> Result<Arc<ExtractionResult>, EngineError> {
-        EngineService::report(
-            self.progress,
-            "验收文本提取",
-            "正在检查文本身份与已有译文可复用性。",
-        );
+    ) -> Result<(ExtractionResult, AdapterRequest), EngineError> {
         let mut request = AdapterRequest::new(OP_EXTRACT, self.source_directory);
         request.resource_files = Some(self.resources.to_vec());
         if let Some(probe) = self.probe {
@@ -500,10 +576,29 @@ impl Verification<'_> {
             && response.validation_context_version == Some(VALIDATION_CONTEXT_VERSION);
         let mut extracted = response
             .extraction
-            .ok_or_else(|| EngineError::Protocol("缺少提取结果。".into()))?;
+            .ok_or_else(|| EngineError::Incompatible {
+                stage: STAGE_EXTRACTION,
+                message: "适配器未返回提取结果。".into(),
+            })?;
         extracted
             .units
             .retain(|unit| !unit.source_text.trim().is_empty());
+        Ok((extracted, request))
+    }
+
+    async fn verify<'a>(
+        &mut self,
+        baseline: impl IntoIterator<Item = &'a TranslationUnit>,
+        coverage: &Value,
+        preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
+        full_build_only: bool,
+    ) -> Result<Arc<ExtractionResult>, EngineError> {
+        EngineService::report(
+            self.progress,
+            "验收文本提取",
+            "正在检查文本身份与已有译文可复用性。",
+        );
+        let (extracted, request) = self.extract_initial().await?;
         let extracted = Arc::new(extracted);
         let units = extracted.units.as_slice();
         self.check_extraction(units, coverage, baseline)?;
@@ -557,13 +652,8 @@ impl Verification<'_> {
         let mut changed = BTreeMap::new();
         for stage in RoundtripStage::ALL {
             self.enter(stage.build_phase());
-            let mut translations = if stage == RoundtripStage::Original
-                && self.probe.is_some_and(ProbeResult::accepts_unchanged_build)
-            {
-                BTreeMap::new()
-            } else {
-                roundtrip_translations(stage, units, &groups, &mut changed)?
-            };
+            let mut translations =
+                roundtrip_translations(stage, self.probe, units, &groups, &mut changed)?;
             include_glyph_translations(
                 &mut translations,
                 self.glyph_repair
@@ -760,7 +850,7 @@ impl Verification<'_> {
             )
             .await?
             .build
-            .ok_or_else(|| EngineError::Protocol("缺少回填结果。".into()))?;
+            .ok_or_else(|| stage.missing_result("缺少回填结果。"))?;
         self.check_output_files(stage, &output, built.mode == BuildMode::Overlay)?;
         Ok((build, built, output))
     }
@@ -839,7 +929,7 @@ impl Verification<'_> {
             )
             .await?
             .extraction
-            .ok_or_else(|| EngineError::Protocol("缺少回填后的提取结果。".into()))?;
+            .ok_or_else(|| stage.missing_result("缺少回填后的提取结果。"))?;
         self.check_reextraction(stage, units, &translations, &reextracted, overlay)?;
         self.enter(stage.validate_phase());
         let mut validate = build;
@@ -881,12 +971,12 @@ impl Verification<'_> {
             )
             .await?
             .validation
-            .ok_or_else(|| EngineError::Protocol("缺少适配器校验结果。".into()))?;
+            .ok_or_else(|| stage.missing_result("缺少适配器校验结果。"))?;
         drop(validation_context);
         if !validation.passed || !validation.issues.is_empty() {
             let summary = validation.issue_summary();
             self.result.adapter_issues = validation.issues;
-            return Err(EngineError::Rejected(summary));
+            return Err(stage.mismatch(summary));
         }
         if stage == RoundtripStage::Original {
             self.result.original_roundtrip_passed = true;
@@ -906,7 +996,7 @@ impl Verification<'_> {
         for relative in self.resources.iter().filter(|_| !overlay) {
             let target = resolve_relative(output, relative)?;
             if !target.is_file() {
-                return Err(EngineError::Rejected(format!("回填遗漏原资源：{relative}")));
+                return Err(stage.mismatch(format!("回填遗漏原资源：{relative}")));
             }
             if stage == RoundtripStage::Original
                 && hash_file(&target).map_err(|error| EngineError::Protocol(error.to_string()))?
@@ -919,7 +1009,7 @@ impl Verification<'_> {
                     )
                     .at(relative, None),
                 );
-                return Err(EngineError::Rejected(format!(
+                return Err(stage.mismatch(format!(
                     "原文回填改变了资源字节：{relative}"
                 )));
             }
@@ -956,9 +1046,7 @@ impl Verification<'_> {
                 crate::VerificationIssue::new(crate::VerificationIssueCode::TextCount, self.phase)
                     .difference(&units.len().to_string(), &after.len().to_string()),
             );
-            return Err(EngineError::Rejected(format!(
-                "{stage_label}改变了文本数量。"
-            )));
+            return Err(stage.mismatch(format!("{stage_label}改变了文本数量。")));
         }
         for unit in units {
             let actual = after.get(&(policy.unit_key)(unit)).ok_or_else(|| {
@@ -969,7 +1057,7 @@ impl Verification<'_> {
                     )
                     .at(&unit.resource_path, Some(&unit.id)),
                 );
-                EngineError::Rejected(format!("回填丢失文本 ID：{}", unit.id))
+                stage.mismatch(format!("回填丢失文本 ID：{}", unit.id))
             })?;
             let expected = translations.get(&unit.id).unwrap_or(&unit.source_text);
             let expected = (policy.expected_text)(expected, stage != RoundtripStage::Original);
@@ -1008,7 +1096,7 @@ impl Verification<'_> {
                 }
                 let fields = mismatch.field_names();
                 self.issue = Some(mismatch);
-                return Err(EngineError::Rejected(format!(
+                return Err(stage.mismatch(format!(
                     "{stage_label}未保留文本、身份或上下文：{}（变化字段：{fields}）",
                     unit.id
                 )));
@@ -1108,17 +1196,28 @@ fn full_roundtrip_translations(
     Ok(translations)
 }
 
+fn original_roundtrip_translations(
+    probe: Option<&ProbeResult>,
+    units: &[TranslationUnit],
+) -> BTreeMap<String, String> {
+    if probe.is_some_and(ProbeResult::accepts_unchanged_build) {
+        return BTreeMap::new();
+    }
+    units
+        .iter()
+        .map(|unit| (unit.id.clone(), unit.source_text.clone()))
+        .collect()
+}
+
 fn roundtrip_translations(
     stage: RoundtripStage,
+    probe: Option<&ProbeResult>,
     units: &[TranslationUnit],
     groups: &SharedTextGroups<'_>,
     changed: &mut BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>, EngineError> {
     Ok(match stage {
-        RoundtripStage::Original => units
-            .iter()
-            .map(|unit| (unit.id.clone(), unit.source_text.clone()))
-            .collect(),
+        RoundtripStage::Original => original_roundtrip_translations(probe, units),
         RoundtripStage::Partial => {
             *changed = full_roundtrip_translations(units, groups)?;
             let mutable: Vec<_> = units

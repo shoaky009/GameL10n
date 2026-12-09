@@ -5,6 +5,7 @@ mod discover;
 mod reference_libraries;
 pub(crate) use reference_libraries::{ReferenceKind, bundled_reference_aliases};
 mod display;
+pub use display::PatchTranslationCopies;
 pub(crate) mod font_advice;
 pub(crate) mod glyph_repair;
 mod verification;

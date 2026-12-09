@@ -8,6 +8,9 @@ use serde_json::Value;
 
 use crate::EngineError;
 
+mod patch_text;
+pub use patch_text::{PatchTextPolicy, normalize_patch_translations};
+
 /// Runtime contract returned by `adapter_protocol` and retained across model compaction.
 pub const ADAPTER_PROTOCOL: &str = include_str!("../prompts/adapter-protocol.md");
 
