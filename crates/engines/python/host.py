@@ -1134,8 +1134,7 @@ def inspect_game_launch(request):
     from xml.etree import ElementTree
     from xml.parsers import expat
     root = Path(request['root']).resolve()
-    files = list(islice((path for path in iter_files(root)
-                         if not path.relative_to(root).as_posix().lower().startswith('.avg-translator/')), MAX_LAUNCH_SCAN_FILES + 1))
+    files = list(islice(iter_files(root), MAX_LAUNCH_SCAN_FILES + 1))
     partial = len(files) > MAX_LAUNCH_SCAN_FILES
     files = [path.relative_to(root).as_posix() for path in files[:MAX_LAUNCH_SCAN_FILES]]
     profiles = []

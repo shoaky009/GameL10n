@@ -28,7 +28,6 @@ const GENERIC: &[&str] = &[
     "", "dat", "txt", "bin", "map", "s", "sc", "src", "nut", "tjs",
 ];
 const EXCLUDED: &[&str] = &[
-    ".avg-translator",
     ".git",
     "backup",
     "backups",

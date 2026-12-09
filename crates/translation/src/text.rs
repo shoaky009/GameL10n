@@ -119,7 +119,7 @@ static OPENING: LazyLock<Regex> =
 static CLOSING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\p{Pe}\p{Pf}]$").expect("constant punctuation regex"));
 
-/// Builds the same synthetic Chinese verification text as the existing adapter acceptance flow.
+/// Builds synthetic Chinese text for adapter verification.
 pub fn verification_text(unit: &TranslationUnit, index: usize, trial: bool) -> String {
     let spans = protected_spans(unit);
     let source = &unit.source_text;
@@ -152,9 +152,9 @@ pub fn verification_text(unit: &TranslationUnit, index: usize, trial: bool) -> S
             return Some(format!(
                 "{}{index}{}{}",
                 if trial {
-                    "AVG_TRIAL_"
+                    "L10N_TRIAL_"
                 } else {
-                    "AVG_TRANSLATION_"
+                    "L10N_TRANSLATION_"
                 },
                 if trial { "_译文 " } else { "_翻译 " },
                 source

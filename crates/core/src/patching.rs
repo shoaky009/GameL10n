@@ -35,7 +35,6 @@ pub const TEST_STATUS_NOT_TESTED: &str = "not-tested";
 pub(crate) const BACKUP_SUFFIX: &str = ".bak";
 
 const INSTALLATION_JOURNAL_FILENAME: &str = "installation.json";
-const LEGACY_INSTALLER_DIR: &str = ".avg-translator";
 const MANIFEST_SCHEMA_VERSION: u32 = 2;
 const JOURNAL_SCHEMA_VERSION: u32 = 1;
 const RUNTIME_TEST_SCHEMA_VERSION: u32 = 1;
@@ -226,17 +225,13 @@ pub struct PatchInstaller {
 }
 
 struct InstallationLock {
-    current: File,
-    legacy: Option<File>,
+    file: File,
 }
 
 impl Drop for InstallationLock {
     fn drop(&mut self) {
         // A concurrent fork can retain the open file descriptions until the child executes.
-        if let Some(file) = &self.legacy {
-            let _ = file.unlock();
-        }
-        let _ = self.current.unlock();
+        let _ = self.file.unlock();
     }
 }
 
@@ -288,7 +283,7 @@ impl PatchInstaller {
 
     pub fn read_journal(&self, game_directory: &Path) -> Result<InstallationJournal, CoreError> {
         let game = std::path::absolute(game_directory)?;
-        self.load_journal(&game, false)
+        self.load_journal(&game)
     }
 
     /// Validates the complete payload before any game or installation-record write.
@@ -374,7 +369,7 @@ impl PatchInstaller {
             ensure_hash(&source, Some(&file.sha256))?;
         }
         let _lock = self.operation_lock(&game)?;
-        let mut journal = self.load_journal(&game, true)?;
+        let mut journal = self.load_journal(&game)?;
         let conflicts = self.recover_inner(&game, &mut journal)?;
         if !conflicts.is_empty() {
             return Err(invalid(format!(
@@ -703,7 +698,7 @@ impl PatchInstaller {
     ) -> Result<PatchRestoreResult, CoreError> {
         let game = directory_root(game_directory)?;
         let _lock = self.operation_lock(&game)?;
-        let mut journal = self.load_journal(&game, true)?;
+        let mut journal = self.load_journal(&game)?;
         let result = self.restore_selected(&game, &mut journal, overwrite_modified, |_| true)?;
         if result.conflicts.is_empty() {
             journal.installed_patch = None;
@@ -819,7 +814,7 @@ impl PatchInstaller {
     pub fn recover(&self, game_directory: &Path) -> Result<Vec<String>, CoreError> {
         let game = directory_root(game_directory)?;
         let _lock = self.operation_lock(&game)?;
-        let mut journal = self.load_journal(&game, true)?;
+        let mut journal = self.load_journal(&game)?;
         self.recover_inner(&game, &mut journal)
     }
 
@@ -842,7 +837,7 @@ impl PatchInstaller {
         let relative = normalize_relative(relative)?;
         let target = safe_path(&game, &relative)?;
         self.report_file("正在查找并校验原始资源", &target, &relative);
-        let journal = self.load_journal(&game, false)?;
+        let journal = self.load_journal(&game)?;
         let Some(entry) = journal
             .entries
             .iter()
@@ -951,10 +946,7 @@ impl PatchInstaller {
         let lock_directory = std::env::var_os("GAMEL10N_INSTALL_LOCK_TEMP")
             .filter(|_| !game.starts_with(&temporary))
             .map_or(temporary, PathBuf::from);
-        let path = lock_directory.join(format!(
-            "AvgTranslator-install-{}.lock",
-            hash_text(&identity)
-        ));
+        let path = lock_directory.join(format!("GameL10n-install-{}.lock", hash_text(&identity)));
         check_path(&path)?;
         let lock = OpenOptions::new()
             .read(true)
@@ -964,48 +956,17 @@ impl PatchInstaller {
             .open(path)?;
         lock.try_lock()
             .map_err(|error| invalid(format!("另一个进程正在安装或恢复此游戏：{error}")))?;
-        let mut guard = InstallationLock {
-            current: lock,
-            legacy: None,
-        };
-        let legacy_path = game.join(LEGACY_INSTALLER_DIR).join("install.lock");
-        check_path(&legacy_path)?;
-        if legacy_path.is_file() {
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(legacy_path)?;
-            file.try_lock()
-                .map_err(|error| invalid(format!("旧版安装进程仍在使用游戏：{error}")))?;
-            guard.legacy = Some(file);
-        }
-        Ok(guard)
+        Ok(InstallationLock { file: lock })
     }
 
-    fn load_journal(&self, game: &Path, migrate: bool) -> Result<InstallationJournal, CoreError> {
+    fn load_journal(&self, game: &Path) -> Result<InstallationJournal, CoreError> {
         let current = self.journal_path();
         check_path(&current)?;
-        let legacy = game.join(LEGACY_INSTALLER_DIR).join("patch-journal.json");
-        check_path(&legacy)?;
-        let mut journal: Option<InstallationJournal> = if current.try_exists()? {
+        let journal = if current.try_exists()? {
             Some(read_installation_journal(&current)?)
         } else {
             None
         };
-        if legacy.try_exists()? {
-            let old = read_installation_journal(&legacy)?;
-            if let Some(current) = &journal {
-                let left =
-                    serde_json::to_value(current).map_err(|error| invalid(error.to_string()))?;
-                let right =
-                    serde_json::to_value(&old).map_err(|error| invalid(error.to_string()))?;
-                if left != right {
-                    return Err(invalid("项目与游戏目录的安装记录不一致，已保留两份记录。"));
-                }
-            } else {
-                journal = Some(old);
-            }
-        }
         let mut journal = journal.unwrap_or_else(|| InstallationJournal {
             schema_version: JOURNAL_SCHEMA_VERSION,
             game_directory: Some(game.to_path_buf()),
@@ -1025,10 +986,6 @@ impl PatchInstaller {
             *directory = normalize_relative(directory)?;
         }
         journal.game_directory = Some(game.to_path_buf());
-        if migrate && legacy.is_file() {
-            self.save_journal(game, &journal)?;
-            fs::remove_file(&legacy)?;
-        }
         Ok(journal)
     }
 
@@ -1652,13 +1609,6 @@ pub(crate) fn normalize_relative(relative: &str) -> Result<String, CoreError> {
         if gamel10n_translation::files::is_windows_reserved_name(part) {
             return Err(invalid("路径包含保留文件名。"));
         }
-    }
-    if relative
-        .split('/')
-        .next()
-        .is_some_and(|part| part.eq_ignore_ascii_case(LEGACY_INSTALLER_DIR))
-    {
-        return Err(invalid("补丁不能修改安装器状态目录。"));
     }
     Ok(relative)
 }
@@ -2720,16 +2670,12 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn finished_installation_releases_locks_with_outstanding_duplicate_descriptors() {
+    fn finished_installation_releases_lock_with_outstanding_duplicate_descriptors() {
         let fixture = Fixture::new();
         fixture.prepare();
-        let legacy = fixture.game.join(LEGACY_INSTALLER_DIR);
-        fs::create_dir(&legacy).unwrap();
-        File::create(legacy.join("install.lock")).unwrap();
         let held = fixture.installer.operation_lock(&fixture.game).unwrap();
         // Forked children can retain the same open file descriptions until exec.
-        let _current_copy = held.current.try_clone().unwrap();
-        let _legacy_copy = held.legacy.as_ref().unwrap().try_clone().unwrap();
+        let _copy = held.file.try_clone().unwrap();
         let blocked = fixture
             .installer
             .install(&fixture.game, &fixture.patch)
@@ -3166,7 +3112,6 @@ mod tests {
             "a\\..\\outside",
             "NUL.txt",
             "a. /b",
-            ".avg-translator/state",
         ] {
             assert!(normalize_relative(path).is_err(), "{path}");
         }

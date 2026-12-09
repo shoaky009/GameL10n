@@ -20,10 +20,8 @@ use crate::{
 };
 
 pub const ENV_DATA_DIR: &str = "GAMEL10N_DATA";
-pub const ENV_LEGACY_DATA_DIR: &str = "AVG_TRANSLATOR_DATA";
 pub const ENV_LOCAL_APP_DATA: &str = "LOCALAPPDATA";
 pub const APP_DATA_DIR_NAME: &str = "GameL10n";
-pub const LEGACY_APP_DATA_DIR_NAME: &str = "AvgTranslator";
 pub const LOCATION_FILENAME: &str = "location.json";
 pub const APP_LOCK_FILENAME: &str = ".app.lock";
 
@@ -708,22 +706,10 @@ pub fn application_directory() -> PathBuf {
 
 /// Environment overrides take precedence over the saved data-directory preference.
 pub fn default_data_directory() -> PathBuf {
-    if let Some(path) =
-        std::env::var_os(ENV_DATA_DIR).or_else(|| std::env::var_os(ENV_LEGACY_DATA_DIR))
-    {
+    if let Some(path) = std::env::var_os(ENV_DATA_DIR) {
         return path.into();
     }
     let base = application_directory();
-    #[cfg(windows)]
-    let base = {
-        let old = base.with_file_name(LEGACY_APP_DATA_DIR_NAME);
-        if base.join(LOCATION_FILENAME).is_file() || base.join(GAMES_DIR).is_dir() || !old.is_dir()
-        {
-            base
-        } else {
-            old
-        }
-    };
     if let Ok(location) = read_json::<Value>(&base.join(LOCATION_FILENAME))
         && let Some(path) = location.get("dataDirectory").and_then(Value::as_str)
     {
