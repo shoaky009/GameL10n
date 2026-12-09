@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::CoreError;
+use gamel10n_engines::discovery::looks_like_game_resource;
 
 const MAX_SCAN_ENTRIES: usize = 128;
 const MAX_CHECKED_DIRS: usize = 32;
@@ -103,33 +104,10 @@ fn looks_like_game(directory: &Path, deadline: Instant) -> bool {
                         None | Some("x86" | "x86_64" | "appimage" | "run")
                     );
             }
-            resources |= matches!(
-                extension,
-                Some(
-                    "xp3"
-                        | "pfs"
-                        | "aos"
-                        | "ain"
-                        | "arc"
-                        | "ypf"
-                        | "paz"
-                        | "npa"
-                        | "rpa"
-                        | "nsa"
-                        | "ns2"
-                        | "cpk"
-                        | "pak"
-                        | "pck"
-                )
-            );
-            resources |= matches!(extension, Some("dat" | "bin"))
-                && (name.starts_with("data")
-                    || name.starts_with("script")
-                    || name.starts_with("scenario")
-                    || name == "gameexe.dat");
+            resources |= looks_like_game_resource(&name, false);
         } else if metadata.is_dir() {
             executable |= name.ends_with(".app") && entry.path().join("Contents/MacOS").is_dir();
-            resources |= name.ends_with("_data") || matches!(name.as_str(), "renpy" | "www");
+            resources |= looks_like_game_resource(&name, true);
         }
         if executable && resources {
             return true;

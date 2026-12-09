@@ -23,6 +23,8 @@ use crate::{
 };
 
 mod filter;
+mod game_layout;
+pub use game_layout::{has_paired_game_resources, is_auxiliary_program, looks_like_game_resource};
 pub use filter::DiscoveryFilter;
 #[cfg(unix)]
 mod executable;

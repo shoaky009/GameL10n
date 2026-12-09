@@ -7,6 +7,7 @@ use crate::{
 };
 #[cfg(windows)]
 use gamel10n_engines::discovery::Inventory;
+use gamel10n_engines::discovery::{has_paired_game_resources, is_auxiliary_program};
 use gamel10n_engines::protocol::{
     EXE_EXTENSION, GAME_ROOT_DIR, LaunchConfiguration, MAX_LAUNCH_ARGUMENTS_BYTES, ProbeResult,
     locale_profile_path,
@@ -209,40 +210,23 @@ pub(crate) fn discover(
             .take(MAX_LAUNCH_CANDIDATES)
             .cloned()
             .collect();
-        // Resource pairs establish an entry independently of executable order or file size.
-        let paired: Vec<_> = executables
-            .iter()
-            .filter(|executable| {
-                if auxiliary(executable) {
-                    return false;
-                }
-                let path = project.game_directory.join(executable);
-                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                let data = Path::new(executable)
-                    .with_file_name(format!("{stem}_Data"))
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .to_ascii_lowercase();
-                let pck = Path::new(executable)
-                    .with_extension("pck")
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .to_ascii_lowercase();
-                let has_data = path.with_file_name(format!("{stem}_Data")).is_dir();
-                let has_pck = path.with_extension("pck").is_file();
-                probe.is_some_and(|probe| {
-                    probe.required_files.iter().any(|resource| {
-                        let resource = resource.replace('\\', "/").to_ascii_lowercase();
-                        (has_data && resource.starts_with(&format!("{data}/")))
-                            || (has_pck && resource == pck)
-                    })
-                })
-            })
-            .cloned()
-            .collect();
         let possible: Vec<_> = executables
             .iter()
-            .filter(|path| !auxiliary(path))
+            .filter(|path| !is_auxiliary_program(path))
+            .cloned()
+            .collect();
+        // Resource pairs establish an entry independently of executable order or file size.
+        let paired: Vec<_> = possible
+            .iter()
+            .filter(|executable| {
+                probe.is_some_and(|probe| {
+                    has_paired_game_resources(
+                        &project.game_directory,
+                        executable,
+                        &probe.required_files,
+                    )
+                })
+            })
             .cloned()
             .collect();
         let selected = if complete && paired.len() == 1 {
@@ -285,35 +269,6 @@ pub(crate) fn discover(
         serde_json::to_value(saved).map_err(|e| CoreError::InvalidData(e.to_string()))?,
     );
     Ok(())
-}
-
-fn auxiliary(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
-    let name = path.rsplit('/').next().unwrap_or(&path);
-    [
-        "unitycrashhandler",
-        "unins",
-        "crashreport",
-        "dxsetup",
-        "vcredist",
-        "vc_redist",
-    ]
-    .iter()
-    .any(|prefix| name.starts_with(prefix))
-        || [
-            "setup.exe",
-            "uninstall.exe",
-            "config.exe",
-            "configuration.exe",
-            "update.exe",
-            "updater.exe",
-            "python.exe",
-            "pythonw.exe",
-        ]
-        .contains(&name)
-        || path
-            .split('/')
-            .any(|part| ["_commonredist", "redist", "directx"].contains(&part))
 }
 
 impl Application {
