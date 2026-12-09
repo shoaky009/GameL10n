@@ -56,7 +56,7 @@ mod workflow;
 
 pub use decision::visit_repair_reports;
 pub use failure::{AdaptationFailure, AdaptationFailureCategory};
-pub use resources::AdaptationInputs;
+pub use resources::{AdaptationInputs, FontGlyphFeedback, GlyphSymptom};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +100,16 @@ impl RepairIssue {
 
 /// Extraction size below which the main text sources need an explicit coverage review.
 pub const SMALL_EXTRACTION_THRESHOLD: usize = 1_000;
+
+/// Supplies the model with the existing extraction evidence when coverage needs review.
+pub fn small_extraction_instruction(count: usize, instruction: &str) -> String {
+    format!(
+        "常规适配仅提取 {count} 条文本（少于 {SMALL_EXTRACTION_THRESHOLD} 条），尚不能确认文字覆盖。\
+         请核对已匹配解析器、提取来源和实际游戏资源；不要把说明文件、辅助文本或少量可解析文本误认为主要脚本已提取完成。\
+         数量只是检查线索；若确为小体量游戏，可根据资源证据确认，无需凑足文本数量。\
+         已有结果可用 inspect_existing_text 查看。\n\n{instruction}"
+    )
+}
 
 use crate::{
     AdapterHandle, CancellationToken, EngineError, EngineProgress, EngineService, PackageManifest,
@@ -882,22 +892,15 @@ impl EngineService {
         let prior_glyphs = state.extra.remove("dialogueFontRepair");
         if let Some(patch) = &request.inputs.repair_patch {
             state.extra.insert("repairPatch".into(), patch.clone());
-            let report_key = ["missingGlyphs", "visibleGlyphs", "selectedGlyphs"]
-                .into_iter()
-                .find(|key| patch[*key].is_object());
-            let reported = report_key
-                .and_then(|key| patch.get(key))
-                .map(|v| serde_json::from_value::<BTreeMap<String, String>>(v.clone()))
-                .transpose()?
-                .unwrap_or_default();
+            let feedback = FontGlyphFeedback::from_report(patch)?;
             let prior = prior_glyphs
                 .filter(|_| request.resume_session)
                 .and_then(|v| serde_json::from_value(v).ok());
             if let Some(check) = font::prepare_repair(
                 self,
                 request,
-                &reported,
-                report_key == Some("visibleGlyphs"),
+                &feedback.characters,
+                feedback.symptom == GlyphSymptom::Visible,
                 prior.as_ref(),
                 cancellation,
             )

@@ -21,7 +21,9 @@ use crate::{
     settings::{PROTOCOL_RESPONSES, project_settings_keys},
     task_op,
 };
-pub use gamel10n_engines::adaptation::{AdaptationObjective, RepairIssue};
+pub use gamel10n_engines::adaptation::{
+    AdaptationObjective, FontGlyphFeedback, GlyphSymptom, RepairIssue,
+};
 use gamel10n_engines::{
     AdapterHandle, EngineProgress, EngineService, PackageManifest, ReadOnlySource,
     VerificationResult, VerifiedExtraction,
@@ -29,11 +31,12 @@ use gamel10n_engines::{
         ADAPTATION_SESSION_PATH, AdaptationInputs, AdaptationLimits, AdaptationRequest,
         AdaptationResult, AdaptationSessionSummary, REGULAR_EXTRACTION_MARKER,
         SMALL_EXTRACTION_THRESHOLD, read_session_objective, read_session_summary,
+        small_extraction_instruction,
     },
     discovery::{ADAPTER_SRC_DIR, Inventory},
     protocol::{
         AdapterRequest, BuildMode, GAME_ROOT_DIR, OP_BUILD, OP_EXTRACT, OP_PROBE, OP_VALIDATE,
-        PATCH_LOCATIONS_VERSION_HINT, ProbeResult,
+        ProbeResult,
     },
     service::GeneratedAdapterReuseFailure,
     vntextpatch::PatchTextPolicy,
@@ -142,29 +145,6 @@ enum PackageRegistration<'a> {
     ProjectOnly,
     Existing,
     Trial(Option<&'a AdapterVersion>),
-}
-
-#[derive(Default)]
-pub struct FontGlyphFeedback {
-    pub characters: BTreeMap<String, String>,
-    pub symptom: GlyphSymptom,
-}
-
-#[derive(Default)]
-pub enum GlyphSymptom {
-    #[default]
-    Missing,
-    Visible,
-    Unspecified,
-}
-
-impl From<BTreeMap<String, String>> for FontGlyphFeedback {
-    fn from(characters: BTreeMap<String, String>) -> Self {
-        Self {
-            characters,
-            symptom: GlyphSymptom::Missing,
-        }
-    }
 }
 
 struct AdaptationStart {
@@ -711,7 +691,7 @@ impl Application {
                 (message, instruction, AdaptationObjective::Repair)
             } else if let Some(count) = recognized.extracted {
                 let message = format!("常规适配仅提取 {count} 条文本，已保留结果；正在智能检查文字覆盖，确认是否遗漏主要脚本。");
-                let instruction = format!("常规适配仅提取 {count} 条文本（少于 {SMALL_EXTRACTION_THRESHOLD} 条），尚不能确认文字覆盖。请核对已匹配解析器、提取来源和实际游戏资源；不要把说明文件、辅助文本或少量可解析文本误认为主要脚本已提取完成。数量只是检查线索；若确为小体量游戏，可根据资源证据确认，无需凑足文本数量。已有结果可用 inspect_existing_text 查看。\n\n{instruction}");
+                let instruction = small_extraction_instruction(count, &instruction);
                 (message, instruction, AdaptationObjective::ExpandCoverage)
             } else {
                 ("常规适配未找到可用适配器，正在转入智能适配。".into(), instruction, AdaptationObjective::Develop)
@@ -1739,21 +1719,10 @@ impl Application {
                     patch["comparison"] = comparison;
                 }
             }
-            if inputs.repair_issue == Some(RepairIssue::Font)
-                && let Some(patch) = &inputs.repair_patch
-            {
-                inputs.repair_font_files = self.reported_font_files(id, patch, &inputs.files);
-            }
-            if !start.glyph_feedback.characters.is_empty()
-                && let Some(patch) = &mut inputs.repair_patch
-            {
-                let key = match start.glyph_feedback.symptom {
-                    GlyphSymptom::Missing => "missingGlyphs",
-                    GlyphSymptom::Visible => "visibleGlyphs",
-                    GlyphSymptom::Unspecified => "selectedGlyphs",
-                };
-                patch[key] = json!(start.glyph_feedback.characters);
-            }
+            inputs.repair_files = inputs
+                .repair_patch_for_resource_replay()
+                .and_then(|patch| self.reported_patch_files(id, patch, &inputs.files));
+            inputs.record_font_glyph_feedback(start.glyph_feedback);
             self.repair_predecessor(id).await?
         } else {
             None
@@ -2825,7 +2794,7 @@ impl Application {
         resolve_relative(&self.project_directory(id)?.join(PATCHES_DIR), patch_id)
     }
 
-    fn reported_font_files(
+    fn reported_patch_files(
         &self,
         id: &str,
         patch: &Value,
@@ -3112,10 +3081,8 @@ impl Application {
             let output = tempfile::Builder::new()
                 .prefix("package-")
                 .tempdir_in(root)?;
-            if let Some(mut probe) = probe {
-                if probe.adapter_version != manifest.version {
-                    probe.build_hints.remove(PATCH_LOCATIONS_VERSION_HINT);
-                }
+            if let Some(probe) = probe {
+                let probe = probe.for_adapter_version(&manifest.version);
                 service
                     .verify_probed(
                         &adapter,
@@ -3529,7 +3496,7 @@ mod tests {
             ("Dialogue".into(), game.join("original-dialogue")),
             ("game.exe".into(), game.join("game.exe")),
         ]);
-        let files = app.reported_font_files(id, &evidence, &originals).unwrap();
+        let files = app.reported_patch_files(id, &evidence, &originals).unwrap();
         assert_eq!(fs::read_to_string(&files["Dialogue"]).unwrap(), "installed");
         assert_eq!(files["game.exe"], originals["game.exe"]);
         assert_eq!(evidence["runtimeStatus"], TEST_STATUS_FAILED);

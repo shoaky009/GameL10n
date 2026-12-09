@@ -3,6 +3,62 @@ use super::*;
 use gamel10n_translation::files::FileError;
 use std::io;
 
+/// Reported glyphs keyed by the text unit in the tested patch.
+#[derive(Clone, Debug, Default)]
+pub struct FontGlyphFeedback {
+    pub characters: BTreeMap<String, String>,
+    pub symptom: GlyphSymptom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlyphSymptom {
+    #[default]
+    Missing,
+    Visible,
+    Unspecified,
+}
+
+impl From<BTreeMap<String, String>> for FontGlyphFeedback {
+    fn from(characters: BTreeMap<String, String>) -> Self {
+        Self {
+            characters,
+            symptom: GlyphSymptom::Missing,
+        }
+    }
+}
+
+impl GlyphSymptom {
+    fn report_key(self) -> &'static str {
+        match self {
+            Self::Missing => "missingGlyphs",
+            Self::Visible => "visibleGlyphs",
+            Self::Unspecified => "selectedGlyphs",
+        }
+    }
+}
+
+impl FontGlyphFeedback {
+    pub(super) fn from_report(patch: &Value) -> Result<Self, EngineError> {
+        // Preserve the order used by saved repair reports with multiple feedback fields.
+        for symptom in [
+            GlyphSymptom::Missing,
+            GlyphSymptom::Visible,
+            GlyphSymptom::Unspecified,
+        ] {
+            if let Some(value) = patch
+                .get(symptom.report_key())
+                .filter(|value| value.is_object())
+            {
+                return Ok(Self {
+                    characters: serde_json::from_value(value.clone())?,
+                    symptom,
+                });
+            }
+        }
+        Ok(Self::default())
+    }
+}
+
 /// Logical game inputs pinned by the host to extraction snapshots or original backups.
 /// Files outside this map still resolve in the game directory unless explicitly excluded.
 #[derive(Clone, Debug, Default)]
@@ -23,12 +79,31 @@ pub struct AdaptationInputs {
     pub failed_build_translations: Option<Arc<BTreeMap<String, String>>>,
     /// Diagnostic from the failed build or validation.
     pub failed_build_diagnostic: Option<String>,
-    /// Effective replacement files for the reported build, including unchanged source companions.
-    pub repair_font_files: Option<BTreeMap<String, PathBuf>>,
+    /// Effective replacement files for replaying a reported build,
+    /// including unchanged source companions.
+    pub repair_files: Option<BTreeMap<String, PathBuf>>,
     pub repair_issue: Option<RepairIssue>,
 }
 
 impl AdaptationInputs {
+    /// Returns the reported patch if repair analysis needs its effective resource files.
+    pub fn repair_patch_for_resource_replay(&self) -> Option<&Value> {
+        match self.repair_issue {
+            Some(RepairIssue::Font) => self.repair_patch.as_ref(),
+            None
+            | Some(RepairIssue::Crash | RepairIssue::PatchNotApplied | RepairIssue::Other) => None,
+        }
+    }
+
+    /// Records typed UI feedback using the repair report's persistent representation.
+    pub fn record_font_glyph_feedback(&mut self, feedback: FontGlyphFeedback) {
+        if !feedback.characters.is_empty()
+            && let Some(patch) = &mut self.repair_patch
+        {
+            patch[feedback.symptom.report_key()] = json!(feedback.characters);
+        }
+    }
+
     pub(super) fn fixed_output_encoding_target(
         &self,
         adapter: &AdapterHandle,
@@ -625,6 +700,35 @@ pub(super) fn source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reported_glyph_feedback_retains_the_saved_report_contract() {
+        for (symptom, key) in [
+            (GlyphSymptom::Missing, "missingGlyphs"),
+            (GlyphSymptom::Visible, "visibleGlyphs"),
+            (GlyphSymptom::Unspecified, "selectedGlyphs"),
+        ] {
+            let characters = BTreeMap::from([("line:1".to_owned(), "字".to_owned())]);
+            let mut inputs = AdaptationInputs {
+                repair_issue: Some(RepairIssue::Font),
+                repair_patch: Some(json!({"patchId": "trial"})),
+                ..Default::default()
+            };
+            inputs.record_font_glyph_feedback(FontGlyphFeedback {
+                characters: characters.clone(),
+                symptom,
+            });
+            let report = inputs.repair_patch_for_resource_replay().unwrap();
+            assert_eq!(report["patchId"], "trial");
+            assert_eq!(report[key], json!(characters));
+
+            let recovered = FontGlyphFeedback::from_report(report).unwrap();
+            assert_eq!(recovered.symptom, symptom);
+            assert_eq!(recovered.characters, characters);
+            inputs.repair_issue = Some(RepairIssue::Crash);
+            assert!(inputs.repair_patch_for_resource_replay().is_none());
+        }
+    }
 
     fn fixture(root: &Path) -> (AdaptationRequest<'static>, PathBuf, Session) {
         let game = root.join("game");

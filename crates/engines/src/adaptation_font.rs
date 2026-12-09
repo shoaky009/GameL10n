@@ -825,7 +825,7 @@ pub(super) async fn prepare_repair(
         return Ok(None);
     };
     let characters: String = characters.into_iter().collect();
-    let binding = if let Some(files) = &request.inputs.repair_font_files {
+    let binding = if let Some(files) = &request.inputs.repair_files {
         service
             .inspect_dialogue_font(
                 json!({
@@ -908,7 +908,7 @@ mod tests {
         assert_eq!(visible.translations["0"], line);
 
         // The game format does not have a registered dialogue-font reader.
-        request.inputs.repair_font_files = Some(BTreeMap::from([(
+        request.inputs.repair_files = Some(BTreeMap::from([(
             "text.json".into(),
             request.game_directory.join("text.json"),
         )]));

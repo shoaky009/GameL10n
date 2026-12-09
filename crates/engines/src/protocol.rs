@@ -13,7 +13,7 @@ pub const ADAPTER_PROTOCOL: &str = include_str!("../prompts/adapter-protocol.md"
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const VALIDATION_CONTEXT_VERSION: u32 = 1;
-pub const PATCH_LOCATIONS_VERSION_HINT: &str = "patchLocationsVersion";
+pub(crate) const PATCH_LOCATIONS_VERSION_HINT: &str = "patchLocationsVersion";
 pub const FIXED_OUTPUT_ENCODING_HINT: &str = "fixedOutputEncoding";
 pub const MAX_LAUNCH_ARGUMENTS_BYTES: usize = 30_000;
 pub const GAME_ROOT_DIR: &str = ".";
@@ -116,6 +116,14 @@ pub struct ProbeResult {
 }
 
 impl ProbeResult {
+    /// Drops version-specific capabilities when replaying discovery with a different adapter version.
+    pub fn for_adapter_version(mut self, version: &str) -> Self {
+        if self.adapter_version != version {
+            self.build_hints.remove(PATCH_LOCATIONS_VERSION_HINT);
+        }
+        self
+    }
+
     /// Protocol fields from bounded discovery that affect subsequent adapter requests.
     pub fn request_context(&self) -> BTreeMap<String, Value> {
         let mut fields = BTreeMap::new();
@@ -616,6 +624,27 @@ mod tests {
         ] {
             assert!(response_kinds.contains(&kind));
         }
+    }
+
+    #[test]
+    fn probe_version_changes_discard_only_version_bound_build_hints() {
+        let probe: ProbeResult = serde_json::from_value(serde_json::json!({
+            "engineId": "fixture",
+            "adapterId": "engine.fixture",
+            "adapterVersion": "1",
+            "description": "fixture",
+            "requiredFiles": ["scripts.dat"],
+            "buildHints": {
+                "patchLocationsVersion": 1,
+                "patchPath": "scripts.dat.001"
+            }
+        }))
+        .unwrap();
+        let same_version = probe.clone().for_adapter_version("1");
+        assert!(same_version.accepts_patch_locations());
+        let next_version = probe.for_adapter_version("2");
+        assert!(!next_version.accepts_patch_locations());
+        assert_eq!(next_version.build_hints["patchPath"], "scripts.dat.001");
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod adapter_assets;
 pub mod discovery;
 mod launch_companions;
 mod native_tools;
+mod patch_diagnostic;
 mod process;
 pub mod protocol;
 pub mod python;
@@ -27,6 +28,7 @@ use thiserror::Error;
 
 pub use adaptation::{AdaptationLimits, AdaptationRequest, AdaptationResult, AdaptationStatus};
 pub use discovery::{AdapterHandle, PackageManifest};
+pub use patch_diagnostic::PatchFailureEvidence;
 pub use process::ToolProcess;
 pub use service::{
     BuiltinAdapterProbeObservation, DiscoveryResult, EngineProgress, EngineService,
