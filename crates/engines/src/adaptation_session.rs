@@ -1,6 +1,59 @@
 //! Small recovery snapshots and append-only history; archived messages are read on demand.
 use super::*;
-use gamel10n_translation::files::{JsonLines, append_bytes, hash_bytes};
+use gamel10n_translation::files::{FileError, JsonLines, append_bytes, hash_bytes};
+
+/// Persisted session metadata needed by the project lifecycle and resume UI.
+/// Reading this projection does not load the conversation history.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AdaptationSessionSummary {
+    #[serde(deserialize_with = "deserialize_session_status")]
+    last_status: Option<AdaptationStatus>,
+    objective: Value,
+    pub user_instruction: String,
+    pub repair_issue: Option<RepairIssue>,
+    pub repair_patch: Option<Value>,
+}
+
+impl AdaptationSessionSummary {
+    pub fn completed(&self) -> bool {
+        matches!(
+            self.last_status,
+            Some(AdaptationStatus::Activated | AdaptationStatus::Reused)
+        )
+    }
+
+    pub fn objective(&self) -> Result<Option<AdaptationObjective>, EngineError> {
+        AdaptationObjective::from_saved(&self.objective)
+    }
+}
+
+pub fn read_session_summary(project: &Path) -> Result<Option<AdaptationSessionSummary>, FileError> {
+    match read_json(&project.join(ADAPTATION_SESSION_PATH)) {
+        Ok(saved) => Ok(Some(saved)),
+        Err(FileError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Objective selection can recover from a missing or damaged legacy snapshot.
+pub fn read_session_objective(project: &Path) -> Result<Option<AdaptationObjective>, EngineError> {
+    #[derive(Deserialize)]
+    struct SavedObjective {
+        #[serde(default)]
+        objective: Value,
+    }
+    match read_json::<SavedObjective>(&project.join(ADAPTATION_SESSION_PATH)) {
+        Ok(saved) => AdaptationObjective::from_saved(&saved.objective),
+        Err(FileError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            Ok(None)
+        }
+        Err(FileError::Json { source, .. }) if !source.is_io() => Ok(None),
+        Err(error) => Err(file_error(error)),
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,6 +199,34 @@ pub(super) fn visit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_summary_restores_legacy_metadata_without_loading_history() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(ADAPTATION_SESSION_PATH);
+        write_json(
+            &path,
+            &json!({
+                "objective": 1,
+                "lastStatus": 4,
+                "userInstruction": "Check missing text",
+                "repairPatch": {"patchId": "previous"},
+                "historyStorage": {"bytes": 42, "count": 1, "base": 0}
+            }),
+        )
+        .unwrap();
+        let summary = read_session_summary(root.path()).unwrap().unwrap();
+        assert_eq!(
+            summary.objective().unwrap(),
+            Some(AdaptationObjective::Repair)
+        );
+        assert_eq!(summary.user_instruction, "Check missing text");
+        assert_eq!(
+            summary.repair_patch.as_ref().unwrap()["patchId"],
+            "previous"
+        );
+        assert!(!summary.completed());
+    }
 
     #[tokio::test]
     async fn archived_history_restores_with_stable_indices_and_discards_uncommitted_tail() {

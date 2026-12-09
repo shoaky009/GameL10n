@@ -35,7 +35,8 @@ pub const ISSUE_REQUEST_OUTCOME_UNKNOWN: &str = "request-outcome-unknown";
 
 const MAX_BATCH_RETRIES: usize = 5;
 const RETRY_DELAY_SECS: u64 = 10;
-const LEGACY_RESPONSES_DIR: &str = "responses";
+/// Legacy response diagnostics that can be discarded after a run.
+pub const LEGACY_RESPONSES_DIR: &str = "responses";
 const LEGACY_REQUEST_SUFFIX: &str = ".request.json";
 const LEGACY_REFUSAL_SUFFIX: &str = ".refusal.json";
 const STAGE_CACHE_LOOKUP: &str = "查询缓存";

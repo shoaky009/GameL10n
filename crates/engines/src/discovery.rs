@@ -9,7 +9,7 @@ use std::{
 };
 
 use gamel10n_translation::{
-    files::{hash_file, read_json},
+    files::{hash_file, is_windows_reserved_name, read_json},
     storage::SHA256_HEX_LEN,
     text::FixedOutputEncoding,
 };
@@ -853,15 +853,10 @@ fn validate_segments(value: &str, pattern: bool) -> Result<(), EngineError> {
         return Err(EngineError::Protocol("相对路径或资源模式无效。".into()));
     }
     for part in value.split('/') {
-        let device = part.split('.').next().unwrap_or("").to_ascii_uppercase();
         if part.is_empty()
             || matches!(part, "." | "..")
             || part.ends_with(['.', ' '])
-            || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"]
-                .contains(&device.as_str())
-            || device.len() == 4
-                && (device.starts_with("COM") || device.starts_with("LPT"))
-                && device.as_bytes()[3].is_ascii_digit()
+            || is_windows_reserved_name(part)
         {
             return Err(EngineError::Protocol(
                 "路径含有目录穿越或 Windows 保留名称。".into(),

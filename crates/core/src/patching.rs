@@ -1649,15 +1649,7 @@ pub(crate) fn normalize_relative(relative: &str) -> Result<String, CoreError> {
         {
             return Err(invalid(format!("不安全的相对路径：{relative}")));
         }
-        let stem = part.split('.').next().unwrap_or_default().to_uppercase();
-        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-                && stem.chars().count() == 4
-                && stem
-                    .chars()
-                    .nth(3)
-                    .is_some_and(|character| "123456789¹²³".contains(character)))
-        {
+        if gamel10n_translation::files::is_windows_reserved_name(part) {
             return Err(invalid("路径包含保留文件名。"));
         }
     }

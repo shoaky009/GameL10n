@@ -116,6 +116,11 @@ use crate::{
 };
 use gamel10n_translation::provider::ESTIMATED_BYTES_PER_TOKEN;
 
+pub const ADAPTATION_DIR: &str = "adaptation";
+pub const ADAPTATION_SESSION_PATH: &str = "adaptation/current/session.json";
+pub(crate) const ADAPTATION_WORKSPACE_DIR: &str = "adaptation/current";
+pub use session_store::{AdaptationSessionSummary, read_session_objective, read_session_summary};
+
 pub const REGULAR_EXTRACTION_MARKER: &str = "superseded-by-regular-extraction";
 pub(super) const MAX_TRIAL_FILES: usize = 12;
 pub(super) const MAX_TRIAL_SAMPLE_BYTES: u64 = 64 * 1024 * 1024;
@@ -252,8 +257,37 @@ pub enum AdaptationStatus {
     Unsupported,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum AdaptationObjective {
+    Develop,
+    Repair,
+    ExpandCoverage,
+}
+
+impl AdaptationObjective {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Develop => "Develop",
+            Self::Repair => "Repair",
+            Self::ExpandCoverage => "ExpandCoverage",
+        }
+    }
+
+    pub fn from_saved(value: &Value) -> Result<Option<Self>, EngineError> {
+        if value.is_null() || value.as_str() == Some("") {
+            return Ok(None);
+        }
+        match (value.as_u64(), value.as_str()) {
+            (Some(0), _) | (_, Some("Develop")) => Ok(Some(Self::Develop)),
+            (Some(1), _) | (_, Some("Repair")) => Ok(Some(Self::Repair)),
+            (Some(2), _) | (_, Some("ExpandCoverage")) => Ok(Some(Self::ExpandCoverage)),
+            _ => Err(EngineError::Protocol("适配会话目标无效。".into())),
+        }
+    }
+}
+
 /// Reads the status field used by both Rust and earlier C# session snapshots.
-pub fn deserialize_session_status<'de, D>(
+pub(crate) fn deserialize_session_status<'de, D>(
     deserializer: D,
 ) -> Result<Option<AdaptationStatus>, D::Error>
 where
@@ -502,14 +536,10 @@ impl Session {
         let object = value
             .as_object_mut()
             .ok_or_else(|| EngineError::Protocol("适配会话必须是 JSON 对象。".into()))?;
-        if let Some(index) = object.get("objective").and_then(Value::as_u64) {
-            let name = match index {
-                0 => "Develop",
-                1 => "Repair",
-                2 => "ExpandCoverage",
-                _ => return Err(EngineError::Protocol("适配会话目标无效。".into())),
-            };
-            object.insert("objective".into(), json!(name));
+        if let Some(value) = object.get("objective").filter(|value| value.is_u64())
+            && let Some(objective) = AdaptationObjective::from_saved(value)?
+        {
+            object.insert("objective".into(), json!(objective.as_str()));
         }
         for field in [
             "objective",
@@ -763,7 +793,7 @@ impl EngineService {
                 request.game_directory.display()
             )));
         }
-        let workspace = request.project_directory.join("adaptation/current");
+        let workspace = request.project_directory.join(ADAPTATION_WORKSPACE_DIR);
         let mut diagnostics = Vec::new();
         fs::create_dir_all(&workspace)?;
         for name in ["resources", "work"] {

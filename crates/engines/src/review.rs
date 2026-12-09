@@ -47,9 +47,9 @@ pub struct EngineReviewResult {
 
 type SourceHashes = Vec<(String, String)>;
 
-pub const ADAPTATION_SESSION_PATH: &str = "adaptation/current/session.json";
+pub use crate::adaptation::ADAPTATION_SESSION_PATH;
 
-const ADAPTATION_WORKSPACE_DIR: &str = "adaptation/current";
+use crate::adaptation::ADAPTATION_WORKSPACE_DIR;
 const ADAPTATION_SRC_DIR: &str = "adaptation/current/src";
 const SESSION_FILE: &str = "session.json";
 const REVIEW_SESSION_LOG_PATH: &str = "logs/engine-review-session.json";

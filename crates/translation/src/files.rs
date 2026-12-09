@@ -50,6 +50,29 @@ fn is_transient_windows_error(error: &io::Error) -> bool {
     }
 }
 
+/// Checks a single path component for Windows device aliases on all hosts.
+/// Callers apply their own relative-path and pattern constraints.
+pub fn is_windows_reserved_name(component: &str) -> bool {
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) {
+        return true;
+    }
+    let number = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    matches!(
+        number,
+        Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+    )
+}
+
 /// Replaces `path` atomically, retrying briefly on transient Windows sharing/access conflicts.
 pub fn persist_temp(mut temp: NamedTempFile, path: &Path) -> Result<(), FileError> {
     const DELAYS_MS: [u64; 8] = [5, 10, 15, 25, 40, 60, 80, 100];

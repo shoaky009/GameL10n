@@ -21,20 +21,20 @@ use crate::{
     settings::{PROTOCOL_RESPONSES, project_settings_keys},
     task_op,
 };
-pub use gamel10n_engines::adaptation::RepairIssue;
+pub use gamel10n_engines::adaptation::{AdaptationObjective, RepairIssue};
 use gamel10n_engines::{
     AdapterHandle, EngineProgress, EngineService, PackageManifest, ReadOnlySource,
     VerificationResult, VerifiedExtraction,
     adaptation::{
-        AdaptationInputs, AdaptationLimits, AdaptationRequest, AdaptationResult,
-        REGULAR_EXTRACTION_MARKER, SMALL_EXTRACTION_THRESHOLD,
+        ADAPTATION_SESSION_PATH, AdaptationInputs, AdaptationLimits, AdaptationRequest,
+        AdaptationResult, AdaptationSessionSummary, REGULAR_EXTRACTION_MARKER,
+        SMALL_EXTRACTION_THRESHOLD, read_session_objective, read_session_summary,
     },
     discovery::{ADAPTER_SRC_DIR, Inventory},
     protocol::{
         AdapterRequest, BuildMode, GAME_ROOT_DIR, OP_BUILD, OP_EXTRACT, OP_PROBE, OP_VALIDATE,
         PATCH_LOCATIONS_VERSION_HINT, ProbeResult,
     },
-    review::ADAPTATION_SESSION_PATH,
     service::GeneratedAdapterReuseFailure,
     vntextpatch::PatchTextPolicy,
 };
@@ -117,13 +117,6 @@ fn records_failed_build(error: &gamel10n_engines::EngineError) -> bool {
             | gamel10n_engines::EngineError::Json(_)
             | gamel10n_engines::EngineError::Timeout
     )
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub enum AdaptationObjective {
-    Develop,
-    Repair,
-    ExpandCoverage,
 }
 
 #[derive(Debug)]
@@ -221,28 +214,6 @@ impl RecognitionResult {
     }
 }
 
-impl AdaptationObjective {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Develop => "Develop",
-            Self::Repair => "Repair",
-            Self::ExpandCoverage => "ExpandCoverage",
-        }
-    }
-
-    fn from_saved(value: &Value) -> Result<Option<Self>, CoreError> {
-        if value.is_null() || value.as_str() == Some("") {
-            return Ok(None);
-        }
-        match (value.as_u64(), value.as_str()) {
-            (Some(0), _) | (_, Some("Develop")) => Ok(Some(Self::Develop)),
-            (Some(1), _) | (_, Some("Repair")) => Ok(Some(Self::Repair)),
-            (Some(2), _) | (_, Some("ExpandCoverage")) => Ok(Some(Self::ExpandCoverage)),
-            _ => Err(CoreError::InvalidData("适配会话目标无效。".into())),
-        }
-    }
-}
-
 fn improving_existing(project: &crate::GameProject) -> bool {
     [
         project.extra.get("adapterId"),
@@ -266,36 +237,11 @@ fn saved_adaptation_objective(
     {
         return Ok(Some(objective));
     }
-    #[derive(Deserialize)]
-    struct SavedObjective {
-        #[serde(default)]
-        objective: Value,
-    }
-    let saved = match read_json::<SavedObjective>(&directory.join(ADAPTATION_SESSION_PATH)) {
-        Ok(saved) => AdaptationObjective::from_saved(&saved.objective)?,
-        Err(gamel10n_translation::files::FileError::Io { source, .. })
-            if source.kind() == std::io::ErrorKind::NotFound =>
-        {
-            None
-        }
-        Err(gamel10n_translation::files::FileError::Json { source, .. }) if !source.is_io() => None,
-        Err(error) => return Err(error.into()),
-    };
+    let saved = read_session_objective(directory)?;
     Ok(saved.or_else(|| {
         crate::projects::extraction_coverage_pending(&project.extra)
             .then_some(AdaptationObjective::ExpandCoverage)
     }))
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct SavedAdaptation {
-    #[serde(default, deserialize_with = "gamel10n_engines::adaptation::deserialize_session_status")]
-    last_status: Option<gamel10n_engines::AdaptationStatus>,
-    objective: Value,
-    user_instruction: String,
-    repair_issue: Option<RepairIssue>,
-    repair_patch: Option<Value>,
 }
 
 /// Older versions recorded successful recognition only in the last task slot.
@@ -328,7 +274,7 @@ fn record_recognized_session(directory: &Path) -> Result<(), CoreError> {
 pub(crate) fn resumable_adaptation(
     directory: &Path,
     previous_task: Option<&crate::TaskState>,
-) -> Result<Option<SavedAdaptation>, CoreError> {
+) -> Result<Option<AdaptationSessionSummary>, CoreError> {
     let session = directory.join(ADAPTATION_SESSION_PATH);
     let recognized = previous_task
         .is_some_and(|task| task.operation == task_op::RECOGNIZE && task.succeeded == Some(true));
@@ -337,23 +283,12 @@ pub(crate) fn resumable_adaptation(
     {
         return Ok(None);
     }
-    let saved = match read_json::<SavedAdaptation>(&session) {
-        Ok(saved) => saved,
-        Err(gamel10n_translation::files::FileError::Io { source, .. })
-            if source.kind() == std::io::ErrorKind::NotFound =>
-        {
-            return Ok(None);
-        }
-        Err(error) => return Err(error.into()),
+    let Some(saved) = read_session_summary(directory)? else {
+        return Ok(None);
     };
-    let unfinished = !matches!(
-        saved.last_status,
-        Some(
-            gamel10n_engines::AdaptationStatus::Activated
-                | gamel10n_engines::AdaptationStatus::Reused
-        )
-    ) || previous_task
-        .is_some_and(|task| task.operation == task_op::ADAPT && task.succeeded != Some(true));
+    let unfinished = !saved.completed()
+        || previous_task
+            .is_some_and(|task| task.operation == task_op::ADAPT && task.succeeded != Some(true));
     Ok(unfinished.then_some(saved))
 }
 
@@ -366,22 +301,7 @@ pub(crate) fn adaptation_session_completed(
     {
         return Ok(false);
     }
-    let saved = match read_json::<SavedAdaptation>(&directory.join(ADAPTATION_SESSION_PATH)) {
-        Ok(saved) => saved,
-        Err(gamel10n_translation::files::FileError::Io { source, .. })
-            if source.kind() == std::io::ErrorKind::NotFound =>
-        {
-            return Ok(false);
-        }
-        Err(error) => return Err(error.into()),
-    };
-    Ok(matches!(
-        saved.last_status,
-        Some(
-            gamel10n_engines::AdaptationStatus::Activated
-                | gamel10n_engines::AdaptationStatus::Reused
-        )
-    ))
+    Ok(read_session_summary(directory)?.is_some_and(|saved| saved.completed()))
 }
 
 fn has_unfinished_adaptation(
@@ -1507,7 +1427,7 @@ impl Application {
             tokio::task::spawn_blocking(move || resumable_adaptation(&directory, task.as_ref()))
                 .await??
                 .ok_or_else(|| CoreError::InvalidData("此项目没有可继续的智能识别会话。".into()))?;
-        let objective = match AdaptationObjective::from_saved(&saved.objective)? {
+        let objective = match saved.objective()? {
             Some(objective) => objective,
             None => saved_adaptation_objective(&project, &self.project_directory(id)?)?
                 .unwrap_or(AdaptationObjective::Develop),

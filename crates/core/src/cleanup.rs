@@ -4,6 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use gamel10n_engines::adaptation::ADAPTATION_DIR;
+use gamel10n_translation::execution::LEGACY_RESPONSES_DIR;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -333,9 +335,9 @@ fn category_paths(
     retained: Option<&Path>,
 ) -> Result<Vec<PathBuf>, CoreError> {
     let names: &[&str] = match category {
-        CleanupCategory::Adaptation => &["adaptation", VALIDATION_DIR],
+        CleanupCategory::Adaptation => &[ADAPTATION_DIR, VALIDATION_DIR],
         CleanupCategory::SourceResources => &[SOURCES_DIR],
-        CleanupCategory::Diagnostics => &[LOGS_DIR, "responses"],
+        CleanupCategory::Diagnostics => &[LOGS_DIR, LEGACY_RESPONSES_DIR],
         CleanupCategory::HistoricalPatches => {
             // Without an identified final result, there is no basis for deleting old patches.
             let Some(retained) = retained else {

@@ -41,7 +41,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let game = root.path().join("game");
         fs::create_dir(&game).unwrap();
-        let binary = game.join("Game");
+        // Multicall coreutils dispatch by executable basename.
+        let binary = game.join("sleep");
         // Keep the writable descriptor out of forks from concurrent tests.
         let copied = Command::new("/bin/cp")
             .arg("/bin/sleep")
