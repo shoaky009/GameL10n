@@ -1,6 +1,6 @@
 import { ComboBox, LineEdit, TextEdit, ScrollView } from "std-widgets.slint";
 import { Icon } from "icons.slint";
-import { App, Theme, Card, StatusDot, Label, Caption, TokenCaption, TokenDisplay, Heading, SectionHeading, Divider, ReportText, Link, IconButton, ActionButton } from "state.slint";
+import { App, Theme, Card, StatusDot, Label, Caption, TokenCaption, TokenDisplay, Heading, SectionHeading, Divider, ReportText, Link, IconButton, ActionButton, HelpButton } from "state.slint";
 
 component RunningProgressBar inherits Rectangle {
     in property <float> progress: 0;
@@ -376,14 +376,18 @@ export component Recognition inherits VerticalLayout {
             VerticalLayout { spacing: 8px;
                 if App.adaptation-result-title == "上次适配结果": Caption { text: App.adaptation-result-title; }
                 if App.recognition != "": RecognitionSummary {}
-                if App.recognition == "" && App.adaptation-summary == "" && !App.adaptation-running: Caption { text: "识别时先尝试已有适配器，未匹配时自动进入智能适配。智能适配使用项目或全局设置中的分析 API。"; }
+                if App.recognition == "" && App.adaptation-summary == "" && !App.adaptation-running: HorizontalLayout { spacing: 6px; alignment: start;
+                    Caption { text: "尚未识别游戏，点击上方“识别与适配”开始。"; vertical-alignment: center; }
+                    VerticalLayout { alignment: center; horizontal-stretch: 0;
+                        HelpButton { topic: "识别与适配"; description: "识别时先尝试已有适配器，未匹配时自动进入智能适配。智能适配使用项目或全局设置中的分析 API。"; }
+                    }
+                }
             }
             AdaptationReport {}
             if !App.adaptation-running && App.adaptation-notes != "": VerticalLayout { spacing: 8px;
                 SectionHeading { text: "最近关键进展"; }
                 ReportText { text: App.adaptation-notes; }
             }
-            if App.recognition-ready: Caption { text: "可翻译范围以提取结果为准。先选择容易在游戏中找到的文本试译，再检查字体、换行和显示效果。"; }
         }
     }
 }
@@ -391,13 +395,19 @@ export component Recognition inherits VerticalLayout {
 component StepHeader inherits HorizontalLayout {
     in property <string> step;
     in property <string> title;
+    in property <string> help;
     spacing: 8px;
     alignment: start;
-    Rectangle {
-        width: 22px; height: 22px; border-radius: 11px; background: Theme.tint;
-        Text { text: root.step; color: Theme.accent; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+    VerticalLayout { alignment: center; horizontal-stretch: 0;
+        Rectangle {
+            width: 22px; height: 22px; border-radius: 11px; background: Theme.tint;
+            Text { text: root.step; color: Theme.accent; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        }
     }
     Heading { text: root.title; font-size: 17px; vertical-alignment: center; }
+    if root.help != "": VerticalLayout { alignment: center; horizontal-stretch: 0;
+        HelpButton { topic: root.title; description: root.help; }
+    }
 }
 
 export component PatchPage inherits ScrollView {
@@ -407,8 +417,8 @@ export component PatchPage inherits ScrollView {
     patch-content := VerticalLayout { x: 0px; y: 0px; width: min(root.visible-width, 920px); height: self.preferred-height; padding: 4px; padding-right: 12px; spacing: 14px; alignment: start;
         Card {
             VerticalLayout { padding: 16px; spacing: 10px; alignment: start;
-                StepHeader { step: "1"; title: "生成补丁"; }
-                Label { text: App.patch-summary == "" ? "使用已保存译文生成补丁，不会调用翻译 API。" : App.patch-summary; }
+                StepHeader { step: "1"; title: "生成补丁"; help: "使用已保存的有效译文生成补丁，未包含的文本保留原文，不会调用翻译 API。"; }
+                Label { text: App.patch-summary == "" ? "尚未生成补丁" : App.patch-summary; }
                 HorizontalLayout { spacing: 8px;
                     ActionButton { text: "生成补丁…"; icon: "package"; primary: App.patch-path == ""; enabled: !App.busy && App.recognition != "" && !App.source-materials-cleared; clicked => { App.action("patch-dialog", ""); } }
                     ActionButton { text: "查看本次文本"; icon: "list"; enabled: App.patch-path != ""; clicked => { App.action("patch-texts", ""); } }
@@ -426,7 +436,7 @@ export component PatchPage inherits ScrollView {
         }
         Card {
             VerticalLayout { padding: 16px; spacing: 10px; alignment: start;
-                StepHeader { step: "2"; title: "安装到游戏"; }
+                StepHeader { step: "2"; title: "安装到游戏"; help: "安装或恢复前请先关闭游戏，原文件会按需备份为 .bak。如需手动安装，可将补丁 files 文件夹中的全部内容复制到游戏目录并覆盖。"; }
                 if App.patch-install-summary != "": HorizontalLayout { spacing: 8px; alignment: start;
                     VerticalLayout { alignment: center; horizontal-stretch: 0;
                         StatusDot {
@@ -508,12 +518,11 @@ export component PatchPage inherits ScrollView {
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
-                Caption { text: "手动安装可将补丁 files 文件夹中的全部内容复制到游戏目录并覆盖。"; }
             }
         }
         Card {
             VerticalLayout { padding: 16px; spacing: 10px; alignment: start;
-                StepHeader { step: "3"; title: "启动与验证"; }
+                StepHeader { step: "3"; title: "启动与验证"; help: "结构校验不代表游戏内译文显示已经验证。试用补丁后可填写运行备注，并点击“效果正常”或“有问题，继续修复”记录效果。"; }
                 if App.patch-launch != "": Label { text: App.patch-launch; }
                 Caption { text: App.launch-summary; }
                 HorizontalLayout { spacing: 8px; alignment: start;
@@ -533,10 +542,9 @@ export component PatchPage inherits ScrollView {
                 }
                 if !App.launch-can-run && App.launch-reason != "": Caption { text: App.launch-reason; }
                 Divider {}
-                Label { text: App.runtime-check == "" ? "尚未记录游戏内显示结果；结构校验不代表译文显示已经验证。" : App.runtime-check; }
+                Label { text: App.runtime-check == "" ? "尚未记录游戏内显示结果" : App.runtime-check; }
                 Caption { text: "运行备注"; }
                 TextEdit { text <=> App.runtime-note; height: 76px; }
-                Caption { text: "试用上方补丁后可记录效果。遇到问题可选择类型并补充现象。"; }
                 HorizontalLayout { spacing: 8px;
                     ActionButton { text: "效果正常"; icon: "check"; enabled: !App.busy && App.patch-path != ""; clicked => { App.action("runtime", "passed"); } }
                     ActionButton { text: "有问题，继续修复"; icon: "wrench"; danger: true; enabled: !App.busy && App.patch-path != ""; clicked => { App.action("patch-repair-dialog", ""); } }

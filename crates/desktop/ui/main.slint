@@ -350,9 +350,11 @@ component MainContent inherits FocusScope {
                     Card {
                         VerticalLayout { padding: 16px; spacing: 14px;
                             HorizontalLayout { spacing: 16px; alignment: start;
-                                VerticalLayout { spacing: 2px; horizontal-stretch: 1;
-                                    Label { text: "同时翻译的游戏数量"; font-weight: 600; }
-                                    Caption { text: "允许并行执行翻译任务的最大项目数（1–8）。"; }
+                                HorizontalLayout { spacing: 6px; alignment: start; horizontal-stretch: 1;
+                                    Label { text: "同时翻译的游戏数量"; font-weight: 600; vertical-alignment: center; }
+                                    VerticalLayout { alignment: center; horizontal-stretch: 0;
+                                        HelpButton { topic: "同时翻译的游戏数量"; description: "允许并行执行翻译任务的最大项目数（1–8）。"; }
+                                    }
                                 }
                                 SpinBox { value <=> App.concurrency; minimum: 1; maximum: 8; width: 100px; }
                             }
@@ -362,10 +364,12 @@ component MainContent inherits FocusScope {
                                     Icon { name: "shield"; size: 16px; tint: App.isolate-llm-execution ? Theme.success : Theme.pending; }
                                 }
                                 CheckBox { text: "LLM 执行隔离"; checked <=> App.isolate-llm-execution; enabled: App.isolation-supported; }
-                                HelpButton { topic: "LLM 执行隔离";
-                                    description: App.isolation-supported
-                                        ? "默认开启。隔离环境限制模型生成的脚本和适配器可以读写的文件。关闭后，它们将以当前用户权限运行，可能泄露、修改或删除文件。保存后对后续执行生效。"
-                                        : "当前平台不支持执行隔离。模型生成的脚本和适配器会以当前用户权限运行。";
+                                VerticalLayout { alignment: center; horizontal-stretch: 0;
+                                    HelpButton { topic: "LLM 执行隔离";
+                                        description: App.isolation-supported
+                                            ? "默认开启。隔离环境限制模型生成的脚本和适配器可以读写的文件。关闭后，它们将以当前用户权限运行，可能泄露、修改或删除文件。保存后对后续执行生效。"
+                                            : "当前平台不支持执行隔离。模型生成的脚本和适配器会以当前用户权限运行。";
+                                    }
                                 }
                                 if !App.isolation-supported: Caption { text: "当前平台不支持"; vertical-alignment: center; }
                             }

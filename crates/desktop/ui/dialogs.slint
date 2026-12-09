@@ -1,10 +1,22 @@
 import { LineEdit, TextEdit, ComboBox, CheckBox, SpinBox, ScrollView, ProgressIndicator, StandardListView } from "std-widgets.slint";
-import { App, Theme, Label, Caption, TokenCaption, Heading, ReportText, Link, IconButton, ActionButton } from "state.slint";
+import { App, Theme, Label, Caption, TokenCaption, Heading, ReportText, Link, IconButton, ActionButton, HelpButton } from "state.slint";
 import { ApiTestControls } from "settings.slint";
 
 export component DialogLayer inherits FocusScope {
     private property <bool> destructive-confirm: App.modal == "remove" || App.modal == "cleanup" || App.modal == "engine-delete" || App.modal == "version-delete" || App.modal == "api-delete" || App.modal == "restore" || App.modal == "restore-overwrite";
     private property <bool> readonly-modal: App.modal == "engine-review" || App.modal == "feedback" || App.modal == "patch-texts";
+    private property <string> modal-heading: App.modal == "launch" ? "游戏启动设置" : App.modal == "rename-project" ? "重命名项目" : App.modal == "api" ? (App.api-copying ? "复制模型配置" : App.api-id == "" ? "新增模型配置" : "编辑模型配置") : App.modal == "patch-texts" ? "本次补丁文本" : App.modal == "install" ? "安装到游戏目录" : App.modal == "feedback" ? "任务需要处理" : App.modal == "add-term" ? "添加术语" : App.modal == "terminology-extract" ? "自动提取术语" : App.modal-title;
+    private property <string> modal-help: App.modal == "project-adapter"
+            ? "仅使用所选版本提取文本，全程在本地执行。成功后更新项目原文，匹配的译文和校对记录可继续使用。"
+        : App.modal == "adapt"
+            ? "优先复用已有适配器，必要时继续智能适配。也可选择修复现有问题或补全遗漏文字。"
+        : App.modal == "rename-project"
+            ? "仅修改项目列表中的显示名称，不会更改游戏目录或项目数据。"
+        : App.modal == "patch"
+            ? "使用已保存的有效译文。未包含的文本保留原文，不调用翻译 API。"
+        : App.modal == "directory"
+            ? "可迁移现有数据，或只切换到另一份数据。运行中的任务会先暂停并保存进度，切换完成后立即生效。"
+        : "";
     function dismiss() {
         if App.modal == "adapt" { App.action("adapt-cancel", ""); }
         if App.modal == "api" && App.api-testing { App.action("api-test-cancel", ""); }
@@ -35,11 +47,16 @@ export component DialogLayer inherits FocusScope {
             border-radius: 8px;
             TouchArea {}
             modal-content := VerticalLayout { padding: 20px; spacing: 12px;
-                if App.modal != "engine-review": HorizontalLayout { spacing: 12px;
+                if App.modal != "engine-review": HorizontalLayout { spacing: 8px;
                     Heading {
-                        horizontal-stretch: 1; vertical-alignment: center;
-                        text: App.modal == "launch" ? "游戏启动设置" : App.modal == "rename-project" ? "重命名项目" : App.modal == "api" ? (App.api-copying ? "复制模型配置" : App.api-id == "" ? "新增模型配置" : "编辑模型配置") : App.modal == "patch-texts" ? "本次补丁文本" : App.modal == "install" ? "安装到游戏目录" : App.modal == "feedback" ? "任务需要处理" : App.modal == "add-term" ? "添加术语" : App.modal == "terminology-extract" ? "自动提取术语" : App.modal-title;
+                        horizontal-stretch: 0; min-width: 0px; vertical-alignment: center;
+                        wrap: no-wrap; overflow: elide;
+                        text: root.modal-heading;
                     }
+                    if root.modal-help != "": VerticalLayout { alignment: center; horizontal-stretch: 0;
+                        HelpButton { topic: root.modal-heading; description: root.modal-help; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                     IconButton {
                         icon: "close"; button-size: 28px; icon-size: 16px;
                         tooltip: "关闭 (Esc)";
@@ -69,7 +86,6 @@ export component DialogLayer inherits FocusScope {
                         }
                     }
                     Caption { text: App.adapter-index >= 0 ? App.adapter-keys[App.adapter-index] : "请选择一个版本"; wrap: word-wrap; }
-                    Caption { text: "仅使用所选版本提取文本，全程在本地执行。成功后更新项目原文，匹配的译文和校对记录可继续使用。"; wrap: word-wrap; }
                 }
                 if App.modal == "launch": VerticalLayout { spacing: 10px;
                     Caption { text: App.launch-summary; }
@@ -105,17 +121,36 @@ export component DialogLayer inherits FocusScope {
                     Caption { text: "配置名称"; } LineEdit { text <=> App.api-name; edited => { App.api-test-result = ""; } }
                     Caption { text: "API 地址"; } LineEdit { text <=> App.api-endpoint; placeholder-text: "http://localhost:8080/v1"; edited => { App.api-test-result = ""; } }
                     HorizontalLayout { spacing: 8px; ComboBox { model: ["Chat Completions", "Responses"]; current-index <=> App.api-protocol; selected => { App.api-test-result = ""; } } LineEdit { text <=> App.api-model; placeholder-text: "模型名称"; horizontal-stretch: 1; edited => { App.api-test-result = ""; } } }
-                    Caption { text: "API Key（本地服务可留空）"; } LineEdit { text <=> App.api-key; input-type: password; edited => { App.api-key-edited = true; App.api-test-result = ""; } }
-                    CheckBox { text: "记住 API Key（在本机加密保存）"; checked <=> App.api-remember-key; }
-                    Caption { text: "分析输出上限（Token，仅用于智能识别与适配）"; }
-                    LineEdit { text <=> App.api-output-tokens; input-type: number; placeholder-text: "64000（默认），可设置 128–128000，需在接口支持范围内"; edited => { App.api-test-result = ""; } }
-                    Caption { text: "分析思考等级（仅用于智能识别与适配）"; } ComboBox { model: ["接口默认", "low", "medium", "high", "xhigh", "max", "自定义"]; current-index <=> App.api-reasoning; selected => { App.api-test-result = ""; } }
-                    if App.api-reasoning == 6: LineEdit { text <=> App.api-reasoning-custom; placeholder-text: "输入服务商支持的等级值，留空使用接口默认"; edited => { App.api-test-result = ""; } }
+                    HorizontalLayout { spacing: 6px; alignment: start;
+                        Caption { text: "API Key"; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; horizontal-stretch: 0;
+                            HelpButton { topic: "API Key"; description: "本地服务可留空。勾选“记住 API Key”会在本机加密保存；取消勾选则仅在本次运行有效。"; }
+                        }
+                    }
+                    LineEdit { text <=> App.api-key; input-type: password; placeholder-text: "本地服务可留空"; edited => { App.api-key-edited = true; App.api-test-result = ""; } }
+                    CheckBox { text: "记住 API Key"; checked <=> App.api-remember-key; }
+                    HorizontalLayout { spacing: 6px; alignment: start;
+                        Caption { text: "分析输出上限（Token）"; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; horizontal-stretch: 0;
+                            HelpButton { topic: "分析输出上限"; description: "仅用于智能识别与适配。默认 64000，可设置 128–128000，需在接口支持范围内。"; }
+                        }
+                    }
+                    LineEdit { text <=> App.api-output-tokens; input-type: number; placeholder-text: "默认 64000"; edited => { App.api-test-result = ""; } }
+                    HorizontalLayout { spacing: 6px; alignment: start;
+                        Caption { text: "分析思考等级"; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; horizontal-stretch: 0;
+                            HelpButton { topic: "分析思考等级"; description: "仅用于智能识别与适配；选“自定义”时可填写服务商支持的等级值，留空使用接口默认。"; }
+                        }
+                    }
+                    ComboBox { model: ["接口默认", "low", "medium", "high", "xhigh", "max", "自定义"]; current-index <=> App.api-reasoning; selected => { App.api-test-result = ""; } }
+                    if App.api-reasoning == 6: LineEdit { text <=> App.api-reasoning-custom; placeholder-text: "输入服务商支持的等级值"; edited => { App.api-test-result = ""; } }
                     Caption { text: "翻译输入格式"; } ComboBox { model: ["批量 JSON", "逐条纯文本（本地翻译模型）"]; current-index <=> App.api-format; selected => { App.api-test-result = ""; } }
                     HorizontalLayout { spacing: 12px;
-                        VerticalLayout { spacing: 2px; horizontal-stretch: 1; alignment: center;
-                            Caption { text: "最大并行请求数（全局按该 API 限制）"; }
-                            Caption { text: "跨所有项目共享上限；调高可并行发送多个翻译批次（1–32）。"; font-size: 11px; }
+                        HorizontalLayout { spacing: 6px; alignment: start; horizontal-stretch: 1;
+                            Caption { text: "最大并行请求数"; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; horizontal-stretch: 0;
+                                HelpButton { topic: "最大并行请求数"; description: "按该 API 全局限制并跨所有项目共享上限；调高可并行发送多个翻译批次（1–32）。"; }
+                            }
                         }
                         SpinBox { value <=> App.api-concurrency; minimum: 1; maximum: 32; width: 100px; }
                     }
@@ -158,7 +193,19 @@ export component DialogLayer inherits FocusScope {
                   adapt-fields := VerticalLayout { spacing: 8px; padding-right: 12px; alignment: start;
                     if App.modal == "adapt": HorizontalLayout {
                         spacing: 10px;
-                        Caption { text: "本次目标"; vertical-alignment: center; }
+                        HorizontalLayout { spacing: 4px; alignment: start; horizontal-stretch: 0;
+                            Caption { text: "本次目标"; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; horizontal-stretch: 0;
+                                HelpButton {
+                                    topic: "本次目标";
+                                    description: App.adaptation-objective == 2
+                                        ? "使用智能适配调查并补齐对白、菜单、界面等遗漏文字。请在下方说明尚未翻译的文本或其出现位置。"
+                                        : App.adaptation-objective == 1
+                                            ? "根据反馈的问题现象定位并修复适配器或字体配置，已有译文与校对记录会保留。"
+                                            : "先进行常规适配；未找到可用适配器或提取不足 1,000 条文本时，自动继续智能检查。已有结果保留，缺少分析 API 配置时会提示错误。";
+                                }
+                            }
+                        }
                         ComboBox {
                             model: ["识别游戏", "修复现有问题", "补全遗漏文字"];
                             current-index: App.adaptation-objective;
@@ -440,8 +487,15 @@ export component DialogLayer inherits FocusScope {
                             }
                         }
                     }
-                    if App.adaptation-objective == 0: CheckBox { text: "强制智能识别（跳过常规匹配）"; checked <=> App.force-intelligent; }
-                    if App.adaptation-objective != 1: Caption { text: App.adaptation-objective == 2 ? "使用智能适配调查并补齐对白、菜单、界面等遗漏文字。请在下方说明尚未翻译的文本或其出现位置。" : App.force-intelligent ? "直接调用分析 API 检查游戏资源，复用已有源码和引擎经验；不会因常规解析器匹配成功而提前结束。" : "先进行常规适配；未找到可用适配器或提取不足 1,000 条文本时，自动继续智能检查。已有结果保留，缺少分析 API 配置时会提示错误。"; }
+                    if App.adaptation-objective == 0: HorizontalLayout { spacing: 6px; alignment: start;
+                        CheckBox { text: "强制智能识别"; checked <=> App.force-intelligent; }
+                        VerticalLayout { alignment: center; horizontal-stretch: 0;
+                            HelpButton {
+                                topic: "强制智能识别";
+                                description: "跳过常规适配器匹配，直接调用分析 API 检查游戏资源，复用已有源码和引擎经验；不会因常规解析器匹配成功而提前结束。";
+                            }
+                        }
+                    }
                     Caption { text: App.modal == "patch-repair" && App.repair-issue == 3 ? "请描述遇到的问题（必填）"
                         : App.adaptation-objective == 1 && App.repair-issue == 1 ? "补充位置或现象（可留空，如仅出现在菜单/选项栏）"
                         : App.adaptation-objective == 1 ? "补充现象或出错位置（可留空）"
@@ -450,16 +504,22 @@ export component DialogLayer inherits FocusScope {
                         text <=> App.instruction;
                         height: App.adaptation-objective == 1 && App.repair-issue == 1 ? 52px : 140px;
                     }
-                    Caption { text: "本次智能适配 Token 预算（1,000–20,000,000）"; }
+                    HorizontalLayout { spacing: 6px; alignment: start;
+                        Caption { text: "本次智能适配 Token 预算"; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; horizontal-stretch: 0;
+                            HelpButton {
+                                topic: "智能适配 Token 预算";
+                                description: "范围 1,000–20,000,000。预算不足时自动暂停并保存进度；未单独配置时使用全局预算，修改后保存为当前项目预算。";
+                            }
+                        }
+                    }
                     HorizontalLayout { spacing: 10px;
                         LineEdit { text <=> App.budget; input-type: number; horizontal-stretch: 1; }
                         TokenCaption { value: App.budget-preview; min-width: 100px; vertical-alignment: center; }
                     }
-                    Caption { text: "Token 预算不足时暂停并保存进度。未单独配置时使用全局预算，修改后保存为当前项目预算。"; }
                   }
                 }
                 if App.modal == "rename-project": VerticalLayout { spacing: 8px;
-                    Caption { text: "仅修改项目列表中的显示名称，不会更改游戏目录或项目数据。"; }
                     LineEdit {
                         text <=> App.rename-draft;
                         placeholder-text: "输入游戏显示名称";
@@ -487,7 +547,10 @@ export component DialogLayer inherits FocusScope {
                     }
                     Caption { text: "删除后无法撤销；清理中断可重试。游戏目录内的文件与 .bak、全局引擎库和经验不在清理范围内。"; }
                 }
-                if App.modal == "patch": ComboBox { model: ["全部有效译文", "仅所选文本", "仅已校对译文"]; current-index <=> App.patch-scope; }
+                if App.modal == "patch": VerticalLayout { spacing: 8px;
+                    Caption { text: "补丁包含范围"; }
+                    ComboBox { model: ["全部有效译文", "仅所选文本", "仅已校对译文"]; current-index <=> App.patch-scope; }
+                }
                 if App.modal == "verify-version": VerticalLayout { spacing: 8px; Caption { text: "用于验证的游戏项目"; } ComboBox { model: App.verification-project-names; current-index <=> App.verification-project-index; } }
                 if App.modal == "add-term": VerticalLayout { spacing: 10px;
                     if App.editor-speaker != "": HorizontalLayout { spacing: 8px;

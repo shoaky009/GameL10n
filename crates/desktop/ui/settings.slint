@@ -1,5 +1,5 @@
 import { CheckBox, LineEdit, TextEdit, ComboBox, SpinBox, ScrollView, ListView, ProgressIndicator } from "std-widgets.slint";
-import { App, Theme, Card, Label, Caption, TokenCaption, Heading, Divider, ReportText, ListPanel, SelectableListRow, IconButton, ActionButton } from "state.slint";
+import { App, Theme, Card, Label, Caption, TokenCaption, Heading, Divider, ReportText, ListPanel, SelectableListRow, IconButton, ActionButton, HelpButton } from "state.slint";
 
 component SettingsForm inherits ScrollView {
     horizontal-scrollbar-policy: always-off;
@@ -40,6 +40,9 @@ export component ApiTestControls inherits VerticalLayout {
         ActionButton { text: "测试翻译"; icon: "languages"; compact: true; enabled: root.available; clicked => { App.action("api-test", "translation"); } }
         ActionButton { text: "测试分析"; icon: "sparkles"; compact: true; enabled: root.available; clicked => { App.action("api-test", "analysis"); } }
         if App.api-testing: ActionButton { text: "取消测试"; icon: "stop"; danger: true; compact: true; clicked => { App.action("api-test-cancel", ""); } }
+        VerticalLayout { alignment: center; horizontal-stretch: 0;
+            HelpButton { topic: "接口测试"; description: "测试会发送一条简短请求，按接口规则计费；分析测试还会检查工具调用。"; }
+        }
         Rectangle { horizontal-stretch: 1; }
     }
     if App.api-testing: VerticalLayout { spacing: 5px;
@@ -51,7 +54,6 @@ export component ApiTestControls inherits VerticalLayout {
         content-width: self.visible-width; content-height: max(self.visible-height, test-result.height);
         test-result := ReportText { width: parent.visible-width - 12px; text: App.api-test-result; color: App.api-test-failed ? Theme.error : Theme.ink; }
     }
-    Caption { text: "测试发送一条简短请求，按接口规则计费；分析测试检查工具调用。"; }
 }
 
 component ApiSelection inherits VerticalLayout {
@@ -59,19 +61,27 @@ component ApiSelection inherits VerticalLayout {
     spacing: 10px; alignment: start;
     if App.apis.length > 0: Label { text: "智能识别与适配 API"; font-weight: 600; }
     if App.apis.length > 0: ComboBox { model: App.api-names; current-index <=> App.analysis-index; selected => { App.action("analysis-api", ""); } }
-    if App.apis.length > 0: Label { text: "问题修复 API"; font-weight: 600; }
+    if App.apis.length > 0: HorizontalLayout { spacing: 6px; alignment: start;
+        Label { text: "问题修复 API"; font-weight: 600; vertical-alignment: center; }
+        VerticalLayout { alignment: center; horizontal-stretch: 0;
+            HelpButton { topic: "问题修复 API"; description: "用于游戏崩溃、字体显示异常等问题的智能修复。"; }
+        }
+    }
     if App.apis.length > 0: ComboBox { model: App.repair-api-names; current-index <=> App.repair-index; selected => { App.action("repair-api", ""); } }
-    if App.apis.length > 0: Caption { text: "用于游戏崩溃、字体显示异常等问题的智能修复。"; }
     if App.apis.length > 0: Divider {}
     HorizontalLayout { spacing: 8px;
-        Label { text: "文本翻译 API"; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+        HorizontalLayout { spacing: 6px; alignment: start; horizontal-stretch: 1;
+            Label { text: "文本翻译 API"; font-weight: 600; vertical-alignment: center; }
+            VerticalLayout { alignment: center; horizontal-stretch: 0;
+                HelpButton { topic: "文本翻译 API"; description: "主力接口并行领取翻译批次，失败的条目优先由其他主力接口接手，仍失败时依次尝试备用接口。各 API 并发上限由所有项目共享。"; }
+            }
+        }
         if root.project-context: Caption { text: App.translation-api-inherited ? "使用全局配置" : "项目自定义"; vertical-alignment: center; }
         if root.project-context && !App.translation-api-inherited: ActionButton {
             text: "恢复全局配置"; compact: true;
             clicked => { App.action("chain-inherit", ""); }
         }
     }
-    Caption { text: "主力接口并行领取翻译批次，失败的条目优先由其他主力接口接手，仍失败时依次尝试备用接口。各 API 并发上限由所有项目共享。"; }
     HorizontalLayout { spacing: 8px;
         Label { text: "主力接口"; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
         if App.primary-chain.length > 0: Caption { text: "配置并发上限合计 " + App.primary-concurrency; vertical-alignment: center; }
@@ -136,13 +146,15 @@ component ApiSelection inherits VerticalLayout {
         ActionButton { text: "加入备用"; icon: "plus"; tooltip: "主力接口尝试失败后，按备用接口顺序回退"; enabled: App.candidate-api-index >= 0 && App.primary-chain.length > 0; clicked => { App.action("chain-add-fallback", ""); } }
     }
     Divider {}
-    Label { text: "智能适配预算"; font-weight: 600; }
-    VerticalLayout { spacing: 5px;
-        Caption { text: "每次运行的 Token 预算（最多 20M）"; }
-        HorizontalLayout { spacing: 10px;
-            LineEdit { text <=> App.budget; input-type: number; horizontal-stretch: 1; }
-            TokenCaption { value: App.budget-preview; min-width: 100px; vertical-alignment: center; }
+    HorizontalLayout { spacing: 6px; alignment: start;
+        Label { text: "智能适配预算"; font-weight: 600; vertical-alignment: center; }
+        VerticalLayout { alignment: center; horizontal-stretch: 0;
+            HelpButton { topic: "智能适配预算"; description: "每次智能适配运行的 Token 预算上限（1,000–20,000,000）。预算用尽时暂停并保存进度。"; }
         }
+    }
+    HorizontalLayout { spacing: 10px;
+        LineEdit { text <=> App.budget; input-type: number; horizontal-stretch: 1; }
+        TokenCaption { value: App.budget-preview; min-width: 100px; vertical-alignment: center; }
     }
 }
 
@@ -150,10 +162,14 @@ export component ProjectSettings inherits SettingsForm {
     Card {
         VerticalLayout { padding: 16px; spacing: 12px; alignment: start;
             HorizontalLayout { spacing: 12px;
-                Heading { text: "模型与预算"; font-size: 17px; vertical-alignment: center; horizontal-stretch: 1; }
+                HorizontalLayout { spacing: 6px; alignment: start; horizontal-stretch: 1;
+                    Heading { text: "模型与预算"; font-size: 17px; vertical-alignment: center; }
+                    VerticalLayout { alignment: center; horizontal-stretch: 0;
+                        HelpButton { topic: "模型与预算"; description: "未单独配置的项自动使用全局设置，修改后仅对当前项目生效。"; }
+                    }
+                }
                 ActionButton { text: "管理全局配置"; icon: "sliders"; compact: true; clicked => { App.action("navigate", "apis"); } }
             }
-            Caption { text: "未单独配置的项自动使用全局设置，修改后仅对当前项目生效。"; }
             ApiSelection { project-context: true; }
         }
     }
@@ -204,9 +220,16 @@ export component ProjectSettings inherits SettingsForm {
     }
     Card {
         VerticalLayout { padding: 16px; spacing: 10px; alignment: start;
-            HorizontalLayout { spacing: 12px;
+            HorizontalLayout { spacing: 8px;
                 ActionButton { text: "清理项目文件…"; icon: "trash"; danger: true; enabled: !App.busy; clicked => { App.action("cleanup-dialog", ""); } }
-                Caption { text: App.source-materials-cleared ? "原文工作资源已清理，项目、译文和当前补丁已保留。" : "按类别清理适配工作文件、原文资源副本、历史补丁和日志。"; horizontal-stretch: 1; vertical-alignment: center; }
+                VerticalLayout { alignment: center; horizontal-stretch: 0;
+                    HelpButton {
+                        topic: "清理项目文件";
+                        description: "按类别清理适配工作文件、原文资源副本、历史补丁和日志。项目记录、提取文本、译文、校对数据和当前补丁始终保留。";
+                    }
+                }
+                if App.source-materials-cleared: Caption { text: "原文工作资源已清理"; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
             }
         }
     }
@@ -239,13 +262,17 @@ export component GlobalApis inherits VerticalLayout {
         }
         Card {
             VerticalLayout { padding: 16px; spacing: 12px; alignment: start;
-                Heading { text: "全局默认分配与预算"; font-size: 17px; }
+                HorizontalLayout { spacing: 6px; alignment: start;
+                    Heading { text: "全局默认分配与预算"; font-size: 17px; vertical-alignment: center; }
+                    VerticalLayout { alignment: center; horizontal-stretch: 0;
+                        HelpButton { topic: "全局默认分配与预算"; description: "项目未单独配置的项自动使用这里的全局设置。修改后用于后续任务，无需重启。"; }
+                    }
+                }
                 ApiSelection {}
                 HorizontalLayout { spacing: 8px; padding-top: 4px;
                     ActionButton { text: "保存默认预算"; icon: "save"; primary: true; clicked => { App.action("save-defaults", ""); } }
                     Rectangle { horizontal-stretch: 1; }
                 }
-                Caption { text: "项目未单独配置的项自动使用这里的全局设置。修改后用于后续任务，无需重启。"; }
             }
         }
     }

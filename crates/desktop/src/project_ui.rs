@@ -436,12 +436,7 @@ async fn handle_project_action(
         "cancel" => {
             ctx.app().await.cancel(&input.project_id).await;
         }
-        "patch-dialog" => show_dialog(
-            ctx,
-            modal::PATCH,
-            "生成翻译补丁",
-            "使用已保存的有效译文。未包含的文本保留原文，不调用翻译 API。".into(),
-        ),
+        "patch-dialog" => show_dialog(ctx, modal::PATCH, "生成翻译补丁", String::new()),
         "generate-patch" => {
             if !crate::workbench_ui::flush_editor(ctx, input).await? {
                 return Ok(true);
@@ -568,12 +563,7 @@ async fn handle_project_action(
         "patch-texts" | "patch-texts-page" => {
             show_patch_texts(ctx, input, action == "patch-texts").await?
         }
-        "directory-dialog" => show_dialog(
-            ctx,
-            modal::DIRECTORY,
-            "更换数据保存位置",
-            "可迁移现有数据，或只切换到另一份数据。切换完成后立即生效。".into(),
-        ),
+        "directory-dialog" => show_dialog(ctx, modal::DIRECTORY, "更换数据保存位置", String::new()),
         "browse-data" => {
             if let Some(path) = tokio::task::spawn_blocking(|| {
                 rfd::FileDialog::new()
@@ -974,9 +964,7 @@ async fn show_adaptation_dialog(ctx: &Context, input: &UiInput) -> Result<(), Co
         crate::font_feedback_ui::apply_reset_view(&app, &font_reset);
         app.invoke_select_adaptation_objective(goal);
         app.set_modal_title("识别与适配".into());
-        app.set_modal_message(
-            "优先复用已有适配器，必要时继续智能适配。也可选择修复或补全已有结果。".into(),
-        );
+        app.set_modal_message("".into());
         app.set_modal(modal::ADAPT.into());
     });
     if goal == OBJECTIVE_REPAIR && issue == Some(RepairIssue::Font) {
