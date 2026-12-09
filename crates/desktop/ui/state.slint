@@ -302,6 +302,8 @@ export global App {
         }
     }
     in-out property <int> repair-issue: 3;
+    in-out property <int> repair-launch-choice: 0;
+    in-out property <string> repair-launch-app-label;
     in property <[CrashStageOption]> crash-stage-options: [
         { id: 1, label: "启动时", tooltip: "启动后立刻闪退、无响应或报错", description: "启动时" },
         { id: 2, label: "标题/菜单", tooltip: "进入标题画面、系统菜单或设置界面时", description: "标题/菜单时" },

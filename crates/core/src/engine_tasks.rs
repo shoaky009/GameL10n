@@ -147,6 +147,7 @@ struct AdaptationStart {
     glyph_feedback: FontGlyphFeedback,
     resume_patch: Option<Value>,
     repair_issue: Option<RepairIssue>,
+    launch_choice: crate::launch::RepairLaunchChoice,
     objective: AdaptationObjective,
     inventory: Option<Inventory>,
     require_model_analysis: bool,
@@ -638,6 +639,7 @@ impl Application {
                     AdaptationStart {
                         glyph_feedback: FontGlyphFeedback::default(),
                         repair_issue: None,
+                        launch_choice: crate::launch::RepairLaunchChoice::Unspecified,
                         objective,
                         inventory: None,
                         require_model_analysis: encoding_warning.is_some(),
@@ -657,6 +659,7 @@ impl Application {
                     AdaptationStart {
                         glyph_feedback: FontGlyphFeedback::default(),
                         repair_issue: None,
+                        launch_choice: crate::launch::RepairLaunchChoice::Unspecified,
                         objective: AdaptationObjective::Develop,
                         inventory: None,
                         require_model_analysis: true,
@@ -705,6 +708,7 @@ impl Application {
                     AdaptationStart {
                         glyph_feedback: FontGlyphFeedback::default(),
                         repair_issue: None,
+                        launch_choice: crate::launch::RepairLaunchChoice::Unspecified,
                         objective,
                         inventory: Some(recognized.inventory),
                         require_model_analysis: recognized.extracted.is_some(),
@@ -1301,6 +1305,26 @@ impl Application {
         repair_issue: Option<RepairIssue>,
         glyph_feedback: impl Into<FontGlyphFeedback>,
     ) -> Result<AdaptationResult, CoreError> {
+        self.adapt_with_repair_feedback(
+            id,
+            instruction,
+            objective,
+            repair_issue,
+            glyph_feedback,
+            crate::launch::RepairLaunchChoice::Unspecified,
+        )
+        .await
+    }
+
+    pub async fn adapt_with_repair_feedback(
+        &self,
+        id: &str,
+        instruction: String,
+        objective: Option<AdaptationObjective>,
+        repair_issue: Option<RepairIssue>,
+        glyph_feedback: impl Into<FontGlyphFeedback>,
+        launch_choice: crate::launch::RepairLaunchChoice,
+    ) -> Result<AdaptationResult, CoreError> {
         let objective = match objective {
             Some(objective) => objective,
             None => self.adaptation_objective(id, &instruction).await?,
@@ -1316,6 +1340,7 @@ impl Application {
                 resume_session: false,
                 resume_patch: None,
                 repair_issue,
+                launch_choice,
                 previous_build_failure: None,
             },
         )
@@ -1346,6 +1371,7 @@ impl Application {
                 resume_session: true,
                 resume_patch: saved.repair_patch,
                 repair_issue: saved.repair_issue,
+                launch_choice: crate::launch::RepairLaunchChoice::Unspecified,
                 previous_build_failure: None,
             },
         )
@@ -1640,6 +1666,39 @@ impl Application {
                 .await
                 {
                     patch["comparison"] = comparison;
+                }
+            }
+            if !start.resume_session {
+                self.save_repair_launch_choice(id, start.launch_choice)
+                    .await;
+            }
+            let reported_patch_id = inputs
+                .repair_patch
+                .as_ref()
+                .and_then(|patch| patch["patchId"].as_str())
+                .map(str::to_owned);
+            let installed_at = inputs
+                .repair_patch
+                .as_ref()
+                .and_then(|patch| patch["installation"]["installedAt"].as_str())
+                .map(str::to_owned);
+            let needs_launch = inputs
+                .repair_patch
+                .as_ref()
+                .is_none_or(|patch| patch.get("launch").is_none());
+            if !start.resume_session || needs_launch {
+                let launch = self
+                    .repair_launch_evidence(
+                        &project,
+                        reported_patch_id.as_deref(),
+                        installed_at.as_deref(),
+                        start.launch_choice,
+                    )
+                    .await;
+                if let Some(patch) = &mut inputs.repair_patch {
+                    patch["launch"] = launch;
+                } else {
+                    inputs.repair_patch = Some(json!({ "launch": launch }));
                 }
             }
             inputs.repair_files = inputs
@@ -5754,6 +5813,7 @@ mod tests {
                 AdaptationStart {
                     glyph_feedback: FontGlyphFeedback::default(),
                     repair_issue: None,
+                    launch_choice: crate::launch::RepairLaunchChoice::Unspecified,
                     objective: AdaptationObjective::ExpandCoverage,
                     inventory: None,
                     require_model_analysis: false,

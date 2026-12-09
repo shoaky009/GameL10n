@@ -24,6 +24,22 @@ const REPAIR_ISSUE_CRASH: i32 = 0;
 const REPAIR_ISSUE_FONT: i32 = 1;
 const REPAIR_ISSUE_PATCH_NOT_APPLIED: i32 = 2;
 const REPAIR_ISSUE_OTHER: i32 = 3;
+const REPAIR_LAUNCH_UNSPECIFIED: i32 = 0;
+const REPAIR_LAUNCH_APP: i32 = 1;
+const REPAIR_LAUNCH_MANUAL_DIRECT: i32 = 2;
+const REPAIR_LAUNCH_MANUAL_LE: i32 = 3;
+const REPAIR_LAUNCH_MANUAL_OTHER: i32 = 4;
+
+fn repair_launch_choice_code(choice: gamel10n_core::launch::RepairLaunchChoice) -> i32 {
+    use gamel10n_core::launch::RepairLaunchChoice;
+    match choice {
+        RepairLaunchChoice::Unspecified => REPAIR_LAUNCH_UNSPECIFIED,
+        RepairLaunchChoice::AppLaunch => REPAIR_LAUNCH_APP,
+        RepairLaunchChoice::ManualDirect => REPAIR_LAUNCH_MANUAL_DIRECT,
+        RepairLaunchChoice::ManualLocaleEmulator => REPAIR_LAUNCH_MANUAL_LE,
+        RepairLaunchChoice::ManualOther => REPAIR_LAUNCH_MANUAL_OTHER,
+    }
+}
 const PATCH_SCOPE_SELECTED: i32 = 1;
 const PATCH_SCOPE_REVIEWED: i32 = 2;
 const GOAL_RECOGNIZE: &str = task_op::RECOGNIZE;
@@ -260,12 +276,26 @@ async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreError> {
                 return Ok(true);
             }
         }
-        app.adapt_with_glyph_feedback(
+        let mut launch_choice = match input.repair_launch_choice {
+            1 => gamel10n_core::launch::RepairLaunchChoice::AppLaunch,
+            2 => gamel10n_core::launch::RepairLaunchChoice::ManualDirect,
+            3 => gamel10n_core::launch::RepairLaunchChoice::ManualLocaleEmulator,
+            4 => gamel10n_core::launch::RepairLaunchChoice::ManualOther,
+            _ => gamel10n_core::launch::RepairLaunchChoice::Unspecified,
+        };
+        if from_patch
+            && input.feedback_manual_latest
+            && launch_choice == gamel10n_core::launch::RepairLaunchChoice::AppLaunch
+        {
+            launch_choice = gamel10n_core::launch::RepairLaunchChoice::Unspecified;
+        }
+        app.adapt_with_repair_feedback(
             &input.project_id,
             instruction,
             Some(objective),
             repair_issue,
             glyph_feedback,
+            launch_choice,
         )
         .await?;
     }
@@ -942,6 +972,7 @@ async fn show_adaptation_dialog(ctx: &Context, input: &UiInput) -> Result<(), Co
         .extra
         .get("repairIssue")
         .and_then(|v| serde_json::from_value::<RepairIssue>(v.clone()).ok());
+    let launch_defaults = host.repair_launch_defaults(&input.project_id, None).await;
     let id = input.project_id.clone();
     let context = ctx.clone();
     let font_reset = crate::font_feedback_ui::reset_session_state(ctx, &id, "");
@@ -955,6 +986,8 @@ async fn show_adaptation_dialog(ctx: &Context, input: &UiInput) -> Result<(), Co
         }
         app.set_force_intelligent(false);
         app.set_crash_stage(0);
+        app.set_repair_launch_app_label(launch_defaults.app_launch_label.into());
+        app.set_repair_launch_choice(repair_launch_choice_code(launch_defaults.default_choice));
         app.set_repair_issue(match issue {
             Some(RepairIssue::Crash) => REPAIR_ISSUE_CRASH,
             Some(RepairIssue::Font) => REPAIR_ISSUE_FONT,
@@ -1171,6 +1204,14 @@ async fn show_patch_repair_dialog(ctx: &Context, input: &UiInput) -> Result<(), 
         .await
         .installed_feedback_patch(&input.project_id)
         .await?;
+    let launch_defaults = ctx
+        .app()
+        .await
+        .repair_launch_defaults(
+            &input.project_id,
+            installed.as_ref().map(|patch| patch.patch_directory.as_path()),
+        )
+        .await;
     let notes = input.runtime_note.clone();
     let built = input.patch_path.clone();
     let installed_path = installed
@@ -1198,6 +1239,8 @@ async fn show_patch_repair_dialog(ctx: &Context, input: &UiInput) -> Result<(), 
         app.set_feedback_build_choice(0);
         app.set_repair_issue(REPAIR_ISSUE_OTHER);
         app.set_crash_stage(0);
+        app.set_repair_launch_app_label(launch_defaults.app_launch_label.into());
+        app.set_repair_launch_choice(repair_launch_choice_code(launch_defaults.default_choice));
         crate::font_feedback_ui::apply_reset_view(&app, &font_reset);
         app.set_instruction(notes.into());
         app.set_error("".into());

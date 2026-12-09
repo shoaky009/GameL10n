@@ -49,7 +49,7 @@ const CHECKPOINT_REQUEST: &str = "当前会话较长。下一步先调用 checkp
 
 pub(super) fn objective_context(objective: &str) -> &'static str {
     if objective.eq_ignore_ascii_case("repair") {
-        "当前任务目标：修复现有支持（Repair）。按用户报告的现象和崩溃阶段排查。repairPatch 标明反馈对应的补丁，installation 保存程序安装记录。patchId 相符或 journalMatchesPatchFiles 表示已有安装依据，直接调查失败阶段。优先用 comparison 中上一份实测反馈和清单差异定位回归。安装时间只证明安装操作，同一补丁重装前与该版本对应的故障记录仍有参考价值。先用现有记录和用户已有答复，仅在证据冲突或缺失且影响下一步时追问一次。保留现有文本的 ID、上下文、speaker、kind、protectedTokens 及其他缓存字段，使已提交译文可复用；有原有文本基线时用 inspect_existing_text 按需查看。沿用已确认方案，不默认扩展到菜单、参数表或其他文字类别。已知其他覆盖遗漏保留并在 finish 的 summary 披露，可 allowPartial=true 完成本次修复。完整 test_adapter 通过且反馈已处理后直接 finish；运行效果待验证放在 runtimeChecks，不要求先运行游戏，也不自动开始补全其他类别。"
+        "当前任务目标：修复现有支持（Repair）。按用户报告的现象和崩溃阶段排查。repairPatch 标明反馈对应的补丁，installation 保存程序安装记录，launch 保存项目启动配置（configured）、经本程序启动记录（lastAppLaunch）和本次申报方式（reported）：仅当 reported.source 为 app-launch 或 user-selected 时视为本次实际启动方式，source 为 unspecified 时勿将 configured 假定为实际启动方式，仅在确实影响定位时再询问用户。patchId 相符或 journalMatchesPatchFiles 表示已有安装依据，直接调查失败阶段。优先用 comparison 中上一份实测反馈和清单差异定位回归。安装时间只证明安装操作，同一补丁重装前与该版本对应的故障记录仍有参考价值。先用现有记录和用户已有答复，仅在证据冲突或缺失且影响下一步时追问一次。保留现有文本的 ID、上下文、speaker、kind、protectedTokens 及其他缓存字段，使已提交译文可复用；有原有文本基线时用 inspect_existing_text 按需查看。沿用已确认方案，不默认扩展到菜单、参数表或其他文字类别。已知其他覆盖遗漏保留并在 finish 的 summary 披露，可 allowPartial=true 完成本次修复。完整 test_adapter 通过且反馈已处理后直接 finish；运行效果待验证放在 runtimeChecks，不要求先运行游戏，也不自动开始补全其他类别。"
     } else if objective.eq_ignore_ascii_case("expandcoverage") {
         "当前任务目标：扩展文字覆盖（ExpandCoverage）。沿用现有解析、字体和回填方案，按实际证据补齐玩家可见文字。保留已有单位的 ID、上下文、speaker、kind 和 protectedTokens。优先处理当前已知遗漏，未调查类别不等于已知缺失；完整验收后收敛发布，运行效果待验证放在 runtimeChecks。"
     } else {

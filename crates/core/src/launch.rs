@@ -29,6 +29,56 @@ mod method;
 mod native;
 pub use method::{GameLaunchSettings, LaunchMethod};
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RepairLaunchChoice {
+    #[default]
+    Unspecified,
+    AppLaunch,
+    ManualDirect,
+    ManualLocaleEmulator,
+    ManualOther,
+}
+
+impl RepairLaunchChoice {
+    pub fn is_manual(self) -> bool {
+        matches!(
+            self,
+            Self::ManualDirect | Self::ManualLocaleEmulator | Self::ManualOther
+        )
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LastAppLaunch {
+    pub launched_at: String,
+    pub patch_id: Option<String>,
+    pub method: LaunchMethod,
+    pub executable: String,
+    pub arguments: String,
+    pub working_directory: String,
+    pub source: String,
+}
+
+impl LastAppLaunch {
+    pub fn matches_patch(&self, patch_id: Option<&str>, installed_at: Option<&str>) -> bool {
+        let Some(expected) = patch_id.filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        if self.patch_id.as_deref() != Some(expected) {
+            return false;
+        }
+        if let (Some(installed), Ok(launched_dt)) = (
+            installed_at.and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok()),
+            chrono::DateTime::parse_from_rfc3339(&self.launched_at),
+        ) {
+            return launched_dt >= installed;
+        }
+        true
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 struct LaunchPreferences {
@@ -38,6 +88,8 @@ struct LaunchPreferences {
     candidates: Vec<String>,
     reason: String,
     detected_locale_profile: bool,
+    last_launch: Option<LastAppLaunch>,
+    last_repair_launch: Option<RepairLaunchChoice>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -45,6 +97,12 @@ struct LaunchPreferences {
 struct PatchOverride {
     patch: String,
     configuration: LaunchConfiguration,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RepairLaunchDefaults {
+    pub app_launch_label: String,
+    pub default_choice: RepairLaunchChoice,
 }
 
 #[derive(Default)]
@@ -57,6 +115,8 @@ pub struct LaunchView {
     pub can_launch: bool,
     pub project_method: Option<LaunchMethod>,
     pub method: LaunchMethod,
+    pub last_launch: Option<LastAppLaunch>,
+    pub last_repair_launch: Option<RepairLaunchChoice>,
     command: Option<Command>,
 }
 
@@ -397,6 +457,8 @@ impl Application {
             can_launch: command.is_some(),
             project_method,
             method,
+            last_launch: saved.last_launch,
+            last_repair_launch: saved.last_repair_launch,
             command,
         })
     }
@@ -501,10 +563,13 @@ impl Application {
             ));
         }
         let view = self.launch_view(id).await?;
+        let recorded_configuration = view.configuration.clone();
+        let recorded_method = view.method;
+        let recorded_source = view.source.clone();
         let mut command = view
             .command
             .ok_or_else(|| CoreError::InvalidData(view.reason))?;
-        tokio::task::spawn_blocking(move || {
+        let pid = tokio::task::spawn_blocking(move || {
             command
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -521,9 +586,215 @@ impl Application {
                 let mut child = child;
                 let _ = child.wait();
             });
-            Ok(id)
+            Ok::<_, CoreError>(id)
         })
-        .await?
+        .await??;
+        if let Some(configuration) = recorded_configuration
+            && self.ensure_writable().await.is_ok()
+            && let Ok(mut project) = self.store.get(id).await
+            && let Ok(mut saved) = preferences(&project)
+        {
+            let patch_id = self
+                .project_directory(id)
+                .ok()
+                .and_then(|dir| PatchInstaller::new(dir).read_journal(&project.game_directory).ok())
+                .and_then(|journal| journal.installed_patch.map(|receipt| receipt.patch_id));
+            saved.last_launch = Some(LastAppLaunch {
+                launched_at: chrono::Utc::now().to_rfc3339(),
+                patch_id,
+                method: recorded_method,
+                executable: configuration.executable,
+                arguments: configuration.arguments,
+                working_directory: configuration.working_directory,
+                source: recorded_source,
+            });
+            if let Ok(value) = serde_json::to_value(saved) {
+                project.extra.insert("launch".into(), value);
+                let _ = self.store.save(&project).await;
+            }
+        }
+        Ok(pid)
+    }
+
+    pub(crate) async fn save_repair_launch_choice(&self, id: &str, choice: RepairLaunchChoice) {
+        if !choice.is_manual() || self.ensure_writable().await.is_err() {
+            return;
+        }
+        let Ok(_guard) = self.lock_project(id).await else {
+            return;
+        };
+        if let Ok(mut project) = self.store.get(id).await
+            && let Ok(mut saved) = preferences(&project)
+        {
+            saved.last_repair_launch = Some(choice);
+            if let Ok(value) = serde_json::to_value(saved) {
+                project.extra.insert("launch".into(), value);
+                let _ = self.store.save(&project).await;
+            }
+        }
+    }
+
+    pub async fn repair_launch_defaults(
+        &self,
+        id: &str,
+        reported_patch_directory: Option<&Path>,
+    ) -> RepairLaunchDefaults {
+        let Ok(view) = self.launch_view(id).await else {
+            return RepairLaunchDefaults::default();
+        };
+        let installed = self
+            .store
+            .get(id)
+            .await
+            .ok()
+            .and_then(|project| {
+                let dir = self.project_directory(id).ok()?;
+                PatchInstaller::new(dir)
+                    .read_journal(&project.game_directory)
+                    .ok()
+            })
+            .and_then(|journal| journal.installed_patch);
+        let reported_patch_id = reported_patch_directory
+            .and_then(|dir| dir.file_name())
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+            .or_else(|| installed.as_ref().map(|receipt| receipt.patch_id.clone()));
+        let installed_at = installed.as_ref().and_then(|receipt| {
+            (reported_patch_id.as_deref() == Some(receipt.patch_id.as_str()))
+                .then(|| receipt.installed_at.to_rfc3339())
+        });
+        if let Some(last) = view.last_launch.as_ref()
+            && last.matches_patch(reported_patch_id.as_deref(), installed_at.as_deref())
+        {
+            return RepairLaunchDefaults {
+                app_launch_label: format!("程序启动（{}）", last.method.label()),
+                default_choice: RepairLaunchChoice::AppLaunch,
+            };
+        }
+        RepairLaunchDefaults {
+            app_launch_label: String::new(),
+            default_choice: view
+                .last_repair_launch
+                .filter(|choice| choice.is_manual())
+                .unwrap_or(RepairLaunchChoice::Unspecified),
+        }
+    }
+
+    pub(crate) async fn repair_launch_evidence(
+        &self,
+        project: &GameProject,
+        reported_patch_id: Option<&str>,
+        installed_at: Option<&str>,
+        choice: RepairLaunchChoice,
+    ) -> serde_json::Value {
+        let view = match self.launch_view(&project.id).await {
+            Ok(view) => view,
+            Err(error) => {
+                return serde_json::json!({
+                    "readError": error.to_string(),
+                    "reported": {
+                        "source": "unspecified",
+                        "method": serde_json::Value::Null,
+                        "summary": "未能读取项目启动设置，请勿假定实际启动方式。"
+                    }
+                });
+            }
+        };
+        let configured = view.configuration.as_ref().map(|cfg| {
+            serde_json::json!({
+                "executable": cfg.executable,
+                "arguments": cfg.arguments,
+                "workingDirectory": cfg.working_directory,
+                "source": view.source,
+                "method": view.method,
+                "methodLabel": view.method.label(),
+                "note": "仅表示项目当前启动配置，不代表复现本次问题时一定通过该配置启动。"
+            })
+        });
+        let matched_app_launch = view
+            .last_launch
+            .as_ref()
+            .is_some_and(|last| last.matches_patch(reported_patch_id, installed_at));
+        let last_app_launch = view.last_launch.as_ref().map(|last| {
+            serde_json::json!({
+                "launchedAt": last.launched_at,
+                "patchId": last.patch_id,
+                "matchesReportedPatch": matched_app_launch,
+                "method": last.method,
+                "methodLabel": last.method.label(),
+                "executable": last.executable,
+                "arguments": last.arguments,
+                "workingDirectory": last.working_directory,
+                "source": last.source,
+            })
+        });
+        let reported = match choice {
+            RepairLaunchChoice::AppLaunch => {
+                if let Some(last) = view.last_launch.as_ref().filter(|_| matched_app_launch) {
+                    serde_json::json!({
+                        "source": "app-launch",
+                        "method": last.method,
+                        "methodLabel": last.method.label(),
+                        "executable": last.executable,
+                        "summary": format!(
+                            "通过本程序使用「{}」启动 {}",
+                            last.method.label(),
+                            last.executable
+                        ),
+                    })
+                } else {
+                    serde_json::json!({
+                        "source": "unspecified",
+                        "method": serde_json::Value::Null,
+                        "summary": "未找到与本次反馈补丁匹配的程序启动记录，请勿假定与 configured 相同。"
+                    })
+                }
+            }
+            RepairLaunchChoice::ManualDirect => serde_json::json!({
+                "source": "user-selected",
+                "method": "manual-direct",
+                "methodLabel": "手动直接启动",
+                "summary": "用户手动直接启动游戏（未使用本程序启动功能，未使用转区工具）。"
+            }),
+            RepairLaunchChoice::ManualLocaleEmulator => serde_json::json!({
+                "source": "user-selected",
+                "method": "manual-locale-emulator",
+                "methodLabel": "手动转区启动",
+                "summary": "用户手动通过转区工具启动游戏（如 Locale Emulator 等，未使用本程序启动功能）。"
+            }),
+            RepairLaunchChoice::ManualOther => serde_json::json!({
+                "source": "unspecified",
+                "method": "manual-other",
+                "methodLabel": "其他或不确定",
+                "summary": "用户未通过本程序启动，且选择了其他或不确定；请勿将 configured 假定为实际启动方式。"
+            }),
+            RepairLaunchChoice::Unspecified => {
+                if let Some(last) = view.last_launch.as_ref().filter(|_| matched_app_launch) {
+                    serde_json::json!({
+                        "source": "app-launch",
+                        "method": last.method,
+                        "methodLabel": last.method.label(),
+                        "executable": last.executable,
+                        "summary": format!(
+                            "最近一次通过本程序使用「{}」启动过当前补丁（{}）；用户未另行改选启动方式。",
+                            last.method.label(),
+                            last.executable
+                        ),
+                    })
+                } else {
+                    serde_json::json!({
+                        "source": "unspecified",
+                        "method": serde_json::Value::Null,
+                        "summary": "未检测到经本程序启动当前补丁，且用户未指定手动启动方式（可能是用户自行直接或转区启动）；请勿将 configured 假定为实际启动方式。"
+                    })
+                }
+            }
+        };
+        serde_json::json!({
+            "configured": configured,
+            "lastAppLaunch": last_app_launch,
+            "reported": reported,
+        })
     }
 }
 
@@ -1133,5 +1404,99 @@ mod tests {
             arguments,
             format!("{:?}", ["空格 参数", "", "quote\"value", "tail\\"])
         );
+    }
+
+    #[tokio::test]
+    async fn repair_launch_evidence_separates_configured_app_launch_and_manual_launch() {
+        let (_root, app, id) = fixture().await;
+        app.detect_launch(&id).await.unwrap();
+        let project = app.open_project(&id).await.unwrap();
+
+        // 1. User never launched via app and left launch choice unspecified: never claim configured was used.
+        let unconfirmed = app
+            .repair_launch_evidence(
+                &project,
+                Some("patch-v1"),
+                Some("2026-12-10T00:00:00Z"),
+                RepairLaunchChoice::Unspecified,
+            )
+            .await;
+        assert_eq!(unconfirmed["configured"]["executable"], GAME);
+        assert!(unconfirmed["lastAppLaunch"].is_null());
+        assert_eq!(unconfirmed["reported"]["source"], "unspecified");
+        assert!(unconfirmed["reported"]["method"].is_null());
+
+        // 2. User manually launched with Locale Emulator outside the app: persisted and reported clearly.
+        app.save_repair_launch_choice(&id, RepairLaunchChoice::ManualLocaleEmulator)
+            .await;
+        let manual = app
+            .repair_launch_evidence(
+                &project,
+                Some("patch-v1"),
+                Some("2026-12-10T00:00:00Z"),
+                RepairLaunchChoice::ManualLocaleEmulator,
+            )
+            .await;
+        assert_eq!(manual["reported"]["source"], "user-selected");
+        assert_eq!(manual["reported"]["method"], "manual-locale-emulator");
+        let defaults = app.repair_launch_defaults(&id, None).await;
+        assert!(defaults.app_launch_label.is_empty());
+        assert_eq!(
+            defaults.default_choice,
+            RepairLaunchChoice::ManualLocaleEmulator
+        );
+
+        // 3. Record an app launch for patch-v1 and verify timestamp matching against patch-v1 vs newer install.
+        let mut updated = app.open_project(&id).await.unwrap();
+        let mut prefs = preferences(&updated).unwrap();
+        prefs.last_launch = Some(LastAppLaunch {
+            launched_at: "2026-12-10T00:05:00Z".into(),
+            patch_id: Some("patch-v1".into()),
+            method: LaunchMethod::LocaleEmulator,
+            executable: GAME.into(),
+            arguments: String::new(),
+            working_directory: ".".into(),
+            source: "识别结果".into(),
+        });
+        updated
+            .extra
+            .insert("launch".into(), serde_json::to_value(prefs).unwrap());
+        app.store.save(&updated).await.unwrap();
+
+        let matched = app
+            .repair_launch_evidence(
+                &updated,
+                Some("patch-v1"),
+                Some("2026-12-10T00:01:00Z"),
+                RepairLaunchChoice::AppLaunch,
+            )
+            .await;
+        assert_eq!(matched["lastAppLaunch"]["matchesReportedPatch"], true);
+        assert_eq!(matched["reported"]["source"], "app-launch");
+        assert_eq!(matched["reported"]["method"], "localeEmulator");
+
+        // Reinstalled AFTER lastLaunch -> no longer matches reported patch!
+        let stale = app
+            .repair_launch_evidence(
+                &updated,
+                Some("patch-v1"),
+                Some("2026-12-10T00:10:00Z"),
+                RepairLaunchChoice::AppLaunch,
+            )
+            .await;
+        assert_eq!(stale["lastAppLaunch"]["matchesReportedPatch"], false);
+        assert_eq!(stale["reported"]["source"], "unspecified");
+
+        // Different patch -> does not match!
+        let other_patch = app
+            .repair_launch_evidence(
+                &updated,
+                Some("patch-v2"),
+                Some("2026-12-10T00:01:00Z"),
+                RepairLaunchChoice::Unspecified,
+            )
+            .await;
+        assert_eq!(other_patch["lastAppLaunch"]["matchesReportedPatch"], false);
+        assert_eq!(other_patch["reported"]["source"], "unspecified");
     }
 }

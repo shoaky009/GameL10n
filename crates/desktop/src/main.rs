@@ -311,6 +311,7 @@ pub struct UiInput {
     pub instruction: String,
     pub adaptation_objective: i32,
     pub repair_issue: i32,
+    pub repair_launch_choice: i32,
     pub crash_stage: Option<String>,
     pub feedback_patch: String,
     pub feedback_manual_latest: bool,
@@ -451,6 +452,7 @@ impl UiInput {
             instruction: a.get_instruction().into(),
             adaptation_objective: a.get_adaptation_objective(),
             repair_issue: a.get_repair_issue(),
+            repair_launch_choice: a.get_repair_launch_choice(),
             crash_stage: a
                 .get_crash_stage_options()
                 .iter()

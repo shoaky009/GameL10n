@@ -246,6 +246,43 @@ export component DialogLayer inherits FocusScope {
                             }
                         }
                     }
+                    if App.adaptation-objective == 1: HorizontalLayout {
+                        spacing: 10px;
+                        Caption { text: "启动方式"; vertical-alignment: center; }
+                        FlexboxLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            horizontal-stretch: 1;
+                            if App.repair-launch-app-label != "" && !(App.modal == "patch-repair" && App.feedback-build-choice == 1): ActionButton {
+                                text: App.repair-launch-app-label;
+                                tooltip: "已检测到通过本程序启动过当前补丁";
+                                compact: true;
+                                checked: App.repair-launch-choice == 1;
+                                clicked => { App.repair-launch-choice = App.repair-launch-choice == 1 ? 0 : 1; }
+                            }
+                            ActionButton {
+                                text: "手动直接启动";
+                                tooltip: "未通过本程序，自己直接运行游戏程序，未使用转区工具";
+                                compact: true;
+                                checked: App.repair-launch-choice == 2;
+                                clicked => { App.repair-launch-choice = App.repair-launch-choice == 2 ? 0 : 2; }
+                            }
+                            ActionButton {
+                                text: "手动转区启动";
+                                tooltip: "未通过本程序，自己通过 Locale Emulator 等转区工具启动";
+                                compact: true;
+                                checked: App.repair-launch-choice == 3;
+                                clicked => { App.repair-launch-choice = App.repair-launch-choice == 3 ? 0 : 3; }
+                            }
+                            ActionButton {
+                                text: "其他/不确定";
+                                tooltip: "其他手动启动方式或不确定（不向模型假定项目默认启动方式）";
+                                compact: true;
+                                checked: App.repair-launch-choice == 0 || App.repair-launch-choice == 4;
+                                clicked => { App.repair-launch-choice = 4; }
+                            }
+                        }
+                    }
                     if App.adaptation-objective == 1 && App.repair-issue == 0: HorizontalLayout {
                         spacing: 10px;
                         Caption { text: "崩溃时机"; vertical-alignment: center; }
