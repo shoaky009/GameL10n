@@ -355,51 +355,115 @@ async fn overlay_verification_checks_effective_text_and_binds_read_only_patch_by
 }
 
 #[tokio::test]
-async fn sfa16_original_roundtrip_does_not_deploy_the_source_executable() {
+async fn sfa16_original_roundtrip_preserves_all_required_resources() {
     let fixture = tempfile::tempdir().expect("fixture");
     let service = service(fixture.path().join("shared"));
-    if !service.tools.python().is_file() {
-        return;
-    }
+    assert!(
+        service.tools.python().is_file(),
+        "portable Python is required"
+    );
     let source = fixture.path().join("source");
     fs::create_dir(&source).expect("fixture");
-    // One AOS member with a single-leaf Huffman tree decoding to "AAAA".
+    // One AOS member containing a Huffman-compressed dialogue line, "A[B]".
+    let member = [4, 0, 0, 0, 200, 36, 41, 108, 186, 78];
     let base = 0x111 + 40;
     let mut archive = vec![0u8; base];
     archive[4..8].copy_from_slice(&(base as u32).to_le_bytes());
     archive[8..12].copy_from_slice(&40u32.to_le_bytes());
     archive[0x111..0x11b].copy_from_slice(b"sample.scr");
-    archive[base - 4..base].copy_from_slice(&6u32.to_le_bytes());
-    archive.extend_from_slice(&[4, 0, 0, 0, 0x20, 0x80]);
+    archive[base - 4..base].copy_from_slice(&(member.len() as u32).to_le_bytes());
+    archive.extend_from_slice(&member);
     fs::write(source.join("scr.aos"), &archive).expect("fixture");
-    fs::write(
-        source.join("sfa16.exe"),
-        b"original executable stays in source",
-    )
-    .expect("fixture");
-    let executable_hash = hash_file(&source.join("sfa16.exe")).expect("hash");
+
+    // Structural PE fixture for the host's static image check. Its section is zero-filled.
+    let mut executable = vec![0u8; 1024];
+    executable[..2].copy_from_slice(b"MZ");
+    executable[60..64].copy_from_slice(&64u32.to_le_bytes());
+    executable[64..68].copy_from_slice(b"PE\0\0");
+    executable[68..70].copy_from_slice(&0x14cu16.to_le_bytes());
+    executable[70..72].copy_from_slice(&1u16.to_le_bytes());
+    executable[84..86].copy_from_slice(&224u16.to_le_bytes());
+    executable[86..88].copy_from_slice(&0x102u16.to_le_bytes());
+    let optional = 88;
+    executable[optional..optional + 2].copy_from_slice(&0x10bu16.to_le_bytes());
+    executable[optional + 16..optional + 20].copy_from_slice(&0x1000u32.to_le_bytes());
+    executable[optional + 28..optional + 32].copy_from_slice(&0x400000u32.to_le_bytes());
+    executable[optional + 32..optional + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+    executable[optional + 36..optional + 40].copy_from_slice(&512u32.to_le_bytes());
+    executable[optional + 56..optional + 60].copy_from_slice(&0x2000u32.to_le_bytes());
+    executable[optional + 60..optional + 64].copy_from_slice(&512u32.to_le_bytes());
+    executable[optional + 92..optional + 96].copy_from_slice(&16u32.to_le_bytes());
+    let section = optional + 224;
+    executable[section..section + 5].copy_from_slice(b".text");
+    executable[section + 8..section + 12].copy_from_slice(&512u32.to_le_bytes());
+    executable[section + 12..section + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+    executable[section + 16..section + 20].copy_from_slice(&512u32.to_le_bytes());
+    executable[section + 20..section + 24].copy_from_slice(&512u32.to_le_bytes());
+    executable[section + 36..section + 40].copy_from_slice(&0x60000020u32.to_le_bytes());
+    fs::write(source.join("sfa16.exe"), &executable).expect("executable fixture");
+    fs::write(source.join("sfa16.exe.le.config"), b"locale configuration fixture")
+        .expect("locale profile fixture");
+
+    // Supply the probe contract directly because discovery pins the real game's executable hash.
+    let probe: gamel10n_engines::protocol::ProbeResult = serde_json::from_value(serde_json::json!({
+        "engineId": "sfa16",
+        "adapterId": "engine.sfa16.aos-v2",
+        "adapterVersion": "2.0.4",
+        "description": "LiLiM SFA16 / AOS v2 / SCR",
+        "requiredFiles": ["scr.aos", "sfa16.exe", "sfa16.exe.le.config"],
+        "originalExecutable": "sfa16.exe",
+    }))
+    .expect("probe contract");
+    let hashes = probe
+        .required_files
+        .iter()
+        .map(|name| {
+            (
+                name.clone(),
+                hash_file(&source.join(name)).expect("source hash"),
+            )
+        })
+        .collect();
+    let adapter = AdapterHandle::BuiltinSfa16;
+    let token = CancellationToken::new();
+    let extraction = service
+        .extract_with_original_roundtrip(&adapter, &source, &probe, &hashes, &token)
+        .await
+        .expect("SFA16 original roundtrip");
+    assert_eq!(extraction.units.len(), 1);
+    assert_eq!(extraction.units[0].source_text, "A[B]");
+
     let output = fixture.path().join("output");
     let mut request = AdapterRequest::new("build", &source);
-    request.resource_files = Some(vec!["scr.aos".into(), "sfa16.exe".into()]);
+    request.resource_files = Some(probe.required_files.clone());
+    request.set_probe_context(&probe);
     request.output_directory = Some(output.clone());
+    request.translations = Some(std::sync::Arc::new(
+        extraction
+            .units
+            .iter()
+            .map(|unit| (unit.id.clone(), unit.source_text.clone()))
+            .collect(),
+    ));
     let response = service
-        .execute(
-            &AdapterHandle::BuiltinSfa16,
-            &request,
-            &CancellationToken::new(),
-        )
+        .execute(&adapter, &request, &token)
         .await
         .expect("source roundtrip must pass the host contract");
     let build = response.build.expect("build result");
-    assert_eq!(build.files, ["scr.aos"]);
-    assert!(build.launch_executable.is_none());
-    assert_eq!(fs::read(output.join("scr.aos")).expect("archive"), archive);
-    assert!(!output.join("sfa16.exe").exists());
+    assert_eq!(build.files, probe.required_files);
+    assert_eq!(build.mode, gamel10n_engines::protocol::BuildMode::Replace);
+    assert!(build.launch_target().unwrap().is_none());
     assert!(!output.join("sfa16.zh.exe").exists());
-    assert_eq!(
-        hash_file(&source.join("sfa16.exe")).expect("hash"),
-        executable_hash
-    );
+    for (name, expected_hash) in hashes {
+        assert_eq!(
+            hash_file(&output.join(&name)).expect("output hash"),
+            expected_hash
+        );
+        assert_eq!(
+            hash_file(&source.join(&name)).expect("source hash"),
+            expected_hash
+        );
+    }
 }
 
 #[tokio::test]

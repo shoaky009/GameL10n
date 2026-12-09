@@ -9,6 +9,7 @@ import heapq
 import json
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 
@@ -236,9 +237,12 @@ def rebuild_script(data, spans, translations):
     output, cursor=bytearray(),0
     for span in spans:
         output.extend(data[cursor:span['offset']])
-        text=normalize(translations.get(span['unit']['id'],span['unit']['sourceText']))
-        validate_text(span['unit'],text)
-        output.extend(text.encode('cp936'))
+        unit = span['unit']
+        text = translations.get(unit['id'], unit['sourceText'])
+        normalized = normalize(text)
+        if text != unit['sourceText']:
+            validate_text(unit, normalized)
+        output.extend(normalized.encode('cp936'))
         cursor=span['offset']+span['length']
     output.extend(data[cursor:])
     return bytes(output)
@@ -298,14 +302,21 @@ def load(root):
     return raw,entries,scripts
 
 
+def required_files(root, selected=None):
+    files = ['scr.aos', 'sfa16.exe']
+    profile = 'sfa16.exe.le.config'
+    if (root / profile).is_file() and (selected is None or profile in selected):
+        files.append(profile)
+    return files
+
+
 def execute(request):
     root=Path(request['sourceDirectory']).resolve();operation=request['operation']
     if operation=='probe':
         if not (root/'scr.aos').is_file() or not (root/'sfa16.exe').is_file():return dict(probe=None)
         if hashlib.sha256((root/'sfa16.exe').read_bytes()).hexdigest()!=ORIGINAL_HASH:return dict(probe=None)
         if not any(entry[0].lower().endswith('.scr') for entry in archive_read((root/'scr.aos').read_bytes())):return dict(probe=None)
-        files=['scr.aos','sfa16.exe']
-        if (root/'sfa16.exe.le.config').is_file():files.append('sfa16.exe.le.config')
+        files = required_files(root)
         return dict(probe=dict(engineId='sfa16',adapterId='engine.sfa16.aos-v2',adapterVersion='2.0.4',
                                description='LiLiM SFA16 / AOS v2 / SCR',requiredFiles=files,originalExecutable='sfa16.exe',warnings=WARNINGS))
     raw,entries,scripts=load(root)
@@ -316,10 +327,13 @@ def execute(request):
     translations=request.get('translations') or {}
     if request.get('translationsFile'):translations=json.loads(Path(request['translationsFile']).read_text(encoding='utf-8-sig'))
     known={unit['id']:unit for unit in units}
-    for key,value in translations.items():
-        if key not in known:raise ValueError('未知文本 ID：'+key)
-        validate_text(known[key],value)
-    changed=any(value!=known[key]['sourceText'] for key,value in translations.items())
+    changed = False
+    for key, value in translations.items():
+        if key not in known:
+            raise ValueError('未知文本 ID：' + key)
+        if value != known[key]['sourceText']:
+            validate_text(known[key], value)
+            changed = True
     if operation=='build':
         replacements={}
         executable=patch_executable((root/'sfa16.exe').read_bytes()) if changed else None
@@ -328,11 +342,18 @@ def execute(request):
                 rebuilt=rebuild_script(data,spans,translations)
                 if rebuilt!=data:replacements[entry[0]]=huffman_encode(rebuilt)
         rebuilt=archive_build(raw,entries,replacements) if changed else raw
-        output.mkdir(parents=True,exist_ok=True);(output/'scr.aos').write_bytes(rebuilt)
-        files=['scr.aos']
-        if executable is not None:(output/'sfa16.zh.exe').write_bytes(executable);files.append('sfa16.zh.exe')
-        result=dict(files=files,warnings=WARNINGS)
-        if executable is not None:result['launchExecutable']='sfa16.zh.exe'
+        output.mkdir(parents=True, exist_ok=True)
+        (output / 'scr.aos').write_bytes(rebuilt)
+        files = required_files(root, request.get('resourceFiles'))
+        for name in files:
+            if name != 'scr.aos':
+                shutil.copyfile(root / name, output / name)
+        if executable is not None:
+            (output / 'sfa16.zh.exe').write_bytes(executable)
+            files.append('sfa16.zh.exe')
+        result = dict(files=files, warnings=WARNINGS)
+        if executable is not None:
+            result['launchExecutable'] = 'sfa16.zh.exe'
         return dict(build=result)
     if operation!='validate':raise ValueError('不支持的适配操作。')
     patched,patched_entries,patched_scripts=load(output)
