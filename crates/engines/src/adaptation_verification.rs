@@ -1234,7 +1234,21 @@ async fn prepare_test_package(
         let assembly_sha256 = package_files
             .get(crate::discovery::ADAPTER_ENTRY_PATH)
             .ok_or_else(|| EngineError::Protocol("缺少适配器入口。".into()))?;
-        let manifest = json!({"id":id,"version":version,"manifestVersion":crate::discovery::PYTHON_MANIFEST_VERSION,"protocolVersion":crate::protocol::PROTOCOL_VERSION,"discoveryIndexVersion":1,"family":state.family,"resourceFiles":[],"resourcePatterns":state.resource_patterns,"recognition":state.recognition,"sourceSha256":source_sha256,"assemblySha256":assembly_sha256,"packageFiles":package_files,"releaseFiles":state.release_files});
+        let manifest = json!({
+            "id": id,
+            "version": version,
+            "manifestVersion": crate::discovery::PYTHON_MANIFEST_VERSION,
+            "protocolVersion": crate::protocol::PROTOCOL_VERSION,
+            "discoveryIndexVersion": crate::discovery::DISCOVERY_INDEX_VERSION,
+            "family": state.family,
+            "resourceFiles": [],
+            "resourcePatterns": state.resource_patterns,
+            "recognition": state.recognition,
+            "sourceSha256": source_sha256,
+            "assemblySha256": assembly_sha256,
+            "packageFiles": package_files,
+            "releaseFiles": state.release_files
+        });
         write_json(
             &package.join(crate::discovery::PACKAGE_MANIFEST_FILE),
             &manifest,

@@ -232,8 +232,7 @@ impl EngineCatalog {
                         descriptor: entry
                             .extra
                             .get("discovery")
-                            .filter(|value| !value.is_null())
-                            .and_then(|value| serde_json::from_value(value.clone()).ok()),
+                            .and_then(EngineDiscoveryDescriptor::from_index),
                         is_pinned: false,
                         is_known_game: true,
                         coverage_confirmed: game.coverage_confirmed

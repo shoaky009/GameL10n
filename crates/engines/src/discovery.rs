@@ -25,15 +25,17 @@ use crate::{
 mod filter;
 mod game_layout;
 mod reference;
-pub use game_layout::{has_paired_game_resources, is_auxiliary_program, looks_like_game_resource};
-pub use filter::DiscoveryFilter;
-pub use reference::{AdapterReference, read_reference};
 pub use crate::vntextpatch::FORMATS as NATIVE_FORMATS;
+pub use filter::{DiscoveryFilter, DiscoveryPackage, DiscoveryRoutes};
+pub use game_layout::{has_paired_game_resources, is_auxiliary_program, looks_like_game_resource};
+pub use reference::{AdapterReference, read_reference};
 #[cfg(unix)]
 mod executable;
 #[cfg(unix)]
 pub use executable::is_host_program;
 
+pub const DISCOVERY_INDEX_VERSION: u32 = 1;
+pub const RUNTIME_MIGRATIONS_FILE: &str = "runtime-migrations.json";
 pub const PYTHON_MANIFEST_VERSION: u32 = 4;
 pub const PACKAGE_MANIFEST_FILE: &str = "package.json";
 pub const ADAPTER_ENTRY_PATH: &str = "src/adapter.py";
@@ -41,8 +43,65 @@ pub const ADAPTER_SRC_DIR: &str = "src";
 use crate::service::builtins::REGISTERED;
 pub(crate) use crate::service::builtins::SIGLUS;
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdapterFamily {
+    pub kind: String,
+    pub key: String,
+    pub name: String,
+}
+
+impl AdapterFamily {
+    pub fn adapter_id(&self) -> String {
+        format!("{}.{}", self.kind, self.key)
+    }
+    pub fn validate(&self) -> Result<(), EngineError> {
+        if !valid_family_kind(&self.kind)
+            || self.name.trim().is_empty()
+            || self.name.len() > 640
+            || self.name.chars().any(char::is_control)
+        {
+            return Err(EngineError::Protocol("无效的引擎分类。".into()));
+        }
+        validate_identifier(&self.key)
+    }
+}
+
+pub(crate) fn valid_family_kind(kind: &str) -> bool {
+    matches!(kind, "engine" | "template")
+}
+
+pub fn validate_identifier(value: &str) -> Result<(), EngineError> {
+    if value.is_empty()
+        || value.len() > 180
+        || !value
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+        || value.ends_with('.')
+    {
+        return Err(EngineError::Protocol("无效的引擎或版本标识。".into()));
+    }
+    Ok(())
+}
+
+pub fn validate_family_id(id: &str) -> Result<(), EngineError> {
+    validate_identifier(id)?;
+    if !id
+        .split_once('.')
+        .is_some_and(|(kind, _)| valid_family_kind(kind))
+    {
+        return Err(EngineError::Protocol("无效的引擎分类标识。".into()));
+    }
+    Ok(())
+}
+
 /// Installed engine families presented by the library and their bundled versions.
 pub struct BuiltinFamily {
+    pub kind: &'static str,
     pub key: String,
     pub name: &'static str,
     pub version: &'static str,
@@ -50,17 +109,16 @@ pub struct BuiltinFamily {
 
 pub fn builtin_families() -> impl Iterator<Item = BuiltinFamily> {
     let native = crate::vntextpatch::adapter_families().map(|(key, name)| BuiltinFamily {
+        kind: "engine",
         key,
         name,
         version: crate::vntextpatch::ADAPTER_VERSION,
     });
     native.chain(REGISTERED.iter().map(|adapter| {
+        let (kind, key) = adapter.id.split_once('.').expect("registered family ID");
         BuiltinFamily {
-            key: adapter
-                .id
-                .strip_prefix("engine.")
-                .unwrap_or(adapter.id)
-                .to_owned(),
+            kind,
+            key: key.to_owned(),
             name: adapter.name,
             version: adapter.version,
         }
@@ -244,11 +302,40 @@ pub struct PackageManifest {
     pub metadata: BTreeMap<String, Value>,
 }
 
+fn property<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
+    value.get(name).or_else(|| {
+        value
+            .as_object()?
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value)
+    })
+}
+
 fn protocol_one() -> u32 {
     PROTOCOL_VERSION
 }
 
 impl PackageManifest {
+    /// Check the required entry files for display, including retired runtime layouts.
+    ///
+    /// The caller resolves relative paths with its own filesystem boundary. Execution still
+    /// requires a validated manifest and payload hashes through `handle`.
+    pub fn entry_files_present(manifest: &Value, exists: impl Fn(&str) -> bool) -> bool {
+        let runtime = property(manifest, "runtime").and_then(Value::as_str);
+        let python = runtime == Some("python")
+            || property(manifest, "manifestVersion").and_then(Value::as_u64)
+                == Some(u64::from(PYTHON_MANIFEST_VERSION));
+        let entry = property(manifest, "entryFile")
+            .and_then(Value::as_str)
+            .unwrap_or(if python {
+                ADAPTER_ENTRY_PATH
+            } else {
+                "adapter.dll"
+            });
+        exists(entry) && (entry.ends_with(".py") || exists("adapter.runtimeconfig.json"))
+    }
+
     pub fn load(directory: &Path) -> Result<Self, EngineError> {
         read_json(&directory.join(PACKAGE_MANIFEST_FILE))
             .map_err(|error| EngineError::Protocol(error.to_string()))
@@ -301,7 +388,7 @@ impl PackageManifest {
         let Some(extensions) = packages.parent() else {
             return Ok((manifest, directory.into()));
         };
-        let mapping_path = extensions.join("runtime-migrations.json");
+        let mapping_path = extensions.join(RUNTIME_MIGRATIONS_FILE);
         if !mapping_path.is_file() {
             return Ok((manifest, directory.into()));
         }
@@ -419,6 +506,34 @@ impl PackageManifest {
     }
 }
 
+/// Remove references to a deleted family or version from its runtime migration index.
+///
+/// Lifecycle edits retain the original JSON so unrelated and future fields survive deletion.
+pub fn remove_runtime_references(
+    mappings: &mut Value,
+    adapter_id: &str,
+    version: Option<&str>,
+) -> Result<bool, EngineError> {
+    let matches = |identity: &str| {
+        identity
+            .split_once('/')
+            .is_some_and(|(id, v)| id == adapter_id && version.is_none_or(|wanted| wanted == v))
+    };
+    let entries = mappings
+        .get_mut("entries")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| EngineError::Protocol("适配器运行包映射索引无效。".into()))?;
+    let previous_count = entries.len();
+    entries.retain(|source, entry| {
+        !matches(source)
+            && !entry
+                .get("target")
+                .and_then(Value::as_str)
+                .is_some_and(matches)
+    });
+    Ok(entries.len() != previous_count)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeMappings {
@@ -432,6 +547,70 @@ struct RuntimeMapping {
     target: String,
     source_manifest_sha256: String,
     target_manifest_sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveryDescriptor {
+    #[serde(default)]
+    pub discovery_index_version: u32,
+    #[serde(default)]
+    pub resource_files: Vec<String>,
+    #[serde(default)]
+    pub resource_patterns: Vec<String>,
+    #[serde(default)]
+    pub recognition: Option<Recognition>,
+}
+
+impl DiscoveryDescriptor {
+    /// Decode the cached declaration, preserving the fallback for older or unreadable metadata.
+    pub fn from_index(value: &Value) -> Option<Self> {
+        serde_json::from_value(value.clone()).ok()
+    }
+
+    pub fn index_is_current(value: &Value) -> bool {
+        value["discoveryIndexVersion"].as_u64() == Some(u64::from(DISCOVERY_INDEX_VERSION))
+    }
+
+    /// Copy the discovery declaration as stored, including metadata from older manifests.
+    pub fn index_metadata(manifest: &Value) -> Value {
+        use serde_json::json;
+        json!({
+            "discoveryIndexVersion": property(manifest, "discoveryIndexVersion")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            "resourceFiles": property(manifest, "resourceFiles")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+            "resourcePatterns": property(manifest, "resourcePatterns")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+            "recognition": property(manifest, "recognition")
+        })
+    }
+
+    /// Name-only check used for legacy discovery metadata.
+    pub fn matches_inventory(&self, inventory: &Inventory) -> bool {
+        if !inventory.complete {
+            return true;
+        }
+        if self.resource_patterns.is_empty() {
+            return self.resource_files.is_empty()
+                || self.resource_files.iter().any(|path| {
+                    inventory
+                        .files
+                        .iter()
+                        .any(|file| file.path.eq_ignore_ascii_case(path))
+                });
+        }
+        self.resource_patterns.iter().any(|pattern| {
+            validate_pattern(pattern).is_err()
+                || inventory
+                    .files
+                    .iter()
+                    .any(|file| glob_match(pattern, &file.path))
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

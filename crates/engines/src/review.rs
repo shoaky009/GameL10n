@@ -658,7 +658,9 @@ fn validate_knowledge_fields(entry: &Value) -> Result<(), EngineError> {
     let family = &entry["family"];
     let key = text(family, "key")?;
     let name = require_knowledge_text(family, "name", KNOWLEDGE_NAME_LIMIT)?;
-    if !matches!(family["kind"].as_str(), Some("engine" | "template"))
+    if !family["kind"]
+        .as_str()
+        .is_some_and(crate::discovery::valid_family_kind)
         || !stable_key(key, KNOWLEDGE_KEY_LIMIT)
         || name.chars().any(char::is_control)
         || !stable_key(text(entry, "key")?, 64)

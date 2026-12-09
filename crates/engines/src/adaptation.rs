@@ -3254,7 +3254,7 @@ fn describe_engine_components(args: &Value) -> Result<Value, EngineError> {
     }))
 }
 fn validate_family(kind: &str, key: &str, name: &str) -> Result<(), EngineError> {
-    if !matches!(kind, "engine" | "template")
+    if !crate::discovery::valid_family_kind(kind)
         || key.is_empty()
         || key.len() > 80
         || !key

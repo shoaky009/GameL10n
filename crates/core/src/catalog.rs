@@ -8,8 +8,14 @@ use std::{
 };
 
 use gamel10n_engines::discovery::{
-    ADAPTER_ENTRY_PATH, PACKAGE_MANIFEST_FILE, PYTHON_MANIFEST_VERSION,
+    DiscoveryPackage, DiscoveryRoutes, PACKAGE_MANIFEST_FILE, PackageManifest,
+    RUNTIME_MIGRATIONS_FILE, remove_runtime_references, validate_family_id,
+    validate_identifier as validate_part,
 };
+pub use gamel10n_engines::discovery::{
+    AdapterFamily, DiscoveryDescriptor as EngineDiscoveryDescriptor,
+};
+pub(crate) use gamel10n_engines::discovery::DISCOVERY_INDEX_VERSION;
 use gamel10n_translation::files::{hash_text, read_json, write_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,7 +29,6 @@ pub const EXTENSIONS_DIR: &str = "extensions";
 pub const ENGINE_TOOLS_DIR: &str = "extensions/engine-tools";
 pub const ENGINE_KNOWLEDGE_DIR: &str = "extensions/engine-knowledge";
 pub const PACKAGES_DIR: &str = "packages";
-pub(crate) const DISCOVERY_INDEX_VERSION: u32 = 1;
 
 const LIBRARY_STATE_FILE: &str = "library-state.json";
 const LIBRARY_INDEX_FILE: &str = "library-index.json";
@@ -32,7 +37,6 @@ const GAMES_COMPAT_FILE: &str = "games.json";
 const ACTIVE_PIN_FILE: &str = "active.json";
 const PREVIOUS_PIN_FILE: &str = "previous.json";
 const ENGINE_KNOWLEDGE_SUBDIR: &str = "engine-knowledge";
-const RUNTIME_MIGRATIONS_FILE: &str = "runtime-migrations.json";
 const LIBRARY_SCHEMA_VERSION: u32 = 1;
 
 const MAX_METADATA_JSON_BYTES: u64 = 16 * 1024 * 1024;
@@ -45,9 +49,9 @@ const SOURCE_BUILT_IN: u8 = 0;
 const SOURCE_EXTERNAL: u8 = 1;
 const SOURCE_HISTORY: u8 = 2;
 
+mod cache;
 mod lifecycle;
-mod routing;
-pub(crate) use routing::DiscoveryCatalogCache;
+pub(crate) use cache::DiscoveryCatalogCache;
 type MatchingVersions = BTreeMap<String, std::collections::BTreeSet<String>>;
 pub use lifecycle::{AdapterVersion, VersionFeedback, VersionLifecycle};
 use lifecycle::{lifecycle, save_lifecycle};
@@ -63,30 +67,6 @@ fn write_gate() -> Result<MutexGuard<'static, ()>, CoreError> {
 
 fn yes() -> bool {
     true
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AdapterFamily {
-    pub kind: String,
-    pub key: String,
-    pub name: String,
-}
-
-impl AdapterFamily {
-    pub fn adapter_id(&self) -> String {
-        format!("{}.{}", self.kind, self.key)
-    }
-    fn validate(&self) -> Result<(), CoreError> {
-        if !matches!(self.kind.as_str(), "engine" | "template")
-            || self.name.trim().is_empty()
-            || self.name.len() > 640
-            || self.name.chars().any(char::is_control)
-        {
-            return Err(invalid("无效的引擎分类。"));
-        }
-        validate_part(&self.key)
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -232,19 +212,6 @@ pub struct EngineLibraryDeleteResult {
     pub diagnostics: Vec<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EngineDiscoveryDescriptor {
-    #[serde(default)]
-    pub discovery_index_version: u32,
-    #[serde(default)]
-    pub resource_files: Vec<String>,
-    #[serde(default)]
-    pub resource_patterns: Vec<String>,
-    #[serde(default)]
-    pub recognition: Option<gamel10n_engines::discovery::Recognition>,
-}
-
 #[derive(Clone, Debug)]
 pub struct EngineDiscoveryCandidate {
     pub adapter_id: String,
@@ -260,45 +227,10 @@ pub struct EngineDiscoveryCandidate {
 impl EngineDiscoveryCandidate {
     /// Definite name mismatches can be excluded without opening a package or reading game content.
     pub fn matches_inventory(&self, inventory: &gamel10n_engines::discovery::Inventory) -> bool {
-        let Some(descriptor) = &self.descriptor else {
-            return true;
-        };
-        if !inventory.complete {
-            return true;
-        }
-        if descriptor.resource_patterns.is_empty() {
-            descriptor.resource_files.is_empty()
-                || descriptor.resource_files.iter().any(|path| {
-                    inventory
-                        .files
-                        .iter()
-                        .any(|file| file.path.eq_ignore_ascii_case(path))
-                })
-        } else {
-            if descriptor
-                .resource_patterns
-                .iter()
-                .any(|pattern| gamel10n_engines::discovery::validate_pattern(pattern).is_err())
-            {
-                return true;
-            }
-            descriptor.resource_patterns.iter().any(|pattern| {
-                inventory
-                    .files
-                    .iter()
-                    .any(|file| gamel10n_engines::discovery::glob_match(pattern, &file.path))
-            })
-        }
+        self.descriptor
+            .as_ref()
+            .is_none_or(|descriptor| descriptor.matches_inventory(inventory))
     }
-}
-
-fn package_discovery(package: &Value) -> Value {
-    json!({
-        "discoveryIndexVersion": property(package,"discoveryIndexVersion").and_then(Value::as_u64).unwrap_or(0),
-        "resourceFiles": property(package, "resourceFiles").cloned().unwrap_or_else(|| json!([])),
-        "resourcePatterns": property(package, "resourcePatterns").cloned().unwrap_or_else(|| json!([])),
-        "recognition": property(package, "recognition")
-    })
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -367,9 +299,30 @@ impl LibraryIndex {
     }
 }
 
+fn discovery_routes(index: &LibraryIndex) -> DiscoveryRoutes {
+    let packages = index.families.iter().flat_map(|(id, family)| {
+        family.versions.iter().filter_map(move |(version, entry)| {
+            if entry.source != SOURCE_EXTERNAL {
+                return None;
+            }
+            let descriptor = entry
+                .extra
+                .get("discovery")
+                .filter(|value| EngineDiscoveryDescriptor::index_is_current(value))
+                .and_then(EngineDiscoveryDescriptor::from_index);
+            Some(DiscoveryPackage {
+                family: id.clone(),
+                version: version.clone(),
+                descriptor,
+            })
+        })
+    });
+    DiscoveryRoutes::new(packages)
+}
+
 struct CachedIndex {
     index: LibraryIndex,
-    routing: std::sync::OnceLock<Arc<routing::PackageRoutes>>,
+    routing: std::sync::OnceLock<Arc<DiscoveryRoutes>>,
     /// Search strings are built once per refresh, without opening package files.
     search: BTreeMap<String, String>,
     order: Vec<String>,
@@ -443,7 +396,7 @@ impl EngineCatalog {
             Arc::clone(
                 cached
                     .routing
-                    .get_or_init(|| Arc::new(routing::PackageRoutes::new(&cached.index))),
+                    .get_or_init(|| Arc::new(discovery_routes(&cached.index))),
             )
         };
         Ok(routes.select(inventory, resolve))
@@ -480,10 +433,7 @@ impl EngineCatalog {
                     && entry
                         .extra
                         .get("discovery")
-                        .is_some_and(|d| {
-                            d["discoveryIndexVersion"].as_u64()
-                                == Some(u64::from(DISCOVERY_INDEX_VERSION))
-                        })
+                        .is_some_and(EngineDiscoveryDescriptor::index_is_current)
                 {
                     packages.insert(
                         base.join(id).join(version),
@@ -753,21 +703,9 @@ impl EngineCatalog {
                         .diagnostics
                         .push("包清单与所选引擎版本不一致。".into());
                 } else {
-                    let runtime = property(&manifest, "runtime").and_then(Value::as_str);
-                    let python = runtime == Some("python")
-                        || property(&manifest, "manifestVersion").and_then(Value::as_u64)
-                            == Some(u64::from(PYTHON_MANIFEST_VERSION));
-                    let entry = property(&manifest, "entryFile")
-                        .and_then(Value::as_str)
-                        .unwrap_or(if python {
-                            ADAPTER_ENTRY_PATH
-                        } else {
-                            "adapter.dll"
-                        });
-                    detail.exists = safe_path(&directory, entry).is_ok_and(|path| path.is_file())
-                        && (entry.ends_with(".py")
-                            || safe_path(&directory, "adapter.runtimeconfig.json")
-                                .is_ok_and(|path| path.is_file()));
+                    detail.exists = PackageManifest::entry_files_present(&manifest, |entry| {
+                        safe_path(&directory, entry).is_ok_and(|path| path.is_file())
+                    });
                 }
                 detail.manifest = Some(manifest);
             }
@@ -881,8 +819,7 @@ impl EngineCatalog {
                 let descriptor = entry
                     .extra
                     .get("discovery")
-                    .filter(|value| !value.is_null())
-                    .and_then(|value| serde_json::from_value(value.clone()).ok());
+                    .and_then(EngineDiscoveryDescriptor::from_index);
                 candidates.push(EngineDiscoveryCandidate {
                     adapter_id: id.clone(),
                     version: version.clone(),
@@ -1071,7 +1008,10 @@ impl EngineCatalog {
         save_lifecycle(setting, version, &lifecycle)?;
         extra.insert("lifecycle".into(), json!(lifecycle));
         extra.insert("discoveryLoaded".into(), Value::Bool(true));
-        extra.insert("discovery".into(), package_discovery(&package));
+        extra.insert(
+            "discovery".into(),
+            EngineDiscoveryDescriptor::index_metadata(&package),
+        );
         stored.versions.insert(
             version.into(),
             IndexVersion {
@@ -1478,24 +1418,7 @@ fn plan_reference_removal(
     let mapping_path = safe_path(root, RUNTIME_MIGRATIONS_FILE)?;
     if mapping_path.is_file() {
         let mut mappings: Value = read_bounded_json(&mapping_path, MAX_METADATA_JSON_BYTES)?;
-        let matches = |identity: &str| {
-            identity
-                .split_once('/')
-                .is_some_and(|(id, v)| id == adapter_id && version.is_none_or(|wanted| wanted == v))
-        };
-        let entries = mappings
-            .get_mut("entries")
-            .and_then(Value::as_object_mut)
-            .ok_or_else(|| invalid("适配器运行包映射索引无效。"))?;
-        let previous_count = entries.len();
-        entries.retain(|source, entry| {
-            !matches(source)
-                && !entry
-                    .get("target")
-                    .and_then(Value::as_str)
-                    .is_some_and(matches)
-        });
-        if entries.len() != previous_count {
+        if remove_runtime_references(&mut mappings, adapter_id, version)? {
             writes.push((mapping_path, Some(mappings)));
         }
     }
@@ -1780,7 +1703,10 @@ fn rebuild_index(root: &Path) -> Result<LibraryIndex, CoreError> {
                     published_at,
                     is_candidate: candidate,
                     extra: BTreeMap::from([
-                        ("discovery".into(), package_discovery(&package)),
+                        (
+                            "discovery".into(),
+                            EngineDiscoveryDescriptor::index_metadata(&package),
+                        ),
                         ("discoveryLoaded".into(), Value::Bool(true)),
                     ]),
                 },
@@ -1861,7 +1787,7 @@ fn add_builtins(index: &mut LibraryIndex) {
         insert_builtin(
             index,
             AdapterFamily {
-                kind: "engine".into(),
+                kind: family.kind.into(),
                 key: family.key,
                 name: family.name.into(),
             },
@@ -1926,31 +1852,6 @@ fn package_path(extensions: &Path, id: &str, version: &str) -> Result<PathBuf, C
     validate_family_id(id)?;
     validate_part(version)?;
     Ok(extensions.join(PACKAGES_DIR).join(id).join(version))
-}
-
-pub(crate) fn validate_part(value: &str) -> Result<(), CoreError> {
-    if value.is_empty()
-        || value.len() > 180
-        || !value
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_alphanumeric())
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
-        || value.ends_with('.')
-    {
-        return Err(invalid("无效的引擎或版本标识。"));
-    }
-    Ok(())
-}
-
-fn validate_family_id(id: &str) -> Result<(), CoreError> {
-    validate_part(id)?;
-    if !id.starts_with("engine.") && !id.starts_with("template.") {
-        return Err(invalid("无效的引擎分类标识。"));
-    }
-    Ok(())
 }
 
 fn read_bounded_json<T: serde::de::DeserializeOwned>(

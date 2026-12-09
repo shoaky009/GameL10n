@@ -1,8 +1,30 @@
 use super::{
-    FileRule, Inventory, RULE_FILE_LIMIT, Recognition, RecognitionStatus, glob_match,
-    validate_pattern,
+    DiscoveryDescriptor, FileRule, Inventory, RULE_FILE_LIMIT, Recognition, RecognitionStatus,
+    glob_match, validate_pattern,
 };
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    path::PathBuf,
+};
+
+enum PatternBucket<'a> {
+    Path(&'a str),
+    Name(&'a str),
+    Extension(&'a str),
+}
+
+/// A single indexable condition implied by a valid pattern.
+fn pattern_bucket(normalized: &str) -> Option<PatternBucket<'_>> {
+    let name = normalized.rsplit('/').next().unwrap_or(normalized);
+    if !normalized.contains(['*', '?']) {
+        return Some(PatternBucket::Path(normalized));
+    }
+    if !name.contains(['*', '?']) {
+        return Some(PatternBucket::Name(name));
+    }
+    let (_, extension) = name.rsplit_once('.')?;
+    (!extension.contains(['*', '?'])).then_some(PatternBucket::Extension(extension))
+}
 
 /// Static package selection over one immutable view of the game's original resources.
 pub struct DiscoveryFilter<'a, F> {
@@ -45,17 +67,11 @@ impl<'a, F: Fn(&str) -> Option<PathBuf>> DiscoveryFilter<'a, F> {
     fn matching_files(&mut self, pattern: &str) -> &[usize] {
         self.patterns.entry(pattern.into()).or_insert_with(|| {
             let normalized = pattern.replace('\\', "/").to_lowercase();
-            let name = normalized.rsplit('/').next().unwrap_or(&normalized);
-            let extension = name.rsplit_once('.').map(|(_, ext)| ext);
-            let bucket = if !normalized.contains(['*', '?']) {
-                Some(self.paths.get(&normalized))
-            } else if !name.contains(['*', '?']) {
-                Some(self.names.get(name))
-            } else if let Some(ext) = extension.filter(|ext| !ext.contains(['*', '?'])) {
-                Some(self.extensions.get(ext))
-            } else {
-                None
-            };
+            let bucket = pattern_bucket(&normalized).map(|bucket| match bucket {
+                PatternBucket::Path(path) => self.paths.get(path),
+                PatternBucket::Name(name) => self.names.get(name),
+                PatternBucket::Extension(extension) => self.extensions.get(extension),
+            });
             let matches = |&index: &usize| glob_match(pattern, &self.inventory.files[index].path);
             match bucket {
                 Some(Some(indices)) => indices
@@ -125,11 +141,192 @@ impl<'a, F: Fn(&str) -> Option<PathBuf>> DiscoveryFilter<'a, F> {
     }
 }
 
+/// Discovery declaration associated with one published adapter version.
+pub struct DiscoveryPackage {
+    pub family: String,
+    pub version: String,
+    pub descriptor: Option<DiscoveryDescriptor>,
+}
+
+/// Each bucket is an alternative for one necessary condition. A package with no
+/// indexable condition is still checked against its full declaration.
+#[derive(Default)]
+pub struct DiscoveryRoutes {
+    packages: Vec<DiscoveryPackage>,
+    buckets: HashMap<String, Vec<usize>>,
+    fallback: Vec<usize>,
+}
+
+fn bucket(pattern: &str) -> Option<String> {
+    validate_pattern(pattern).ok()?;
+    let normalized = pattern.replace('\\', "/").to_lowercase();
+    match pattern_bucket(&normalized)? {
+        PatternBucket::Path(path) => Some(path.rsplit('/').next()?.into()),
+        PatternBucket::Name(name) => Some(name.into()),
+        PatternBucket::Extension(extension) => Some(format!(".{extension}")),
+    }
+}
+
+fn buckets(descriptor: &DiscoveryDescriptor) -> Option<Vec<String>> {
+    let keys = |patterns: &[String]| {
+        if patterns.is_empty() {
+            return None;
+        }
+        patterns
+            .iter()
+            .map(|p| bucket(p))
+            .collect::<Option<Vec<_>>>()
+    };
+    if let Some(recognition) = &descriptor.recognition
+        && recognition.validate().is_ok()
+        && let Some(keys) = recognition
+            .required
+            .iter()
+            .find_map(|rule| keys(&rule.patterns))
+    {
+        return Some(keys);
+    }
+    if descriptor.resource_patterns.is_empty() {
+        keys(&descriptor.resource_files)
+    } else {
+        keys(&descriptor.resource_patterns)
+    }
+}
+
+impl DiscoveryRoutes {
+    pub fn new(
+        packages: impl IntoIterator<Item = DiscoveryPackage>,
+    ) -> Self {
+        let mut routes = Self::default();
+        for package in packages {
+            let number = routes.packages.len();
+            match package.descriptor.as_ref().and_then(buckets) {
+                Some(keys) => {
+                    for key in keys {
+                        routes.buckets.entry(key).or_default().push(number);
+                    }
+                }
+                None => routes.fallback.push(number),
+            }
+            routes.packages.push(package);
+        }
+        routes
+    }
+
+    pub fn select(
+        &self,
+        inventory: &Inventory,
+        resolve: impl Fn(&str) -> Option<PathBuf>,
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        let mut filter = DiscoveryFilter::new(inventory, resolve);
+        let mut candidates: HashSet<usize> = self.fallback.iter().copied().collect();
+        if inventory.complete {
+            for name in filter.names.keys() {
+                if let Some(indices) = self.buckets.get(name) {
+                    candidates.extend(indices);
+                }
+            }
+            for extension in filter.extensions.keys() {
+                if let Some(indices) = self.buckets.get(&format!(".{extension}")) {
+                    candidates.extend(indices);
+                }
+            }
+        } else {
+            candidates.extend(0..self.packages.len());
+        }
+        let mut matches = BTreeMap::<_, BTreeSet<_>>::new();
+        let mut candidates: Vec<_> = candidates.into_iter().collect();
+        candidates.sort_unstable();
+        for index in candidates {
+            let package = &self.packages[index];
+            if package.descriptor.as_ref().is_none_or(|d| {
+                filter.allows(
+                    &d.resource_files,
+                    &d.resource_patterns,
+                    d.recognition.as_ref(),
+                )
+            }) {
+                matches
+                    .entry(package.family.clone())
+                    .or_default()
+                    .insert(package.version.clone());
+            }
+        }
+        matches
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn package_routes_preserve_all_candidates_allowed_by_discovery_filter() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path();
+        fs::create_dir(game.join("Data")).unwrap();
+        fs::write(game.join("Data/STORY.ARC"), b"resource").unwrap();
+        fs::write(game.join("game.exe"), b"MZ").unwrap();
+        let mut inventory = Inventory::scan(game).unwrap();
+        let descriptors = [
+            json!({"resourcePatterns": ["**/*.ARC"]}),
+            json!({"resourceFiles": ["data/story.arc"]}),
+            json!({"resourcePatterns": ["**/st?ry.*"]}),
+            json!({"resourcePatterns": ["**/missing.arc"]}),
+            json!({"resourcePatterns": ["/invalid", "**/missing.arc"]}),
+            json!({
+                "recognition": {
+                    "schemaVersion": 1,
+                    "required": [
+                        {"patterns": ["**/*"]},
+                        {"patterns": ["game.exe", "**/missing.arc"]}
+                    ]
+                }
+            }),
+            json!({
+                "recognition": {
+                    "schemaVersion": 2,
+                    "required": [{"patterns": ["**/missing.arc"]}]
+                }
+            }),
+            json!({
+                "recognition": {
+                    "schemaVersion": 1,
+                    "hints": [{"patterns": ["**/missing.arc"]}]
+                }
+            }),
+        ];
+        let packages = descriptors
+            .iter()
+            .enumerate()
+            .map(|(index, metadata)| DiscoveryPackage {
+                family: "engine.fixture".into(),
+                version: format!("v{index}"),
+                descriptor: Some(serde_json::from_value(metadata.clone()).unwrap()),
+            });
+        let routes = DiscoveryRoutes::new(packages);
+        for complete in [true, false] {
+            inventory.complete = complete;
+            let resolve = |path: &str| Some(game.join(path));
+            let expected = routes
+                .packages
+                .iter()
+                .filter_map(|package| {
+                    let descriptor = package.descriptor.as_ref().unwrap();
+                    DiscoveryFilter::new(&inventory, resolve)
+                        .allows(
+                            &descriptor.resource_files,
+                            &descriptor.resource_patterns,
+                            descriptor.recognition.as_ref(),
+                        )
+                        .then_some(package.version.clone())
+                })
+                .collect::<BTreeSet<_>>();
+            assert_eq!(routes.select(&inventory, resolve)["engine.fixture"], expected);
+        }
+    }
 
     #[test]
     fn indexed_rules_keep_every_possible_match_from_the_full_scan() {
