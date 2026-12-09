@@ -840,6 +840,12 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "GameL10n.FontBridge.LICENSE" => {
             Ok(include_bytes!("../../../tools/GameL10n.FontBridge/LICENSE"))
         }
+        "gdi_text_bridge.py" => Ok(include_bytes!(
+            "../../../adapters/components/shared/gdi_text_bridge.py"
+        )),
+        "GameL10n.GdiBridge.LICENSE" => {
+            Ok(include_bytes!("../../../tools/GameL10n.GdiBridge/LICENSE"))
+        }
         "VNTextProxy-LICENSE.txt" => Ok(include_bytes!(
             "../../../adapters/components/shared/VNTextProxy-LICENSE.txt"
         )),
@@ -1166,6 +1172,7 @@ fn copy_files(
                     || is_release_source(relative)
                     || relative.ends_with("-LICENSE.txt")
                     || relative.ends_with("/GameL10n.FontBridge.LICENSE")
+                    || relative.ends_with("/GameL10n.GdiBridge.LICENSE")
                 {
                     "license"
                 } else if relative.ends_with(".py") {
@@ -2263,5 +2270,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn gdi_text_bridge_registers_runtime_asset_and_license() {
+        let root = tempfile::tempdir().unwrap();
+        let tools_dir = root.path().join("tools/adapter-components");
+        fs::create_dir_all(&tools_dir).unwrap();
+        fs::write(tools_dir.join("GameL10n.GdiBridge.dll"), b"MZstub").unwrap();
+        let service = EngineService::new(
+            root.path(),
+            ToolPaths::new(root.path().join("tools")),
+        );
+        let workspace = root.path().join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let mut state = Session::default();
+        copy(
+            &service,
+            &workspace,
+            &mut state,
+            &json!({"ids": ["gdi-text-bridge"]}),
+        )
+        .unwrap();
+        assert!(workspace.join("src/tools/gdi_text_bridge.py").is_file());
+        assert!(workspace.join("src/tools/GameL10n.GdiBridge.dll").is_file());
+        assert!(
+            workspace
+                .join("src/tools/GameL10n.GdiBridge.LICENSE")
+                .is_file()
+        );
+        let roles: BTreeMap<_, _> = state
+            .release_files
+            .iter()
+            .map(|f| (f.path.as_str(), f.role.as_str()))
+            .collect();
+        assert_eq!(roles.get("tools/gdi_text_bridge.py"), Some(&"runtime"));
+        assert_eq!(roles.get("tools/GameL10n.GdiBridge.dll"), Some(&"asset"));
+        assert_eq!(
+            roles.get("tools/GameL10n.GdiBridge.LICENSE"),
+            Some(&"license")
+        );
     }
 }

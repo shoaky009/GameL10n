@@ -137,7 +137,7 @@ fn annotate_dynamic_loading_imports(result: &mut Value) {
 
 /// Attach renderer-specific checks only when the returned import page supplies evidence.
 pub(crate) fn annotate_font_imports(result: &mut Value) {
-    let imports: Vec<_> = result["imports"]
+    let gdiplus_imports: Vec<_> = result["imports"]
         .as_array()
         .into_iter()
         .flatten()
@@ -152,17 +152,50 @@ pub(crate) fn annotate_font_imports(result: &mut Value) {
                 || matches!(*name, "GdipDrawString" | "GdipMeasureString")
         })
         .collect();
-    if imports.is_empty() {
-        return;
+    if !gdiplus_imports.is_empty() {
+        result["fontRendering"] = json!({
+            "renderer":"GDI+",
+            "observedImports":gdiplus_imports,
+            "scope":"仅当前页的导入线索；沿候选调用确认实际字体创建与绘制路径。",
+            "check":"使用 windows-font-metrics，stdin 中设 renderer='gdiplus'，同时传原字体与候选字体文件。比较 fromDC、fromLogfontA/W、byName 和 privateCollection 的真实状态；GDI 字形与尺寸检查通过不代表 GDI+ 能创建字体。",
+            "runtime":"VNTextProxy v0.0.41 仅提供 GDI/Direct2D 钩子，AddFontResourceExW 私有注册不等于 GDI+ 私有字体集合。privateCollection 成功而实际创建路径失败时，先 inspect_adapter_component('gdiplus-font-bridge')：预编译 x86 组件支持普通导入的 GdipCreateFontFromDC/LogfontA/W、匹配字体及集合生命周期，保留原名 EXE 和 IAT 地址。动态/延迟调用不在范围；不要自行套用固定地址。NotTrueTypeFont 不是字体文件必为非 TrueType 的证明，不应继续凭扩展名换字体或直接声称游戏显示已修复。"
+        });
     }
-    let guidance = json!({
-        "renderer":"GDI+",
-        "observedImports":imports,
-        "scope":"仅当前页的导入线索；沿候选调用确认实际字体创建与绘制路径。",
-        "check":"使用 windows-font-metrics，stdin 中设 renderer='gdiplus'，同时传原字体与候选字体文件。比较 fromDC、fromLogfontA/W、byName 和 privateCollection 的真实状态；GDI 字形与尺寸检查通过不代表 GDI+ 能创建字体。",
-        "runtime":"VNTextProxy v0.0.41 仅提供 GDI/Direct2D 钩子，AddFontResourceExW 私有注册不等于 GDI+ 私有字体集合。privateCollection 成功而实际创建路径失败时，先 inspect_adapter_component('gdiplus-font-bridge')：预编译 x86 组件支持普通导入的 GdipCreateFontFromDC/LogfontA/W、匹配字体及集合生命周期，保留原名 EXE 和 IAT 地址。动态/延迟调用不在范围；不要自行套用固定地址。NotTrueTypeFont 不是字体文件必为非 TrueType 的证明，不应继续凭扩展名换字体或直接声称游戏显示已修复。"
-    });
-    result["fontRendering"] = guidance;
+
+    let gdi_text_imports: Vec<_> = result["imports"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            item["library"]
+                .as_str()
+                .is_some_and(|library| library.eq_ignore_ascii_case("gdi32.dll"))
+        })
+        .filter_map(|item| item["name"].as_str())
+        .filter(|name| {
+            matches!(
+                *name,
+                "TextOutA"
+                    | "ExtTextOutA"
+                    | "GetGlyphOutlineA"
+                    | "GetTextExtentPointA"
+                    | "GetTextExtentPoint32A"
+                    | "GetTextExtentExPointA"
+            )
+        })
+        .collect();
+    let has_ansi_draw = gdi_text_imports
+        .iter()
+        .any(|name| matches!(*name, "TextOutA" | "ExtTextOutA" | "GetGlyphOutlineA"));
+    if has_ansi_draw {
+        result["gdiTextRendering"] = json!({
+            "renderer":"GDI",
+            "observedImports":gdi_text_imports,
+            "scope":"仅当前页的 GDI32 文本/字形导入线索；请检查本页全部文字输出与字形调用点（不要只查 GetGlyphOutlineA 而漏掉同程序中的 TextOutA/ExtTextOutA 描边或位图缓存路径）。",
+            "vntextproxyCaveats":"官方 VNTextProxy v0.0.41 有两个已知行为：1) TextOutAHook 会强制执行 Proportionalizer::AdaptRenderArgs，把单字调用中 x > lastMonospaceX + 4 误判为同行下个字符并改写 x 坐标；若引擎用 TextOutA（如 BeginPath+TextOutA+StrokeAndFillPath）逐字渲染到独立位图/超采样缓存，相邻字 origin.x 变化超过 4px 就会把字符画到画布外造成连续空白空位，此时换字体或调转区都无法修复。2) 使用自定义字体时 CreateFontIndirectWHook 会丢弃原 lfWeight（如 FW_BOLD=700）并固定按 FW_NORMAL(400) 请求，导致可变字体整体变细。",
+            "runtime":"对于普通导入 GDI32 的 Windows x86 程序，若存在单字 TextOutA/ExtTextOutA 绘制、需保留原始 lfWeight 或需避开 DLL 劫持/转区钩子顺序问题，优先 inspect_adapter_component('gdi-text-bridge')：预编译 x86 组件重定向所选 GDI32 入口，直接解码 sjis_ext.bin/CP932 到 *W（不改写 x/y 坐标）并按原 lfWeight 加载私有字体，保留原名 EXE 与 IAT 地址。"
+        });
+    }
 }
 
 pub(crate) fn builtin_catalog() -> Vec<Value> {
@@ -1495,6 +1528,39 @@ mod tests {
             json!(["GdipCreateFontFromDC"])
         );
         assert_eq!(result["fontRendering"]["renderer"], "GDI+");
+    }
+
+    #[test]
+    fn gdi_text_guidance_triggers_on_ansi_text_draw_imports_only() {
+        let mut result = json!({"imports":[
+            {"library":"GDI32.dll","name":"CreateFontIndirectA"},
+            {"library":"GDI32.dll","name":"SelectObject"}
+        ]});
+        annotate_font_imports(&mut result);
+        assert!(result.get("gdiTextRendering").is_none());
+
+        result["imports"].as_array_mut().unwrap().push(json!({
+            "library":"GDI32.dll",
+            "name":"TextOutA",
+            "iatRva":100
+        }));
+        result["imports"].as_array_mut().unwrap().push(json!({
+            "library":"GDI32.dll",
+            "name":"GetGlyphOutlineA",
+            "iatRva":104
+        }));
+        annotate_font_imports(&mut result);
+        assert_eq!(result["gdiTextRendering"]["renderer"], "GDI");
+        assert_eq!(
+            result["gdiTextRendering"]["observedImports"],
+            json!(["TextOutA", "GetGlyphOutlineA"])
+        );
+        assert!(
+            result["gdiTextRendering"]["runtime"]
+                .as_str()
+                .unwrap()
+                .contains("gdi-text-bridge")
+        );
     }
 
     #[test]

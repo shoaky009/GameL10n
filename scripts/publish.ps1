@@ -42,6 +42,8 @@ $runtimeFiles = @(
     Get-Item -LiteralPath (Join-Path $runtime 'adapter-components/QlieLauncher.exe')
     Get-Item -LiteralPath (Join-Path $runtime 'adapter-components/GameL10n.FontBridge.dll')
     Get-Item -LiteralPath (Join-Path $runtime 'adapter-components/GameL10n.FontBridge.LICENSE')
+    Get-Item -LiteralPath (Join-Path $runtime 'adapter-components/GameL10n.GdiBridge.dll')
+    Get-Item -LiteralPath (Join-Path $runtime 'adapter-components/GameL10n.GdiBridge.LICENSE')
     foreach ($name in @('addFont.dll', 'KiriKiri-LICENSE.txt', 'addFont-readme.txt')) {
         Get-Item -LiteralPath (Join-Path $runtime "adapter-components/$name")
     }

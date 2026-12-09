@@ -1,0 +1,12 @@
+LIBRARY "GameL10n.GdiBridge.dll"
+EXPORTS
+    CreateFontA=_BridgeCreateFontA@56
+    CreateFontIndirectA=_BridgeCreateFontIndirectA@4
+    CreateFontW=_BridgeCreateFontW@56
+    CreateFontIndirectW=_BridgeCreateFontIndirectW@4
+    TextOutA=_BridgeTextOutA@20
+    ExtTextOutA=_BridgeExtTextOutA@32
+    GetGlyphOutlineA=_BridgeGetGlyphOutlineA@28
+    GetTextExtentPointA=_BridgeGetTextExtentPointA@16
+    GetTextExtentPoint32A=_BridgeGetTextExtentPoint32A@16
+    GetTextExtentExPointA=_BridgeGetTextExtentExPointA@28

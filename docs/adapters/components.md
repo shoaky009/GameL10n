@@ -10,11 +10,11 @@
 | 局部回填 | `patch-locations` 按资源分组本次译文的原始文本位置 |
 | XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理 SMIL 映射，`xp3-hnfn` 读写 `hnfn` 辅助索引并追加式重建，`xp3-cx` 提供参数化 Cx 变换与内嵌 PE 扫描，`xp3-yuz-cx` 读取和局部回填已确认配置的 Yuz CX 场景，`xp3-sen-readback` 校验 `sen:` 追加式回填 |
 | KiriKiri 场景、对白字体和预渲染字库 | `kirikiri-kag-fields`、`kirikiri-scn-text`、`kirikiri-scn-parallel`、`kirikiri-puppet-dialogue-font`、`kirikiri-addfont`、`kirikiri-tft` |
-| CP932 与隧道编码 | `cp932-glyph-map`、`sjis-tunnel`、`vntextproxy-runtime` |
+| CP932 与隧道编码 | `cp932-glyph-map`、`sjis-tunnel`、`gdi-text-bridge`、`vntextproxy-runtime` |
 | 字体诊断 | `inspect_font_coverage` 检查 SFNT/TTC 覆盖，`windows-font-metrics` 检查 GDI 和 GDI+ |
 | 位图字库与图集 | `bitmap-font` 按指定字体和字号生成灰度字形、基线偏移及前进量 |
 | 独立补丁字体 | `sfnt-patch-font` 生成 TTF/OTF，用真实译句核对覆盖、Windows 选中的字体及笔画 |
-| 字体和启动 | `gdiplus-font-bridge`、QLIE 字体与启动器、`system4-fnl-glyph` 按字号回读字槽、核对补字位图 |
+| 字体和启动 | `gdi-text-bridge`、`gdiplus-font-bridge`、QLIE 字体与启动器、`system4-fnl-glyph` 按字号回读字槽、核对补字位图 |
 
 上表仅列出常用分类，完整组件列表、参数、示例和限制随注册条目维护。[组件注册表](../../crates/engines/prompts/adapter-components.json) · [新增组件与开发指南](developing.md)
 
@@ -106,5 +106,6 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 
 比较外观时，用组件的 `probeCall` 传入候选字体、独立家族名、原版字号和字重，以及包含共同汉字和真实译文的样本。`written` 表示通过样本覆盖和 GDI 名称检查后写入了工作副本。用 `comparison.ink` 核对笔画和墨量，基线、字宽另见 `comparison`。正式构建可复用相同参数，用 `coverage(font, texts)` 对该样式的全部最终文本按字符去重查缺字。[补丁字体接口](../../adapters/components/shared/patch_font.py)
 
+- 游戏通过普通导入调用 GDI32 绘制单字描边/位图缓存（如 `BeginPath` + `TextOutA`）或需要保留原 `lfWeight` 时，可用 `gdi-text-bridge` 解码 `sjis_ext.bin` 并替换私有字体，避免 VNTextProxy 的比例坐标改写与字重丢失。[GDI 文本桥接](components/gdi-text-bridge.md)
 - 游戏使用 GDI+ 时，可用 `windows-font-metrics` 的 `renderer: "gdiplus"` 对比 GDI、GDI+ 与私有字体集合。[GDI+ 字体桥接](components/gdiplus-font-bridge.md)
 - QLIE 和 System4 使用各自已确认的字体结构与运行条件。[QLIE 字体与启动](engines/qlie-filepack3-systemfont.md) · [System4 FNL 补字](engines/system4-ain14-msg1-fnl.md)

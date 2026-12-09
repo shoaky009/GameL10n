@@ -60,8 +60,20 @@ def describe():
         font="Optional private font beside the EXE: first *.ttf, otherwise *.ttc, otherwise *.otf; "
              "filename before first dot is the requested face. Match the internal font name, "
              "verify coverage and avoid multiple candidates. No font is bundled or downloaded.",
-        configuration="No INI configuration. Official source enables GDI and Direct2D hooks; "
-                      "Locale Emulator relaunch is commented out. Other rendering paths need evidence.",
+        configuration="No INI configuration. Official source enables GDI and Direct2D hooks "
+                      "(EnumFontsA, EnumFontFamiliesExA, CreateFontA/W, CreateFontIndirectA/W, "
+                      "SelectObject, DeleteObject, GetTextExtentPointA/32A, TextOutA, GetGlyphOutlineA); "
+                      "ExtTextOutA is not hooked; Locale Emulator relaunch is commented out. "
+                      "Other rendering paths need evidence.",
+        caveats="Two pinned v0.0.41 GDI pitfalls: (1) TextOutAHook always runs Proportionalizer::AdaptRenderArgs "
+                "on 1-char calls, rewriting x to nextProportionalX whenever x > lastMonospaceX + 4 and "
+                "|y - lastMonospaceY| <= 4. Engines that render single glyphs into per-character bitmaps or "
+                "oversampled BeginPath/TextOutA outline caches suffer blank character-width gaps whenever glyph "
+                "origin.x varies by >4px (changing fonts or locale cannot fix this). "
+                "(2) When a custom font file is loaded, CreateFontIndirectWHook ignores the game's lfWeight "
+                "(e.g. FW_BOLD=700) and requests FW_NORMAL (400), making default-regular variable fonts render thin. "
+                "For ordinary x86 GDI32 imports affected by either issue (or needing ExtTextOutA / no DLL hijacking), "
+                "inspect the gdi-text-bridge component instead.",
         gdiplus="No GDI+ hooks in v0.0.41. GDI registration/metrics do not establish that "
                 "GdipCreateFontFromDC or GdipCreateFontFromLogfontA/W can create the font. "
                 "Use windows-font-metrics with renderer='gdiplus' on the original and candidate. "

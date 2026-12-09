@@ -572,7 +572,7 @@
   {
     "id": "vntextproxy-runtime",
     "name": "VNTextProxy 固定运行文件准备",
-    "scope": "官方 v0.0.41 的 Windows x86 PE32 代理 DLL 准备与许可复用；按已确认的 EXE 导入/加载链显式选择一个代理，不适用于 x64。GDI 支持 CreateFontIndirectA/W、TextOutA 和 GetGlyphOutlineA 等入口，GetGlyphOutlineW 未列作拦截入口。游戏若直接读取位图字库，需核对实际取字路径。只做静态准备，字符遍历、GDI/Direct2D、字体、旁加载和转区仍须当前游戏验证。 不支持 GDI+ 字体创建；GDI 私有加载成功不能作为 GDI+ 字体可用的依据。",
+    "scope": "官方 v0.0.41 的 Windows x86 PE32 代理 DLL 准备与许可复用；按已确认的 EXE 导入/加载链显式选择一个代理，不适用于 x64。GDI 固定钩取 EnumFontsA/EnumFontFamiliesExA、CreateFontA/W、CreateFontIndirectA/W、SelectObject/DeleteObject、GetTextExtentPointA/32A、TextOutA 和 GetGlyphOutlineA（不钩 ExtTextOutA、GetGlyphOutlineW 和 GDI+）。两个已知暗坑：1) TextOutAHook 会强制执行 Proportionalizer::AdaptRenderArgs 比例坐标改写，对单字位图或超采样 BeginPath+TextOutA 描边缓存会在字形 origin.x 波动 >4px 时把字画到画布外并留下空白空位；2) 启用自定义字体时 CreateFontIndirectWHook 忽略游戏原 lfWeight（如 700）而固定请求 FW_NORMAL(400)，令可变字体变细。受这两点影响或使用 ExtTextOutA 的普通 GDI32 导入程序，优先 inspect_adapter_component('gdi-text-bridge')。不支持 GDI+ 字体创建；只做静态准备，实机仍须验证。",
     "origin": "arcusmaximus/VNTranslationTools v0.0.41 官方 ZIP（MIT，含 Microsoft Detours MIT）；Python 标准库验证整体与成员 SHA256，只提取白名单单个 DLL，不捆绑整个工具包。GDI 入口见同版本的 VNTextProxy/GdiProportionalizer.cpp。",
     "api": "run_engine_python(script='src/tools/vntextproxy_runtime.py',stdin=JSON)。describe 返回固定官方 ZIP 的 URL、SHA-256、代理名、映射和字体规则。用 download_tool 下载并固定 describe.release.sha256，已有经校验的归档可以复用。prepare 用 archive、proxy 和 output='work/vntextproxy' 校验归档、成员与 x86 PE32，并准备一个 DLL。将其 work/ 路径传给 copy_adapter_components 的 preparedAsset；宿主核对固定哈希并将 tools/<原 DLL 名> 和 tools/VNTextProxy-LICENSE.txt 登记到发布包。已准备的 DLL 可直接执行此步。适配器生成补丁时一并输出 DLL、许可和 sjis_ext.bin。无 INI 配置；字体可选，在 EXE 旁按 .ttf/.ttc/.otf 顺序首个匹配，文件名首个点前需匹配内部 face；不下载字体、不自动转区。",
     "example": "copy_adapter_components(ids=[\"vntextproxy-runtime\"])\nrun_engine_python(script=\"src/tools/vntextproxy_runtime.py\",stdin='{\"operation\":\"describe\"}')\n# Download the pinned ZIP to work/vntools.zip and select the proxy confirmed for this game.\nrun_engine_python(script=\"src/tools/vntextproxy_runtime.py\",stdin='{\"operation\":\"prepare\",\"archive\":\"work/vntools.zip\",\"proxy\":\"d3d9.dll\",\"output\":\"work/vntextproxy\"}')\ncopy_adapter_components(ids=[\"vntextproxy-runtime\"],preparedAsset=\"work/vntextproxy/d3d9.dll\")\n# Read the DLL and license from adapterDirectory/tools at build time. Verify display in game.",
@@ -627,6 +627,32 @@
       "softpal",
       "majiro",
       "reallive"
+    ]
+  },
+  {
+    "id": "gdi-text-bridge",
+    "name": "GDI SJIS 隧道与私有字体桥接",
+    "scope": "Windows x86 PE32 普通导入的 GDI32 入口（CreateFontA/W、CreateFontIndirectA/W、TextOutA、ExtTextOutA、GetGlyphOutlineA、GetTextExtentPointA/32A/ExPointA）。解码 sjis_ext.bin（与 sjis-tunnel 格式一致）与 CP932 并直接转发到 GDI *W，不改写 TextOutA/ExtTextOutA 的 (x, y) 坐标，且默认保留游戏原始 lfWeight（如 FW_BOLD=700）。适用于单字描边/字形缓存（BeginPath+TextOutA 等）或粗体请求被 VNTextProxy v0.0.41 破坏的引擎，也避免 DLL 劫持和转区钩子顺序冲突。不支持动态/延迟导入、签名/CLR 程序、x64 或 Direct2D/GDI+。不运行游戏或自动证明显示正常。",
+    "origin": "GameL10n.GdiBridge 独立 MIT Rust 原生组件，预编译 Windows x86 DLL。Python 标准库重定向导入，保留原 IAT 地址、代码、重定位、ASLR 与原 EXE 名，不生成机器码。",
+    "api": "run_engine_python(script='src/tools/gdi_text_bridge.py',stdin=JSON)。inspect 接受 input 并返回 sha256 与 gdiImports；prepare 接受 input、expectedSha256、relativePath（保留原程序名）、functions（显式选择已确认的 GDI32 入口）、outputDirectory，以及可选 mapping（默认 sjis_ext.bin）、fontFile、fontFace、matchFace（留空替换全部字体）和 weight（默认 0 保留原字重）。生成原名程序、GameL10n.GdiBridge.dll、UTF16LE INI、组件许可及可选私有字体。sjis_ext.bin 仍由适配器通过 sjis-tunnel 在构建时输出到 EXE 同目录；字体许可另行随补丁保存。适配器 build 可导入 prepare 并按返回清单复制到补丁。",
+    "example": "copy_adapter_components(ids=[\"gdi-text-bridge\",\"sjis-tunnel\",\"sfnt-patch-font\"])\nrun_engine_python(script=\"src/tools/gdi_text_bridge.py\",stdin='{\"operation\":\"inspect\",\"input\":\"resources/GAME_SYS.EXE\"}')\n# Inspect all observed GDI text/font call sites (TextOutA, ExtTextOutA, GetGlyphOutlineA, CreateFontIndirectA).\nrun_engine_python(script=\"src/tools/gdi_text_bridge.py\",stdin='{\"operation\":\"prepare\",\"input\":\"resources/GAME_SYS.EXE\",\"expectedSha256\":\"<inspect sha256>\",\"relativePath\":\"GAME_SYS.EXE\",\"functions\":[\"CreateFontIndirectA\",\"TextOutA\",\"ExtTextOutA\",\"GetGlyphOutlineA\"],\"mapping\":\"sjis_ext.bin\",\"fontFile\":\"work/Patch Sans.ttf\",\"fontFace\":\"Patch Sans\",\"outputDirectory\":\"work/gdi-bridge\"}')\n# Emit sjis_ext.bin and the font license alongside the returned files. No second launch entry is needed.\n# runtimeTested=false: PE import redirection does not verify in-game rendering or locale behavior.",
+    "files": [
+      {"name":"gdi_text_bridge.py","path":"src/tools/gdi_text_bridge.py","binary":false},
+      {"name":"GameL10n.GdiBridge.dll","path":"src/tools/GameL10n.GdiBridge.dll","binary":true},
+      {"name":"GameL10n.GdiBridge.LICENSE","path":"src/tools/GameL10n.GdiBridge.LICENSE","binary":false}
+    ],
+    "engineFamilies": [
+      "kaguya",
+      "valkyria",
+      "yuris",
+      "yu-ris",
+      "catsystem",
+      "ethornell",
+      "bgi",
+      "willplus",
+      "advhd",
+      "nekosdk",
+      "eagls"
     ]
   },
   {

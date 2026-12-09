@@ -12,7 +12,13 @@ import urllib.request
 from prepare_python import ROOT, digest
 
 RUNTIME = ROOT / "target/runtime"
-GAME_COMPONENTS = ("QlieLauncher.exe", "GameL10n.FontBridge.dll", "GameL10n.FontBridge.LICENSE")
+GAME_COMPONENTS = (
+    "QlieLauncher.exe",
+    "GameL10n.FontBridge.dll",
+    "GameL10n.FontBridge.LICENSE",
+    "GameL10n.GdiBridge.dll",
+    "GameL10n.GdiBridge.LICENSE",
+)
 
 
 def download(url, destination, expected):

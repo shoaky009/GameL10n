@@ -90,7 +90,7 @@
   {
     "id": "uif", "manual": "sources/uif.md", "aliases": ["UniversalInjectorFramework", "AtomCrafty/UniversalInjectorFramework", "UIF"],
     "scope": "配置手册分别说明字符替换、隧道解码、文本 API 处理、字体注册与枚举、区域模拟、文件监视与替换。先从导入和运行证据定位问题发生的 API 层。",
-    "reuse": "可用 inspect_game_launch、inspect_pe_imports、windows-font-metrics 确认运行路径。已有 vntextproxy-runtime、gdiplus-font-bridge 或引擎字库组件时使用其已声明的接口。",
+    "reuse": "可用 inspect_game_launch、inspect_pe_imports、windows-font-metrics 确认运行路径。已有 gdi-text-bridge、vntextproxy-runtime、gdiplus-font-bridge 或引擎字库组件时使用其已声明的接口。",
     "limits": "UIF 手册用于判断运行机制。当前发行包未提供通用 UIF 运行库；实际目标、进程位数、代理共存和部署许可需单独确认。",
     "citation": "https://github.com/AtomCrafty/UniversalInjectorFramework/blob/80c46c381643e217fa26de5749e4d3efcf9c69f8/README.md"
   },

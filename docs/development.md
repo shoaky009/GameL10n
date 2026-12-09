@@ -37,7 +37,7 @@ Linux 和 macOS 可从仓库根目录生成当前架构的桌面归档。
 cargo test -p gamel10n-core --test kirikiri_smil_workflow --locked
 ```
 
-Linux 使用 glibc，Linux 和 macOS 均按 x86_64 或 arm64 选择依赖。工具位于 `target/runtime/`。可通过 `--dotnet /path/to/dotnet` 选择 SDK。制作 Windows 游戏专用补丁时，可通过 `--game-components <adapter-components目录>` 显式附带 Windows 构建提供的 QLIE、FontBridge 和配套 KiriKiri 素材。
+Linux 使用 glibc，Linux 和 macOS 均按 x86_64 或 arm64 选择依赖。工具位于 `target/runtime/`。可通过 `--dotnet /path/to/dotnet` 选择 SDK。制作 Windows 游戏专用补丁时，可通过 `--game-components <adapter-components目录>` 显式附带 Windows 构建提供的 QLIE、FontBridge、GdiBridge 和配套 KiriKiri 素材。
 
 记住 API 密钥需要已解锁的 macOS 登录钥匙串或 Linux Secret Service。设置中保存经账户密钥加密的值，仅会话模式可在没有钥匙串的主机使用。Windows 保留 DPAPI。AppContainer 隔离仅在 Windows 可用，其他宿主默认关闭。
 

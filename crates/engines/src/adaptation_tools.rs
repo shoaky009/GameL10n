@@ -358,6 +358,9 @@ fn source_document(path: &str) -> Option<&'static str> {
         "sources/vntextproxy.md" => {
             include_str!("../../../docs/adapters/components/vntextproxy-runtime.md")
         }
+        "sources/gdi-text-bridge.md" => {
+            include_str!("../../../docs/adapters/components/gdi-text-bridge.md")
+        }
         "sources/nekosdk.md" => include_str!("../../../docs/adapters/engines/nekosdk.md"),
         "sources/whale-dat.md" => include_str!("../../../docs/adapters/engines/whale-dat.md"),
         "sources/ai5v-mes.md" => include_str!("../../../docs/adapters/engines/ai5v-mes.md"),
