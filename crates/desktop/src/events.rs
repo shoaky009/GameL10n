@@ -104,6 +104,28 @@ fn dispatch(ctx: &Context, event: AppEvent) {
                 update_review(&app, &state);
             }
         }),
+        AppEvent::TerminologyChanged { project_id, state } => ctx.update(move |ui| {
+            let app = ui.global::<App>();
+            let running = state.as_ref().is_some_and(|s| s.running);
+            let ready = state
+                .as_ref()
+                .is_some_and(|s| s.pending_candidate_count() > 0);
+            let projects = app.get_projects();
+            if let Some((index, mut row)) = projects
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.id.as_str() == project_id)
+                && (row.terminology_running != running || row.terminology_ready != ready)
+            {
+                row.terminology_running = running;
+                row.terminology_ready = ready;
+                projects.set_row_data(index, row);
+                app.invoke_action("projects".into(), "".into());
+            }
+            if app.get_project_id().as_str() == project_id {
+                crate::terminology_ui::apply_state(&app, state.as_ref());
+            }
+        }),
         AppEvent::PreviewChanged { project_id } => {
             let session = ctx.session.clone();
             ctx.update(move |ui| {
@@ -167,6 +189,7 @@ fn notify_task_end(_window: &slint::Window, operation: &str) {
             | task_op::PREVIEW_TRANSLATE
             | task_op::RETRANSLATE
             | task_op::CANDIDATE
+            | task_op::TERMINOLOGY
     ) {
         return;
     }

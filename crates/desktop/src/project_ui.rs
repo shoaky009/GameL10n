@@ -759,7 +759,12 @@ async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError>
         }
         if matches!(
             a.get_modal().as_str(),
-            modal::INSTALL | modal::ADAPT | modal::PATCH_REPAIR | modal::PROJECT_ADAPTER
+            modal::INSTALL
+                | modal::ADAPT
+                | modal::PATCH_REPAIR
+                | modal::PROJECT_ADAPTER
+                | modal::TERMINOLOGY_EXTRACT
+                | modal::ADD_TERM
         ) {
             a.set_modal("".into());
         }
@@ -785,6 +790,7 @@ async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError>
         a.set_has_preview_translated(false);
         a.set_auto_install_after_adapt(false);
         crate::recognition_ui::clear(&a);
+        crate::terminology_ui::apply_state(&a, None);
         crate::workbench_ui::restore_view(&a, &workbench_view);
         a.set_texts(ModelRc::default());
         a.set_selected_texts(0);
@@ -936,12 +942,14 @@ async fn remove_projects(ctx: &Context, input: &UiInput) -> Result<(), CoreError
             session.requested_project.clear();
         }
     }
+    crate::terminology_ui::clear_project_state(ctx, &ids);
     ctx.update(move |ui| {
         let a = ui.global::<App>();
         if !ids.iter().any(|id| id == a.get_project_id().as_str()) {
             return;
         }
         crate::workbench_ui::clear_editor(&a);
+        crate::terminology_ui::apply_state(&a, None);
         a.set_project_id("".into());
         a.set_project_name("".into());
         a.set_project_files_path("".into());
@@ -1364,6 +1372,7 @@ async fn switch_directory(ctx: &Context, input: &UiInput) -> Result<(), CoreErro
         a.set_project_name("".into());
         a.set_project_files_path("".into());
         a.set_log_text("".into());
+        crate::terminology_ui::apply_state(&a, None);
         a.invoke_action("projects".into(), "".into());
     });
     settings_ui::refresh(ctx, None).await?;
@@ -1662,6 +1671,7 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
             a.set_review_message("".into());
             a.set_review_usage(Default::default());
         }
+        crate::terminology_ui::apply_state(&a, host.terminology_state(&selected_id).as_ref());
         if a.get_page() == page::PROJECT && a.get_tab() == project_tab::WORKBENCH {
             a.invoke_action(
                 "texts".into(),

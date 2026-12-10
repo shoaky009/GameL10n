@@ -756,7 +756,10 @@ impl Application {
         {
             let _lifecycle = self.project_lifecycle.lock().await;
             for id in &ids {
-                if self.task_state(id).await.is_some_and(|s| s.running) || self.review_running(id) {
+                if self.task_state(id).await.is_some_and(|s| s.running)
+                    || self.review_running(id)
+                    || self.terminology_running(id)
+                {
                     return Err(CoreError::ProjectBusy);
                 }
             }
@@ -777,6 +780,7 @@ impl Application {
         self.ensure_writable().await?;
         for id in ids {
             self.invalidate_project_cache(id).await;
+            self.terminology_tasks().remove(id);
             self.store.remove(id, delete_data).await?;
             let _ = self.events.send(AppEvent::ProjectsChanged);
             if delete_data {

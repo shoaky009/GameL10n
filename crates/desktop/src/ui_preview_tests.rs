@@ -1,4 +1,4 @@
-use crate::view::{App, MainWindow, NamedRow, ProjectRow, TextRow, TokenDisplay};
+use crate::view::{App, MainWindow, NamedRow, ProjectRow, TermCandidateRow, TextRow, TokenDisplay};
 use slint::{
     ComponentHandle, Model, ModelRc, VecModel,
     platform::{
@@ -417,11 +417,63 @@ fn render_desktop_preview_fixtures() {
         row.running = false;
         projects.set_row_data(0, row);
         capture(&format!("recognition-reviewing{suffix}"), 1120, 720);
-        projects.set_row_data(0, initial);
+        projects.set_row_data(0, initial.clone());
         app.set_review_running(false);
         app.set_review_message("".into());
         app.set_busy(false);
         app.set_activity("".into());
+        app.set_tab(1);
+        app.set_has_json_batch_api(true);
+        app.set_terminology_extracting(true);
+        app.set_terminology_extract_api("主翻译接口（deepseek-chat）".into());
+        app.set_terminology_extract_message(
+            "正在统计高频角色名与代表性文本，并调用批量 JSON 翻译 API 提取术语…".into(),
+        );
+        let mut term_row = initial.clone();
+        term_row.terminology_running = true;
+        projects.set_row_data(0, term_row.clone());
+        capture(&format!("workbench-terminology-extracting{suffix}"), 1120, 720);
+        app.set_terminology_extracting(false);
+        app.set_terminology_ready_count(2);
+        app.set_terminology_extract_summary(
+            "已提取 2 条候选术语（主翻译接口 / deepseek-chat · 输入 4.2K · 输出 0.8K）".into(),
+        );
+        app.set_terminology_extract_message(
+            "已提取 2 条候选术语（主翻译接口 / deepseek-chat · 输入 4.2K · 输出 0.8K）。已有术语默认不勾选，可按需修改译文。".into(),
+        );
+        term_row.terminology_running = false;
+        term_row.terminology_ready = true;
+        projects.set_row_data(0, term_row);
+        capture(&format!("workbench-terminology-ready{suffix}"), 1120, 720);
+        app.set_terminology_candidates(ModelRc::new(VecModel::from(vec![
+            TermCandidateRow {
+                source: "星海図書館".into(),
+                target: "星海图书馆".into(),
+                category: "place".into(),
+                count: 18,
+                existing: "".into(),
+                selected: true,
+            },
+            TermCandidateRow {
+                source: "アリス".into(),
+                target: "爱丽丝".into(),
+                category: "character".into(),
+                count: 42,
+                existing: "艾丽丝".into(),
+                selected: false,
+            },
+        ])));
+        app.set_terminology_selected_count(1);
+        app.set_modal("terminology-extract".into());
+        capture(&format!("terminology-review-modal{suffix}"), 1120, 720);
+        app.set_modal("".into());
+        app.set_terminology_candidates(ModelRc::default());
+        app.set_terminology_selected_count(0);
+        app.set_terminology_ready_count(0);
+        app.set_terminology_extract_summary("".into());
+        app.set_terminology_extract_message("".into());
+        app.set_terminology_extract_api("".into());
+        projects.set_row_data(0, initial);
         app.set_page(1);
         app.set_loaded_settings_project_id(app.get_settings_project_id());
         app.set_recognition_failure_title("资源覆盖尚未确认".into());

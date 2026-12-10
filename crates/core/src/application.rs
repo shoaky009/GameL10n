@@ -93,6 +93,10 @@ pub enum AppEvent {
         project_id: String,
         state: crate::ReviewState,
     },
+    TerminologyChanged {
+        project_id: String,
+        state: Option<crate::TerminologyTaskState>,
+    },
     TranslationChanged {
         project_id: String,
         progress: gamel10n_translation::execution::TranslationProgress,
@@ -353,6 +357,7 @@ pub(crate) enum TaskKind {
     Project(String),
     Preview,
     Review,
+    Terminology,
 }
 
 #[must_use = "keep the task guard until its terminal state is recorded"]
@@ -408,6 +413,7 @@ impl Drop for TaskGuard<'_> {
                 TaskKind::Project(operation) => app.finish(&id, &operation, Err(reason)).await,
                 TaskKind::Preview => app.finish_preview_translation(&id, Err(reason)).await,
                 TaskKind::Review => app.finish_review(&id, Err(reason)).await,
+                TaskKind::Terminology => app.finish_terminology_extraction(&id, Err(reason)).await,
             };
             if let Err(error) = result {
                 app.report_task_warning(&id, &error.to_string());
@@ -495,6 +501,8 @@ pub struct Application {
     analysis: Arc<Mutex<AnalysisCache>>,
     tasks: Arc<Mutex<HashMap<String, TaskEntry>>>,
     pub(crate) reviews: Arc<std::sync::Mutex<HashMap<String, crate::engine_review::ReviewTask>>>,
+    pub(crate) terminology_tasks:
+        Arc<std::sync::Mutex<HashMap<String, crate::terminology::TerminologyTask>>>,
     pub(crate) next_task_order: Arc<AtomicU64>,
     pub(crate) events: broadcast::Sender<AppEvent>,
     pub(crate) settings_gate: Arc<Mutex<()>>,
@@ -522,6 +530,7 @@ impl Application {
             analysis: Arc::new(Mutex::new(AnalysisCache::default())),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             reviews: Default::default(),
+            terminology_tasks: Default::default(),
             next_task_order: Arc::new(AtomicU64::new(0)),
             events,
             settings_gate: Arc::new(Mutex::new(())),
@@ -800,6 +809,14 @@ impl Application {
             .filter(|review| review.state.running)
         {
             review.cancellation.cancel();
+            active = true;
+        }
+        for extraction in self
+            .terminology_tasks()
+            .values()
+            .filter(|extraction| extraction.state.running)
+        {
+            extraction.cancellation.cancel();
             active = true;
         }
         active

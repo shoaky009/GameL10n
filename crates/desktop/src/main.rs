@@ -75,7 +75,9 @@ struct Arguments {
 #[derive(Default)]
 pub struct UiSession {
     pub api_test: Option<gamel10n_core::CancellationToken>,
-    pub terminology_extract: Option<gamel10n_core::CancellationToken>,
+    pub terminology_starting: BTreeSet<String>,
+    pub terminology_drafts: BTreeMap<String, terminology_ui::TerminologyDraft>,
+    pub terminology_open_review: Option<(String, u64)>,
     pub terminology_affected: BTreeMap<String, Vec<String>>,
     pub engine_selection: BTreeSet<String>,
     pub engine_selection_anchor: Option<String>,
@@ -619,7 +621,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_state.capture(ui.window());
             let mut input = UiInput::capture(&ui, String::new());
             settings_ui::cancel_api_test(&ctx);
-            terminology_ui::cancel_extraction(&ctx);
             ctx.prepare_action(&ui, "close", &mut input);
             ui.global::<App>().set_ready(false);
             ui.global::<App>()
@@ -706,6 +707,10 @@ fn install_actions(ui: &MainWindow, context: &Context) {
         };
         let mut input = UiInput::capture(&ui, argument.to_string());
         let action = action.to_string();
+        if action == "terminology-draft-save" {
+            terminology_ui::save_open_draft(&ctx, &ui);
+            return;
+        }
         // A background save or translation result must not supersede pending user navigation.
         if action == "texts"
             && input.argument == page_arg::REFRESH
@@ -746,7 +751,9 @@ fn install_actions(ui: &MainWindow, context: &Context) {
             None
         };
         let pending_terminology = if action == "terminology-extract" {
-            let Some(pending) = terminology_ui::PendingTerminologyExtract::start(&ctx, &ui) else {
+            let Some(pending) =
+                terminology_ui::TerminologyStartGuard::try_start(&ctx, &ui, &input.project_id)
+            else {
                 return;
             };
             Some(pending)
@@ -891,7 +898,6 @@ async fn dispatch(ctx: &Context, action: &str, input: &UiInput) -> Result<(), Co
     };
     if action == "switch-directory" {
         settings_ui::cancel_api_test(ctx);
-        terminology_ui::cancel_extraction(ctx);
     }
     if metrics_ui::handle(ctx, action, input).await?
         || launch_ui::handle(ctx, action, input).await?
@@ -943,6 +949,11 @@ pub async fn refresh_projects(ctx: &Context, query: &str) -> Result<(), CoreErro
         let status = recognition_ui::project_status(state.as_ref(), &p.extra);
         let failed = recognition_ui::project_failed(state.as_ref(), &p.extra);
         let running = state.as_ref().is_some_and(|s| s.running);
+        let terminology = app.terminology_state(&p.id);
+        let terminology_running = terminology.as_ref().is_some_and(|s| s.running);
+        let terminology_ready = terminology
+            .as_ref()
+            .is_some_and(|s| s.pending_candidate_count() > 0);
         let completed = category == gamel10n_core::ProjectCategory::Completed;
         rows.push(ProjectRow {
             id: p.id.clone().into(),
@@ -950,6 +961,8 @@ pub async fn refresh_projects(ctx: &Context, query: &str) -> Result<(), CoreErro
             path: p.game_directory.display().to_string().into(),
             running,
             review_running: app.review_running(&p.id),
+            terminology_running,
+            terminology_ready,
             failed,
             completed,
             pinned: library.pinned,

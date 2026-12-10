@@ -8,6 +8,8 @@ export struct ProjectRow {
     status: string,
     running: bool,
     review-running: bool,
+    terminology-running: bool,
+    terminology-ready: bool,
     failed: bool,
     completed: bool,
     pinned: bool,
@@ -423,7 +425,11 @@ export global App {
     in-out property <int> terminology-count;
     in-out property <bool> has-json-batch-api;
     in-out property <bool> terminology-extracting;
+    in-out property <string> terminology-extract-api;
+    in-out property <int> terminology-ready-count;
+    in-out property <string> terminology-extract-summary;
     in-out property <string> terminology-extract-message;
+    in-out property <bool> terminology-extract-failed;
     in-out property <[TermCandidateRow]> terminology-candidates;
     in-out property <int> terminology-selected-count;
     in-out property <string> term-draft-source;

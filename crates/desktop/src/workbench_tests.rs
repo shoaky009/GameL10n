@@ -1319,6 +1319,156 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         assert_eq!(app.get_selected_projects(), 0);
         assert!(ctx.session.lock().unwrap().project_selection.is_empty());
         assert!(app.get_projects().iter().all(|row| !row.selected));
+
+        // Background terminology extraction never blocks navigation, isolates per project,
+        // keeps completed candidates across project switches, and preserves review drafts on close.
+        crate::events::connect(ctx.clone()).await;
+        {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+            let (started_tx, started_rx) = oneshot::channel();
+            let (release_tx, release_rx) = oneshot::channel();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 65536];
+                let _ = socket.read(&mut buf).await;
+                let _ = started_tx.send(());
+                let _ = release_rx.await;
+                let body = serde_json::json!({
+                    "choices": [{
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": r#"{"terms":[{"source":"Source","target":"原文","category":"term"},{"source":"line","target":"台词","category":"term"}]}"#
+                        }
+                    }],
+                    "usage": {"prompt_tokens": 110, "completion_tokens": 35}
+                })
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+            host.save_api_profile(
+                ApiProfile {
+                    id: "term-batch".into(),
+                    name: "Term Batch".into(),
+                    endpoint,
+                    model: "term-model".into(),
+                    protocol: "ChatCompletions".into(),
+                    translation_format: "JsonBatch".into(),
+                    ..Default::default()
+                },
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+            host.save_project_settings(
+                &project.id,
+                serde_json::json!({"translationProfileIds": ["term-batch"]}),
+            )
+            .await
+            .unwrap();
+            invoke_action(&ui, &ctx, "project", &project.id).await;
+            app.invoke_action("terminology-extract".into(), "".into());
+            started_rx.await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !app.get_terminology_extracting()
+                    || !app
+                        .get_projects()
+                        .iter()
+                        .any(|row| row.id.as_str() == project.id && row.terminology_running)
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(app.get_modal().is_empty());
+            assert!(!app.get_busy());
+            assert_eq!(app.get_terminology_extract_api().as_str(), "Term Batch（term-model）");
+
+            // Switching to another project while extraction is running works without blocking.
+            app.invoke_action("project".into(), other_project.id.clone().into());
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while app.get_project_id().as_str() != other_project.id
+                    || app.get_terminology_extracting()
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(app.get_terminology_ready_count(), 0);
+
+            // Finishing extraction while viewing another project does not steal focus.
+            let _ = release_tx.send(());
+            wait_for_actions(&ui, &ctx, "background terminology extract").await;
+            server.await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !app.get_projects().iter().any(|row| {
+                    row.id.as_str() == project.id
+                        && !row.terminology_running
+                        && row.terminology_ready
+                }) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(app.get_modal().is_empty());
+            assert_eq!(app.get_terminology_ready_count(), 0);
+
+            // Returning to the project restores pending candidates and preserves draft edits across modal closes.
+            invoke_action(&ui, &ctx, "project", &project.id).await;
+            assert_eq!(app.get_terminology_ready_count(), 2);
+            assert!(
+                app.get_terminology_extract_summary()
+                    .contains("已提取 2 条候选术语")
+            );
+            invoke_action(&ui, &ctx, "terminology-review", "").await;
+            assert_eq!(app.get_modal().as_str(), "terminology-extract");
+            let candidates = app.get_terminology_candidates();
+            assert_eq!(candidates.row_count(), 2);
+            let mut edited = candidates.row_data(0).unwrap();
+            let edited_source = edited.source.to_string();
+            edited.target = "自定义译名".into();
+            edited.selected = false;
+            candidates.set_row_data(0, edited);
+            app.invoke_action("terminology-draft-save".into(), "".into());
+            app.set_modal("".into());
+            assert_eq!(app.get_terminology_ready_count(), 2);
+
+            invoke_action(&ui, &ctx, "terminology-review", "").await;
+            assert_eq!(app.get_modal().as_str(), "terminology-extract");
+            let restored = app.get_terminology_candidates().row_data(0).unwrap();
+            assert_eq!(restored.source.as_str(), edited_source);
+            assert_eq!(restored.target.as_str(), "自定义译名");
+            assert!(!restored.selected);
+
+            let candidates = app.get_terminology_candidates();
+            let mut updated = restored;
+            updated.selected = true;
+            candidates.set_row_data(0, updated);
+            invoke_action(&ui, &ctx, "confirm", "terminology-extract").await;
+            assert!(app.get_modal().is_empty());
+            assert_eq!(app.get_terminology_ready_count(), 0);
+            assert!(
+                host.open_project(&project.id)
+                    .await
+                    .unwrap()
+                    .settings["terminology"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(&format!("{edited_source}=自定义译名"))
+            );
+            invoke_action(&ui, &ctx, "project", &other_project.id).await;
+        }
+
         assert_eq!(app.get_project_id().as_str(), other_project.id);
         invoke_action(&ui, &ctx, "remove", "").await;
         assert!(app.get_project_files_path().is_empty());

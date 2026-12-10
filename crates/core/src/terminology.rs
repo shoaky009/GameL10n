@@ -1,6 +1,9 @@
 //! Project terminology extraction, merging, and translated-unit impact lookup.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{Arc, MutexGuard, atomic::Ordering},
+};
 
 use gamel10n_translation::{
     TokenUsage, TranslationUnit,
@@ -11,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    Application, CancellationToken, CoreError,
+    AppEvent, Application, CancellationToken, CoreError,
+    application::{TaskGuard, TaskKind},
     metrics::{STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED},
     settings::{DEFAULT_TRANSLATION_STYLE, FORMAT_PLAIN_TEXT, project_settings_keys},
     task_op,
@@ -41,6 +45,34 @@ pub struct TerminologyExtraction {
     pub usage: TokenUsage,
     pub provider_name: String,
     pub model: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TerminologyTaskState {
+    pub running: bool,
+    pub message: String,
+    pub succeeded: Option<bool>,
+    pub api_label: String,
+    pub order: u64,
+    pub result: Option<TerminologyExtraction>,
+}
+
+impl TerminologyTaskState {
+    pub fn pending_candidate_count(&self) -> usize {
+        if !self.running && self.succeeded == Some(true) {
+            self.result
+                .as_ref()
+                .map_or(0, |extracted| extracted.candidates.len())
+        } else {
+            0
+        }
+    }
+}
+
+pub(crate) struct TerminologyTask {
+    active: Option<Arc<()>>,
+    pub(crate) state: TerminologyTaskState,
+    pub(crate) cancellation: CancellationToken,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -215,6 +247,149 @@ fn count_term_occurrences(units: &[TranslationUnit], term: &str) -> usize {
 }
 
 impl Application {
+    pub(crate) fn terminology_tasks(&self) -> MutexGuard<'_, HashMap<String, TerminologyTask>> {
+        self.terminology_tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn terminology_state(&self, id: &str) -> Option<TerminologyTaskState> {
+        self.terminology_tasks()
+            .get(id)
+            .map(|task| task.state.clone())
+    }
+
+    pub fn terminology_running(&self, id: &str) -> bool {
+        self.terminology_tasks()
+            .get(id)
+            .is_some_and(|task| task.state.running)
+    }
+
+    pub fn cancel_terminology_extraction(&self, id: &str) {
+        if let Some(task) = self.terminology_tasks().get(id) {
+            task.cancellation.cancel();
+        }
+    }
+
+    pub fn dismiss_terminology_extraction(&self, id: &str) {
+        let removed = {
+            let mut tasks = self.terminology_tasks();
+            if tasks.get(id).is_some_and(|task| !task.state.running) {
+                tasks.remove(id).is_some()
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.publish_terminology(id, None);
+        }
+    }
+
+    fn publish_terminology(&self, id: &str, state: Option<&TerminologyTaskState>) {
+        let _ = self.events.send(AppEvent::TerminologyChanged {
+            project_id: id.into(),
+            state: state.cloned(),
+        });
+    }
+
+    async fn begin_terminology_extraction(
+        &self,
+        id: &str,
+        cancellation: CancellationToken,
+        api_label: String,
+    ) -> Result<TaskGuard<'_>, CoreError> {
+        let _project = self.lock_project(id).await?;
+        let _lifecycle = self.project_lifecycle.lock().await;
+        if self.store.get(id).await?.is_removed {
+            return Err(CoreError::ProjectMissing(id.into()));
+        }
+        self.ensure_writable().await?;
+        if self.terminology_running(id) {
+            return Err(CoreError::InvalidData("此项目正在提取术语。".into()));
+        }
+        let state = TerminologyTaskState {
+            running: true,
+            message: "正在统计高频角色名与代表性文本，并调用批量 JSON 翻译 API 提取术语…".into(),
+            succeeded: None,
+            api_label,
+            order: self.next_task_order.fetch_add(1, Ordering::Relaxed),
+            result: None,
+        };
+        let active = Arc::new(());
+        let guard = TaskGuard::new(
+            self,
+            id,
+            TaskKind::Terminology,
+            &active,
+            cancellation.clone(),
+        );
+        self.terminology_tasks().insert(
+            id.into(),
+            TerminologyTask {
+                active: Some(active),
+                state: state.clone(),
+                cancellation,
+            },
+        );
+        self.publish_terminology(id, Some(&state));
+        drop(_lifecycle);
+        drop(_project);
+        let log_line = if state.api_label.is_empty() {
+            "正在提取术语。".to_owned()
+        } else {
+            format!("正在提取术语（{}）。", state.api_label)
+        };
+        self.log_task_message(id, &log_line).await;
+        Ok(guard)
+    }
+
+    pub(crate) async fn finish_terminology_extraction(
+        &self,
+        id: &str,
+        result: Result<&TerminologyExtraction, String>,
+    ) -> Result<(), CoreError> {
+        let _project = self.lock_project(id).await?;
+        let cancelled = self
+            .terminology_tasks()
+            .get(id)
+            .is_some_and(|task| task.cancellation.is_cancelled());
+        if cancelled && result.is_err() {
+            let removed = self.terminology_tasks().remove(id).is_some();
+            if removed {
+                self.publish_terminology(id, None);
+            }
+            drop(_project);
+            self.log_task_message(id, "术语提取已停止。").await;
+            return Ok(());
+        }
+        let message = match &result {
+            Ok(extracted) if extracted.candidates.is_empty() => {
+                "未提取到需要固定译名的新术语，可手动添加。".into()
+            }
+            Ok(extracted) => format!(
+                "已提取 {} 条候选术语（{} / {}）。",
+                extracted.candidates.len(),
+                extracted.provider_name,
+                extracted.model
+            ),
+            Err(error) => error.clone(),
+        };
+        if let Some(task) = self.terminology_tasks().get_mut(id) {
+            task.active = None;
+            task.state.running = false;
+            task.state.succeeded = Some(result.is_ok());
+            task.state.message.clone_from(&message);
+            task.state.result = result.ok().cloned();
+            self.publish_terminology(id, Some(&task.state));
+        }
+        let _ = self
+            .events
+            .send(AppEvent::OperationEnded(task_op::TERMINOLOGY));
+        drop(_project);
+        self.log_task_message(id, &message).await;
+        Ok(())
+    }
+
     /// Reports whether a selected primary or backup supports JsonBatch.
     pub async fn has_batch_translation_api(&self, id: &str) -> Result<bool, CoreError> {
         let project = self.store.get(id).await?;
@@ -233,6 +408,9 @@ impl Application {
         id: &str,
         cancellation: &CancellationToken,
     ) -> Result<TerminologyExtraction, CoreError> {
+        if self.terminology_running(id) {
+            return Err(CoreError::InvalidData("此项目正在提取术语。".into()));
+        }
         let analysis = self
             .workbench_analysis(id)
             .await?
@@ -267,80 +445,106 @@ impl Application {
                 .get(project_settings_keys::TERMINOLOGY)
                 .unwrap_or(&Value::Null),
         );
-        let units = &analysis.extraction().units;
-        let (speakers, samples) = build_extraction_inputs(units);
+        let sample_analysis = Arc::clone(&analysis);
+        let (speakers, samples) = tokio::task::spawn_blocking(move || {
+            build_extraction_inputs(&sample_analysis.extraction().units)
+        })
+        .await?;
         if speakers.is_empty() && samples.is_empty() {
             return Err(CoreError::InvalidData("没有可用于提取术语的文本。".into()));
         }
-        let started_at = chrono::Utc::now();
-        let started = std::time::Instant::now();
-        let raw_result = provider
-            .extract_terminology(
-                &target_language,
-                &style,
-                &existing,
-                &speakers,
-                &samples,
-                cancellation,
+        if cancellation.is_cancelled() {
+            return Err(CoreError::Engine(gamel10n_engines::EngineError::Cancelled));
+        }
+        let api_label = if provider.display_name() == provider.model() {
+            provider.display_name().to_owned()
+        } else {
+            format!("{}（{}）", provider.display_name(), provider.model())
+        };
+        let task_cancellation = self
+            .begin_terminology_extraction(id, cancellation.child_token(), api_label)
+            .await?;
+        let result = async {
+            let started_at = chrono::Utc::now();
+            let started = std::time::Instant::now();
+            let raw_result = provider
+                .extract_terminology(
+                    &target_language,
+                    &style,
+                    &existing,
+                    &speakers,
+                    &samples,
+                    &task_cancellation,
+                )
+                .await;
+            let metrics_status = match &raw_result {
+                Ok(_) => STATUS_COMPLETED,
+                Err(error) if error.is_cancelled() => STATUS_CANCELLED,
+                Err(_) => STATUS_FAILED,
+            };
+            self.record_single_provider_metrics(
+                id,
+                task_op::TERMINOLOGY,
+                &provider,
+                false,
+                started_at,
+                started.elapsed(),
+                metrics_status,
             )
             .await;
-        let metrics_status = match &raw_result {
-            Ok(_) => STATUS_COMPLETED,
-            Err(error) if error.is_cancelled() => STATUS_CANCELLED,
-            Err(_) => STATUS_FAILED,
-        };
-        self.record_single_provider_metrics(
-            id,
-            task_op::TERMINOLOGY,
-            &provider,
-            false,
-            started_at,
-            started.elapsed(),
-            metrics_status,
-        )
-        .await;
-        let result = raw_result.map_err(|error| {
-            if error.is_cancelled() {
-                CoreError::Engine(gamel10n_engines::EngineError::Cancelled)
-            } else if error.diagnostic.code == diagnostic_codes::OUTPUT_TOKEN_LIMIT {
-                CoreError::InvalidData(
-                    "术语提取失败：模型输出达到长度上限，结果被截断（常见于推理模型思考过长），请重试，或将支持批量 JSON 的非推理模型设为第一个主力翻译 API。"
-                        .into(),
-                )
-            } else {
-                CoreError::InvalidData(format!("术语提取失败：{}", error.failure_summary()))
-            }
-        })?;
-        let mut candidates: Vec<TerminologyCandidate> = result
-            .entries
-            .into_iter()
-            .map(|entry| {
-                let count = count_term_occurrences(units, &entry.source);
-                let existing_target = existing.get(&entry.source).cloned();
-                let selected = existing_target.is_none();
-                TerminologyCandidate {
-                    source: entry.source,
-                    target: entry.target,
-                    category: entry.category,
-                    count,
-                    existing_target,
-                    selected,
+            let result = raw_result.map_err(|error| {
+                if error.is_cancelled() {
+                    CoreError::Engine(gamel10n_engines::EngineError::Cancelled)
+                } else if error.diagnostic.code == diagnostic_codes::OUTPUT_TOKEN_LIMIT {
+                    CoreError::InvalidData(
+                        "术语提取失败：模型输出达到长度上限，结果被截断（常见于推理模型思考过长），请重试，或将支持批量 JSON 的非推理模型设为第一个主力翻译 API。"
+                            .into(),
+                    )
+                } else {
+                    CoreError::InvalidData(format!("术语提取失败：{}", error.failure_summary()))
                 }
+            })?;
+            let entries = result.entries;
+            let usage = result.usage;
+            let candidates = tokio::task::spawn_blocking(move || {
+                let units = &analysis.extraction().units;
+                let mut candidates: Vec<TerminologyCandidate> = entries
+                    .into_iter()
+                    .map(|entry| {
+                        let count = count_term_occurrences(units, &entry.source);
+                        let existing_target = existing.get(&entry.source).cloned();
+                        let selected = existing_target.is_none();
+                        TerminologyCandidate {
+                            source: entry.source,
+                            target: entry.target,
+                            category: entry.category,
+                            count,
+                            existing_target,
+                            selected,
+                        }
+                    })
+                    .collect();
+                candidates.sort_by(|left, right| {
+                    right
+                        .selected
+                        .cmp(&left.selected)
+                        .then_with(|| right.count.cmp(&left.count))
+                        .then_with(|| left.source.cmp(&right.source))
+                });
+                candidates
             })
-            .collect();
-        candidates.sort_by(|left, right| {
-            right
-                .selected
-                .cmp(&left.selected)
-                .then_with(|| right.count.cmp(&left.count))
-                .then_with(|| left.source.cmp(&right.source))
-        });
-        Ok(TerminologyExtraction {
-            candidates,
-            usage: result.usage,
-            provider_name: provider.display_name().to_owned(),
-            model: provider.model().to_owned(),
-        })
+            .await?;
+            Ok::<_, CoreError>(TerminologyExtraction {
+                candidates,
+                usage,
+                provider_name: provider.display_name().to_owned(),
+                model: provider.model().to_owned(),
+            })
+        }
+        .await;
+        self.finish_terminology_extraction(id, result.as_ref().map_err(ToString::to_string))
+            .await?;
+        result
     }
 
     /// Merges new or updated glossary entries into project settings and reports impacted translations.
@@ -428,7 +632,8 @@ impl Application {
         let affected_unit_ids = self
             .translated_unit_ids_matching_terms(id, &changed_terms)
             .await?;
-        self.save_project_settings_locked(id, updates, guard).await?;
+        self.save_project_settings_locked(id, updates, guard)
+            .await?;
         Ok(TerminologySaveResult {
             terminology,
             term_count: after.len(),
@@ -773,5 +978,179 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(saved.term_count, 1);
+    }
+
+    async fn gated_terminology_server(
+        body: String,
+    ) -> (
+        String,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 65536];
+            let _ = socket.read(&mut buf).await;
+            let _ = started_tx.send(());
+            let _ = release_rx.await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        (format!("http://{addr}/v1"), started_rx, release_tx, handle)
+    }
+
+    #[tokio::test]
+    async fn background_terminology_extraction_tracks_per_project_state_and_cancels_cleanly() {
+        let (root, app, id_a) = fixture().await;
+        let game_b = root.path().join("game-b");
+        std::fs::create_dir(&game_b).unwrap();
+        let id_b = app.add_project(&game_b).await.unwrap().id;
+        write_json(
+            &app.project_directory(&id_b)
+                .unwrap()
+                .join("extraction/native.json"),
+            &StoredAnalysis {
+                schema_version: 2,
+                coverage_pending: false,
+                fixed_output_encoding: None,
+                format: "fixture".into(),
+                source_directory: game_b,
+                resource_files: vec!["ch01.txt".into()],
+                source_hashes: BTreeMap::new(),
+                adapter: None,
+                probe: None,
+                extraction: ExtractionResult {
+                    units: vec![TranslationUnit {
+                        id: "b0".into(),
+                        source_text: "シャルロットは剣を掲げた。".into(),
+                        resource_path: "ch01.txt".into(),
+                        locator: "0".into(),
+                        context: String::new(),
+                        speaker: Some("シャルロット".into()),
+                        kind: "dialogue".into(),
+                        protected_tokens: None,
+                        shared_text_group: None,
+                    }],
+                    warnings: vec![],
+                },
+            },
+        )
+        .unwrap();
+
+        let body_a = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": r#"{"terms":[{"source":"王都","target":"王都城","category":"place"}]}"# }
+            }],
+            "usage": {"prompt_tokens": 90, "completion_tokens": 25}
+        })
+        .to_string();
+        let body_b = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": r#"{"terms":[{"source":"シャルロット","target":"夏洛特","category":"character"}]}"# }
+            }]
+        })
+        .to_string();
+        let (endpoint_a, started_a, release_a, server_a) = gated_terminology_server(body_a).await;
+        let (endpoint_b, started_b, release_b, server_b) = gated_terminology_server(body_b).await;
+
+        for (profile_id, endpoint) in [("batch-a", endpoint_a), ("batch-b", endpoint_b)] {
+            app.save_api_profile(
+                ApiProfile {
+                    id: profile_id.into(),
+                    name: profile_id.into(),
+                    endpoint,
+                    model: "fast-model".into(),
+                    protocol: "ChatCompletions".into(),
+                    translation_format: "JsonBatch".into(),
+                    ..Default::default()
+                },
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        }
+        app.save_project_settings(&id_a, json!({ "translationProfileIds": ["batch-a"] }))
+            .await
+            .unwrap();
+        app.save_project_settings(&id_b, json!({ "translationProfileIds": ["batch-b"] }))
+            .await
+            .unwrap();
+
+        let app_a = app.clone();
+        let project_a = id_a.clone();
+        let task_a = tokio::spawn(async move {
+            app_a
+                .extract_project_terminology(&project_a, &CancellationToken::new())
+                .await
+        });
+        started_a.await.unwrap();
+
+        assert!(app.terminology_running(&id_a));
+        let running_a = app.terminology_state(&id_a).unwrap();
+        assert!(running_a.running);
+        assert_eq!(running_a.api_label, "batch-a（fast-model）");
+        assert_eq!(running_a.pending_candidate_count(), 0);
+
+        // Same project refuses duplicate extraction and removal while active.
+        let duplicate = app
+            .extract_project_terminology(&id_a, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(duplicate.to_string().contains("正在提取术语"));
+        assert!(matches!(
+            app.remove_projects(std::slice::from_ref(&id_a), false)
+                .await,
+            Err(CoreError::ProjectBusy)
+        ));
+
+        // Another project can run terminology extraction concurrently.
+        let app_b = app.clone();
+        let project_b = id_b.clone();
+        let task_b = tokio::spawn(async move {
+            app_b
+                .extract_project_terminology(&project_b, &CancellationToken::new())
+                .await
+        });
+        started_b.await.unwrap();
+        assert!(app.terminology_running(&id_a));
+        assert!(app.terminology_running(&id_b));
+
+        // Cancelling project B clears its task state without affecting project A.
+        app.cancel_terminology_extraction(&id_b);
+        let result_b = task_b.await.unwrap();
+        assert!(matches!(
+            result_b,
+            Err(CoreError::Engine(gamel10n_engines::EngineError::Cancelled))
+        ));
+        assert!(!app.terminology_running(&id_b));
+        assert!(app.terminology_state(&id_b).is_none());
+        assert!(app.terminology_running(&id_a));
+
+        // Finishing project A retains pending candidates until explicitly dismissed.
+        let _ = release_a.send(());
+        let extracted = task_a.await.unwrap().unwrap();
+        assert_eq!(extracted.candidates.len(), 1);
+        assert!(!app.terminology_running(&id_a));
+        let ready = app.terminology_state(&id_a).unwrap();
+        assert_eq!(ready.succeeded, Some(true));
+        assert_eq!(ready.pending_candidate_count(), 1);
+        app.dismiss_terminology_extraction(&id_a);
+        assert!(app.terminology_state(&id_a).is_none());
+
+        let _ = release_b.send(());
+        server_a.await.unwrap();
+        let _ = server_b.await;
     }
 }

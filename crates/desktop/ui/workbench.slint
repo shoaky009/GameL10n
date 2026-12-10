@@ -135,12 +135,24 @@ export component Workbench inherits FocusScope {
             clicked => { App.action("toggle-auto-install", ""); }
         }
         ActionButton {
-            text: "提取术语"; icon: "sparkles";
-            enabled: App.can-extract-terminology;
-            tooltip: !App.has-json-batch-api ? "需在项目翻译设置中选用批量 JSON 格式的 API"
+            text: App.terminology-extracting ? "提取术语中…"
+                : App.terminology-ready-count > 0 ? "候选术语 (" + App.terminology-ready-count + ")"
+                : "提取术语";
+            icon: "sparkles";
+            checked: !App.terminology-extracting && App.terminology-ready-count > 0;
+            enabled: (!App.terminology-extracting && App.terminology-ready-count > 0) || App.can-extract-terminology;
+            tooltip: App.terminology-extracting ? "正在后台提取术语，可继续其他操作；可在底部任务栏停止"
+                : App.terminology-ready-count > 0 ? "查看并合并已提取的 " + App.terminology-ready-count + " 条候选术语"
+                : !App.has-json-batch-api ? "需在项目翻译设置中选用批量 JSON 格式的 API"
                 : !App.has-workbench-text ? "提取出游戏文本后即可自动提取术语"
-                : "使用批量 JSON 翻译 API 自动提取角色名与术语";
-            clicked => { App.action("terminology-extract", ""); }
+                : "在后台使用批量 JSON 翻译 API 自动提取角色名与术语";
+            clicked => {
+                if !App.terminology-extracting && App.terminology-ready-count > 0 {
+                    App.action("terminology-review", "");
+                } else {
+                    App.action("terminology-extract", "");
+                }
+            }
         }
         Caption {
             text: (App.translation-preview ? "识别中 · " : "") + App.counts;

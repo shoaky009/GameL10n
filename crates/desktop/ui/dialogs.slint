@@ -3,9 +3,10 @@ import { App, Theme, Label, Caption, TokenCaption, Heading, ReportText, Link, Ic
 import { ApiTestControls } from "settings.slint";
 
 export component DialogLayer inherits FocusScope {
+    private property <length> modal-width: min(root.width - 100px, 660px);
     private property <bool> destructive-confirm: App.modal == "remove" || App.modal == "cleanup" || App.modal == "engine-delete" || App.modal == "version-delete" || App.modal == "api-delete" || App.modal == "restore" || App.modal == "restore-overwrite";
     private property <bool> readonly-modal: App.modal == "engine-review" || App.modal == "feedback" || App.modal == "patch-texts";
-    private property <string> modal-heading: App.modal == "launch" ? "游戏启动设置" : App.modal == "rename-project" ? "重命名项目" : App.modal == "api" ? (App.api-copying ? "复制模型配置" : App.api-id == "" ? "新增模型配置" : "编辑模型配置") : App.modal == "patch-texts" ? "本次补丁文本" : App.modal == "install" ? "安装到游戏目录" : App.modal == "feedback" ? "任务需要处理" : App.modal == "add-term" ? "添加术语" : App.modal == "terminology-extract" ? "自动提取术语" : App.modal-title;
+    private property <string> modal-heading: App.modal == "launch" ? "游戏启动设置" : App.modal == "rename-project" ? "重命名项目" : App.modal == "api" ? (App.api-copying ? "复制模型配置" : App.api-id == "" ? "新增模型配置" : "编辑模型配置") : App.modal == "patch-texts" ? "本次补丁文本" : App.modal == "install" ? "安装到游戏目录" : App.modal == "feedback" ? "任务需要处理" : App.modal == "add-term" ? "添加术语" : App.modal == "terminology-extract" ? (App.terminology-extract-failed ? "术语提取失败" : "候选术语") : App.modal-title;
     private property <string> modal-help: App.modal == "project-adapter"
             ? "仅使用所选版本提取文本，全程在本地执行。成功后更新项目原文，匹配的译文和校对记录可继续使用。"
         : App.modal == "adapt"
@@ -20,7 +21,7 @@ export component DialogLayer inherits FocusScope {
     function dismiss() {
         if App.modal == "adapt" { App.action("adapt-cancel", ""); }
         if App.modal == "api" && App.api-testing { App.action("api-test-cancel", ""); }
-        if App.modal == "terminology-extract" && App.terminology-extracting { App.action("terminology-extract-cancel", ""); }
+        if App.modal == "terminology-extract" && App.terminology-candidates.length > 0 { App.action("terminology-draft-save", ""); }
         App.modal = "";
         App.api-key = "";
     }
@@ -37,7 +38,7 @@ export component DialogLayer inherits FocusScope {
         background: #00000066;
         TouchArea { clicked => { if root.readonly-modal { root.dismiss(); } } }
         Rectangle {
-            width: min(parent.width - 100px, 660px);
+            width: root.modal-width;
             height: min(parent.height - 80px, modal-content.preferred-height);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
@@ -603,22 +604,25 @@ export component DialogLayer inherits FocusScope {
                     LineEdit { text <=> App.term-draft-target; placeholder-text: "对应的目标语言译文"; }
                 }
                 if App.modal == "terminology-extract": VerticalLayout { spacing: 10px;
-                    if App.terminology-extracting: VerticalLayout { spacing: 8px;
-                        Caption { text: "正在统计高频角色名与代表性文本，并调用批量 JSON 翻译 API 提取术语…"; }
-                        ProgressIndicator { indeterminate: true; height: 3px; }
+                    if App.terminology-extract-failed && App.terminology-extract-message != "": ScrollView {
+                        height: min(260px, terminology-error-text.preferred-height + 4px);
+                        horizontal-scrollbar-policy: always-off;
+                        content-width: self.visible-width;
+                        terminology-error-text := ReportText { text: App.terminology-extract-message; color: Theme.error; }
                     }
-                    if !App.terminology-extracting && App.terminology-extract-message != "": Caption {
+                    if !App.terminology-extract-failed && App.terminology-extract-message != "": Caption {
+                        width: root.modal-width - 40px;
                         text: App.terminology-extract-message;
                     }
-                    if !App.terminology-extracting && App.terminology-candidates.length > 0: HorizontalLayout { spacing: 8px;
+                    if App.terminology-candidates.length > 0: HorizontalLayout { spacing: 8px;
                         ActionButton { text: "全选新词"; compact: true; clicked => { App.action("terminology-select-new", ""); } }
                         ActionButton { text: "全选全部"; compact: true; clicked => { App.action("terminology-select-all", ""); } }
                         ActionButton { text: "全不选"; compact: true; clicked => { App.action("terminology-select-none", ""); } }
                         Rectangle { horizontal-stretch: 1; }
                         Caption { text: "已选 " + App.terminology-selected-count + " / " + App.terminology-candidates.length + " 条"; vertical-alignment: center; }
                     }
-                    if !App.terminology-extracting && App.terminology-candidates.length > 0: ScrollView {
-                        height: min(360px, root.height - 340px);
+                    if App.terminology-candidates.length > 0: ScrollView {
+                        height: min(App.terminology-candidates.length * 68px, min(360px, root.height - 340px));
                         horizontal-scrollbar-policy: always-off;
                         content-width: self.visible-width;
                         content-height: candidates-list.preferred-height;
@@ -662,10 +666,27 @@ export component DialogLayer inherits FocusScope {
                 if App.modal == "directory": VerticalLayout { spacing: 10px; HorizontalLayout { spacing: 8px; LineEdit { text <=> App.new-directory; horizontal-stretch: 1; } ActionButton { text: "浏览…"; icon: "folder"; clicked => { App.action("browse-data", ""); } } } CheckBox { text: "迁移现有数据（保留原目录）"; checked <=> App.migrate-data; } }
                 HorizontalLayout {
                     spacing: 8px;
+                    if App.modal == "terminology-extract" && App.terminology-candidates.length > 0: ActionButton {
+                        text: "放弃结果";
+                        danger: true;
+                        clicked => {
+                            App.modal = "";
+                            App.action("terminology-dismiss", "");
+                        }
+                    }
+                    if App.modal == "terminology-extract": ActionButton {
+                        text: "重新提取"; icon: "refresh";
+                        enabled: App.can-extract-terminology;
+                        clicked => {
+                            App.modal = "";
+                            App.action("terminology-extract", "");
+                        }
+                    }
                     Rectangle { horizontal-stretch: 1; }
                     ActionButton {
                         text: root.readonly-modal ? "关闭"
                             : App.modal == "full-translate-prompt" ? "暂不需要"
+                            : App.modal == "terminology-extract" ? (App.terminology-candidates.length > 0 ? "稍后处理" : "关闭")
                             : "取消";
                         clicked => { root.dismiss(); }
                     }
@@ -674,7 +695,7 @@ export component DialogLayer inherits FocusScope {
                         enabled: (!App.busy && App.recognition != "") || App.translation-preview;
                         clicked => { App.modal = ""; App.action("translate", "force-all"); }
                     }
-                    if !root.readonly-modal: ActionButton {
+                    if !root.readonly-modal && (App.modal != "terminology-extract" || App.terminology-candidates.length > 0): ActionButton {
                         text: App.modal == "launch" && App.launch-conflict-revision != "" ? "确认覆盖"
                             : App.modal == "resume-translation" ? "继续上次翻译"
                             : App.modal == "full-translate-prompt" ? "开始全量翻译并安装补丁"
@@ -697,7 +718,7 @@ export component DialogLayer inherits FocusScope {
                         enabled: (App.modal != "api" || !App.api-testing)
                             && (App.modal != "rename-project" || App.rename-draft != "")
                             && (App.modal != "add-term" || (App.term-draft-source != "" && App.term-draft-target != ""))
-                            && (App.modal != "terminology-extract" || (!App.terminology-extracting && App.terminology-selected-count > 0))
+                            && (App.modal != "terminology-extract" || App.terminology-selected-count > 0)
                             && ((App.modal != "install" && App.modal != "install-overwrite") || App.can-install-patch)
                             && (App.modal != "project-adapter" || (App.adapter-index >= 0 && App.adapter-index < App.adapter-keys.length && !App.busy && !App.review-running))
                             && (App.modal != "cleanup" || (!App.cleanup-loading && App.cleanup-selected));

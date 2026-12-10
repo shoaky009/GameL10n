@@ -34,6 +34,7 @@ pub use application::{
 };
 pub use extraction_adapter::ExtractionAdapter;
 pub use engine_review::ReviewState;
+pub use terminology::TerminologyTaskState;
 pub use gamel10n_engines::{CancellationToken, ToolPaths};
 pub use gamel10n_translation::TranslationUnit;
 pub use library::{

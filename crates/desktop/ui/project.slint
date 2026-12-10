@@ -97,16 +97,23 @@ component RunningTask inherits VerticalLayout {
 
 export component TaskFeedback inherits Rectangle {
     private property <bool> show-task: App.busy && App.project-id != "";
+    private property <bool> show-preview-translation: App.preview-translation-running && App.task-operation != "translate" && App.project-id != "";
     private property <bool> task-is-translation:
         App.task-operation == "translate"
         || App.task-operation == "retranslate"
         || App.task-operation == "candidate";
     private property <bool> show-review: App.review-running && App.project-id != "";
+    private property <bool> show-terminology-running: App.terminology-extracting && App.project-id != "";
+    private property <bool> show-terminology-ready: !App.terminology-extracting && App.terminology-ready-count > 0 && App.project-id != "";
+    private property <bool> show-terminology-notice: !App.terminology-extracting && App.terminology-ready-count == 0 && App.terminology-extract-message != "" && App.project-id != "";
+    private property <bool> show-terminology-failure: root.show-terminology-notice && App.terminology-extract-failed;
+    private property <bool> show-terminology: root.show-terminology-running || root.show-terminology-ready || root.show-terminology-notice;
     private property <bool> show-recognition-failure: !App.busy && App.error == "" && App.recognition-failure-message != "";
+    private property <bool> has-error: App.error != "" || root.show-recognition-failure || root.show-terminology-failure;
     height: feedback-content.preferred-height + 18px;
-    background: App.error != "" || root.show-recognition-failure ? Theme.error-bg : Theme.automatic-bg;
+    background: root.has-error ? Theme.error-bg : Theme.automatic-bg;
     border-width: 1px;
-    border-color: App.error != "" || root.show-recognition-failure ? Theme.error.with-alpha(0.25) : Theme.accent.with-alpha(0.2);
+    border-color: root.has-error ? Theme.error.with-alpha(0.25) : Theme.accent.with-alpha(0.2);
     border-radius: 6px;
     feedback-content := VerticalLayout { x: 12px; y: 9px; width: parent.width - 24px; height: self.preferred-height; spacing: 6px;
         if root.show-task: RunningTask {
@@ -118,7 +125,7 @@ export component TaskFeedback inherits Rectangle {
             stop-icon: root.task-is-translation ? "pause" : "stop";
             stop => { App.action("cancel", ""); }
         }
-        if App.preview-translation-running && App.task-operation != "translate": RunningTask {
+        if root.show-preview-translation: RunningTask {
             title: "正在翻译"; rate: App.preview-translation-rate; message: App.preview-translation-message;
             api: App.task-api-for("translate", App.task-api-summary);
             provider-progress: App.preview-provider-progress;
@@ -137,11 +144,30 @@ export component TaskFeedback inherits Rectangle {
                 clicked => { App.action("toggle-auto-install", ""); }
             }
         }
-        if root.show-task && root.show-review: Divider {}
+        if (root.show-task || root.show-preview-translation) && root.show-review: Divider {}
         if root.show-review: RunningTask {
             title: "正在总结经验"; message: App.review-message;
             api: App.task-api-for("review", App.task-api-summary); usage: App.review-usage;
             stop-label: "停止总结"; stop-icon: "stop"; stop => { App.action("cancel-review", ""); }
+        }
+        if (root.show-task || root.show-preview-translation || root.show-review) && root.show-terminology: Divider {}
+        if root.show-terminology-running: RunningTask {
+            title: "正在提取术语"; message: App.terminology-extract-message;
+            api: App.terminology-extract-api;
+            stop-label: "停止提取"; stop-icon: "stop"; stop => { App.action("terminology-extract-cancel", ""); }
+        }
+        if root.show-terminology-ready: HorizontalLayout { spacing: 8px;
+            Label { text: App.project-name; color: Theme.secondary; max-width: 180px; min-width: 0px; overflow: elide; wrap: no-wrap; vertical-alignment: center; }
+            Label { text: App.concise-text(App.terminology-extract-summary); color: Theme.ink; font-weight: 600; min-width: 0px; horizontal-stretch: 1; overflow: elide; wrap: no-wrap; vertical-alignment: center; }
+            ActionButton { text: "查看候选术语"; icon: "sparkles"; primary: true; compact: true; clicked => { App.action("terminology-review", ""); } }
+            IconButton { icon: "close"; button-size: 26px; icon-size: 14px; tooltip: "放弃本次候选术语"; clicked => { App.action("terminology-dismiss", ""); } }
+        }
+        if root.show-terminology-notice: HorizontalLayout { spacing: 8px;
+            Label { text: App.project-name; color: Theme.secondary; max-width: 180px; min-width: 0px; overflow: elide; wrap: no-wrap; vertical-alignment: center; }
+            Label { text: App.concise-text(App.terminology-extract-message); color: root.show-terminology-failure ? Theme.error : Theme.ink; min-width: 0px; horizontal-stretch: 1; overflow: elide; wrap: no-wrap; vertical-alignment: center; }
+            if root.show-terminology-failure: ActionButton { text: "查看原因"; compact: true; clicked => { App.action("terminology-review", ""); } }
+            if root.show-terminology-failure: ActionButton { text: "重试"; icon: "refresh"; compact: true; enabled: App.can-extract-terminology; clicked => { App.action("terminology-extract", ""); } }
+            IconButton { icon: "close"; button-size: 26px; icon-size: 14px; tooltip: "关闭提示"; clicked => { App.action("terminology-dismiss", ""); } }
         }
         if App.error != "" || root.show-recognition-failure || App.activity != "": HorizontalLayout { spacing: 8px;
             Label { text: App.page == 0 && App.project-name != "" ? App.project-name : "操作提示"; color: Theme.secondary; max-width: 180px; min-width: 0px; overflow: elide; wrap: no-wrap; vertical-alignment: center; }

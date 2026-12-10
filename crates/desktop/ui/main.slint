@@ -151,18 +151,27 @@ component MainContent inherits FocusScope {
                                     VerticalLayout { alignment: center; horizontal-stretch: 0;
                                         StatusDot {
                                             size: 7px;
-                                            tint: project.running || project.review-running
+                                            tint: project.running || project.review-running || project.terminology-running
                                                 ? Theme.accent
                                                 : project.failed ? Theme.error
+                                                : project.terminology-ready ? Theme.accent
                                                 : project.outdated ? Theme.pending
                                                 : project.completed ? Theme.success
                                                 : Theme.muted;
                                         }
                                     }
                                     Caption {
-                                        text: project.review-running ? project.running ? project.status + " · 总结经验" : "正在总结经验" : App.concise-text(project.status);
+                                        text: project.review-running && project.terminology-running
+                                                ? (project.running ? project.status + " · 总结经验 · 提取术语" : "正在总结经验 · 提取术语")
+                                            : project.review-running
+                                                ? (project.running ? project.status + " · 总结经验" : "正在总结经验")
+                                            : project.terminology-running
+                                                ? (project.running ? project.status + " · 提取术语" : "正在提取术语")
+                                            : project.terminology-ready && !project.running && !project.failed
+                                                ? "候选术语待合并"
+                                            : App.concise-text(project.status);
                                         height: self.preferred-height; font-size: 12px; line-height-factor: 1;
-                                        color: project.running || project.review-running ? Theme.accent
+                                        color: project.running || project.review-running || project.terminology-running || (project.terminology-ready && !project.failed) ? Theme.accent
                                             : project.outdated ? Theme.pending
                                             : project.completed ? Theme.success
                                             : Theme.secondary;
@@ -382,7 +391,7 @@ component MainContent inherits FocusScope {
                 }
             }
             if App.page == 4: About {}
-            if App.busy || App.review-running || App.activity != "" || App.error != "" || App.recognition-failure-message != "": TaskFeedback {}
+            if App.busy || App.review-running || App.terminology-extracting || (App.project-id != "" && (App.terminology-ready-count > 0 || App.terminology-extract-message != "")) || App.activity != "" || App.error != "" || App.recognition-failure-message != "": TaskFeedback {}
             if root.log-panel-visible: LogPanel {
                 expanded <=> root.logs-expanded;
                 search-open <=> root.log-search-open;
