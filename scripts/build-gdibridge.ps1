@@ -32,15 +32,16 @@ if ($Test) {
     if (-not $TestFont) {
         $candidates = @(
             (Join-Path $env:WINDIR 'Fonts/msyh.ttc'),
-            (Join-Path $env:WINDIR 'Fonts/simhei.ttf'),
-            (Join-Path $env:WINDIR 'Fonts/msgothic.ttc')
+            (Join-Path $env:WINDIR 'Fonts/simhei.ttf')
         )
         $TestFont = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
         if ($TestFont -like '*simhei.ttf') { $TestFace = 'SimHei' }
-        elseif ($TestFont -like '*msgothic.ttc') { $TestFace = 'MS Gothic' }
     }
-    if (-not $TestFont -or -not (Test-Path -LiteralPath $TestFont -PathType Leaf)) {
-        throw "Test CJK font not found: $TestFont"
+    if (-not $TestFont) {
+        throw 'No Simplified Chinese test font found. Pass -TestFont and -TestFace.'
+    }
+    if (-not (Test-Path -LiteralPath $TestFont -PathType Leaf)) {
+        throw "Test font not found: $TestFont"
     }
     $exe = Join-Path $build 'GdiBridgeTests.exe'
     & cargo @common --bin gdibridge-check -- -C target-feature=+crt-static

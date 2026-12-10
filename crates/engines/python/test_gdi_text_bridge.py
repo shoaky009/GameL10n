@@ -109,18 +109,26 @@ class WindowsLoaderTest(unittest.TestCase):
         configured = os.environ.get("GDIBRIDGE_TEST_EXE")
         harness = Path(configured) if configured else ROOT / "target/gdibridge/Release/GdiBridgeTests.exe"
         if not harness.is_file():
+            if configured:
+                self.fail(f"Configured GDI test executable is missing: {harness}")
             self.skipTest("build-gdibridge.ps1 -Test prepares the native harness")
         runtime = ROOT / "target/runtime/adapter-components"
-        win_fonts = Path(os.environ["WINDIR"]) / "Fonts"
-        font = None
-        face = "Microsoft YaHei"
-        for candidate, name in [("msyh.ttc", "Microsoft YaHei"), ("simhei.ttf", "SimHei"), ("msgothic.ttc", "MS Gothic")]:
-            if (win_fonts / candidate).is_file():
-                font = win_fonts / candidate
-                face = name
-                break
-        if font is None:
-            self.skipTest("No CJK Windows test font found")
+        configured_font = os.environ.get("GDIBRIDGE_TEST_FONT")
+        if configured_font:
+            font = Path(configured_font)
+            face = os.environ.get("GDIBRIDGE_TEST_FACE")
+            self.assertTrue(font.is_file(), f"Configured GDI test font is missing: {font}")
+            self.assertTrue(face, "Set GDIBRIDGE_TEST_FACE for the configured font")
+        else:
+            win_fonts = Path(os.environ["WINDIR"]) / "Fonts"
+            for filename, face in (("msyh.ttc", "Microsoft YaHei"), ("simhei.ttf", "SimHei")):
+                font = win_fonts / filename
+                if font.is_file():
+                    break
+            else:
+                if configured:
+                    self.fail("No Simplified Chinese test font found")
+                self.skipTest("No Simplified Chinese test font found")
         with tempfile.TemporaryDirectory(dir=ROOT / "target") as temporary:
             root = Path(temporary)
             source = root / harness.name
@@ -146,13 +154,23 @@ class WindowsLoaderTest(unittest.TestCase):
                 )
                 result = BRIDGE.prepare(request)
                 self.assertEqual(result, BRIDGE.prepare(request))
-                (root / "output" / "sjis_ext.bin").write_bytes(bytes([0xD9, 0x8F, 0x14, 0x20]))
                 output = root / "output" / source.name
+                mapping = output.parent / "sjis_ext.bin"
+                mapping.write_bytes("这—".encode("utf-16-le"))
                 self.assertFalse(result["runtimeTested"])
                 self.assertEqual(source.read_bytes(), data)
-                process = subprocess.run([str(output), "imports", "replace", face],
-                                         cwd=root / "output", capture_output=True, timeout=45)
-                self.assertEqual(process.returncode, 0, (process.stdout + process.stderr).decode(errors="replace"))
+                command = [str(output), "imports", "replace", face]
+                process = subprocess.run(command, cwd=output.parent, capture_output=True,
+                                         encoding="utf-8", errors="replace", timeout=45)
+                self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+
+                for wrong_mapping in ("", "AB"):
+                    with self.subTest(mapping=wrong_mapping):
+                        mapping.write_bytes(wrong_mapping.encode("utf-16-le"))
+                        process = subprocess.run(command, cwd=output.parent, capture_output=True,
+                                                 encoding="utf-8", errors="replace", timeout=45)
+                        self.assertNotEqual(process.returncode, 0, process.stdout + process.stderr)
+                        self.assertIn("for —", process.stderr)
             finally:
                 BRIDGE.__file__ = old_file
 

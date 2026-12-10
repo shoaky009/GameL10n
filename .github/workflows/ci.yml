@@ -127,6 +127,9 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      GDIBRIDGE_TEST_FONT: target/tmp/gdi-bridge-ci/NotoSansSC-VF.ttf
+      GDIBRIDGE_TEST_FACE: Noto Sans SC
     steps:
       - uses: actions/checkout@v7
 
@@ -165,6 +168,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native parser verification failed.' }
           ./scripts/build-fontbridge.ps1 -Test
 
+      - name: Test native GDI bridge
+        run: |
+          $pins = Get-Content -LiteralPath third_party/qlie-fonts/sources.json -Raw | ConvertFrom-Json
+          $font = $pins.files.'NotoSansSC-VF.ttf'
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $env:GDIBRIDGE_TEST_FONT) | Out-Null
+          Invoke-WebRequest -Uri "$($pins.rawBaseUrl)/$($pins.revision)/$($font.path)" -OutFile $env:GDIBRIDGE_TEST_FONT
+          if ((Get-FileHash -LiteralPath $env:GDIBRIDGE_TEST_FONT -Algorithm SHA256).Hash -ne $font.sha256) {
+            throw 'GDI bridge test font SHA-256 mismatch.'
+          }
+          ./scripts/build-gdibridge.ps1 -Test -TestFont $env:GDIBRIDGE_TEST_FONT -TestFace $env:GDIBRIDGE_TEST_FACE
+
       - name: Check Rust code
         run: |
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -184,6 +198,8 @@ jobs:
         run: cargo test --manifest-path tools/GameL10n.ToolRunner/Cargo.toml --target-dir target/tool-runner --locked
 
       - name: Test Python components
+        env:
+          GDIBRIDGE_TEST_EXE: target/gdibridge/Release/GdiBridgeTests.exe
         run: ./scripts/run-dev.cmd .\target\runtime\python\python.exe -I -X utf8 -m unittest discover -s crates/engines/python -p 'test_*.py'
 
       - name: Test NativeAOT parser regressions

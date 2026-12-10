@@ -48,6 +48,7 @@ pub const ETO_PDY: UINT = 0x2000;
 pub const GGO_METRICS: UINT = 0;
 pub const GGO_GRAY8_BITMAP: UINT = 6;
 pub const GGO_GLYPH_INDEX: UINT = 0x0080;
+pub const GGI_MARK_NONEXISTING_GLYPHS: DWORD = 1;
 pub const GDI_ERROR: DWORD = 0xFFFF_FFFF;
 pub const TRANSPARENT: i32 = 1;
 pub const PS_SOLID: i32 = 0;
@@ -108,14 +109,14 @@ pub struct RECT {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct POINT {
     pub x: i32,
     pub y: i32,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GLYPHMETRICS {
     pub gmBlackBoxX: UINT,
     pub gmBlackBoxY: UINT,
@@ -351,6 +352,13 @@ unsafe extern "system" {
     pub fn DeleteObject(object: HGDIOBJ) -> BOOL;
     pub fn GetTextFaceW(dc: HDC, count: i32, name: *mut u16) -> i32;
     pub fn GetTextMetricsW(dc: HDC, metrics: *mut TEXTMETRICW) -> BOOL;
+    pub fn GetGlyphIndicesW(
+        dc: HDC,
+        text: *const u16,
+        count: i32,
+        indices: *mut u16,
+        flags: DWORD,
+    ) -> DWORD;
     pub fn CreateDIBSection(
         dc: HDC,
         info: *const BITMAPINFOHEADER,
@@ -362,6 +370,7 @@ unsafe extern "system" {
     pub fn BeginPath(dc: HDC) -> BOOL;
     pub fn EndPath(dc: HDC) -> BOOL;
     pub fn StrokeAndFillPath(dc: HDC) -> BOOL;
+    pub fn GdiFlush() -> BOOL;
     pub fn CreatePen(style: i32, width: i32, color: COLORREF) -> HPEN;
     pub fn CreateSolidBrush(color: COLORREF) -> HBRUSH;
     pub fn SetBkMode(dc: HDC, mode: i32) -> i32;

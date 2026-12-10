@@ -2,6 +2,7 @@
 //! Independent Windows loader and GDI rendering checks for `GameL10n.GdiBridge`.
 
 use std::ffi::{CStr, c_void};
+use std::mem::MaybeUninit;
 use std::ptr::{null, null_mut};
 
 #[path = "../src/ffi.rs"]
@@ -195,6 +196,24 @@ fn count_lit_pixels(bits: *const u8, width: i32, height: i32) -> usize {
         .count()
 }
 
+unsafe fn draw_outline(
+    dc: HDC,
+    bits: *mut u8,
+    canvas_bytes: usize,
+    label: char,
+    draw_text: impl FnOnce() -> BOOL,
+) {
+    // SAFETY: The caller supplies the DIB selected into dc and its exact byte length.
+    unsafe {
+        std::ptr::write_bytes(bits, 0, canvas_bytes);
+        assert!(BeginPath(dc) != 0);
+        assert!(draw_text() != 0, "text drawing failed for {label}");
+        assert!(EndPath(dc) != 0);
+        assert!(StrokeAndFillPath(dc) != 0);
+        assert!(GdiFlush() != 0);
+    }
+}
+
 fn run_check(api: Api, scenario: &str, expected_face: &str) {
     unsafe {
         let dc = CreateCompatibleDC(null_mut());
@@ -215,24 +234,28 @@ fn run_check(api: Api, scenario: &str, expected_face: &str) {
         let expected_resolved = resolved_face(dc, expected_face);
         let old = SelectObject(dc, hf_bold);
         let actual_face = selected_face(dc);
-        let mut tm_bold = TEXTMETRICW::default();
-        assert!(GetTextMetricsW(dc, &mut tm_bold) != 0);
-        if scenario == "replace" {
-            assert!(
-                actual_face.eq_ignore_ascii_case(&expected_resolved),
-                "expected face {expected_resolved:?}, got {actual_face:?}"
-            );
-            assert!(
-                tm_bold.tmWeight >= 600,
-                "expected bold weight preserved (>=600), got {}",
-                tm_bold.tmWeight
-            );
-        } else if scenario == "unmatched" {
+        if scenario == "unmatched" {
             assert!(
                 !actual_face.eq_ignore_ascii_case(&expected_resolved),
                 "unmatched face should not be replaced: got {actual_face:?}"
             );
+            let _ = SelectObject(dc, old);
+            DeleteObject(hf_bold);
+            DeleteDC(dc);
+            return;
         }
+        assert_eq!(scenario, "replace", "unsupported test scenario");
+        let mut tm_bold = TEXTMETRICW::default();
+        assert!(GetTextMetricsW(dc, &mut tm_bold) != 0);
+        assert!(
+            actual_face.eq_ignore_ascii_case(&expected_resolved),
+            "expected face {expected_resolved:?}, got {actual_face:?}"
+        );
+        assert!(
+            tm_bold.tmWeight >= 600,
+            "expected bold weight preserved (>=600), got {}",
+            tm_bold.tmWeight
+        );
 
         // Also check CreateFontA, CreateFontW, CreateFontIndirectW preserve requested weight.
         let hf_normal = (api.create_font_a)(
@@ -255,16 +278,14 @@ fn run_check(api: Api, scenario: &str, expected_face: &str) {
         let _ = SelectObject(dc, hf_normal);
         let mut tm_normal = TEXTMETRICW::default();
         assert!(GetTextMetricsW(dc, &mut tm_normal) != 0);
-        if scenario == "replace" {
-            assert!(
-                selected_face(dc).eq_ignore_ascii_case(&expected_resolved),
-                "CreateFontA did not replace face"
-            );
-            assert!(
-                tm_normal.tmWeight <= 500 || tm_bold.tmWeight >= tm_normal.tmWeight,
-                "normal weight unexpectedly exceeded bold"
-            );
-        }
+        assert!(
+            selected_face(dc).eq_ignore_ascii_case(&expected_resolved),
+            "CreateFontA did not replace face"
+        );
+        assert!(
+            tm_normal.tmWeight <= 500 || tm_bold.tmWeight >= tm_normal.tmWeight,
+            "normal weight unexpectedly exceeded bold"
+        );
         let wide_alias = wide("BridgeAlias");
         let hf_w = (api.create_font_w)(
             -48,
@@ -296,10 +317,10 @@ fn run_check(api: Api, scenario: &str, expected_face: &str) {
         // Switch back to the 120px bold font for outline single-char rendering tests.
         let _ = SelectObject(dc, hf_bold);
 
-        // 2. Reproduce OutlineFontTexture::DrawChar (BeginPath + TextOutA per char at x=-(origin.x - border/2))
-        //    on the exact sentence that VNTextProxy broke: "——我正站在人生的岔路口上。"
-        //    Tunnel slot 0 = (0x81, 0x01) -> '这' (U+8FD9); slot 1 = (0x81, 0x02) -> '—' (U+2014).
-        let (bmp, bits) = make_dib(dc, 160, 160);
+        // 2. Reproduce per-glyph outline rendering with the reported sentence and a tunneled Han character.
+        const CANVAS_SIZE: i32 = 160;
+        let canvas_bytes = (CANVAS_SIZE * CANVAS_SIZE * 4) as usize;
+        let (bmp, bits) = make_dib(dc, CANVAS_SIZE, CANVAS_SIZE);
         let old_bmp = SelectObject(dc, bmp);
         let pen = CreatePen(PS_SOLID, 12, 0x0000_FF00);
         let brush = CreateSolidBrush(0x0000_00FF);
@@ -309,70 +330,121 @@ fn run_check(api: Api, scenario: &str, expected_face: &str) {
         SetTextColor(dc, 0x00FF_FFFF);
         let mat = identity_mat2();
 
-        // Sequence matching rec[3] (with '这' tunnel char + CP932 chars including '的','岔','路','口'):
-        let sequence: &[(&str, [u8; 2])] = &[
-            ("这", [0x81, 0x01]), // tunnel slot 0
-            ("—", [0x81, 0x02]),  // tunnel slot 1
-            ("我", [0x89, 0xe4]),
-            ("正", [0x90, 0xb3]),
-            ("在", [0x8d, 0xdd]),
-            ("人", [0x90, 0x6c]),
-            ("生", [0x90, 0xb6]),
-            ("的", [0x93, 0x49]),
-            ("岔", [0x9b, 0xa9]),
-            ("路", [0x98, 0x48]),
-            ("口", [0x8c, 0xfb]),
-            ("上", [0x8f, 0xe3]),
+        let sequence = [
+            ('—', [0x81, 0x02]),
+            ('—', [0x81, 0x02]),
+            ('我', [0x89, 0xe4]),
+            ('正', [0x90, 0xb3]),
+            ('站', [0xe2, 0x8b]),
+            ('在', [0x8d, 0xdd]),
+            ('人', [0x90, 0x6c]),
+            ('生', [0x90, 0xb6]),
+            ('的', [0x93, 0x49]),
+            ('岔', [0x9b, 0xa9]),
+            ('路', [0x98, 0x48]),
+            ('口', [0x8c, 0xfb]),
+            ('上', [0x8f, 0xe3]),
+            ('。', [0x81, 0x42]),
+            ('这', [0x81, 0x01]),
         ];
 
         for (label, bytes) in sequence {
+            let unit = u16::try_from(u32::from(label)).expect("fixture character must fit a WCHAR");
+            let mut glyph_index = u16::MAX;
+            let glyph_count =
+                GetGlyphIndicesW(dc, &unit, 1, &mut glyph_index, GGI_MARK_NONEXISTING_GLYPHS);
+            assert_eq!(glyph_count, 1, "GetGlyphIndicesW failed for {label}");
+            assert_ne!(glyph_index, u16::MAX, "test font lacks {label}");
+
             let uchar = ((bytes[0] as UINT) << 8) | (bytes[1] as UINT);
             let mut gm = GLYPHMETRICS::default();
-            let res = (api.get_glyph_outline_a)(dc, uchar, GGO_METRICS, &mut gm, 0, null_mut(), &mat);
-            assert_ne!(res, GDI_ERROR, "GetGlyphOutlineA metrics failed for {label}");
-            assert!(gm.gmCellIncX > 0, "zero advance for {label}");
+            let res =
+                (api.get_glyph_outline_a)(dc, uchar, GGO_METRICS, &mut gm, 0, null_mut(), &mat);
+            assert_ne!(
+                res, GDI_ERROR,
+                "GetGlyphOutlineA metrics failed for {label}"
+            );
+            let mut expected_gm = GLYPHMETRICS::default();
+            let res = GetGlyphOutlineW(
+                dc,
+                unit.into(),
+                GGO_METRICS,
+                &mut expected_gm,
+                0,
+                null_mut(),
+                &mat,
+            );
+            assert_ne!(
+                res, GDI_ERROR,
+                "GetGlyphOutlineW metrics failed for {label}"
+            );
+            assert_eq!(gm, expected_gm, "outline metrics differ for {label}");
 
             let x = -(gm.gmptGlyphOrigin.x - 6);
             let y = -(tm_bold.tmAscent - gm.gmptGlyphOrigin.y - 6);
-            std::ptr::write_bytes(bits, 0, 160 * 160 * 4);
-            assert!(BeginPath(dc) != 0);
-            assert!(
-                (api.text_out_a)(dc, x, y, bytes.as_ptr(), 2) != 0,
-                "TextOutA failed for {label}"
-            );
-            assert!(EndPath(dc) != 0);
-            assert!(StrokeAndFillPath(dc) != 0);
-            let lit = count_lit_pixels(bits, 160, 160);
+            draw_outline(dc, bits, canvas_bytes, label, || {
+                (api.text_out_a)(dc, x, y, bytes.as_ptr(), 2)
+            });
+            let actual = std::slice::from_raw_parts(bits, canvas_bytes).to_vec();
+            draw_outline(dc, bits, canvas_bytes, label, || {
+                TextOutW(dc, x, y, &unit, 1)
+            });
+            let lit = count_lit_pixels(bits, CANVAS_SIZE, CANVAS_SIZE);
             assert!(
                 lit > 50,
-                "character {label} rendered blank (lit={lit}, x={x}, y={y})"
+                "Unicode reference rendered blank for {label} (lit={lit}, x={x}, y={y})"
             );
+            let expected = std::slice::from_raw_parts(bits, canvas_bytes);
+            assert!(actual == expected, "outline pixels differ for {label}");
         }
 
         // 3. Test ExtTextOutA (with and without lpDx) on a mixed tunnel + CP932 string.
-        let mixed: [u8; 8] = [0x81, 0x01, 0x90, 0x6c, 0x9b, 0xa9, 0x98, 0x48]; // "这人岔路"
+        let mixed: [u8; 8] = [0x81, 0x01, 0x90, 0x6c, 0x9b, 0xa9, 0x98, 0x48];
+        let mixed_wide: Vec<_> = "这人岔路".encode_utf16().collect();
         let _ = SelectObject(dc, hf_normal);
-        std::ptr::write_bytes(bits, 0, 160 * 160 * 4);
-        assert!(
-            (api.ext_text_out_a)(dc, 4, 4, 0, null(), mixed.as_ptr(), mixed.len() as UINT, null()) != 0
-        );
-        assert!(count_lit_pixels(bits, 160, 160) > 50, "ExtTextOutA rendered blank");
-
-        let dx_vals: [i32; 8] = [36, 0, 36, 0, 36, 0, 36, 0];
-        std::ptr::write_bytes(bits, 0, 160 * 160 * 4);
-        assert!(
-            (api.ext_text_out_a)(
-                dc,
-                4,
-                4,
-                0,
-                null(),
-                mixed.as_ptr(),
-                mixed.len() as UINT,
-                dx_vals.as_ptr()
-            ) != 0
-        );
-        assert!(count_lit_pixels(bits, 160, 160) > 50, "ExtTextOutA with lpDx rendered blank");
+        let ansi_spacing = [36, 0, 36, 0, 36, 0, 36, 0];
+        let wide_spacing = [36, 36, 36, 36];
+        for (ansi_dx, wide_dx) in [
+            (null(), null()),
+            (ansi_spacing.as_ptr(), wide_spacing.as_ptr()),
+        ] {
+            std::ptr::write_bytes(bits, 0, canvas_bytes);
+            assert!(
+                (api.ext_text_out_a)(
+                    dc,
+                    4,
+                    4,
+                    0,
+                    null(),
+                    mixed.as_ptr(),
+                    mixed.len() as UINT,
+                    ansi_dx,
+                ) != 0
+            );
+            assert!(GdiFlush() != 0);
+            let actual = std::slice::from_raw_parts(bits, canvas_bytes).to_vec();
+            std::ptr::write_bytes(bits, 0, canvas_bytes);
+            assert!(
+                ExtTextOutW(
+                    dc,
+                    4,
+                    4,
+                    0,
+                    null(),
+                    mixed_wide.as_ptr(),
+                    mixed_wide.len() as UINT,
+                    wide_dx,
+                ) != 0
+            );
+            assert!(GdiFlush() != 0);
+            assert!(count_lit_pixels(bits, CANVAS_SIZE, CANVAS_SIZE) > 50);
+            let expected = std::slice::from_raw_parts(bits, canvas_bytes);
+            assert!(
+                actual == expected,
+                "ExtTextOutA pixels differ from ExtTextOutW (explicit spacing: {})",
+                !ansi_dx.is_null()
+            );
+        }
 
         // 4. Test GetTextExtentPointA, GetTextExtentPoint32A, GetTextExtentExPointA.
         let mut sz1 = SIZE::default();
@@ -406,7 +478,7 @@ fn run_check(api: Api, scenario: &str, expected_face: &str) {
             partial_dx[(fit - 1) as usize]
         );
         let mut fit_all = 0i32;
-        let mut full_dx = [0i32; 8];
+        let mut full_dx = MaybeUninit::<[i32; 8]>::uninit();
         assert!(
             (api.get_text_extent_ex_point_a)(
                 dc,
@@ -414,11 +486,12 @@ fn run_check(api: Api, scenario: &str, expected_face: &str) {
                 mixed.len() as i32,
                 sz1.cx + 100,
                 &mut fit_all,
-                full_dx.as_mut_ptr(),
+                full_dx.as_mut_ptr().cast(),
                 &mut sz3
             ) != 0
         );
         assert_eq!(fit_all, 8, "all 8 ANSI bytes should fit");
+        let full_dx = full_dx.assume_init();
         assert_eq!(full_dx[7], sz1.cx, "last byte extent must match full width");
 
         // 5. Verify GetGlyphOutlineA grayscale bitmap for tunnel char '这' (0x8101).

@@ -11,6 +11,7 @@
 mod ffi;
 
 use std::ffi::c_void;
+use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, null, null_mut};
 use std::slice;
@@ -1021,11 +1022,10 @@ unsafe extern "system" fn bridge_get_text_extent_ex_point_a(
                 };
             }
             if !dx.is_null() {
-                let out_dx = slice::from_raw_parts_mut(dx, bytes.len());
+                // The caller supplies writable space and may leave its elements uninitialized.
+                let out_dx = slice::from_raw_parts_mut(dx.cast::<MaybeUninit<i32>>(), bytes.len());
                 for (&extent, &(start, end)) in wide_dx.iter().zip(&spans) {
-                    for slot in &mut out_dx[start..end] {
-                        *slot = extent;
-                    }
+                    out_dx[start..end].fill(MaybeUninit::new(extent));
                 }
             }
         }
