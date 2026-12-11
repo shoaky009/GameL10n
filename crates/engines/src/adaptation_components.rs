@@ -320,6 +320,15 @@ fn catalog() -> Result<Vec<Component>, EngineError> {
     ))?)
 }
 
+pub(crate) fn prepared_asset_hash(component: &str, name: &str) -> Result<String, EngineError> {
+    let components = catalog()?;
+    find(&components, component)?
+        .prepared_assets
+        .get(name)
+        .map(|pin| pin.sha256.clone())
+        .ok_or_else(|| EngineError::Protocol(format!("组件未登记固定文件 {name}")))
+}
+
 pub(super) fn partial_build_opportunity(
     package_files: &BTreeMap<String, String>,
     family_key: &str,

@@ -259,10 +259,10 @@ component MainContent inherits FocusScope {
                             project-actions := HorizontalLayout { spacing: 6px; horizontal-stretch: 0; alignment: center;
                                 if App.has-launch-path: ActionButton {
                                     text: "启动游戏"; icon: "play";
-                                    primary: App.project-completed && !App.busy;
+                                    primary: App.project-completed && !App.busy && !App.patch-installed-adapter-outdated;
                                     compact: true;
                                     enabled: !App.busy && App.launch-can-run;
-                                    tooltip: App.launch-can-run ? App.launch-summary : App.launch-reason;
+                                    tooltip: !App.launch-can-run ? App.launch-reason : App.patch-installed-adapter-outdated ? "当前装的是旧补丁" : App.launch-summary;
                                     clicked => { App.action("launch-game", ""); }
                                 }
                                 ActionButton {
@@ -307,7 +307,7 @@ component MainContent inherits FocusScope {
                         HorizontalLayout { spacing: 4px;
                             TabItem { text: "识别与适配"; icon: "search"; selected: App.tab == 0; has-indicator: App.recognition-running || App.recognition-failure-message != ""; indicator-color: App.recognition-failure-message != "" ? Theme.error : Theme.accent; clicked => { App.action("tab", "0"); } }
                             TabItem { text: "翻译与校对"; icon: "languages"; selected: App.tab == 1; has-indicator: App.preview-translation-running || App.editor-dirty; indicator-color: App.editor-dirty ? Theme.pending : Theme.accent; clicked => { App.action("tab", "1"); } }
-                            TabItem { text: "补丁与验证"; icon: "package"; selected: App.tab == 2; has-indicator: App.patch-path != "" || App.patch-pending-changes > 0; indicator-color: App.patch-pending-changes > 0 || App.patch-latest-not-installed ? Theme.pending : Theme.success; clicked => { App.action("tab", "2"); } }
+                            TabItem { text: "补丁与验证"; icon: "package"; selected: App.tab == 2; has-indicator: App.patch-path != "" || App.patch-pending-changes > 0 || App.patch-installed-adapter-outdated; indicator-color: App.patch-pending-changes > 0 || App.patch-latest-not-installed || App.patch-adapter-rebuild-needed ? Theme.pending : Theme.success; clicked => { App.action("tab", "2"); } }
                             TabItem { text: "项目设置"; icon: "settings"; selected: App.tab == 3; clicked => { App.action("tab", "3"); } }
                             Rectangle { horizontal-stretch: 1; }
                         }

@@ -67,6 +67,7 @@ export component DialogLayer inherits FocusScope {
                 if App.modal == "install": VerticalLayout { spacing: 8px;
                     Label { text: App.patch-summary; }
                     ReportText { text: App.project-path; accessible-label: "安装位置"; }
+                    if App.patch-adapter-rebuild-needed: Caption { text: "适配器已更新。试用修复效果前请重新生成补丁。"; color: Theme.pending; }
                     Caption { text: "请先关闭游戏及补丁启动器。安装时会按需将原文件备份为 .bak。"; }
                     if App.warnings != "": ScrollView {
                         height: min(140px, install-warnings.preferred-height);
@@ -695,8 +696,13 @@ export component DialogLayer inherits FocusScope {
                         enabled: (!App.busy && App.recognition != "") || App.translation-preview;
                         clicked => { App.modal = ""; App.action("translate", "force-all"); }
                     }
+                    if App.modal == "launch-old-patch": ActionButton {
+                        text: "前往补丁页"; icon: "package"; primary: true;
+                        clicked => { App.modal = ""; App.action("tab", "2"); }
+                    }
                     if !root.readonly-modal && (App.modal != "terminology-extract" || App.terminology-candidates.length > 0): ActionButton {
                         text: App.modal == "launch" && App.launch-conflict-revision != "" ? "确认覆盖"
+                            : App.modal == "launch-old-patch" ? "仍用旧补丁启动"
                             : App.modal == "resume-translation" ? "继续上次翻译"
                             : App.modal == "full-translate-prompt" ? "开始全量翻译并安装补丁"
                             : App.modal == "install" ? "安装补丁"
@@ -722,7 +728,7 @@ export component DialogLayer inherits FocusScope {
                             && ((App.modal != "install" && App.modal != "install-overwrite") || App.can-install-patch)
                             && (App.modal != "project-adapter" || (App.adapter-index >= 0 && App.adapter-index < App.adapter-keys.length && !App.busy && !App.review-running))
                             && (App.modal != "cleanup" || (!App.cleanup-loading && App.cleanup-selected));
-                        primary: !root.destructive-confirm;
+                        primary: !root.destructive-confirm && App.modal != "launch-old-patch";
                         danger-solid: root.destructive-confirm;
                         clicked => {
                             if App.modal == "project-adapter" {

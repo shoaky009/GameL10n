@@ -45,6 +45,7 @@ pub mod modal {
     pub const API: &str = "api";
     pub const API_DELETE: &str = "api-delete";
     pub const LAUNCH: &str = "launch";
+    pub const LAUNCH_OLD_PATCH: &str = "launch-old-patch";
     pub const ADAPT: &str = "adapt";
     pub const PATCH_REPAIR: &str = "patch-repair";
     pub const PROJECT_ADAPTER: &str = "project-adapter";

@@ -749,6 +749,8 @@ async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError>
         a.set_patch_install_state(patch_install::NOT_INSTALLED);
         a.set_patch_install_summary("".into());
         a.set_patch_latest_not_installed(false);
+        a.set_patch_adapter_rebuild_needed(false);
+        a.set_patch_installed_adapter_outdated(false);
         a.set_patch_pending_changes(0);
         a.set_patch_diff_against_installed(false);
         a.set_patch_diff_summary("".into());
@@ -760,6 +762,7 @@ async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError>
         if matches!(
             a.get_modal().as_str(),
             modal::INSTALL
+                | modal::LAUNCH_OLD_PATCH
                 | modal::ADAPT
                 | modal::PATCH_REPAIR
                 | modal::PROJECT_ADAPTER
@@ -1767,7 +1770,9 @@ fn format_install_summary(status: &gamel10n_core::ProjectPatchStatus) -> (i32, S
                     .format("%Y-%m-%d %H:%M");
                 parts.push(format!("安装于 {local}"));
             }
-            if !status.latest_not_installed
+            if status.installed_matches_current_adapter == Some(false) {
+                parts.push("由旧适配器生成".into());
+            } else if !status.latest_not_installed
                 && status.diff_against_installed
                 && status
                     .translation_diff
@@ -1795,6 +1800,9 @@ pub async fn refresh_patch(ctx: &Context, id: &str) -> Result<(), CoreError> {
         .is_some_and(|p| ProjectLibraryState::from_extra(&p.extra).is_completed(&p.extra));
     let (install_state, install_summary) = format_install_summary(&status);
     let latest_not_installed = status.latest_not_installed;
+    let installed_adapter_outdated = status.installed_matches_current_adapter == Some(false);
+    let adapter_rebuild_needed = status.latest_matches_current_adapter == Some(false)
+        || (installed_adapter_outdated && status.latest_matches_current_adapter != Some(true));
     let diff_against_installed = status.diff_against_installed;
     let pending_changes = status
         .translation_diff
@@ -1822,6 +1830,8 @@ pub async fn refresh_patch(ctx: &Context, id: &str) -> Result<(), CoreError> {
         a.set_patch_install_state(install_state);
         a.set_patch_install_summary(install_summary.into());
         a.set_patch_latest_not_installed(latest_not_installed);
+        a.set_patch_adapter_rebuild_needed(adapter_rebuild_needed);
+        a.set_patch_installed_adapter_outdated(installed_adapter_outdated);
         a.set_patch_diff_against_installed(diff_against_installed);
         a.set_patch_pending_changes(pending_changes.min(i32::MAX as usize) as i32);
         a.set_patch_diff_invalid(diff_invalid.min(i32::MAX as usize) as i32);

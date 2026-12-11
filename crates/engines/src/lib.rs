@@ -15,6 +15,7 @@ pub mod python;
 mod reference_knowledge;
 mod research;
 pub mod review;
+mod runtime_migration;
 pub mod service;
 mod source;
 mod tool_activity;
@@ -30,6 +31,7 @@ pub use adaptation::{AdaptationLimits, AdaptationRequest, AdaptationResult, Adap
 pub use discovery::{AdapterHandle, PackageManifest};
 pub use patch_diagnostic::PatchFailureEvidence;
 pub use process::ToolProcess;
+pub use runtime_migration::retired_patch_runtime_files;
 pub use service::{
     BuiltinAdapterProbeObservation, DiscoveryResult, EngineProgress, EngineService,
     GeneratedAdapterReuseFailure, ProgressCallback, SharedHelperDir, VerificationResult,

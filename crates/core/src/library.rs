@@ -13,7 +13,9 @@ use serde_json::Value;
 
 use crate::{
     AppEvent, Application, CoreError, GameProject,
+    adapter_feedback::current_adapter,
     application::resolve_relative,
+    catalog::AdapterVersion,
     engine_tasks::{LATEST_PATCH_RESULT_FILE, PATCH_RESULT_SUFFIX, PatchResult},
     patching::{PATCHES_DIR, PatchInstaller, RuntimeTestRecord, TEST_STATUS_PASSED},
     projects::extraction_coverage_pending,
@@ -172,6 +174,10 @@ pub struct ProjectPatchStatus {
     pub latest: Option<PatchResult>,
     pub latest_runtime: Option<RuntimeTestRecord>,
     pub installed: InstalledPatchInfo,
+    /// Whether the latest build used the project's current adapter, when both identities are known.
+    pub latest_matches_current_adapter: Option<bool>,
+    /// Whether the installed build used the project's current adapter, when both identities are known.
+    pub installed_matches_current_adapter: Option<bool>,
     pub translation_diff: Option<PatchTranslationDiff>,
     /// True when `translation_diff` compares current translations against the installed patch;
     /// false when comparing against the latest built patch (not yet installed).
@@ -209,6 +215,21 @@ fn read_patch_by_id_sync(root: &Path, patch_id: &str) -> Option<PatchResult> {
     let mut result: PatchResult = read_json(&result_path).ok()?;
     result.patch_directory = directory;
     Some(result)
+}
+
+fn patch_matches_current_adapter(
+    current: &AdapterVersion,
+    patch: Option<&PatchResult>,
+) -> Option<bool> {
+    let adapter = AdapterVersion::deserialize(patch?.extra.get("adapterVersionRef")?).ok()?;
+    if current.adapter_id.is_empty()
+        || current.version.is_empty()
+        || adapter.adapter_id.is_empty()
+        || adapter.version.is_empty()
+    {
+        return None;
+    }
+    Some(&adapter == current)
 }
 
 /// Immutable effective texts recorded for a patch. Copied aliases count as changes
@@ -277,7 +298,7 @@ fn legacy_patch_text_policy(
     if let Some(policy) = PatchTextPolicy::for_adapter_id(id) {
         return policy;
     }
-    if let Some(current) = crate::adapter_feedback::current_adapter(&project.extra)
+    if let Some(current) = current_adapter(&project.extra)
         && let Some(engine_id) = project
             .extra
             .get("analysis")
@@ -535,6 +556,13 @@ impl ProjectPatchStatus {
         });
         let (installed, installed_patch) =
             inspect_installed_patch(root, &project.game_directory, latest.as_ref());
+        let current = current_adapter(&project.extra);
+        let latest_matches_current_adapter = current
+            .as_ref()
+            .and_then(|current| patch_matches_current_adapter(current, latest.as_ref()));
+        let installed_matches_current_adapter = current
+            .as_ref()
+            .and_then(|current| patch_matches_current_adapter(current, installed_patch.as_ref()));
         let (baseline_dir, baseline_patch, diff_against_installed) = match installed.state {
             PatchInstallState::Installed | PatchInstallState::LegacyInstalled => (
                 installed.patch_directory.as_deref(),
@@ -576,6 +604,8 @@ impl ProjectPatchStatus {
             latest,
             latest_runtime,
             installed,
+            latest_matches_current_adapter,
+            installed_matches_current_adapter,
             translation_diff: None,
             diff_against_installed,
             latest_not_installed,
@@ -642,6 +672,26 @@ impl Application {
         let guard = Arc::new(self.lock_project(id).await?);
         self.refresh_library(id, guard, None, LibraryRefresh::PatchDetails)
             .await
+    }
+
+    /// Checks the installed patch's adapter without reading the workbench or translation snapshot.
+    pub async fn installed_patch_matches_current_adapter(
+        &self,
+        id: &str,
+    ) -> Result<Option<bool>, CoreError> {
+        let _guard = self.lock_project(id).await?;
+        let project = self.store.get(id).await?;
+        let Some(current) = current_adapter(&project.extra) else {
+            return Ok(None);
+        };
+        let root = self.project_directory(id)?;
+        Ok(tokio::task::spawn_blocking(move || {
+            let latest = read_latest_patch_sync(&root);
+            let (_, installed) =
+                inspect_installed_patch(&root, &project.game_directory, latest.as_ref());
+            patch_matches_current_adapter(&current, installed.as_ref())
+        })
+        .await?)
     }
 
     /// Hold the same project lock while reading the workbench, installation receipt and saved
@@ -791,7 +841,7 @@ mod tests {
     use crate::{
         ToolPaths,
         engine_tasks::{PATCH_TEXTS_SUFFIX, PatchResult},
-        patching::{MANIFEST_FILENAME, PAYLOAD_DIRECTORY, PatchFile, PatchManifest},
+        patching::{MANIFEST_FILENAME, PAYLOAD_DIRECTORY, PatchFile, PatchManifest, build_manifest},
     };
     use gamel10n_translation::{
         TranslationUnit,
@@ -946,6 +996,75 @@ mod tests {
             .collect();
         // Order: pinned (game-b) -> unpinned in-progress (game-a) -> unpinned completed (game-c) -> archived (game-d).
         assert_eq!(ordered, vec![ids[1].clone(), ids[0].clone(), ids[2].clone(), ids[3].clone()]);
+    }
+
+    #[tokio::test]
+    async fn project_patch_status_tracks_adapter_changes_through_rebuild_and_install() {
+        let temporary = tempfile::tempdir().unwrap();
+        let game = temporary.path().join("game");
+        fs::create_dir(&game).unwrap();
+        fs::write(game.join("script.txt"), b"original").unwrap();
+        let app = Application::open(temporary.path().join("data"), &ToolPaths::new("missing"))
+            .await
+            .unwrap();
+        let mut project = app.add_project(&game).await.unwrap();
+        let root = app.project_directory(&project.id).unwrap();
+        let latest_result = root.join(LATEST_PATCH_RESULT_FILE);
+
+        let build_patch = |version: &str| {
+            let patch_id = format!("patch-{version}");
+            let relative = PathBuf::from(PATCHES_DIR).join(&patch_id);
+            let patch = root.join(&relative);
+            let payload = patch.join(PAYLOAD_DIRECTORY);
+            fs::create_dir_all(&payload).unwrap();
+            fs::write(payload.join("script.txt"), version).unwrap();
+            let manifest = build_manifest(&patch, &BTreeMap::new()).unwrap();
+            write_json(&patch.join(MANIFEST_FILENAME), &manifest).unwrap();
+            let result = json!({
+                "patchDirectory": relative,
+                "adapterVersionRef": { "adapterId": "engine.fixture", "version": version },
+            });
+            write_json(
+                &root.join(PATCHES_DIR).join(format!("{patch_id}{PATCH_RESULT_SUFFIX}")),
+                &result,
+            )
+            .unwrap();
+            write_json(&latest_result, &result).unwrap();
+        };
+
+        build_patch("v1");
+        app.install_patch(&project.id).await.unwrap();
+        let unknown = app.project_patch_status(&project.id).await.unwrap();
+        assert_eq!(unknown.installed_matches_current_adapter, None);
+
+        project = app.open_project(&project.id).await.unwrap();
+        project.extra.insert(
+            "analysis".into(),
+            json!({ "adapterId": "engine.fixture", "adapterVersion": "v2" }),
+        );
+        app.store.save(&project).await.unwrap();
+        let stale = app.project_patch_status(&project.id).await.unwrap();
+        assert_eq!(stale.latest_matches_current_adapter, Some(false));
+        assert_eq!(stale.installed_matches_current_adapter, Some(false));
+        assert!(!stale.latest_not_installed);
+        assert_eq!(
+            app.installed_patch_matches_current_adapter(&project.id).await.unwrap(),
+            Some(false)
+        );
+
+        build_patch("v2");
+        let rebuilt = app.project_patch_status(&project.id).await.unwrap();
+        assert_eq!(rebuilt.latest_matches_current_adapter, Some(true));
+        assert_eq!(rebuilt.installed_matches_current_adapter, Some(false));
+        assert!(rebuilt.latest_not_installed);
+
+        app.install_patch(&project.id).await.unwrap();
+        let current = app.project_patch_status(&project.id).await.unwrap();
+        assert_eq!(current.installed_matches_current_adapter, Some(true));
+        assert_eq!(
+            app.installed_patch_matches_current_adapter(&project.id).await.unwrap(),
+            Some(true)
+        );
     }
 
     #[tokio::test]

@@ -30,6 +30,8 @@
 
 将返回清单中的原名 EXE、`GameL10n.GdiBridge.dll`、`GameL10n.GdiBridge.ini`、`GameL10n.GdiBridge.LICENSE` 和可选私有字体一并纳入补丁；`sjis_ext.bin` 仍由适配器通过 `sjis-tunnel` 生成到 EXE 同目录，字体许可另行随补丁附带。
 
+安装完整的 GDI 桥接补丁时，如果同目录的官方 VNTextProxy `winmm.dll` 由本项目安装补丁时新增，且文件哈希仍与安装记录一致，安装器会移除它。文件后来发生改动时，安装器会报告冲突，供用户检查后重试。
+
 支持重定向的 `GDI32.dll` 入口：`CreateFontA`、`CreateFontIndirectA`、`CreateFontW`、`CreateFontIndirectW`、`TextOutA`、`ExtTextOutA`、`GetGlyphOutlineA`、`GetTextExtentPointA`、`GetTextExtentPoint32A`、`GetTextExtentExPointA`。`matchFace` 留空表示替换全部创建字体；`weight` 为 `0` 表示保留原字重。不支持动态/延迟导入、签名/CLR 程序、x64、Direct2D 或 GDI+。[组件实现](../../../adapters/components/shared/gdi_text_bridge.py) · [Windows 桥接实现](../../../tools/GameL10n.GdiBridge)
 
 ## 构建

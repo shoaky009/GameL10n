@@ -223,19 +223,44 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             clear_error(ctx, &input.project_id);
         }
         "launch-game" => {
-            let pid = ctx.app().await.launch_game(&input.project_id).await?;
-            let id = input.project_id.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_project_id().as_str() == id {
-                    app.set_error("".into());
-                    app.set_activity(format!("已发起游戏启动（PID {pid}）。").into());
-                }
-            });
+            let app = ctx.app().await;
+            if app
+                .installed_patch_matches_current_adapter(&input.project_id)
+                .await?
+                == Some(false)
+            {
+                let id = input.project_id.clone();
+                ctx.update(move |ui| {
+                    let app = ui.global::<App>();
+                    if app.get_project_id().as_str() == id {
+                        app.set_modal_title("当前装的是旧补丁".into());
+                        app.set_modal_message(
+                            "当前已安装的补丁由旧适配器生成。请在「补丁与验证」更新补丁后再验证修复效果。".into(),
+                        );
+                        app.set_modal(modal::LAUNCH_OLD_PATCH.into());
+                    }
+                });
+                return Ok(true);
+            }
+            launch_game(ctx, &input.project_id).await?;
         }
+        "launch-old-patch" => launch_game(ctx, &input.project_id).await?,
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+async fn launch_game(ctx: &Context, id: &str) -> Result<(), CoreError> {
+    let pid = ctx.app().await.launch_game(id).await?;
+    let id = id.to_owned();
+    ctx.update(move |ui| {
+        let app = ui.global::<App>();
+        if app.get_project_id().as_str() == id {
+            app.set_error("".into());
+            app.set_activity(format!("已发起游戏启动（PID {pid}）。").into());
+        }
+    });
+    Ok(())
 }
 
 fn clear_error(ctx: &Context, id: &str) {

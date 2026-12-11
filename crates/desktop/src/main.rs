@@ -856,6 +856,7 @@ async fn dispatch(ctx: &Context, action: &str, input: &UiInput) -> Result<(), Co
                     "launch-save"
                 }
             }
+            modal::LAUNCH_OLD_PATCH => "launch-old-patch",
             modal::ADAPT | modal::PATCH_REPAIR => "adapt",
             modal::FULL_TRANSLATE_PROMPT => {
                 confirmed.argument = "full-install".into();

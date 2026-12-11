@@ -458,6 +458,16 @@ impl PatchInstaller {
         }
         let switching_overlay = manifest.mode == BuildMode::Overlay
             || journal.extra.get("patchMode").and_then(Value::as_str) == Some("overlay");
+        if !switching_overlay {
+            let replaced_originals = manifest.files.iter().filter_map(|file| {
+                file.expected_original_sha256
+                    .as_deref()
+                    .filter(|original| !same_hash(Some(original), Some(&file.sha256)))
+                    .map(|_| file.relative_path.as_str())
+            });
+            let retired = gamel10n_engines::retired_patch_runtime_files(&targets, replaced_originals)?;
+            self.retire_replaced_runtime_files(&game, &mut journal, &retired)?;
+        }
         if switching_overlay || !originals_to_restore.is_empty() {
             let restored =
                 self.restore_selected(&game, &mut journal, overwrite_modified, |entry| {
@@ -708,6 +718,54 @@ impl PatchInstaller {
             self.save_journal(&game, &journal)?;
         }
         Ok(result)
+    }
+
+    fn retire_replaced_runtime_files(
+        &self,
+        game: &Path,
+        journal: &mut InstallationJournal,
+        retired: &BTreeMap<String, String>,
+    ) -> Result<(), CoreError> {
+        if retired.is_empty() {
+            return Ok(());
+        }
+        let mut paths = HashSet::new();
+        for entry in &journal.entries {
+            let path = entry.relative_path.replace('\\', "/").to_lowercase();
+            let Some(expected) = retired.get(&path) else {
+                continue;
+            };
+            if entry.original_existed
+                || !same_hash(entry.installed_sha256.as_deref(), Some(expected))
+            {
+                continue;
+            }
+            self.check_cancelled()?;
+            let target = safe_path(game, &entry.relative_path)?;
+            self.report_file("正在校验旧补丁运行文件", &target, &entry.relative_path);
+            if let Some(current) = hash_if_present(&target)?
+                && !same_hash(Some(&current), Some(expected))
+            {
+                return Err(invalid(format!(
+                    "旧运行文件「{}」的内容已发生变化。请检查该文件后再安装补丁。",
+                    entry.relative_path
+                )));
+            }
+            paths.insert(path);
+        }
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let restored = self.restore_selected(game, journal, false, |entry| {
+            paths.contains(&entry.relative_path.replace('\\', "/").to_lowercase())
+        })?;
+        if !restored.conflicts.is_empty() {
+            return Err(invalid(format!(
+                "旧运行文件「{}」的内容已发生变化。请检查这些文件后再安装补丁。",
+                restored.conflicts.join("、")
+            )));
+        }
+        Ok(())
     }
 
     fn restore_selected(
@@ -2142,6 +2200,92 @@ mod tests {
             fs::read(fixture.game.join("unselected.ks")).unwrap(),
             b"translated"
         );
+    }
+
+    #[test]
+    fn retiring_runtime_files_removes_only_known_patch_additions() {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.game.join("original")).unwrap();
+        fs::write(fixture.game.join("original/winmm.dll"), b"game DLL").unwrap();
+        fs::write(fixture.game.join("manual.dll"), b"old proxy").unwrap();
+        fs::create_dir(fixture.payload.join("original")).unwrap();
+        for path in ["winmm.dll", "original/winmm.dll", "other.dll"] {
+            fs::write(fixture.payload.join(path), b"old proxy").unwrap();
+        }
+        build_manifest(&fixture.patch, &BTreeMap::new()).unwrap();
+        fixture
+            .installer
+            .install(&fixture.game, &fixture.patch)
+            .unwrap();
+
+        let mut journal = fixture.installer.read_journal(&fixture.game).unwrap();
+        let retired = ["winmm.dll", "original/winmm.dll", "manual.dll"]
+            .into_iter()
+            .map(|path| (path.into(), hash_text("old proxy")))
+            .collect();
+        fixture
+            .installer
+            .retire_replaced_runtime_files(&fixture.game, &mut journal, &retired)
+            .unwrap();
+        assert!(!fixture.game.join("winmm.dll").exists());
+        for path in ["original/winmm.dll", "manual.dll", "other.dll"] {
+            assert_eq!(fs::read(fixture.game.join(path)).unwrap(), b"old proxy");
+        }
+        let journal = fixture.installer.read_journal(&fixture.game).unwrap();
+        assert!(
+            journal
+                .entries
+                .iter()
+                .all(|entry| entry.relative_path != "winmm.dll")
+        );
+    }
+
+    #[test]
+    fn bridge_installation_stops_if_the_old_proxy_was_edited() {
+        let fixture = Fixture::new();
+        let proxy = fixture.game.join("winmm.dll");
+        fs::write(&proxy, b"external modification").unwrap();
+        let mut entry = fixture.entry();
+        entry.relative_path = "winmm.dll".into();
+        entry.original_existed = false;
+        entry.original_sha256 = None;
+        entry.backup_relative_path = None;
+        entry.installed_sha256 =
+            Some("268f1c4b2fbddd3644cd3705e6bba79448c060ad890c3eb27001e76ac10a5c83".into());
+        entry.pending_sha256 = None;
+        fixture.save_entry(entry);
+        fs::write(fixture.game.join("game.exe"), b"original exe").unwrap();
+        for path in [
+            "game.exe",
+            "GameL10n.GdiBridge.dll",
+            "GameL10n.GdiBridge.ini",
+            "GameL10n.GdiBridge.LICENSE",
+            "sjis_ext.bin",
+        ] {
+            fs::write(fixture.payload.join(path), b"bridge patch").unwrap();
+        }
+        build_manifest(
+            &fixture.patch,
+            &BTreeMap::from([("game.exe".into(), hash_text("original exe"))]),
+        )
+        .unwrap();
+
+        for result in [
+            fixture.installer.install(&fixture.game, &fixture.patch),
+            fixture
+                .installer
+                .install_overwriting_modified(&fixture.game, &fixture.patch),
+        ] {
+            assert!(
+                matches!(result, Err(CoreError::InvalidData(message)) if message.contains("winmm.dll"))
+            );
+        }
+        assert_eq!(fs::read(&proxy).unwrap(), b"external modification");
+        assert_eq!(
+            fs::read(fixture.game.join("game.exe")).unwrap(),
+            b"original exe"
+        );
+        assert!(!fixture.game.join("GameL10n.GdiBridge.dll").exists());
     }
 
     #[test]

@@ -302,11 +302,24 @@ component CompletedRecognition inherits ScrollView {
             title: "资源验收";
             value: App.adaptation-validation;
         }
+        if App.patch-adapter-rebuild-needed || App.patch-installed-adapter-outdated: HorizontalLayout {
+            spacing: 8px;
+            Caption {
+                text: App.patch-adapter-rebuild-needed
+                    ? (App.source-materials-cleared
+                        ? "适配器已更新，请先重新识别以准备原文资源，再生成补丁。"
+                        : "适配器已更新，请用现有译文重新生成补丁后试用。")
+                    : "当前装的是旧补丁，请安装已生成的新补丁后试用。";
+                color: Theme.pending;
+                horizontal-stretch: 1;
+            }
+            Link { text: "查看补丁"; clicked => { App.action("tab", "2"); } }
+        }
         ResultLine {
             title: "待验证项"; title-color: Theme.pending;
             value: App.adaptation-runtime-checks != "" ? App.adaptation-runtime-checks : "译文显示、字体、换行和存档效果仍需进入游戏确认。";
         }
-        if App.recognition-failure-message == "": ResultLine {
+        if App.recognition-failure-message == "" && !App.patch-adapter-rebuild-needed && !App.patch-installed-adapter-outdated: ResultLine {
             title: "下一步";
             value: App.source-materials-cleared ? "可以查看文本、译文或安装已有补丁。重新生成补丁需要重新识别。" : App.adaptation-next-action != "" ? App.adaptation-next-action : "选择少量文本试译，生成并安装补丁后确认效果。";
         }
@@ -468,7 +481,7 @@ export component PatchPage inherits ScrollView {
                         StatusDot {
                             size: 8px;
                             tint: (App.patch-install-state == 3 || App.patch-install-state == 4) ? Theme.error
-                                : App.patch-pending-changes > 0 || App.patch-latest-not-installed ? Theme.pending
+                                : App.patch-pending-changes > 0 || App.patch-latest-not-installed || App.patch-installed-adapter-outdated ? Theme.pending
                                 : App.patch-install-state == 1 || App.patch-install-state == 2 ? Theme.success
                                 : Theme.muted;
                         }
@@ -481,7 +494,7 @@ export component PatchPage inherits ScrollView {
                         min-width: 0px;
                     }
                 }
-                if App.patch-pending-changes > 0: Rectangle {
+                if App.patch-pending-changes > 0 || App.patch-adapter-rebuild-needed: Rectangle {
                     height: patch-diff-banner.preferred-height + 14px;
                     background: App.patch-diff-invalid > 0 ? Theme.pending-bg : Theme.tint;
                     border-color: App.patch-diff-invalid > 0 ? Theme.pending.with-alpha(0.35) : Theme.accent.with-alpha(0.3);
@@ -490,7 +503,11 @@ export component PatchPage inherits ScrollView {
                     patch-diff-banner := HorizontalLayout {
                         x: 10px; y: 7px; width: parent.width - 20px; height: self.preferred-height; spacing: 8px;
                         VerticalLayout { spacing: 2px; horizontal-stretch: 1; min-width: 0px; alignment: center;
-                            Label { text: App.patch-diff-summary; font-size: 13px; font-weight: 600; }
+                            if App.patch-adapter-rebuild-needed: Label {
+                                text: "适配器已更新，请重新生成补丁。";
+                                font-size: 13px; font-weight: 600;
+                            }
+                            if App.patch-pending-changes > 0: Label { text: App.patch-diff-summary; font-size: 13px; font-weight: 600; }
                             if App.patch-diff-invalid > 0: Caption {
                                 text: "当前有 " + App.patch-diff-invalid + " 条译文存在格式问题，请先在工作台修正后再更新补丁。";
                                 color: Theme.pending;
@@ -510,7 +527,7 @@ export component PatchPage inherits ScrollView {
                         }
                     }
                 }
-                if App.patch-pending-changes == 0 && App.patch-latest-not-installed: Rectangle {
+                if App.patch-pending-changes == 0 && !App.patch-adapter-rebuild-needed && (App.patch-latest-not-installed || App.patch-installed-adapter-outdated): Rectangle {
                     height: latest-pending-banner.preferred-height + 14px;
                     background: Theme.pending-bg;
                     border-color: Theme.pending.with-alpha(0.35);
@@ -533,7 +550,7 @@ export component PatchPage inherits ScrollView {
                 HorizontalLayout { spacing: 8px;
                     ActionButton {
                         text: "安装翻译补丁…"; icon: "download";
-                        primary: App.patch-path != "" && App.patch-pending-changes == 0 && !App.patch-latest-not-installed;
+                        primary: App.patch-path != "" && App.patch-pending-changes == 0 && !App.patch-latest-not-installed && !App.patch-adapter-rebuild-needed;
                         enabled: App.can-install-patch;
                         clicked => { App.modal = "install"; }
                     }
