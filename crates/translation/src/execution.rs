@@ -1868,19 +1868,26 @@ mod tests {
     #[tokio::test]
     async fn operational_failure_cancels_retry_delay_without_falling_back() {
         let server = mock_once(503, json!({"error":"unavailable"}));
+        let providers = [
+            local_provider(server.0).with_display_name("主要翻译".into()),
+            provider().with_display_name("备用翻译".into()),
+        ];
         let directory = tempfile::tempdir().unwrap();
         let cancellation = CancellationToken::new();
         let cancel = cancellation.clone();
         let result = TranslationEngine::new(directory.path().into(), None)
             .run(
                 &[unit("1", "hello")],
-                &[local_provider(server.0), provider()],
+                &providers,
                 &TranslationPolicy::default(),
                 &TranslationOptions::default(),
                 &cancellation,
                 move |progress| {
                     if progress.stage == "等待重试" {
-                        assert!(progress.message.contains("10 秒后"));
+                        assert_eq!(
+                            progress.message,
+                            "翻译 API「主要翻译」（test）请求失败：服务商异常（HTTP 503）。10 秒后进行第 1 / 5 次重试。"
+                        );
                         cancel.cancel()
                     }
                 },

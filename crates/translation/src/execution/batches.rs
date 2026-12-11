@@ -559,7 +559,9 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         self.emit(
                             stage,
                             format!(
-                                "API 请求失败：{reason}。{timing}进行第 {} / {MAX_BATCH_RETRIES} 次重试。",
+                                "翻译 API「{}」（{}）请求失败：{reason}。{timing}进行第 {} / {MAX_BATCH_RETRIES} 次重试。",
+                                provider.display_name(),
+                                provider.model(),
                                 task.retries
                             ),
                         );
