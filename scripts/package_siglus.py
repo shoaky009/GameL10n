@@ -42,7 +42,7 @@ def siglus_library_files(assets, wheel_manifest=None, wheel_directory=None):
                     text = text.replace(old, new)
                 data = text.encode('utf-8')
             files[name] = data
-    files['glyph_rasterizer.py'] = (assets / 'adapters/components/shared/glyph_rasterizer.py').read_bytes()
+    files['glyph_rasterizer.py'] = (assets / 'adapters/components/glyph_rasterizer.py').read_bytes()
     for name in ('gamel10n_siglus.py', 'siglus_binary.py', 'siglus_font.py'):
         files[name] = (assets / 'adapters/siglus' / name).read_bytes()
     return wheel_hash, files

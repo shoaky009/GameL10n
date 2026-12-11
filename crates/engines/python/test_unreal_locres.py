@@ -4,8 +4,8 @@ import struct
 import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'adapters/components'))
-from unreal_locres import Locres
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from adapters.unreal.unreal_locres import Locres
 
 
 def fixture(version, text="Line {Name}"):

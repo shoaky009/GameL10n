@@ -13,7 +13,8 @@ TOOLS = ROOT / "third_party/engine-tools"
 PIN = json.loads((TOOLS / "current.json").read_text(encoding="utf-8"))
 sys.path[:0] = [str(ROOT), str(TOOLS / "references" / PIN["revision"] / "library.zip")]
 
-from adapters.components import engine_archive, nekosdk_adapter, nekosdk_script
+from adapters.components import engine_archive
+from adapters.nekosdk import nekosdk_adapter, nekosdk_script
 from python.archives import nekopack
 
 

@@ -1,6 +1,7 @@
 # 仓库目录约定
 
-- `crates/` 保存 Rust 模块及所属测试、资源；`adapters/` 保存 Python 适配器。
+- `crates/` 保存 Rust 模块及所属测试、资源。
+- `adapters/<引擎家族>/` 保存该家族的 Python 适配器、模板、解析器及配套脚本。`adapters/components/` 只保存跨引擎共享能力。
 - `tools/` 仅保存项目维护的原生工具源码；第三方源码、固定归档及版本声明放在 `third_party/`。
 - 开发运行依赖准备到 `target/runtime/`，可运行发行产物放在 `artifacts/`；二者不纳入版本管理。
 

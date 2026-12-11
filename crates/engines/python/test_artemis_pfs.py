@@ -9,7 +9,7 @@ from reference_test_library import reference_library
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT), str(reference_library())]
 
-from adapters.components.artemis_pfs_adapter import execute
+from adapters.artemis.artemis_pfs_adapter import execute
 from python.archives import pfs
 
 

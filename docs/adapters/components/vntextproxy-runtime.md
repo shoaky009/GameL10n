@@ -1,6 +1,6 @@
 # VNTextProxy 运行文件准备
 
-`vntextproxy-runtime` 准备固定的 VNTranslationTools 官方 x86 代理及许可。按游戏实际加载的 DLL 名称选择代理，使用前核对同名文件冲突。[固定版本与哈希](../../../adapters/components/shared/vntextproxy_runtime.py)
+`vntextproxy-runtime` 准备固定的 VNTranslationTools 官方 x86 代理及许可。按游戏实际加载的 DLL 名称选择代理，使用前核对同名文件冲突。[固定版本与哈希](../../../adapters/components/vntextproxy_runtime.py)
 
 用 `copy_adapter_components(ids=["vntextproxy-runtime"])` 取得脚本。运行 `describe` 获取官方归档的 URL 和 SHA-256，再用 `prepare` 将选定的 DLL 提取到 `work/vntextproxy/`。
 

@@ -92,7 +92,7 @@ def make_pack(members, internal_key, *, hash_version='1.3', table_override=None)
         tail = b'HashVer1.3\0\0\0\0\0\0' + struct.pack('<IIII', 256, len(names), len(names) * 2, len(encrypted))
         tail += encrypted + bytes(32) + struct.pack('<I', 32 + len(encrypted)) + bytes(1024)
     else:
-        from adapters.components import qlie_pack31 as pack31
+        from adapters.qlie import qlie_pack31 as pack31
 
         sig = f'HashVer{hash_version}'.encode('ascii').ljust(16, b'\0')
         pack_hash = pack31.PACKHASH.pack(
@@ -127,7 +127,7 @@ def make_installation(root):
 
 
 def make_pack31(members, key_data):
-    from adapters.components import qlie_pack31 as pack
+    from adapters.qlie import qlie_pack31 as pack
 
     key_area = bytes(range(256)) * 4
     seed = pack.checksum(key_area[:256]) & 0x0fffffff

@@ -12,7 +12,7 @@ TOOLS = REPO / "third_party/engine-tools"
 PIN = json.loads((TOOLS / "current.json").read_text(encoding="utf-8"))
 sys.path[:0] = [str(REPO), str(TOOLS / "references" / PIN["revision"] / "library.zip")]
 
-from adapters.components import (
+from adapters.qlie import (
     qlie_archive,
     qlie_bitmap,
     qlie_display,
@@ -426,7 +426,7 @@ class QlieAvgScenarioTest(unittest.TestCase):
                                         "script/config/value.s": val_patched})
         host = runpy.run_path(str(REPO / "crates/engines/python/host.py"))["execute"]
         evidence = host(dict(req, operation="component_operation", handler="qlie_display",
-                             components=str(REPO / "adapters/components"),
+                             adapters=str(REPO / "adapters"),
                              library=str(TOOLS / "references" / PIN["revision"] / "library.zip")))
         self.assertEqual(evidence["aliases"], {"\ue000": "汉"})
         self.assertEqual({f["face"] for f in evidence["fonts"]}, {sans, serif})

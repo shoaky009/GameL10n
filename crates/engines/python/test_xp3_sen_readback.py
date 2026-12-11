@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[3]
 REFERENCES = ROOT / 'third_party/engine-tools'
 REVISION = json.loads((REFERENCES / 'current.json').read_bytes())['revision']
 sys.path[:0] = [str(ROOT), str(REFERENCES / 'references' / REVISION / 'library.zip')]
-from adapters.components.xp3_sen_readback import verify_append_only_archive
+from adapters.kirikiri.xp3_sen_readback import verify_append_only_archive
 from python.archives.kirikiri_senren import build, read_index, read_member
 from python.archives.xp3 import _chunks
 

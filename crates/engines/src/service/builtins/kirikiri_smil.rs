@@ -12,15 +12,15 @@ const FILES: &[(&str, &[u8])] = &[
     ),
     (
         "xp3_adler.py",
-        include_bytes!("../../../../../adapters/components/kirikiri/xp3_adler.py"),
+        include_bytes!("../../../../../adapters/kirikiri/xp3_adler.py"),
     ),
     (
         "xp3_smil.py",
-        include_bytes!("../../../../../adapters/components/kirikiri/xp3_smil.py"),
+        include_bytes!("../../../../../adapters/kirikiri/xp3_smil.py"),
     ),
     (
         "kirikiri_scn_text.py",
-        include_bytes!("../../../../../adapters/components/kirikiri/kirikiri_scn_text.py"),
+        include_bytes!("../../../../../adapters/kirikiri/kirikiri_scn_text.py"),
     ),
     (
         "kirikiri_text.py",
@@ -28,7 +28,7 @@ const FILES: &[(&str, &[u8])] = &[
     ),
     (
         "gamel10n_host.py",
-        include_bytes!("../../../../../adapters/components/shared/gamel10n_host.py"),
+        include_bytes!("../../../../../adapters/components/gamel10n_host.py"),
     ),
 ];
 

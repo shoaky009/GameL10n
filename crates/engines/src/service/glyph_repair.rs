@@ -19,7 +19,7 @@ impl EngineService {
         cancellation: &CancellationToken,
     ) -> Result<Value, EngineError> {
         request["operation"] = json!("inspect_dialogue_font");
-        request["components"] = json!(self.asset_root.join(ADAPTER_COMPONENTS_DIR));
+        request["adapters"] = json!(self.asset_root.join(ADAPTERS_DIR));
         request["library"] = json!(self.reference_library(&self.current_reference()?)?);
         self.helper(&request, cancellation).await
     }

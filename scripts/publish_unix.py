@@ -43,7 +43,7 @@ def install_resources(dest, include_windows_payloads=False):
         tool(Path("engine-tools") / pin.name)
         revision = json.loads(pin.read_text())["revision"]
         tool(Path("engine-tools/references") / revision / "library.zip")
-    for path in (ROOT / "adapters/components").rglob("*"):
+    for path in (ROOT / "adapters").rglob("*"):
         if path.is_file() and path.suffix in (".py", ".txt"):
             copy_file(path, dest / path.relative_to(ROOT))
     for name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "DISCLAIMER.md"):

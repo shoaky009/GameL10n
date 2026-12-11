@@ -58,10 +58,10 @@ $runtimeFiles = @(
         Get-Item -LiteralPath (Join-Path $runtime (Join-Path 'engine-tools' $pinFile.Name))
         Get-Item -LiteralPath (Join-Path $runtime (Join-Path 'engine-tools' (Join-Path 'references' (Join-Path $revision 'library.zip'))))
     }
-    Get-ChildItem -LiteralPath (Join-Path $repo 'adapters/components') -File -Recurse -Filter '*.py' |
+    Get-ChildItem -LiteralPath (Join-Path $repo 'adapters') -File -Recurse -Filter '*.py' |
         Where-Object { $_.FullName -notmatch '[/\\]__pycache__[/\\]' }
-    Get-Item -LiteralPath (Join-Path $repo 'adapters/components/shared/zh-hans-probe.txt')
-    Get-Item -LiteralPath (Join-Path $repo 'adapters/components/shared/VNTextProxy-LICENSE.txt')
+    Get-Item -LiteralPath (Join-Path $repo 'adapters/components/zh-hans-probe.txt')
+    Get-Item -LiteralPath (Join-Path $repo 'adapters/components/VNTextProxy-LICENSE.txt')
 )
 # Only these two generated trees are synchronized; project data and repository sources are separate.
 $previousFiles = @()

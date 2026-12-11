@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location(
-    "gdi_text_bridge", ROOT / "adapters/components/shared/gdi_text_bridge.py")
+    "gdi_text_bridge", ROOT / "adapters/components/gdi_text_bridge.py")
 BRIDGE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BRIDGE)
 
@@ -114,7 +114,7 @@ class EarlyImportInspectionTest(unittest.TestCase):
             report = host["execute"](dict(
                 operation="inspect_gdi_text_imports",
                 path=str(source),
-                components=str(ROOT / "adapters/components"),
+                adapters=str(ROOT / "adapters"),
             ))
             self.assertEqual(source.read_bytes(), original)
         self.assertEqual(report, dict(

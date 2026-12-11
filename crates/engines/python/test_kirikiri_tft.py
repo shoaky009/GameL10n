@@ -12,9 +12,9 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[3]
-COMPONENT = ROOT / "adapters/components/kirikiri/kirikiri_tft.py"
+COMPONENT = ROOT / "adapters/kirikiri/kirikiri_tft.py"
 sys.path.insert(0, str(ROOT))
-from adapters.components import kirikiri_tft as TFT
+from adapters.kirikiri import kirikiri_tft as TFT
 
 
 def fixture():
@@ -83,7 +83,7 @@ class TftTest(unittest.TestCase):
 
     def test_flat_component_import_exposes_renderers_and_glyph_metrics(self):
         with tempfile.TemporaryDirectory() as directory:
-            shared = ROOT / "adapters/components/shared"
+            shared = ROOT / "adapters/components"
             for source in (COMPONENT, shared / "bitmap_renderer.py", shared / "glyph_rasterizer.py"):
                 shutil.copyfile(source, Path(directory) / source.name)
             script = """

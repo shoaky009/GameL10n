@@ -12,11 +12,12 @@ REFERENCES = ROOT / 'third_party/engine-tools'
 REVISION = json.loads((REFERENCES / 'current.json').read_bytes())['revision']
 sys.path[:0] = [str(ROOT), str(REFERENCES / 'references' / REVISION / 'library.zip')]
 
-from adapters.components import dialogue_font, kirikiri_dialogue_font as reader, kirikiri_message_font, patch_font, sfnt
-from python.archives import kirikiri_filtered
-from adapters.components.qlie_sfnt import build_cmap
+from adapters.components import dialogue_font, patch_font, sfnt
+from adapters.kirikiri import kirikiri_dialogue_font as reader, kirikiri_message_font
+from adapters.qlie.qlie_sfnt import build_cmap
 from crates.engines.python.host import execute
 from crates.engines.python.test_patch_font import variable_font
+from python.archives import kirikiri_filtered
 from python.engines.kirikiri_tjs_inspect import OPS
 
 
@@ -44,11 +45,11 @@ class DialogueFontTest(unittest.TestCase):
                         self.assertEqual(report['dialogueScript'], 'system/FlagsInitialize.tjs')
                         unreadable = Path(folder) / 'other.xp3'
                         unreadable.write_bytes(b'unknown index')
-                        candidates = [dict(reader='kirikiri_message_font', name=p.name, path=str(p))
+                        candidates = [dict(reader='kirikiri.kirikiri_message_font', name=p.name, path=str(p))
                                       for p in (unreadable, archive)]
                         with patch.object(sys, 'path', list(sys.path)):
                             advice = execute(dict(operation='inspect_patch_font', candidates=candidates,
-                                                  components=str(ROOT / 'adapters/components'), gameDirectory=folder,
+                                                  adapters=str(ROOT / 'adapters'), gameDirectory=folder,
                                                   stagedFiles={p.name: str(p) for p in (unreadable, archive)},
                                                   library=str(REFERENCES / 'references' / REVISION / 'library.zip'),
                                                   probeLanguage='简体中文', characters=''))

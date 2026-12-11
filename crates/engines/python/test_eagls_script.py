@@ -7,8 +7,8 @@ import unittest
 from reference_test_library import reference_library
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path[:0] = [str(ROOT / 'adapters/components'), str(reference_library())]
-from eagls_script import Profile, ScriptText, main, protected_tokens
+sys.path[:0] = [str(ROOT), str(reference_library())]
+from adapters.eagls.eagls_script import Profile, ScriptText, main, protected_tokens
 from python.engines.eagls import crypt_script
 
 

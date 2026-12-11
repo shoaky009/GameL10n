@@ -7,11 +7,9 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / 'adapters/components'))
+sys.path.insert(0, str(ROOT))
 
-import kaguya_tblstr as aligned
-import kaguya_uf01 as uf01
-import kaguya_wfl1 as wfl1
+from adapters.kaguya import kaguya_tblstr as aligned, kaguya_uf01 as uf01, kaguya_wfl1 as wfl1
 
 
 def cp932(text):

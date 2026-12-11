@@ -1058,8 +1058,8 @@ def run_tool(request):
 
 
 def archive_component(request):
-    sys.path[:0] = [str(Path(request['components']).parent), request['library']]
-    from components import engine_archive
+    sys.path[:0] = [str(Path(request['adapters']).parent), request['library']]
+    from adapters.components import engine_archive
     payload = request['request']
     try:
         report = engine_archive.execute(payload)
@@ -1074,16 +1074,16 @@ def archive_component(request):
 
 def archive_template_probe(request):
     from importlib import import_module
-    sys.path[:0] = [str(Path(request['components']).parent), request['library']]
-    adapter = import_module('components.' + request['module'])
+    sys.path[:0] = [str(Path(request['adapters']).parent), request['library']]
+    adapter = import_module('adapters.' + request['module'])
     probe = getattr(adapter, 'host_probe', adapter.execute)
     return probe(dict(operation='probe', sourceDirectory=request['root'],
                       resourceFiles=request['files'], templateId=request.get('templateId')))
 
 
 def archive_samples(request):
-    sys.path[:0] = [str(Path(request['components']).parent), request['library']]
-    from components import archive_samples as sampling
+    sys.path[:0] = [str(Path(request['adapters']).parent), request['library']]
+    from adapters.components import archive_samples as sampling
     return sampling.execute(request)
 
 
@@ -1211,15 +1211,15 @@ def decode_reference_html(request):
 def execute(request):
     operation = request['operation']
     if operation == 'inspect_gdi_text_imports':
-        sys.path.insert(0, str(Path(request['components']).parent))
-        from components.shared.gdi_text_bridge import inspect_text_imports
+        sys.path.insert(0, str(Path(request['adapters']).parent))
+        from adapters.components.gdi_text_bridge import inspect_text_imports
         return inspect_text_imports(request['path'])
     if operation == 'inspect_patch_font':
         from importlib import import_module
         import struct
         import zlib
-        sys.path[:0] = [str(Path(request['components']).parent), request['library']]
-        from components.sfnt import CHINESE_PROBE
+        sys.path[:0] = [str(Path(request['adapters']).parent), request['library']]
+        from adapters.components.sfnt import CHINESE_PROBE
         characters = request.get('characters', '')
         if request.get('probeLanguage') is not None:
             lang = request['probeLanguage'].strip().casefold().replace('_', '-')
@@ -1228,7 +1228,7 @@ def execute(request):
                 return None
             characters = CHINESE_PROBE
         for candidate in request['candidates']:
-            reader = import_module('components.' + candidate['reader'])
+            reader = import_module('adapters.' + candidate['reader'])
             try:
                 path = Path(candidate['path'])
                 inspect_staged = getattr(reader, 'inspect_staged', None)
@@ -1243,15 +1243,15 @@ def execute(request):
                 return dict(report, resource=candidate['name'])
         return None
     if operation == 'inspect_dialogue_font':
-        sys.path[:0] = [str(Path(request['components']).parent), request['library']]
-        from components import dialogue_font
+        sys.path[:0] = [str(Path(request['adapters']).parent), request['library']]
+        from adapters.components import dialogue_font
         return dialogue_font.inspect(request)
     if operation == 'list_files': return list_files(request)
     if operation == 'archive_component': return archive_component(request)
     if operation == 'archive_template_probe': return archive_template_probe(request)
     if operation == 'component_operation':
-        sys.path[:0] = [str(Path(request['components']).parent), request['library']]
-        from components import host_operations
+        sys.path[:0] = [str(Path(request['adapters']).parent), request['library']]
+        from adapters.components import host_operations
         return host_operations.execute(request)
     if operation == 'archive_samples': return archive_samples(request)
     if operation == 'inspect_game_launch': return inspect_game_launch(request)

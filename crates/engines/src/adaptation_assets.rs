@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, fs, io::Read, path::Path};
 mod parser_reference;
 pub(crate) use parser_reference::builtin_summary;
 
-const HELPER: &str = include_str!("../../../adapters/components/shared/gamel10n_host.py");
+const HELPER: &str = include_str!("../../../adapters/components/gamel10n_host.py");
 const BGI_GUIDANCE: &str = "带头 V1 脚本优先复用固定 python.engines.bgi 的 scan_v1、export_v1、patch_v1，按成员处理 bgiV1Samples 中的结构和动态事件诊断。用 archive.bgi 的 rebuild 回填布局可逐字节复现的原卷。中文编码失败时先定位实际对白解码路径。检查脚本卷以外的初始化成员（如 ipl._bp）及字体名，沿实际字体选择核对字符集和本地化名称。详细接口和验证条件见 inspect_builtin_adapter(format='Ethornell',path='reference/Ethornell_runtime.md')。";
 pub(crate) const ARTEMIS_PFS_TEMPLATE: &str = "artemis-pfs8-ast";
 pub(crate) const QLIE_PACK_TEMPLATE: &str = "qlie-pack3-imos";
@@ -33,7 +33,7 @@ pub(crate) const YPF_VERSIONS: &[u32] = &[466, 474, 481, 482, 487];
 pub(crate) const ARCHIVE_NEKOPACK4A_COMPONENT: &str = "archive.nekopack4a";
 pub(crate) const QLIE_KEY_FILE: &str = "DLL/key.fkey";
 pub(crate) const QLIE_LAUNCHER_COMPONENT: &str = "qlie-japanese-font-launcher";
-pub(crate) const ENGINE_ARCHIVE_COMPONENT_FILE: &str = "shared/engine_archive.py";
+pub(crate) const ENGINE_ARCHIVE_COMPONENT_FILE: &str = "components/engine_archive.py";
 pub(crate) const DEFAULT_TEMPLATE_CANDIDATE_LIMIT: usize = 64;
 pub(crate) const MAX_XP3_ARCHIVE_BYTES: u64 = 512 << 20;
 pub(crate) const MAX_ARCHIVE_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
@@ -47,14 +47,14 @@ pub(crate) const QLIE_TEMPLATE_SOURCES: &[&str] = &[
     "qlie/qlie_pack_adapter.py",
     "qlie/qlie_archive.py",
     "qlie/qlie_bitmap.py",
-    "shared/glyph_rasterizer.py",
+    "components/glyph_rasterizer.py",
     "qlie/qlie_pack31.py",
     "qlie/qlie_samples.py",
     "qlie/qlie_script.py",
     "qlie/qlie_systemfont.py",
     "qlie/qlie_sfnt.py",
-    "shared/sfnt.py",
-    "shared/zh-hans-probe.txt",
+    "components/sfnt.py",
+    "components/zh-hans-probe.txt",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -573,7 +573,7 @@ pub(crate) struct ArchiveTemplate {
     pub(crate) extensions: &'static [&'static str],
     pub(crate) patterns: &'static [&'static str],
     pub(crate) name: &'static str,
-    pub(crate) module: &'static str,
+    pub(crate) source_module: &'static str,
     pub(crate) pass_template_id_to_main: bool,
     pub(crate) bind_vntextpatch_reference: bool,
     pub(crate) component_files: &'static [&'static str],
@@ -607,10 +607,10 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         extensions: &[".ain"],
         patterns: &["**/*.ain"],
         name: "AliceSoft System4 AIN 对话",
-        module: "system4_ain_adapter",
+        source_module: "system4.system4_ain_adapter",
         pass_template_id_to_main: false,
         bind_vntextpatch_reference: false,
-        component_files: &["system4_ain_adapter.py", "system4_ain.py"],
+        component_files: &["system4/system4_ain_adapter.py", "system4/system4_ain.py"],
         optional_components: &[],
         discovery_key: Some("ainScripts"),
         recognition: Some(TemplateRecognition::Header("41493200")),
@@ -633,10 +633,10 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         extensions: &[".swf"],
         patterns: &["**/*.swf"],
         name: "Flash AVM1 常量池文本",
-        module: "flash_avm1_adapter",
+        source_module: "flash.flash_avm1_adapter",
         pass_template_id_to_main: false,
         bind_vntextpatch_reference: false,
-        component_files: &["flash_avm1_adapter.py", "flash_avm1.py"],
+        component_files: &["flash/flash_avm1_adapter.py", "flash/flash_avm1.py"],
         optional_components: &[],
         discovery_key: Some("flashMovies"),
         recognition: None,
@@ -659,10 +659,10 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         extensions: &[".ast"],
         patterns: &["**/*.pfs", "**/*.pfs.*"],
         name: "Artemis PFS v8 + AST",
-        module: "artemis_pfs_adapter",
+        source_module: "artemis.artemis_pfs_adapter",
         pass_template_id_to_main: false,
         bind_vntextpatch_reference: false,
-        component_files: &["artemis_pfs_adapter.py"],
+        component_files: &["artemis/artemis_pfs_adapter.py"],
         optional_components: &[],
         discovery_key: Some("pfsArchives"),
         recognition: Some(TemplateRecognition::Header("706638")),
@@ -685,10 +685,10 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
         extensions: &[".txt"],
         patterns: &["**/*.pak"],
         name: "NEKOPACK4A + NekoSDK ADVSCRIPT2",
-        module: "nekosdk_adapter",
+        source_module: "nekosdk.nekosdk_adapter",
         pass_template_id_to_main: false,
         bind_vntextpatch_reference: false,
-        component_files: &["nekosdk_adapter.py", "nekosdk_script.py"],
+        component_files: &["nekosdk/nekosdk_adapter.py", "nekosdk/nekosdk_script.py"],
         optional_components: &[],
         discovery_key: None,
         recognition: None,
@@ -718,7 +718,7 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
             "qlie-l10n/*",
         ],
         name: "QLIE PACK 3.0 + ImoScripter FormatType=1",
-        module: "qlie_pack_adapter",
+        source_module: "qlie.qlie_pack_adapter",
         pass_template_id_to_main: true,
         bind_vntextpatch_reference: true,
         component_files: QLIE_TEMPLATE_SOURCES,
@@ -750,7 +750,7 @@ pub(crate) const ARCHIVE_TEMPLATES: &[ArchiveTemplate] = &[
             "qlie-l10n/*",
         ],
         name: "QLIE PACK 3.1 + ImoScripter FormatType=1",
-        module: "qlie_pack_adapter",
+        source_module: "qlie.qlie_pack_adapter",
         pass_template_id_to_main: true,
         bind_vntextpatch_reference: true,
         component_files: QLIE_TEMPLATE_SOURCES,
@@ -784,14 +784,14 @@ pub(crate) struct BundledTemplate {
 }
 
 const SCRIPT_TEMPLATE_COMPONENTS: &[&str] =
-    &[ENGINE_ARCHIVE_COMPONENT_FILE, "shared/validation_units.py"];
+    &[ENGINE_ARCHIVE_COMPONENT_FILE, "components/validation_units.py"];
 const RENPY_COMPILED_COMPONENTS: &[&str] = &[
     ENGINE_ARCHIVE_COMPONENT_FILE,
-    "renpy_font.py",
-    "shared/sfnt.py",
-    "shared/zh-hans-probe.txt",
-    "renpy_rpyc_adapter.py",
-    "renpy_mixed_adapter.py",
+    "renpy/renpy_font.py",
+    "components/sfnt.py",
+    "components/zh-hans-probe.txt",
+    "renpy/renpy_rpyc_adapter.py",
+    "renpy/renpy_mixed_adapter.py",
 ];
 
 const BUNDLED_TEMPLATES: &[BundledTemplate] = &[
@@ -893,8 +893,12 @@ pub(crate) fn template_composition(id: &str) -> Option<TemplateComposition> {
             component_files.push(ENGINE_ARCHIVE_COMPONENT_FILE);
         }
         component_files.extend_from_slice(template.component_files);
+        let (_, module) = template
+            .source_module
+            .rsplit_once('.')
+            .unwrap_or(("", template.source_module));
         return Some(TemplateComposition {
-            module: template.module,
+            module,
             pass_template_id_to_main: template.pass_template_id_to_main,
             writes_template_config: false,
             embedded_script_template: false,
@@ -1234,6 +1238,9 @@ mod tests {
 
     #[test]
     fn template_composition_covers_catalog_and_preserves_entry_contracts() {
+        let adapters = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(crate::service::ADAPTERS_DIR);
         let mut ids = BTreeSet::new();
         for template in template_catalog() {
             let id = template["id"].as_str().unwrap();
@@ -1241,6 +1248,13 @@ mod tests {
             let composition =
                 template_composition(id).unwrap_or_else(|| panic!("missing spec for {id}"));
             assert!(!composition.module.is_empty());
+            for path in composition.component_files {
+                assert!(adapters.join(path).is_file(), "{id}: missing {path}");
+            }
+        }
+        for template in ARCHIVE_TEMPLATES {
+            let entry = format!("{}.py", template.source_module.replace('.', "/"));
+            assert!(template.component_files.contains(&entry.as_str()), "{entry}");
         }
         let check_entry = |id: &str, expected: &str| {
             let composition = template_composition(id).unwrap();

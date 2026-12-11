@@ -183,7 +183,7 @@ mod tests {
         assert_ne!(original, updated_library);
         let component = root
             .path()
-            .join(ADAPTER_COMPONENTS_DIR)
+            .join(ADAPTERS_DIR)
             .join("qlie/qlie_display.py");
         fs::create_dir_all(component.parent().unwrap()).unwrap();
         fs::write(component, "updated verifier").unwrap();

@@ -4,7 +4,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from adapters.components.kirikiri_kag_fields import extract_fields, replace_fields
+from adapters.kirikiri.kirikiri_kag_fields import extract_fields, replace_fields
 
 
 class KagFieldsTest(unittest.TestCase):

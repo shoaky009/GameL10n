@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from adapters.components.ai5v_mes import ScriptText
+from adapters.ai5v.ai5v_mes import ScriptText
 
 
 class Ai5vMesTest(unittest.TestCase):

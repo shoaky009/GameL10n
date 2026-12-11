@@ -120,7 +120,7 @@ use crate::{
     native_tools,
     protocol::{AdapterRequest, OP_BUILD, OP_EXTRACT},
     service::{
-        ADAPTER_COMPONENTS_DIR, ENGINE_REFERENCE_PIN, ReferenceKind, hashes,
+        ADAPTERS_DIR, ENGINE_REFERENCE_PIN, ReferenceKind, hashes,
         read_engine_reference_pin,
     },
 };
@@ -1996,7 +1996,7 @@ impl EngineService {
         };
         let helper_source = self
             .asset_root
-            .join("adapters/components/shared/gamel10n_host.py");
+            .join("adapters/components/gamel10n_host.py");
         let helper_content = fs::read(&helper_source)?;
         let helper_path = workspace.join("src/tools/gamel10n_host.py");
         if let Some(existing) = &existing
@@ -2328,7 +2328,7 @@ impl EngineService {
         let _input_handles = crate::source::lock_inputs(&component_inputs, cancellation)?;
         let reference = self.adaptation_reference(workspace, state)?;
         let library = self.reference_library(&reference)?;
-        let mut response=self.helper(&json!({"operation":"archive_component","request":payload,"components":self.asset_root.join(ADAPTER_COMPONENTS_DIR),"library":library}),cancellation).await?;
+        let mut response=self.helper(&json!({"operation":"archive_component","request":payload,"adapters":self.asset_root.join(ADAPTERS_DIR),"library":library}),cancellation).await?;
         response["status"] = json!(if response["success"] == true {
             "passed"
         } else {
@@ -2424,7 +2424,7 @@ impl EngineService {
             )?;
         }
         for relative in composition.component_files {
-            let source = self.asset_root.join(ADAPTER_COMPONENTS_DIR).join(relative);
+            let source = self.asset_root.join(ADAPTERS_DIR).join(relative);
             // Published templates import their components as siblings under tools/.
             let file = relative.rsplit_once('/').map_or(relative, |(_, name)| name);
             let target = workspace.join("src/tools").join(file);

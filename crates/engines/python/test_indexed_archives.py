@@ -13,8 +13,9 @@ from reference_test_library import reference_library
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT), str(reference_library())]
 
-from adapters.components import archive_samples, engine_archive as archive, willplus_wsc
+from adapters.components import archive_samples, engine_archive as archive
 from adapters.components.member_readback import build_readback, expected_members, record_members, verify_member
+from adapters.willplus import willplus_wsc
 from python.archives import bgi, bgi_writer, pfs, yuris_482
 from python.engines.bgi import MAGIC as BGI_SCRIPT_MAGIC
 

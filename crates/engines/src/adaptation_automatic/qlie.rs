@@ -11,7 +11,7 @@ use crate::adaptation_assets::{
 };
 use crate::adaptation_context::{QLIE_FILEPACK_FOOTER_BYTES, filepack_version};
 use crate::discovery::Inventory;
-use crate::service::ADAPTER_COMPONENTS_DIR;
+use crate::service::ADAPTERS_DIR;
 use crate::{CancellationToken, EngineError, EngineService};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -103,7 +103,7 @@ fn version(path: &Path) -> Result<Option<String>, EngineError> {
     Ok(filepack_version(&footer).map(str::to_owned))
 }
 
-fn probe_revision(components: &Path) -> Result<String, EngineError> {
+fn probe_revision(adapters: &Path) -> Result<String, EngineError> {
     let mut hash = Sha256::new();
     for name in [
         ENGINE_ARCHIVE_COMPONENT_FILE,
@@ -112,7 +112,7 @@ fn probe_revision(components: &Path) -> Result<String, EngineError> {
         "qlie/qlie_samples.py",
         "qlie/qlie_script.py",
     ] {
-        let data = fs::read(components.join(name))?;
+        let data = fs::read(adapters.join(name))?;
         hash.update(Sha256::digest(data));
     }
     Ok(format!("{:x}", hash.finalize()))
@@ -300,8 +300,8 @@ async fn inspect(
         resolved.extend(companions);
         let reference = service.adaptation_reference(workspace, state)?;
         let library = service.reference_library(&reference)?;
-        let components = service.asset_root.join(ADAPTER_COMPONENTS_DIR);
-        let revision = probe_revision(&components)?;
+        let adapters = service.asset_root.join(ADAPTERS_DIR);
+        let revision = probe_revision(&adapters)?;
         let previous = state.extra.get("automaticArchiveTrials").and_then(Value::as_array)
             .into_iter().flatten().find(|report| report["format"] == FORMAT
                 && report["status"] == "sampled"
@@ -311,7 +311,7 @@ async fn inspect(
             .helper(
                 &json!({"operation":"archive_samples","format":FORMAT,"files":resolved,
                     "archives":archives,"executables":executables,"keyFile":key_file,"library":library,
-                    "components":components,"previous":previous,"timeoutSeconds":ARCHIVE_SAMPLE_HELPER_TIMEOUT_SECS}),
+                    "adapters":adapters,"previous":previous,"timeoutSeconds":ARCHIVE_SAMPLE_HELPER_TIMEOUT_SECS}),
                 token,
             )
             .await?;

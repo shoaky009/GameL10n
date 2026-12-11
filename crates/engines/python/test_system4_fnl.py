@@ -7,7 +7,7 @@ import unittest
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from adapters.components.system4_fnl import glyph_index, probe
+from adapters.system4.system4_fnl import glyph_index, probe
 
 
 def make_font(fonts):

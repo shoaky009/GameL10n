@@ -10,12 +10,12 @@ from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[3]
-SPEC = importlib.util.spec_from_file_location('validation_host', ROOT / 'adapters/components/shared/gamel10n_host.py')
+SPEC = importlib.util.spec_from_file_location('validation_host', ROOT / 'adapters/components/gamel10n_host.py')
 HOST = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(HOST)
-sys.path.insert(0, str(ROOT / 'adapters'))
-from components.patch_locations import patch_locations, run_with_patch_locations
-from components.validation_units import run_with_validation_context
+sys.path.insert(0, str(ROOT))
+from adapters.components.patch_locations import patch_locations, run_with_patch_locations
+from adapters.components.validation_units import run_with_validation_context
 
 
 class ParserDiagnosticTest(unittest.TestCase):

@@ -8,7 +8,7 @@ import unittest
 import zlib
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "adapters/components/kirikiri"))
+sys.path.insert(0, str(ROOT / "adapters/kirikiri"))
 import xp3_cx
 import xp3_hnfn
 

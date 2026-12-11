@@ -12,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location(
-    "gdiplus_font_bridge", ROOT / "adapters/components/shared/gdiplus_font_bridge.py")
+    "gdiplus_font_bridge", ROOT / "adapters/components/gdiplus_font_bridge.py")
 BRIDGE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BRIDGE)
 

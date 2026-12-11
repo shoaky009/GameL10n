@@ -15,7 +15,8 @@ TOOLS = ROOT / "third_party/engine-tools"
 PIN = json.loads((TOOLS / "current.json").read_text(encoding="utf-8"))
 sys.path[:0] = [str(ROOT), str(TOOLS / "references" / PIN["revision"] / "library.zip")]
 
-from adapters.components import engine_archive, whale_dat, whale_script
+from adapters.components import engine_archive
+from adapters.whale import whale_dat, whale_script
 
 
 def dat(entries, title="Fixture"):

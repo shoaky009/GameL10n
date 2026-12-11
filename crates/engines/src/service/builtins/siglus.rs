@@ -97,7 +97,7 @@ impl EngineService {
             &json!({
                 "operation": "component_operation",
                 "handler": "prepare_siglus_zip",
-                "components": self.asset_root.join(crate::service::ADAPTER_COMPONENTS_DIR),
+                "adapters": self.asset_root.join(crate::service::ADAPTERS_DIR),
                 "library": library,
                 "shared": self.shared_directory,
                 "reference": reference,

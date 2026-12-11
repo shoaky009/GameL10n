@@ -7,7 +7,7 @@ import unittest
 import zlib
 
 from crates.engines.python.test_xp3_yuz_patch import chunk, psb
-from adapters.components import xp3_hxv4_patch as writer
+from adapters.kirikiri import xp3_hxv4_patch as writer
 from python.archives.kirikiri_hxv4 import derive, name_hash, path_hash
 from python.archives.kirikiri_hxv4_payload import build
 

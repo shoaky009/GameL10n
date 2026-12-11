@@ -216,7 +216,7 @@ fn patch_copies<'a>(
         let samples = write_samples(units, translations, true)?;
         let output = tempfile::NamedTempFile::new()?;
         service.helper(&json!({
-            "operation":"component_operation", "handler":"qlie_patch_copies", "components":service.asset_root.join(ADAPTER_COMPONENTS_DIR),
+            "operation":"component_operation", "handler":"qlie_patch_copies", "adapters":service.asset_root.join(ADAPTERS_DIR),
             "library":service.reference_library(&service.current_reference()?)?, "source":source,
             "resources":files, "samplesFile":samples.path(), "output":output.path(),
         }), cancellation).await?;
@@ -237,12 +237,11 @@ impl DisplayCheck for QlieDisplay {
     fn dependency_fingerprint(&self, service: &EngineService) -> Result<String, EngineError> {
         let reference = service.current_reference()?;
         let library = service.reference_library(&reference)?;
-        let components = service.asset_root.join(ADAPTER_COMPONENTS_DIR);
+        let adapters = service.asset_root.join(ADAPTERS_DIR);
         let readback_sources = [
-            "__init__.py",
-            "shared/host_operations.py",
-            "shared/engine_archive.py",
-            "shared/gamel10n_host.py",
+            "components/host_operations.py",
+            "components/engine_archive.py",
+            "components/gamel10n_host.py",
             "qlie/qlie_display.py",
         ];
         let optional_hash = |path: &Path| -> Result<Option<String>, EngineError> {
@@ -255,7 +254,7 @@ impl DisplayCheck for QlieDisplay {
         let source_hashes = readback_sources
             .into_iter()
             .chain(QLIE_TEMPLATE_SOURCES.iter().copied())
-            .map(|name| Ok((name, optional_hash(&components.join(name))?)))
+            .map(|name| Ok((name, optional_hash(&adapters.join(name))?)))
             .collect::<Result<BTreeMap<_, _>, EngineError>>()?;
         let mut tools = BTreeMap::new();
         tools.insert(
@@ -321,7 +320,7 @@ impl DisplayCheck for QlieDisplay {
                 })
                 .map(|launch| &launch.configuration.executable);
             let evidence: DisplayEvidence = serde_json::from_value(service.helper(&json!({
-            "operation":"component_operation", "handler":"qlie_display", "components":service.asset_root.join(ADAPTER_COMPONENTS_DIR),
+            "operation":"component_operation", "handler":"qlie_display", "adapters":service.asset_root.join(ADAPTERS_DIR),
             "library":service.reference_library(&service.current_reference()?)?, "output":output,
             "template":self.template, "source":request.source_directory, "resources":request.resource_files,
             "mode":build.mode, "files":build.files, "samplesFile":samples.path(), "launcher":launcher,

@@ -2,7 +2,7 @@ use super::*;
 use crate::protocol::BuildResult;
 
 // Only registered output formats start a reader. Each reader confirms its own layout.
-const READERS: &[(&str, &str)] = &[("xp3", "kirikiri_message_font")];
+const READERS: &[(&str, &str)] = &[("xp3", "kirikiri.kirikiri_message_font")];
 
 pub(crate) fn reader_for(path: &str) -> Option<&'static str> {
     let extension = Path::new(path).extension()?.to_str()?;
@@ -19,7 +19,7 @@ impl EngineService {
         cancellation: &CancellationToken,
     ) -> Option<Value> {
         input["operation"] = json!("inspect_patch_font");
-        input["components"] = json!(self.asset_root.join(ADAPTER_COMPONENTS_DIR));
+        input["adapters"] = json!(self.asset_root.join(ADAPTERS_DIR));
         input["library"] = json!(
             self.reference_library(&self.current_reference().ok()?)
                 .ok()?

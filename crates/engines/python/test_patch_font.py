@@ -13,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[3]
 with patch.object(sys, "path", [str(ROOT), *sys.path]):
     from adapters.components import patch_font, sfnt
-    from adapters.components.qlie_sfnt import build_cmap
+    from adapters.qlie.qlie_sfnt import build_cmap
 
 
 def variable_font():

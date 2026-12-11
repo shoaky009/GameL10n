@@ -1584,7 +1584,7 @@ async fn inspect_archive_samples(
             let mut report = service.helper(
                 &json!({"operation":"archive_samples","format":format,"archive":paths["archive"],
                     "index":paths.get("index"),"executables":executables,"directory":scratch.path(),"library":library,
-                    "components":service.asset_root.join(ADAPTER_COMPONENTS_DIR),
+                    "adapters":service.asset_root.join(ADAPTERS_DIR),
                     "timeoutSeconds":ARCHIVE_SAMPLE_HELPER_TIMEOUT_SECS}),
                 token,
             ).await?;
@@ -2147,8 +2147,8 @@ async fn probe_archive_template(
     service
         .helper(
             &json!({
-                "operation":"archive_template_probe","root":request.game_directory,"module":template.module,"templateId":template.id,
-                "files":files,"library":library,"components":service.asset_root.join(ADAPTER_COMPONENTS_DIR),
+                "operation":"archive_template_probe","root":request.game_directory,"module":template.source_module,"templateId":template.id,
+                "files":files,"library":library,"adapters":service.asset_root.join(ADAPTERS_DIR),
                 "timeoutSeconds":ARCHIVE_SAMPLE_HELPER_TIMEOUT_SECS
             }),
             cancellation,

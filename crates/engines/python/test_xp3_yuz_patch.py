@@ -12,8 +12,8 @@ REFERENCES = ROOT / 'third_party/engine-tools'
 REVISION = json.loads((REFERENCES / 'current.json').read_bytes())['revision']
 sys.path[:0] = [str(ROOT), str(ROOT / 'crates/engines/tests/fixtures'),
                 str(REFERENCES / 'references' / REVISION / 'library.zip')]
-from adapters.components import xp3_yuz_patch as adapter
 from adapters.components.patch_locations import run_with_patch_locations
+from adapters.kirikiri import xp3_yuz_patch as adapter
 from kirikiri_scn_fixture import psb
 
 

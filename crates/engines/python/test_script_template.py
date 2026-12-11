@@ -14,7 +14,7 @@ from reference_test_library import reference_library
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location(
     'template_under_test', Path(__file__).with_name('script_template.py'),
-    submodule_search_locations=[str(ROOT / 'adapters/components/shared'), str(ROOT / 'adapters/components')])
+    submodule_search_locations=[str(ROOT / 'adapters/components')])
 TEMPLATE = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = TEMPLATE
 SPEC.loader.exec_module(TEMPLATE)

@@ -3,8 +3,8 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "adapters/components"))
-from flash_avm1 import Movie, tag_bytes
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from adapters.flash.flash_avm1 import Movie, tag_bytes
 
 
 def record(op, data):

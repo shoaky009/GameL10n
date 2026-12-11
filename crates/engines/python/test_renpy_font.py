@@ -78,11 +78,11 @@ class RenpyFontTest(unittest.TestCase):
     def _import_renpy_font(self):
         sys.path.insert(0, str(ROOT))
         sys.path.insert(0, self.library)
-        return importlib.import_module("adapters.components.renpy_font")
+        return importlib.import_module("adapters.renpy.renpy_font")
 
     def test_sfnt_cmap_detects_missing_and_covered_chinese_glyphs(self):
         with patch.object(sys, "path", [str(ROOT), self.library, *sys.path]):
-            renpy_font = importlib.import_module("adapters.components.renpy_font")
+            renpy_font = importlib.import_module("adapters.renpy.renpy_font")
             latin_only = _make_sfnt_with_format4_cmap([(0x0020, 0x007E)])
             latin_report = renpy_font.inspect_font_bytes(latin_only)
             self.assertEqual(latin_report["status"], "inspected")
@@ -103,7 +103,7 @@ class RenpyFontTest(unittest.TestCase):
 
     def test_detect_missing_fonts_from_gui_and_archive_and_render_valid_script(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(sys, "path", [str(ROOT), self.library, *sys.path]):
-            renpy_font = importlib.import_module("adapters.components.renpy_font")
+            renpy_font = importlib.import_module("adapters.renpy.renpy_font")
             root = Path(directory)
             game_dir = root / "game"
             game_dir.mkdir()
@@ -157,9 +157,9 @@ class RenpyFontTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.object(
             sys, "path", [str(ROOT), str(fixtures / "renpy-rpyc-reference-e9b8018.zip"), str(fixtures), *sys.path]
         ):
-            renpy_rpyc_adapter = importlib.import_module("adapters.components.renpy_rpyc_adapter")
-            mixed = importlib.import_module("adapters.components.renpy_mixed_adapter")
-            renpy_font = importlib.import_module("adapters.components.renpy_font")
+            renpy_rpyc_adapter = importlib.import_module("adapters.renpy.renpy_rpyc_adapter")
+            mixed = importlib.import_module("adapters.renpy.renpy_mixed_adapter")
+            renpy_font = importlib.import_module("adapters.renpy.renpy_font")
             fixture_mod = importlib.import_module("renpy_rpyc_fixture")
 
             root = Path(directory)
@@ -274,7 +274,7 @@ class RenpyFontTest(unittest.TestCase):
 
     def test_font_covering_the_common_probe_only_routes_actual_missing_characters(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(sys, "path", [str(ROOT), self.library, *sys.path]):
-            font = importlib.import_module("adapters.components.renpy_font")
+            font = importlib.import_module("adapters.renpy.renpy_font")
             root = Path(directory)
             settings = root / "gui.rpy"
             settings.write_text('define gui.text_font = "Body.ttf"', encoding="utf-8")
@@ -291,8 +291,8 @@ class RenpyFontTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.object(
             sys, "path", [str(ROOT), str(fixtures / "renpy-rpyc-reference-e9b8018.zip"), str(fixtures), *sys.path]
         ):
-            renpy_rpyc_adapter = importlib.import_module("adapters.components.renpy_rpyc_adapter")
-            mixed = importlib.import_module("adapters.components.renpy_mixed_adapter")
+            renpy_rpyc_adapter = importlib.import_module("adapters.renpy.renpy_rpyc_adapter")
+            mixed = importlib.import_module("adapters.renpy.renpy_mixed_adapter")
             fixture_mod = importlib.import_module("renpy_rpyc_fixture")
 
             root = Path(directory)

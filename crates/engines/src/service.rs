@@ -44,7 +44,7 @@ use crate::{
     vntextpatch::VnTextPatch,
 };
 
-pub(crate) const ADAPTER_COMPONENTS_DIR: &str = "adapters/components";
+pub(crate) const ADAPTERS_DIR: &str = "adapters";
 pub(super) const BOUNDED_PROBE_BUDGET: Duration = Duration::from_secs(45);
 
 const HOST_HELPER_FILE: &str = "rust-host-v1.py";

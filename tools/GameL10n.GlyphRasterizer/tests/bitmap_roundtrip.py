@@ -15,8 +15,9 @@ sys.path.insert(0, str(HERE.parents[2]))
 refs = HERE.parents[2] / "third_party/engine-tools"
 toolkit = json.loads((refs / "current.json").read_text())
 sys.path.insert(0, str(refs / "references" / toolkit["revision"] / "library.zip"))
-from adapters.components import kirikiri_tft as TFT, qlie_bitmap
 from adapters.components.gamel10n_host import component
+from adapters.kirikiri import kirikiri_tft as TFT
+from adapters.qlie import qlie_bitmap
 from test_kirikiri_tft import fixture as original_tft
 from test_system4_fnl import make_font, probe as probe_fnl
 

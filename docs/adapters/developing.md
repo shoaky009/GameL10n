@@ -23,12 +23,14 @@
 | 场景 | 推荐落点 | 主要入口 |
 | --- | --- | --- |
 | 仅针对当前游戏快速交付 | 外置 Python 适配器包（Manifest v4 / CLI v1） | `extensions/packages/`（由智能适配或本地发布生成），遵循 [CLI 协议](protocol.md) 与 [包识别声明](recognition.md) |
-| 单个可复用解析、编码、字体或启动能力 | 独立组件 | `adapters/components/` + [组件注册表](../../crates/engines/prompts/adapter-components.json) + `crates/engines/src/adaptation_components.rs` |
-| 新的封包索引/解包/重建能力 | 封包组件 | `adapters/components/shared/engine_archive.py`，在 `ARCHIVE_COMPONENTS` 登记读写能力及限制，首轮小样在 `shared/archive_samples.py`（`FORMAT_HANDLERS`）登记 |
-| “封包 + 脚本”已稳定串联、可跨游戏复用 | 组合模板 | `adapters/components/` 下的 `*_adapter.py` + `crates/engines/src/adaptation_assets.rs`（`ARCHIVE_TEMPLATES`） |
+| 单个可复用解析、编码、字体或启动能力 | 独立组件 | 引擎专属实现放在 `adapters/<家族>/`，跨引擎共享实现放在 `adapters/components/`。在[组件注册表](../../crates/engines/prompts/adapter-components.json)及 `crates/engines/src/adaptation_components.rs` 登记。 |
+| 新的封包索引/解包/重建能力 | 封包组件 | 在 `adapters/components/engine_archive.py` 的 `ARCHIVE_COMPONENTS` 登记读写能力及限制，在 `adapters/components/archive_samples.py` 的 `FORMAT_HANDLERS` 登记首轮小样。 |
+| “封包 + 脚本”已稳定串联、可跨游戏复用 | 组合模板 | `adapters/<家族>/` 下的 `*_adapter.py` + `crates/engines/src/adaptation_assets.rs`（`ARCHIVE_TEMPLATES`） |
 | 需要调用 Windows API 或高频原生解析 | 独立 Rust 原生工具 | `tools/` + `scripts/prepare-tools.ps1` / `publish.ps1`（FFI 与 `unsafe` 限定在工具内，不进入四个主 crate） |
 
-`adapters/components/` 下，KiriKiri 和 QLIE 的专属实现按家族归档，跨引擎复用的能力放在 `shared/`。注册表中的组件 ID 和复制目标决定智能适配的调用方式，以及生成适配器中的模块路径。移动源码时应保留这些接口。
+`adapters/` 下的目录按源码归属组织。以 KiriKiri 为例，SMIL 内置入口、XP3 封包读写、SCN 文本处理和专用字体脚本都在 `adapters/kirikiri/`。宿主协议、字体渲染、通用编码等跨引擎能力直接放在 `adapters/components/`。
+
+智能适配通过注册表中的组件 ID 查找能力。复制到游戏适配器后，模块按注册的目标路径从包内 `tools/` 导入。移动仓库源码时应保留这些接口。
 
 封包首轮试用按脚本格式登记采样入口。可索引的普通封包复用封包读写器的索引和有界成员读取；特殊布局、素材伴随文件或诊断可由专属采样函数处理。Rust 侧在 `adaptation_assets.rs` 的 `ARCHIVE_SAMPLE_SPECS` 声明试用所需的伴随资源和后续处理提示。自动试用通过发现结果与注册项执行。
 
@@ -94,7 +96,7 @@ cargo run -p gamel10n-core -- tool ./request.json --package ./extensions/package
 用户数据目录 `extensions/packages/<适配器ID>/<版本>/` 中的 `src/` 与 `tools/`（包含发布时复制进去的 `gamel10n_host.py`、组件模块和依赖）都受 `package.json` 的 `packageFiles` SHA-256 校验保护，**宿主升级不会自动修改已发布包内的任何文件**。
 
 因此：
-- 修改仓库里 `adapters/components/` 中的模板或组件，只影响**后续新发布**的适配器，不会改变既有旧包；
+- 已发布的适配器携带自己的模板和组件副本。更新 `adapters/` 下的模板或组件后，新发布的适配器使用更新后的副本。
 - 修改**宿主侧契约**（CLI v1 请求/响应格式、宿主注入的 `toolPaths` 结构、原生工具子进程协议、共享库/便携 Python 路径布局、隔离权限模型），则可能直接导致所有历史已发布包失效。
 
 ### 版本字段与演进规则
