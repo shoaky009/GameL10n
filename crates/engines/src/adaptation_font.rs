@@ -21,6 +21,56 @@ pub(super) fn target_sample(language: &str) -> Option<&'static str> {
     .then(|| include_str!("../../../adapters/components/shared/zh-hans-probe.txt").trim())
 }
 
+pub(super) async fn gdi_startup_advice(
+    service: &EngineService,
+    request: &AdaptationRequest<'_>,
+    inventory: &Inventory,
+    cancellation: &CancellationToken,
+) -> Option<Value> {
+    if !inventory.complete || cancellation.is_cancelled() {
+        return None;
+    }
+    let mut candidates = inventory
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .filter(|path| {
+            Path::new(path)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+                && !crate::discovery::is_auxiliary_program(path)
+        });
+    let executable = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    let path = request.inputs.file(&request.game_directory, executable).ok()?;
+    let input = json!({
+        "operation": "inspect_gdi_text_imports",
+        "path": path,
+        "components": service.asset_root.join(ADAPTER_COMPONENTS_DIR),
+    });
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        service.helper(&input, cancellation),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let observed_imports: Vec<_> = report["imports"]
+        .as_array()?
+        .iter()
+        .filter_map(|item| item["name"].as_str())
+        .collect();
+    Some(json!({
+        "executable": executable,
+        "observedImports": observed_imports,
+        "delayImportsPresent": report["delayImportsPresent"],
+        "scope": "原版 x86 EXE 的 GDI32 普通导入。请核对对白实际经过的字体创建、绘制和字形查询调用。BeginPath 等导入共存仅供定位调用点；动态和延迟调用需另查。",
+        "runtime": crate::adaptation_context::GDI_TEXT_BRIDGE_ADVICE,
+    }))
+}
+
 pub(super) async fn staged_advice(
     service: &EngineService,
     request: &AdaptationRequest<'_>,

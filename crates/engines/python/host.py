@@ -1210,6 +1210,10 @@ def decode_reference_html(request):
 
 def execute(request):
     operation = request['operation']
+    if operation == 'inspect_gdi_text_imports':
+        sys.path.insert(0, str(Path(request['components']).parent))
+        from components.shared.gdi_text_bridge import inspect_text_imports
+        return inspect_text_imports(request['path'])
     if operation == 'inspect_patch_font':
         from importlib import import_module
         import struct

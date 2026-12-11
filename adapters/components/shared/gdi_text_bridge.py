@@ -7,6 +7,7 @@ rewriting, and font calls preserve original lfWeight unless overridden.
 """
 import hashlib
 import json
+import mmap
 import ntpath
 from pathlib import Path, PureWindowsPath
 import struct
@@ -28,6 +29,8 @@ FUNCTIONS = (
     "GetTextExtentPoint32A",
     "GetTextExtentExPointA",
 )
+ANSI_TEXT_FUNCTIONS = {"TextOutA", "ExtTextOutA", "GetGlyphOutlineA"}
+DRAWING_PATH_FUNCTIONS = {"BeginPath", "EndPath", "StrokeAndFillPath", "FillPath", "StrokePath"}
 MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -173,15 +176,54 @@ def inspect(data):
     )
 
 
-def patch_imports(data, functions):
-    """Redirect selected ordinary GDI32 imports; return patched bytes and IAT evidence."""
-    selected = _functions(functions)
-    pe = PE(data)
+def _bridge_imports(pe):
     if any(pe.directory(4)) or any(pe.directory(14)):
         raise ValueError("不修改带签名或 CLR 目录的程序。")
     imports = pe.imports()
     if any(module["library"].lower() == DLL.lower() for module in imports):
         raise ValueError("输入已接入 GDI 文本桥接，请使用制作输入中的原始程序。")
+    return imports
+
+
+def _new_section_header(pe):
+    header = pe.section_table + pe.count * 40
+    if header + 40 > pe.headers or any(pe.span(header, 40)):
+        raise ValueError("PE 没有可用节头空间，不能安全加入 GDI 文本桥接导入。")
+    return header
+
+
+def inspect_text_imports(path):
+    """Read ordinary GDI32 text imports without copying or hashing the executable."""
+    try:
+        with Path(path).open("rb") as source:
+            length = source.seek(0, 2)
+            if not 64 <= length <= MAX_BYTES:
+                return None
+            with mmap.mmap(source.fileno(), length, access=mmap.ACCESS_READ) as data:
+                pe = PE(data)
+                if pe.flags & 0x2000 or not pe.flags & 0x0002:  # DLL or non-executable image
+                    return None
+                _new_section_header(pe)
+                relevant = set(FUNCTIONS) | DRAWING_PATH_FUNCTIONS
+                observed = dict.fromkeys(
+                    symbol for module in _bridge_imports(pe) if module["library"].lower() == "gdi32.dll"
+                    for _, symbol, _ in module["entries"] if symbol in relevant
+                )
+                if ANSI_TEXT_FUNCTIONS.isdisjoint(observed):
+                    return None
+                return dict(
+                    imports=[dict(library="GDI32.dll", name=symbol) for symbol in observed],
+                    delayImportsPresent=bool(pe.directory(13)[0]),
+                )
+    except (OSError, ValueError):
+        return None
+
+
+def patch_imports(data, functions):
+    """Redirect selected ordinary GDI32 imports; return patched bytes and IAT evidence."""
+    selected = _functions(functions)
+    pe = PE(data)
+    imports = _bridge_imports(pe)
     runs, redirected = [], []
     for module in imports:
         entries = module["entries"]
@@ -199,9 +241,7 @@ def patch_imports(data, functions):
                 begin = end
     if {entry["function"] for entry in redirected} != selected:
         raise ValueError("所选入口不在普通 GDI32 导入表中，不能猜测或改写动态调用。")
-    new_header = pe.section_table + pe.count * 40
-    if new_header + 40 > pe.headers or any(pe.span(new_header, 40)):
-        raise ValueError("PE 没有可用节头空间，不能安全加入 GDI 文本桥接导入。")
+    new_header = _new_section_header(pe)
     new_rva = align(max(rva + max(size, raw) for rva, size, raw, _ in pe.sections), pe.section_alignment)
     descriptor_size = (len(runs) + 1) * 20
     payload = bytearray(descriptor_size)

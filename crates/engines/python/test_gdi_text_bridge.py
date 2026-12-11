@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import runpy
 import shutil
 import struct
 import subprocess
@@ -101,6 +102,57 @@ class ImportRewriteTest(unittest.TestCase):
                      "dir/game.exe:stream", "dir./game.exe", "dir/a?b.exe"):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 BRIDGE._relative(path)
+
+
+class EarlyImportInspectionTest(unittest.TestCase):
+    def test_host_reports_supported_ordinary_imports_before_gameplay(self):
+        host = runpy.run_path(str(Path(__file__).with_name("host.py")))
+        original = fixture()
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "game.exe"
+            source.write_bytes(original)
+            report = host["execute"](dict(
+                operation="inspect_gdi_text_imports",
+                path=str(source),
+                components=str(ROOT / "adapters/components"),
+            ))
+            self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(report, dict(
+            imports=[dict(library="GDI32.dll", name=name) for name in (
+                "CreateFontIndirectA", "TextOutA", "BeginPath", "GetGlyphOutlineA", "ExtTextOutA",
+            )],
+            delayImportsPresent=False,
+        ))
+
+    def test_skips_incompatible_and_unrelated_images(self):
+        original = fixture()
+        x64 = bytearray(original)
+        struct.pack_into("<H", x64, 0x84, 0x8664)
+        dll = bytearray(original)
+        struct.pack_into("<H", dll, 0x96, 0x2102)
+        occupied_header = bytearray(original)
+        occupied_header[0x98 + 224 + 80] = 1
+        signed = bytearray(original)
+        struct.pack_into("<II", signed, 0x98 + 96 + 4 * 8, 0xD00, 12)
+        managed = bytearray(original)
+        struct.pack_into("<II", managed, 0x98 + 96 + 14 * 8, 0x2500, 12)
+        delay_only = bytearray(original)
+        struct.pack_into("<II", delay_only, 0x98 + 96 + 1 * 8, 0, 0)
+        struct.pack_into("<II", delay_only, 0x98 + 96 + 13 * 8, 0x2500, 12)
+        gdiplus = bytearray(original)
+        gdiplus[0x700:0x710] = b"gdiplus.dll".ljust(16, b"\0")
+        unicode_only = original.replace(b"TextOutA\0", b"TextOutW\0").replace(
+            b"GetGlyphOutlineA\0", b"GetGlyphOutlineW\0")
+        bridged, _ = BRIDGE.patch_imports(original, ["TextOutA"])
+        cases = dict(x64=x64, dll=dll, occupied_header=occupied_header, signed=signed,
+                     managed=managed, delay_only=delay_only, gdiplus=gdiplus,
+                     unicode_only=unicode_only, bridged=bridged, truncated=original[:400])
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "game.exe"
+            for case, data in cases.items():
+                with self.subTest(case=case):
+                    source.write_bytes(data)
+                    self.assertIsNone(BRIDGE.inspect_text_imports(source))
 
 
 @unittest.skipUnless(os.name == "nt", "Windows loader and GDI required")

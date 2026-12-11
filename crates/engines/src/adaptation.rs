@@ -879,6 +879,7 @@ impl EngineService {
             .insert("modelPreparationComplete".into(), json!(false));
         state.extra.remove("repairPatch");
         state.extra.remove("failedBuildReplay");
+        state.extra.remove("gdiStartupAdvice");
         if request.objective.eq_ignore_ascii_case("repair")
             && let Some(translations) = &request.inputs.failed_build_translations
             && !translations.is_empty()
@@ -1147,6 +1148,13 @@ impl EngineService {
             }
         }
         .await;
+        if matches!(&prepared, Ok(None))
+            && state.objective.eq_ignore_ascii_case(AdaptationObjective::Develop.as_str())
+            && let Some(inventory) = preparation_inventory.as_deref()
+            && let Some(advice) = font::gdi_startup_advice(self, request, inventory, cancellation).await
+        {
+            state.extra.insert("gdiStartupAdvice".into(), advice);
+        }
         let discovery_candidates: Vec<_> = state.extra.get("builtinDiscovery")
             .and_then(|report| report["candidates"].as_array())
             .into_iter()

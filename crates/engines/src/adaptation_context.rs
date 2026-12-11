@@ -35,6 +35,8 @@ const EXCLUDED: &[&str] = &[
     "outputs",
     "patches",
 ];
+pub(crate) const GDI_TEXT_BRIDGE_ADVICE: &str = "对于普通导入 GDI32 的 Windows x86 程序，若存在单字 TextOutA/ExtTextOutA 绘制、需保留原始 lfWeight 或需避开 DLL 劫持/转区钩子顺序问题，优先 inspect_adapter_component('gdi-text-bridge')：预编译 x86 组件重定向所选 GDI32 入口，直接解码 sjis_ext.bin/CP932 到 *W（不改写 x/y 坐标）并按原 lfWeight 加载私有字体，保留原名 EXE 与 IAT 地址。";
+
 /// Enrich PE import pages with hex addresses and conditional rendering/loading clues.
 pub(crate) fn annotate_pe_imports(result: &mut Value) {
     annotate_pe_import_addresses(result);
@@ -193,7 +195,7 @@ pub(crate) fn annotate_font_imports(result: &mut Value) {
             "observedImports":gdi_text_imports,
             "scope":"仅当前页的 GDI32 文本/字形导入线索；请检查本页全部文字输出与字形调用点（不要只查 GetGlyphOutlineA 而漏掉同程序中的 TextOutA/ExtTextOutA 描边或位图缓存路径）。",
             "vntextproxyCaveats":"官方 VNTextProxy v0.0.41 有两个已知行为：1) TextOutAHook 会强制执行 Proportionalizer::AdaptRenderArgs，把单字调用中 x > lastMonospaceX + 4 误判为同行下个字符并改写 x 坐标；若引擎用 TextOutA（如 BeginPath+TextOutA+StrokeAndFillPath）逐字渲染到独立位图/超采样缓存，相邻字 origin.x 变化超过 4px 就会把字符画到画布外造成连续空白空位，此时换字体或调转区都无法修复。2) 使用自定义字体时 CreateFontIndirectWHook 会丢弃原 lfWeight（如 FW_BOLD=700）并固定按 FW_NORMAL(400) 请求，导致可变字体整体变细。",
-            "runtime":"对于普通导入 GDI32 的 Windows x86 程序，若存在单字 TextOutA/ExtTextOutA 绘制、需保留原始 lfWeight 或需避开 DLL 劫持/转区钩子顺序问题，优先 inspect_adapter_component('gdi-text-bridge')：预编译 x86 组件重定向所选 GDI32 入口，直接解码 sjis_ext.bin/CP932 到 *W（不改写 x/y 坐标）并按原 lfWeight 加载私有字体，保留原名 EXE 与 IAT 地址。"
+            "runtime": GDI_TEXT_BRIDGE_ADVICE
         });
     }
 }

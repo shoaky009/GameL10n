@@ -3312,6 +3312,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gdi_startup_advice_uses_original_input_before_the_first_model_request() {
+        let fixtures = tempfile::tempdir().unwrap();
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let service = EngineService::new(&repo, crate::ToolPaths::development());
+        if !service.tools.python().is_file() {
+            return;
+        }
+        let original = fixtures.path().join("game.exe.bak");
+        let unicode = fixtures.path().join("unicode.exe");
+        let fixture_script = repo.join("crates/engines/python/test_gdi_text_bridge.py");
+        assert!(
+            std::process::Command::new(service.tools.python())
+                .args(["-I", "-B", "-X", "utf8", "-c"])
+                .arg(concat!(
+                    "import runpy, sys; from pathlib import Path; ",
+                    "image = runpy.run_path(sys.argv[1])['fixture'](); ",
+                    "Path(sys.argv[2]).write_bytes(image); ",
+                    "Path(sys.argv[3]).write_bytes(image.replace(b'TextOutA\\0', b'TextOutW\\0')",
+                    ".replace(b'GetGlyphOutlineA\\0', b'GetGlyphOutlineW\\0'))",
+                ))
+                .arg(fixture_script)
+                .arg(&original)
+                .arg(&unicode)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        for (bound_original, ambiguous, expected_advice) in
+            [(true, false, true), (false, false, false), (true, true, false)]
+        {
+            let root = tempfile::tempdir().unwrap();
+            let (_, mut request, workspace, _) = fixture(root.path());
+            fs::copy(&unicode, request.game_directory.join("game.exe")).unwrap();
+            fs::copy(&original, request.game_directory.join("setup.exe")).unwrap();
+            if bound_original {
+                request.inputs.files.insert("game.exe".into(), original.clone());
+            }
+            if ambiguous {
+                fs::copy(&original, request.game_directory.join("other.exe")).unwrap();
+            }
+            request.require_model_analysis = true;
+            request.limits.maximum_tokens = RESPONSE_TOKENS;
+            let (provider, server) = model(vec![budgeted_response(summary_response("stop"))]);
+            let result = service
+                .adapt(&request, &provider, &CancellationToken::new(), None)
+                .await
+                .unwrap();
+            assert_eq!(result.status, AdaptationStatus::BudgetExhausted);
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), 1);
+            let messages = requests[0]["messages"].as_array().unwrap();
+            assert_eq!(
+                messages.iter().filter_map(|message| message["content"].as_str())
+                    .any(|content| content.contains("\"gdiStartupAdvice\"")),
+                expected_advice
+            );
+            let state = load_session(&workspace.join("session.json")).unwrap();
+            if expected_advice {
+                let report = &state.extra["gdiStartupAdvice"];
+                assert_eq!(report["executable"], "game.exe");
+                assert!(report["observedImports"].as_array().unwrap().contains(&json!("TextOutA")));
+            } else {
+                assert!(!state.extra.contains_key("gdiStartupAdvice"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn archive_index_diagnosis_reaches_the_model_before_adapter_validation() {
         let root = tempfile::tempdir().unwrap();
         let (_, mut request, workspace, _) = fixture(root.path());
