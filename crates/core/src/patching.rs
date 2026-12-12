@@ -235,6 +235,14 @@ impl Drop for InstallationLock {
     }
 }
 
+// The journal is validated in full on load and final save. Intermediate saves
+// still check all record invariants, but only the affected file needs fresh I/O.
+enum JournalChange {
+    Full,
+    File(usize),
+    Removed,
+}
+
 impl PatchInstaller {
     pub fn new(project_directory: impl Into<PathBuf>) -> Self {
         Self {
@@ -614,7 +622,7 @@ impl PatchInstaller {
             journal
                 .extra
                 .insert("launchPending".into(), Value::Bool(true));
-            self.save_journal(&game, &journal)?;
+            self.save_change(&game, &journal, JournalChange::File(position))?;
             let entry = &journal.entries[position];
             let mut expected_current = current.as_deref();
             if (move_original_to_backup || refresh_existing_backup)
@@ -660,7 +668,7 @@ impl PatchInstaller {
             )?;
             journal.entries[position].installed_sha256 = Some(file.sha256.clone());
             journal.entries[position].pending_sha256 = None;
-            self.save_journal(&game, &journal)?;
+            self.save_change(&game, &journal, JournalChange::File(position))?;
             result.installed_files += 1;
         }
         journal.extra.remove("launchPending");
@@ -837,7 +845,7 @@ impl PatchInstaller {
             journal
                 .extra
                 .insert("launchPending".into(), Value::Bool(true));
-            self.save_journal(game, journal)?;
+            self.save_change(game, journal, JournalChange::File(position))?;
             let entry = &journal.entries[position];
             let expected_target = if overwrite_modified {
                 current.as_deref()
@@ -1033,7 +1041,7 @@ impl PatchInstaller {
             created_directories: Vec::new(),
             extra: BTreeMap::new(),
         });
-        validate_journal(&journal, game)?;
+        validate_journal(&journal, game, JournalChange::Full)?;
         for entry in &mut journal.entries {
             entry.relative_path = normalize_relative(&entry.relative_path)?;
             if let Some(backup) = &mut entry.backup_relative_path {
@@ -1048,7 +1056,16 @@ impl PatchInstaller {
     }
 
     fn save_journal(&self, game: &Path, journal: &InstallationJournal) -> Result<(), CoreError> {
-        validate_journal(journal, game)?;
+        self.save_change(game, journal, JournalChange::Full)
+    }
+
+    fn save_change(
+        &self,
+        game: &Path,
+        journal: &InstallationJournal,
+        change: JournalChange,
+    ) -> Result<(), CoreError> {
+        validate_journal(journal, game, change)?;
         check_path(&self.journal_path())?;
         write_json(&self.journal_path(), journal)?;
         Ok(())
@@ -1346,7 +1363,7 @@ impl PatchInstaller {
         }
         journal.entries.remove(position);
         journal.installed_patch = None;
-        self.save_journal(game, journal)?;
+        self.save_change(game, journal, JournalChange::Removed)?;
         Ok(true)
     }
 
@@ -1576,7 +1593,11 @@ fn validate_manifest(manifest: &mut PatchManifest) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn validate_journal(journal: &InstallationJournal, game: &Path) -> Result<(), CoreError> {
+fn validate_journal(
+    journal: &InstallationJournal,
+    game: &Path,
+    change: JournalChange,
+) -> Result<(), CoreError> {
     if journal.schema_version != JOURNAL_SCHEMA_VERSION {
         return Err(invalid("安装记录版本不支持。"));
     }
@@ -1589,11 +1610,18 @@ fn validate_journal(journal: &InstallationJournal, game: &Path) -> Result<(), Co
             "安装记录属于另一个游戏目录，请使用对应的项目数据。",
         ));
     }
-    let mut paths = HashSet::new();
+    let mut paths = HashSet::with_capacity(journal.entries.len());
     let mut backups = HashSet::new();
-    for entry in &journal.entries {
+    for (index, entry) in journal.entries.iter().enumerate() {
+        let check_file = match change {
+            JournalChange::Full => true,
+            JournalChange::File(changed) => index == changed,
+            JournalChange::Removed => false,
+        };
         let relative = normalize_relative(&entry.relative_path)?;
-        safe_path(game, &relative)?;
+        if check_file {
+            check_path(&game.join(&relative))?;
+        }
         if !paths.insert(relative.to_lowercase()) {
             return Err(invalid("安装记录含重复目标。"));
         }
@@ -1608,12 +1636,13 @@ fn validate_journal(journal: &InstallationJournal, game: &Path) -> Result<(), Co
                 .as_ref()
                 .ok_or_else(|| invalid("原始文件没有备份位置。"))?;
             let backup = normalize_relative(backup)?;
-            safe_path(game, &backup)?;
-            if !backup
-                .to_lowercase()
-                .starts_with(&(relative.to_lowercase() + "."))
-                || !backup.to_lowercase().ends_with(BACKUP_SUFFIX)
-                || !backups.insert(backup.to_lowercase())
+            if check_file {
+                check_path(&game.join(&backup))?;
+            }
+            let backup = backup.to_lowercase();
+            if !backup.starts_with(&(relative.to_lowercase() + "."))
+                || !backup.ends_with(BACKUP_SUFFIX)
+                || !backups.insert(backup)
             {
                 return Err(invalid("原始备份位置无效。"));
             }
@@ -1639,7 +1668,11 @@ fn validate_journal(journal: &InstallationJournal, game: &Path) -> Result<(), Co
     let mut directories = HashSet::new();
     for directory in &journal.created_directories {
         let directory = normalize_relative(directory)?;
-        safe_path(game, &directory)?;
+        // Any new directories are ancestors of the file checked above. Cleanup
+        // checks each path again immediately before trying to remove it.
+        if matches!(change, JournalChange::Full) {
+            check_path(&game.join(&directory))?;
+        }
         let key = directory.to_lowercase();
         if !directories.insert(key.clone()) || paths.contains(&key) || backups.contains(&key) {
             return Err(invalid("安装记录的新增目录无效。"));
@@ -3245,6 +3278,83 @@ mod tests {
                 .unwrap(),
             original_modified
         );
+    }
+
+    #[test]
+    fn intermediate_journal_saves_reject_conflicts_and_invalid_unchanged_entries() {
+        let f = Fixture::new();
+        let mut journal = f.installer.read_journal(&f.game).unwrap();
+        journal.entries.push(f.entry());
+        f.installer.save_journal(&f.game, &journal).unwrap();
+        let saved = fs::read(f.installer.journal_path()).unwrap();
+        let mut other = f.entry();
+        other.relative_path = "DATA.bin.bak".into();
+        other.backup_relative_path = Some("DATA.bin.bak.bak".into());
+        journal.entries.push(other);
+        let save = |journal: &InstallationJournal, change| {
+            f.installer.save_change(&f.game, journal, change)
+        };
+        assert!(save(&journal, JournalChange::File(1)).is_err());
+        journal.entries.pop();
+        journal.created_directories.push("Data.bin".into());
+        assert!(save(&journal, JournalChange::Removed).is_err());
+        journal.created_directories.clear();
+        journal.entries[0].pending_sha256 = None;
+        assert!(save(&journal, JournalChange::Removed).is_err());
+        assert_eq!(fs::read(f.installer.journal_path()).unwrap(), saved);
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn journal_rechecks_redirected_directories_on_use_and_at_commit() {
+        let f = Fixture::new();
+        let mut journal = f.installer.read_journal(&f.game).unwrap();
+        let mut second = f.entry();
+        second.relative_path = "sub/file".into();
+        second.backup_relative_path = Some("sub/file.bak".into());
+        journal.entries = vec![f.entry(), second];
+        journal.created_directories.push("sub".into());
+        let sub = f.game.join("sub");
+        fs::create_dir(&sub).unwrap();
+        f.installer.save_journal(&f.game, &journal).unwrap();
+        let outside = f._root.path().join("outside");
+        fs::rename(&sub, &outside).unwrap();
+        fs::write(outside.join("file"), b"original").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &sub).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let linked = std::process::Command::new("powershell.exe")
+                .creation_flags(WIN32_CREATE_NO_WINDOW)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "New-Item -ItemType Junction -Path $env:LINK_DIR -Target $env:TARGET_DIR -ErrorAction Stop | Out-Null",
+                ])
+                .env("LINK_DIR", &sub)
+                .env("TARGET_DIR", &outside)
+                .status()
+                .unwrap();
+            assert!(linked.success());
+        }
+        f.installer
+            .save_change(&f.game, &journal, JournalChange::File(0))
+            .unwrap();
+        assert!(
+            f.installer
+                .save_change(&f.game, &journal, JournalChange::File(1))
+                .is_err()
+        );
+        assert!(f.installer.save_journal(&f.game, &journal).is_err());
+        assert!(f.installer.read_journal(&f.game).is_err());
+        assert!(
+            f.installer
+                .complete_restore(&f.game, &mut journal, 1)
+                .is_err()
+        );
+        assert_eq!(fs::read(outside.join("file")).unwrap(), b"original");
     }
 
     #[test]
