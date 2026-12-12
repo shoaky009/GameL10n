@@ -85,6 +85,9 @@ fn append_failure(state: &mut Session, call: &ToolCall, reason: &str) {
 }
 
 fn retain_repair_reply(state: &mut Session, request: &AdaptationRequest<'_>) {
+    if request.resume_session {
+        return;
+    }
     let previous_patch = state
         .extra
         .get("repairPatch")
@@ -106,7 +109,6 @@ fn retain_repair_reply(state: &mut Session, request: &AdaptationRequest<'_>) {
     let reply = request.user_instruction.trim();
     if reply.is_empty()
         || state.last_status != AdaptationStatus::WaitingForUser
-        || reply == state.user_instruction.trim()
     {
         return;
     }
