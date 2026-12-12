@@ -799,6 +799,9 @@ impl RecognitionView {
     }
 
     pub fn apply(self, app: &App) {
+        let question_changed = app.get_adaptation_question().as_str() != self.question
+            || app.get_adaptation_question_type().as_str() != self.question_type
+            || app.get_adaptation_question_required() != self.question_required;
         app.set_status(self.status.into());
         app.set_recognition(self.overview_details.into());
         app.set_has_saved_text(self.has_saved_text);
@@ -822,7 +825,7 @@ impl RecognitionView {
         app.set_adaptation_awaiting_input(!self.question.is_empty());
         let question_is_empty = self.question.is_empty();
         app.set_adaptation_question(self.question.into());
-        if question_is_empty {
+        if question_changed || question_is_empty {
             app.set_adaptation_answer("".into());
         }
         app.set_adaptation_pending_coverage(self.coverage.into());
