@@ -273,6 +273,10 @@ Keep working within the user's budget, but converge on implementation rather tha
 report_blocker needs_input is for a specific unavailable user answer/action; never ask users to write code, investigate encoding
 or maintain the host's resource records, verification caches or session files. Keep user actions short and limited to what only
 the user can provide, such as a missing original resource or testing a usable patch in the game.
+When the missing answer has a small finite shape, include question with type=single for one mutually exclusive choice or
+type=multiple for several facts that may all apply. Provide stable short ids and user-readable labels. Use type=text for
+free-form facts. Set required=false only when leaving the answer empty is meaningful. Do not turn implementation steps into
+options, and do not use multiple when the choices are mutually exclusive.
 unsupported requires canContinueLocally and evidence of concrete attempted approaches/results. Set canContinueLocally=true when a
 useful local step remains; stopped=false means perform that step. Missing parser, unfinished runtime analysis or CP932 alone is not impossibility.
 Do not invent success or request gameplay without usable output. Preserve partial work and clearly state the failing layer and next action.

@@ -1370,6 +1370,16 @@ impl Application {
     }
 
     pub async fn resume_adaptation(&self, id: &str) -> Result<AdaptationResult, CoreError> {
+        self.resume_adaptation_with_instruction(id, None).await
+    }
+
+    /// Resume a saved adaptation session, optionally replacing its last instruction
+    /// with the user's answer to a model-reported blocker.
+    pub async fn resume_adaptation_with_instruction(
+        &self,
+        id: &str,
+        instruction: Option<String>,
+    ) -> Result<AdaptationResult, CoreError> {
         let project = self.open_project(id).await?;
         let directory = self.project_directory(id)?;
         let (task, _, _) = self.project_task_snapshot(id).await;
@@ -1382,9 +1392,12 @@ impl Application {
             None => saved_adaptation_objective(&project, &self.project_directory(id)?)?
                 .unwrap_or(AdaptationObjective::Develop),
         };
+        let instruction = instruction
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(saved.user_instruction);
         self.start_adaptation(
             id,
-            saved.user_instruction,
+            instruction,
             AdaptationStart {
                 glyph_feedback: FontGlyphFeedback::default(),
                 objective,

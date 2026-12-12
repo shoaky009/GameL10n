@@ -1898,7 +1898,7 @@
       "type": "function",
       "function": {
         "name": "report_blocker",
-        "description": "Stop for specific user input or an investigated obstacle. unsupported additionally requires canContinueLocally and evidence (concrete attempted approaches, results and evidence locations). canContinueLocally MUST be true if any actionable local investigation, implementation or validation remains; this returns continue, not stop. CP932 rejecting Chinese, unfinished runtime analysis, missing parser/tools or failed searches alone are unfinished work. Do not ask users to program the adapter. Call alone, concise Chinese.",
+        "description": "Stop for specific user input or an investigated obstacle. For needs_input, use question when the answer is text, a finite exclusive choice, or several facts that can be true together. Use single for one choice and multiple for any number of choices. unsupported additionally requires canContinueLocally and evidence (concrete attempted approaches, results and evidence locations). canContinueLocally MUST be true if any actionable local investigation, implementation or validation remains; this returns continue, not stop. CP932 rejecting Chinese, unfinished runtime analysis, missing parser/tools or failed searches alone are unfinished work. Do not ask users to program the adapter. Call alone, concise Chinese.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -1917,6 +1917,52 @@
             },
             "nextAction": {
               "type": "string"
+            },
+            "question": {
+              "type": "object",
+              "description": "可选的用户问题。仅 needs_input 使用。没有有限选项时使用 text；互斥选择使用 single；可同时成立的现象使用 multiple。",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "single",
+                    "multiple"
+                  ]
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "options": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 12,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "prompt"
+              ],
+              "additionalProperties": false
             },
             "canContinueLocally": {
               "type": "boolean"

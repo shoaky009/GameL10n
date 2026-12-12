@@ -104,9 +104,9 @@ fn retain_repair_reply(state: &mut Session, request: &AdaptationRequest<'_>) {
         return;
     }
     let reply = request.user_instruction.trim();
-    if request.resume_session
-        || reply.is_empty()
+    if reply.is_empty()
         || state.last_status != AdaptationStatus::WaitingForUser
+        || reply == state.user_instruction.trim()
     {
         return;
     }

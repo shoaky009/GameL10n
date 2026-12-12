@@ -1014,6 +1014,17 @@ pub(super) fn report_blocker(state: &mut Session, args: &Value) -> Result<Value,
     let has_evidence = args["evidence"].as_str().is_some_and(|evidence| {
         !evidence.trim().is_empty() && evidence.encode_utf16().count() <= 2000
     });
+    let question = if kind == "needs_input" {
+        args.get("question")
+            .map(normalize_blocker_question)
+            .transpose()?
+    } else if args.get("question").is_some() {
+        return Err(EngineError::Protocol(
+            "unsupported 卡点不能携带用户问题。".into(),
+        ));
+    } else {
+        None
+    };
     if can_continue == Some(true)
         || (kind == "unsupported" && (can_continue != Some(false) || !has_evidence))
     {
@@ -1023,6 +1034,183 @@ pub(super) fn report_blocker(state: &mut Session, args: &Value) -> Result<Value,
     }
     state.summary = text(args, "summary")?.into();
     state.next_action = text(args, "nextAction")?.into();
-    state.extra.insert("blocker".into(), args.clone());
-    Ok(json!({"stopped":true,"kind":kind,"success":true}))
+    let mut blocker = args.clone();
+    if let Some(question) = question {
+        blocker["question"] = question;
+    }
+    state.extra.insert("blocker".into(), blocker.clone());
+    Ok(json!({"stopped":true,"kind":kind,"success":true,"blocker":blocker}))
+}
+
+fn normalize_blocker_question(value: &Value) -> Result<Value, EngineError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| EngineError::Protocol("question 必须是对象。".into()))?;
+    let question_type = object.get("type").and_then(Value::as_str).ok_or_else(|| {
+        EngineError::Protocol("question.type 必须为 text、single 或 multiple。".into())
+    })?;
+    if !matches!(question_type, "text" | "single" | "multiple") {
+        return Err(EngineError::Protocol(
+            "question.type 必须为 text、single 或 multiple。".into(),
+        ));
+    }
+    let prompt = object
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|prompt| !prompt.is_empty())
+        .ok_or_else(|| EngineError::Protocol("question.prompt 不能为空。".into()))?;
+    if prompt.encode_utf16().count() > 1000 {
+        return Err(EngineError::Protocol(
+            "question.prompt 不能超过 1000 个字符。".into(),
+        ));
+    }
+    let required = match object.get("required") {
+        None => true,
+        Some(Value::Bool(value)) => *value,
+        _ => {
+            return Err(EngineError::Protocol(
+                "question.required 必须为布尔值。".into(),
+            ));
+        }
+    };
+    let options = match question_type {
+        "text" => {
+            if object.get("options").is_some() {
+                return Err(EngineError::Protocol(
+                    "text 类型的问题不能提供 options。".into(),
+                ));
+            }
+            Vec::new()
+        }
+        _ => {
+            let options = object
+                .get("options")
+                .and_then(Value::as_array)
+                .ok_or_else(|| EngineError::Protocol("单选或多选问题必须提供 options。".into()))?;
+            if !(2..=12).contains(&options.len()) {
+                return Err(EngineError::Protocol(
+                    "options 数量必须在 2 到 12 之间。".into(),
+                ));
+            }
+            let mut normalized = Vec::with_capacity(options.len());
+            for option in options {
+                let option = option
+                    .as_object()
+                    .ok_or_else(|| EngineError::Protocol("question option 必须是对象。".into()))?;
+                let id = option
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| EngineError::Protocol("question option.id 不能为空。".into()))?;
+                let label = option
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|label| !label.is_empty())
+                    .ok_or_else(|| {
+                        EngineError::Protocol("question option.label 不能为空。".into())
+                    })?;
+                if id.encode_utf16().count() > 80 || label.encode_utf16().count() > 300 {
+                    return Err(EngineError::Protocol(
+                        "question option 的 id 或 label 过长。".into(),
+                    ));
+                }
+                if normalized.iter().any(|item: &Value| item["id"] == id) {
+                    return Err(EngineError::Protocol(
+                        "question option.id 不能重复。".into(),
+                    ));
+                }
+                normalized.push(json!({"id":id,"label":label}));
+            }
+            normalized
+        }
+    };
+    Ok(json!({
+        "type": question_type,
+        "prompt": prompt,
+        "required": required,
+        "options": options,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_blocker_question, report_blocker};
+    use serde_json::json;
+
+    #[test]
+    fn normalizes_single_and_multiple_questions() {
+        let question = normalize_blocker_question(&json!({
+            "type": "single",
+            "prompt": "如何启动游戏？",
+            "options": [
+                {"id": "app", "label": "通过程序启动"},
+                {"id": "direct", "label": "直接运行游戏"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(question["required"], true);
+        assert_eq!(question["options"][0]["id"], "app");
+
+        let question = normalize_blocker_question(&json!({
+            "type": "multiple",
+            "prompt": "出现了哪些现象？",
+            "required": false,
+            "options": [
+                {"id": "missing", "label": "文字缺失"},
+                {"id": "box", "label": "显示方框"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(question["type"], "multiple");
+        assert_eq!(question["required"], false);
+    }
+
+    #[test]
+    fn rejects_invalid_question_options() {
+        let duplicate = normalize_blocker_question(&json!({
+            "type": "single",
+            "prompt": "选择启动方式",
+            "options": [
+                {"id": "same", "label": "一"},
+                {"id": "same", "label": "二"}
+            ]
+        }));
+        assert!(duplicate.is_err());
+
+        let text_with_options = normalize_blocker_question(&json!({
+            "type": "text",
+            "prompt": "请描述现象",
+            "options": []
+        }));
+        assert!(text_with_options.is_err());
+    }
+
+    #[test]
+    fn report_blocker_persists_normalized_question() {
+        let mut state = super::Session::default();
+        let result = report_blocker(
+            &mut state,
+            &json!({
+                "kind": "needs_input",
+                "summary": "需要确认启动方式。",
+                "reason": "检测到多个入口。",
+                "nextAction": "请确认实际启动方式。",
+                "question": {
+                    "type": "single",
+                    "prompt": "你通过哪种方式启动？",
+                    "options": [
+                        {"id": "app", "label": "通过程序启动"},
+                        {"id": "direct", "label": "直接运行游戏"}
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(result["stopped"], true);
+        assert_eq!(state.extra["blocker"]["question"]["type"], "single");
+        assert_eq!(result["blocker"]["question"]["options"].as_array().unwrap().len(), 2);
+    }
 }

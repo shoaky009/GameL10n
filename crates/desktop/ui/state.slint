@@ -31,6 +31,7 @@ export struct FontSampleLineRow { id: string, text: string, detail: string, sele
 export struct FontCharTile { ch: string, selected: bool }
 export struct FontCharRow { tiles: [FontCharTile] }
 export struct SelectOption { key: string, label: string }
+export struct AdaptationQuestionOption { id: string, label: string, selected: bool }
 export struct MetricGroupRow {
     label: string,
     detail: string,
@@ -292,6 +293,12 @@ export global App {
     in-out property <string> adaptation-summary;
     in-out property <string> adaptation-next-action;
     in-out property <string> adaptation-blocker;
+    in-out property <string> adaptation-question;
+    in-out property <string> adaptation-answer;
+    in-out property <string> adaptation-question-type;
+    in-out property <bool> adaptation-question-required: true;
+    in-out property <[AdaptationQuestionOption]> adaptation-question-options;
+    in-out property <bool> adaptation-awaiting-input;
     in-out property <string> adaptation-pending-coverage;
     in-out property <string> adaptation-runtime-checks;
     in-out property <string> adaptation-validation;
