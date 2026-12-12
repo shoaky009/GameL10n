@@ -1,5 +1,6 @@
 //! Append-only host context within bounded segments. Evidence locations reference the session archive.
 use super::*;
+use std::fmt::Write as _;
 
 const MAX_REFERENCES: usize = 48;
 const FULL_CONTEXT: &str =
@@ -179,6 +180,14 @@ fn changes(before: &Value, after: &Value) -> Option<Value> {
         updated.insert(key.clone(), Value::Null);
     }
     Some(Value::Object(updated))
+}
+
+/// Measure the encoded payload without counting the heading or serializing twice.
+fn append_context_json(content: &mut String, heading: &str, value: &Value) -> usize {
+    content.push_str(heading);
+    let start = content.len();
+    let _ = write!(content, "{value}");
+    content.len() - start
 }
 
 fn short(value: &str, limit: usize) -> String {
@@ -727,8 +736,6 @@ pub(super) fn build(
     let evidence_count = evidence.len();
     let has_recent_turns = !visible_results.is_empty();
     let snapshot = snapshot(state, workspace, disabled, has_recent_turns);
-    let full = state.decision.sent_context.snapshot.is_null();
-    let updates = changes(&state.decision.sent_context.snapshot, &snapshot);
     let retrieval_ids: BTreeSet<_> = selected
         .iter()
         .flat_map(history::calls)
@@ -761,22 +768,21 @@ pub(super) fn build(
         state.decision.sent_context.protocol_sent = true;
         injected_protocol_bytes = crate::protocol::ADAPTER_PROTOCOL.len();
     }
-    let snapshot_bytes = updates.as_ref().map_or(0, |value| value.to_string().len());
+    let mut content = String::new();
+    let previous = &state.decision.sent_context.snapshot;
+    let snapshot_bytes = if previous.is_null() {
+        append_context_json(&mut content, FULL_CONTEXT, &snapshot)
+    } else if let Some(delta) = changes(previous, &snapshot) {
+        append_context_json(&mut content, CONTEXT_UPDATE, &delta)
+    } else {
+        0
+    };
     let evidence_bytes = if new_evidence.is_empty() {
         0
     } else {
-        json!(new_evidence).to_string().len()
+        append_context_json(&mut content, "\n相关证据：", &Value::Array(new_evidence))
     };
-    if updates.is_some() || !new_evidence.is_empty() {
-        let mut content = String::new();
-        if let Some(updates) = updates {
-            content.push_str(if full { FULL_CONTEXT } else { CONTEXT_UPDATE });
-            content.push_str(&updates.to_string());
-        }
-        if !new_evidence.is_empty() {
-            content.push_str("\n相关证据：");
-            content.push_str(&json!(new_evidence).to_string());
-        }
+    if !content.is_empty() {
         state
             .messages
             .push(json!({"role":"user","content":content}));
@@ -868,6 +874,43 @@ mod tests {
         let short = snapshot(&state, root.path(), &BTreeSet::new(), false);
         assert_eq!(short["userInstruction"], state.user_instruction);
         assert!(short.get("userInstructionReadback").is_none());
+    }
+
+    #[test]
+    fn context_sizes_count_only_the_emitted_json_in_utf8_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = Session::default();
+        state.user_instruction = "查看界面上的“保存”\n路径 D:\\game".into();
+        experiment(&mut state, "probe", json!({"error":"未找到 \"台词\""}));
+        state.history_start = state.messages.len();
+        let first = build(&mut state, root.path(), &BTreeSet::new()).unwrap();
+        let content = first.replay.messages.last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        let (snapshot, evidence) = content
+            .strip_prefix(FULL_CONTEXT)
+            .unwrap()
+            .split_once("\n相关证据：")
+            .unwrap();
+        assert_eq!(snapshot, state.decision.sent_context.snapshot.to_string());
+        assert_eq!(first.components["snapshotBytes"], snapshot.len());
+        assert_eq!(first.components["evidenceBytes"], evidence.len());
+        let evidence: Value = serde_json::from_str(evidence).unwrap();
+        assert_eq!(evidence[0]["reference"]["toolCallId"], "probe");
+        assert_eq!(
+            evidence[0]["olderObservation"]["diagnostics"]["error"],
+            "未找到 \"台词\""
+        );
+
+        state.user_instruction = "补充说明🙂".into();
+        let next = build(&mut state, root.path(), &BTreeSet::new()).unwrap();
+        let delta = json!({"userInstruction":"补充说明🙂"}).to_string();
+        assert_eq!(
+            next.replay.messages.last().unwrap()["content"],
+            format!("{CONTEXT_UPDATE}{delta}")
+        );
+        assert_eq!(next.components["snapshotBytes"], delta.len());
+        assert_eq!(next.components["evidenceBytes"], 0);
     }
 
     #[test]
