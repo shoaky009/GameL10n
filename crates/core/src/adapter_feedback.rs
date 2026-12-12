@@ -1,5 +1,5 @@
 //! Patch observations and retirement of historical versions after user confirmation.
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, fmt::Write as _, path::Path};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -214,8 +214,10 @@ impl Application {
             .await;
             match cleanup.map_err(CoreError::from).and_then(|result| result) {
                 Ok(0) => {}
-                Ok(count) => message.push_str(&format!("已清理 {count} 份历史补丁。")),
-                Err(error) => message.push_str(&format!("历史补丁清理未完成：{error}")),
+                Ok(count) => write!(message, "已清理 {count} 份历史补丁。")
+                    .expect("writing patch feedback to String"),
+                Err(error) => write!(message, "历史补丁清理未完成：{error}")
+                    .expect("writing patch feedback to String"),
             }
         }
         self.log(id, &message).await?;
