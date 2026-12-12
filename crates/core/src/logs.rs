@@ -2,6 +2,7 @@
 use crate::{AppEvent, Application, CoreError};
 use gamel10n_translation::files::io_error;
 use std::{
+    fmt,
     fs::{self, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -80,6 +81,26 @@ impl LogSource {
     }
 }
 
+/// File size as shown in progress messages and project cleanup previews.
+pub struct FileSize(pub u64);
+
+impl fmt::Display for FileSize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+        let mut value = self.0 as f64;
+        let mut unit = 0;
+        while value >= 1024.0 && unit < UNITS.len() - 1 {
+            value /= 1024.0;
+            unit += 1;
+        }
+        if unit == 0 {
+            write!(f, "{} B", self.0)
+        } else {
+            write!(f, "{value:.2} {}", UNITS[unit])
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct FileProgress {
     sender: mpsc::Sender<String>,
@@ -87,26 +108,11 @@ pub(crate) struct FileProgress {
 
 impl FileProgress {
     pub(crate) fn file(&self, action: &str, path: &Path, name: &str) {
-        let size = fs::metadata(path)
-            .ok()
-            .filter(|metadata| metadata.is_file())
-            .map(|metadata| {
-                let bytes = metadata.len();
-                let units = ["B", "KB", "MB", "GB", "TB"];
-                let mut value = bytes as f64;
-                let mut unit = 0;
-                while value >= 1024.0 && unit < units.len() - 1 {
-                    value /= 1024.0;
-                    unit += 1;
-                }
-                if unit == 0 {
-                    format!("（{bytes} B）")
-                } else {
-                    format!("（{value:.2} {}）", units[unit])
-                }
-            })
-            .unwrap_or_default();
-        let _ = self.sender.blocking_send(format!("{action}：{name}{size}"));
+        let message = match fs::metadata(path) {
+            Ok(meta) if meta.is_file() => format!("{action}：{name}（{}）", FileSize(meta.len())),
+            _ => format!("{action}：{name}"),
+        };
+        let _ = self.sender.blocking_send(message);
     }
 }
 
@@ -207,6 +213,37 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_sizes_keep_binary_thresholds_and_two_decimal_places_above_bytes() {
+        for (bytes, expected) in [
+            (0, "0 B"),
+            (1023, "1023 B"),
+            (1024, "1.00 KB"),
+            (1536, "1.50 KB"),
+            (1 << 20, "1.00 MB"),
+            (1 << 30, "1.00 GB"),
+            (1 << 40, "1.00 TB"),
+            (1 << 50, "1024.00 TB"),
+        ] {
+            assert_eq!(FileSize(bytes).to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn file_progress_only_shows_sizes_for_existing_files() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("data");
+        let (sender, mut receiver) = mpsc::channel(3);
+        let progress = FileProgress { sender };
+        progress.file("检查", root.path(), "目录");
+        progress.file("检查", &path, "data");
+        fs::write(&path, [0; 1024]).unwrap();
+        progress.file("检查", &path, "data");
+        assert_eq!(receiver.try_recv().unwrap(), "检查：目录");
+        assert_eq!(receiver.try_recv().unwrap(), "检查：data");
+        assert_eq!(receiver.try_recv().unwrap(), "检查：data（1.00 KB）");
+    }
 
     #[tokio::test]
     async fn log_tail_reads_only_complete_messages_from_the_latest_dated_log() {

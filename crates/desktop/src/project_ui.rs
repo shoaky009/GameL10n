@@ -7,7 +7,7 @@ use crate::{
 use gamel10n_core::{
     CoreError, PatchInstallState, PatchTranslationDiff, ProjectLibraryState,
     engine_tasks::{AdaptationObjective, RecognitionMode, RepairIssue},
-    logs::LOGS_DIR,
+    logs::{FileSize, LOGS_DIR},
     patching::{PAYLOAD_DIRECTORY, TEST_STATUS_FAILED, TEST_STATUS_PASSED},
     settings::project_settings_keys,
     task_op::{self, locks_editor},
@@ -16,7 +16,6 @@ use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, SharedString};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::atomic::Ordering};
 
-const BYTES_PER_KIB: f64 = 1024.0;
 const OBJECTIVE_RECOGNIZE: i32 = 0;
 const OBJECTIVE_REPAIR: i32 = 1;
 const OBJECTIVE_EXPAND: i32 = 2;
@@ -45,21 +44,6 @@ const PATCH_SCOPE_REVIEWED: i32 = 2;
 const GOAL_RECOGNIZE: &str = task_op::RECOGNIZE;
 const GOAL_REPAIR: &str = task_op::REPAIR;
 const GOAL_EXPAND_COVERAGE: &str = "expandCoverage";
-
-fn file_size(bytes: u64) -> String {
-    let units = ["B", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= BYTES_PER_KIB && unit < units.len() - 1 {
-        value /= BYTES_PER_KIB;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.2} {}", units[unit])
-    }
-}
 
 async fn confirm_game_directory(directory: PathBuf) -> Result<bool, CoreError> {
     tokio::task::spawn_blocking(move || {
@@ -1167,7 +1151,7 @@ async fn preview_cleanup(ctx: &Context, input: &UiInput) -> Result<(), CoreError
             id: item.category.id().into(),
             title: item.category.title().into(),
             description: item.category.description().into(),
-            size: file_size(item.bytes).into(),
+            size: FileSize(item.bytes).to_string().into(),
             selected: true,
         })
         .collect::<Vec<_>>();
@@ -1216,7 +1200,7 @@ async fn clean_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError> 
     let _ = host
         .log(
             &input.project_id,
-            &format!("已清理所选项目文件，共 {}。", file_size(bytes)),
+            &format!("已清理所选项目文件，共 {}。", FileSize(bytes)),
         )
         .await;
     refresh_project(ctx, &input.project_id, false).await?;
