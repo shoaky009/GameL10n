@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'adapters/unity'))
@@ -99,6 +100,71 @@ class UnitySerializedFileTests(unittest.TestCase):
             asset.rebuild_text_assets({999: b'text'})
         with self.assertRaises(TypeError):
             asset.rebuild_text_assets({self.pid: 'text'})
+
+    def test_mapped_rebuild_matches_bytes_with_mixed_gaps_and_reordered_objects(self):
+        original = bytearray(self.original)
+        # The table order need not match the physical payload order.
+        a, b = self.entries[self.pid], self.entries[42]
+        original[a:a + 24], original[b:b + 24] = original[b:b + 24], original[a:a + 24]
+        asset = SerializedFile(self.path, data=original)
+        end = asset.objects[19].start + asset.objects[19].size
+        original[end:asset.objects[42].start] = bytes(asset.objects[42].start - end)
+        self.path.write_bytes(original)
+        for index, changes in enumerate([{}, {self.pid: b'original'},
+                                         {self.pid: b'', 42: b'x' * 51},
+                                         {self.pid: '比较长的译文'.encode()}]):
+            output = self.root / 'patch' / f'{index}.assets'
+            expected = SerializedFile(self.path).rebuild_text_assets(changes)
+            with self.subTest(changes=changes), SerializedFile.open(self.path) as source:
+                source.rebuild_text_assets_to_file(output, changes)
+                self.assertEqual(output.read_bytes(), expected)
+                if index < 2:
+                    self.assertEqual(expected, original)
+                rebuilt = SerializedFile(output)
+                self.assertEqual(rebuilt.raw(19), source.raw(19))
+                for pid in (self.pid, 42):
+                    self.assertEqual(rebuilt.text_asset(pid).script,
+                                     changes.get(pid, source.text_asset(pid).script))
+                    self.assertEqual(rebuilt.objects[pid].start % 8, source.objects[pid].start % 8)
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_large_opaque_object_is_copied_in_bounded_blocks(self):
+        opaque = b'x' * (3 << 20) + b'end'
+        raw, _ = container([(1, 49, text_payload('story', b'original')), (2, 28, opaque)], tree=True)
+        self.path.write_bytes(raw)
+        output = self.root / 'large.assets'
+        with patch.object(Path, 'read_bytes', side_effect=AssertionError('whole file read')):
+            with SerializedFile.open(self.path) as asset:
+                with patch.object(asset._source, 'read', wraps=asset._source.read) as read:
+                    with patch.object(asset, 'raw', wraps=asset.raw) as fetch:
+                        asset.rebuild_text_assets_to_file(output, {1: b'new'})
+                    self.assertEqual([call.args[0].path_id for call in fetch.call_args_list], [1])
+                    sizes = [call.args[0] for call in read.call_args_list]
+                    self.assertGreaterEqual(sum(sizes), len(opaque))
+                    self.assertTrue(all(0 < size <= 1 << 20 for size in sizes))
+        result = SerializedFile(output)
+        self.assertEqual(result.raw(2), opaque)
+        self.assertEqual(result.text_asset(1).script, b'new')
+
+    def test_file_rebuild_never_overwrites_and_removes_partial_outputs(self):
+        output = self.root / 'new.assets'
+        with SerializedFile.open(self.path) as asset:
+            with self.assertRaises(FileExistsError):
+                asset.rebuild_text_assets_to_file(self.path, {self.pid: b'new'})
+            for changes, error in [({19: b'x'}, ValueError), ({999: b'x'}, KeyError),
+                                   ({self.pid: 'x'}, TypeError)]:
+                with self.assertRaises(error):
+                    asset.rebuild_text_assets_to_file(output, changes)
+                self.assertFalse(output.exists())
+            with patch.object(asset._source, 'read', side_effect=[b'ab', b'']):
+                with self.assertRaisesRegex(ValueError, '提前结束'):
+                    asset.rebuild_text_assets_to_file(output, {self.pid: b'new'})
+            self.assertFalse(output.exists())
+            output.write_bytes(b'existing')
+            with self.assertRaises(FileExistsError):
+                asset.rebuild_text_assets_to_file(output, {})
+            self.assertEqual(output.read_bytes(), b'existing')
+        self.assertEqual(self.path.read_bytes(), self.original)
 
     def test_inspection_filters_and_pages_names_without_returning_script_content(self):
         result = probe(self.path, limit=1)

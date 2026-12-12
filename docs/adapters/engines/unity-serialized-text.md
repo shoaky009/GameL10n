@@ -4,7 +4,18 @@
 
 当前固定库的 `python.archives.unityfs` 与复制组件共用读写实现。按需解码块的默认读取预算为 128 MiB，整包重建预算为 64 MiB。替换内容与原节点相同时保留原封包字节。节点内容变化时，块目录中的 16 字节哈希为全零的封包可重建为未压缩格式。组件保留文件前缀并从重建的封包回读核对节点。Addressables 的 catalog、CRC、依赖关系及实际加载的资源须按游戏核对，译文显示由实机试译确认。[UnityFS 格式与读写参考](https://github.com/GalTransl/GalTransl-GalGameReverse-Skill/blob/d94f9e13efc4d5300f3715c4c69dbb78495823c0/python/archives/unityfs.py)
 
-通过 `copy_adapter_components` 取得 `unity-serialized-file` 后，用 `SerializedFile.text_assets()` 读取小端 v22 资源中的稳定对象 ID、TextAsset 名称和脚本字节。以对象 ID 调用 `rebuild_text_assets`，保留未修改对象、引用和名称。[容器实现](../../../adapters/unity/serialized_file.py)
+通过 `copy_adapter_components` 取得 `unity-serialized-file` 后，用 `SerializedFile.text_assets()` 遍历小端 v22 资源中的对象 ID、TextAsset 名称和脚本字节。已知对象 ID 时可直接读取并将修改写入新文件。
+
+```python
+from tools.unity_serialized_file import SerializedFile
+
+with SerializedFile.open(source) as asset:
+    original = asset.text_asset(path_id).script
+    translated = translate_script(original)
+    asset.rebuild_text_assets_to_file(output, {path_id: translated})
+```
+
+`translate_script` 由适配器按已确认的脚本格式和编码实现，返回 `bytes`。在 `with` 内完成读写。文件接口只读映射原资源，分块复制未改对象，保留引用和名称。内存占用主要取决于对象表和选中脚本。目标文件必须尚不存在，无变化时按原字节复制。需要完整字节串时仍可用 `SerializedFile(source).rebuild_text_assets(replacements)`。UnityFS 整包重建的预算保持不变。[容器实现](../../../adapters/unity/serialized_file.py)
 
 对 v20 且已剥离 TypeTree 的资源，可通过 `inspect_engine_reference(engine="unity")` 查询随包索引读取器和 Utage 剧情表工具，按实际脚本引用确认布局。
 

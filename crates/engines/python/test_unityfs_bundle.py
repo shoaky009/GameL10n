@@ -75,7 +75,8 @@ class UnityFSBundleTest(unittest.TestCase):
         text = SerializedFile(extracted)
         self.assertEqual(text.text_asset(101).script, '日本語'.encode())
         translation = '这一句比原文更长。'.encode()
-        (self.root / 'changed.assets').write_bytes(text.rebuild_text_assets({101: translation}))
+        with SerializedFile.open(extracted) as asset:
+            asset.rebuild_text_assets_to_file(self.root / 'changed.assets', {101: translation})
         self.call('rebuild', replacements={'CAB-story': 'changed.assets'}, output='patch.bundle')
         self.assertTrue((self.root / 'patch.bundle').read_bytes().startswith(PREFIX + b'UnityFS\0'))
         self.call('extract', 'patch.bundle', node='CAB-story', output='readback.assets')

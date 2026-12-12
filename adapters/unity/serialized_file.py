@@ -5,7 +5,8 @@ are opaque unless an adapter supplies a verified replacement.
 """
 from dataclasses import dataclass
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from io import BytesIO
 from pathlib import Path
 import json
 import mmap
@@ -41,7 +42,7 @@ class Reader:
         self.skip((self.base - self.pos) % boundary)
 
     def cstring(self):
-        end = self.data.find(b'\0', self.pos)
+        end = self.data.find(b'\0', self.pos, self.end)
         if end < 0:
             raise ValueError('序列化字符串缺少终止符')
         result = self.take(end - self.pos).decode('utf-8')
@@ -64,7 +65,7 @@ class Reader:
 
     def count(self, stride=1):
         value = self.i32()
-        if value < 0 or value * stride > len(self.data) - self.pos:
+        if value < 0 or value * stride > self.end - self.pos:
             raise ValueError('序列化数组越界')
         return value
 
@@ -108,8 +109,18 @@ class TextAsset:
 
 
 class SerializedFile:
+    @classmethod
+    @contextmanager
+    def open(cls, path):
+        """Map metadata and selected objects while retaining a stream for bulk copies."""
+        with Path(path).open('rb') as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            asset = cls(path, data=data)
+            asset._source = source
+            yield asset
+
     def __init__(self, path, *, data=None):
         self.path = Path(path)
+        self._source = None
         self.data = self.path.read_bytes() if data is None else data
         raw = self.data
         if len(raw) < 64 or struct.unpack_from('>I', raw, 8)[0] != 22 or raw[16] != 0:
@@ -117,7 +128,7 @@ class SerializedFile:
         metadata_size, file_size, self.data_offset = struct.unpack_from('>IQQ', raw, 20)
         if file_size != len(raw) or not 48 + metadata_size <= self.data_offset <= len(raw):
             raise ValueError('Unity 文件头边界不匹配')
-        r = Reader(raw[:48 + metadata_size], 48)
+        r = Reader(raw, 48, 48 + metadata_size)
         self.unity_version = r.cstring()
         r.i32()  # build target
         tree = r.number('B')
@@ -145,7 +156,9 @@ class SerializedFile:
 
         types = [read_type() for _ in range(r.count(23))]
         self.objects = {}
-        for _ in range(r.count(24)):
+        count = r.count(24)
+        self._table_start = r.pos
+        for _ in range(count):
             r.align()
             pid = r.number('q')
             offset_field = r.pos
@@ -155,6 +168,7 @@ class SerializedFile:
             if pid in self.objects or not 0 <= type_id < len(types) or start < self.data_offset or start + size > len(raw):
                 raise ValueError('Unity 对象表无效或重复')
             self.objects[pid] = Object(pid, types[type_id], start, size, offset_field)
+        self._table_end = r.pos
         for _ in range(r.count(12)):
             r.i32()
             r.align()
@@ -198,29 +212,88 @@ class SerializedFile:
             if obj.class_id == 49:
                 yield self.text_asset(obj)
 
+    def _changed_text_assets(self, replacements):
+        changed = {}
+        for pid, script in replacements.items():
+            asset = self.text_asset(pid)
+            payload = asset.replace_script(script)
+            if payload != asset.raw:
+                changed[pid] = payload
+        return changed
+
     def rebuild_text_assets(self, replacements):
-        return self.rebuild({pid: self.text_asset(pid).replace_script(script)
-                             for pid, script in replacements.items()})
+        return self._rebuilt_bytes(self._changed_text_assets(replacements))
+
+    def rebuild_text_assets_to_file(self, output, replacements):
+        """Create a new file. Use SerializedFile.open to keep unchanged data off the heap."""
+        changed = self._changed_text_assets(replacements)
+        output = Path(output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        target = output.open('xb')
+        try:
+            with target:
+                self._write(target, changed)
+        except BaseException:
+            output.unlink(missing_ok=True)
+            raise
 
     def rebuild(self, replacements):
         changed = {pid: value for pid, value in replacements.items() if value != self.raw(pid)}
+        return self._rebuilt_bytes(changed)
+
+    def _rebuilt_bytes(self, changed):
         if not changed:
-            return self.data
-        result = bytearray(self.data[:self.data_offset])
+            return self.data if self._source is None else bytes(self.data)
+        with BytesIO() as output:
+            self._write(output, changed)
+            return output.getvalue()
+
+    def _blocks(self, start, end):
+        if start == end:
+            return
+        if self._source is None:
+            yield memoryview(self.data)[start:end]
+            return
+        # Reading from the stream keeps a large opaque payload out of the mapped working set.
+        self._source.seek(start)
+        while start < end:
+            block = self._source.read(min(end - start, 1 << 20))
+            if not block:
+                raise ValueError('Unity 资源复制时提前结束')
+            yield block
+            start += len(block)
+
+    def _copy(self, output, start, end):
+        for block in self._blocks(start, end):
+            output.write(block)
+
+    def _write(self, output, changed):
+        if not changed:
+            self._copy(output, 0, len(self.data))
+            return
+        self._copy(output, 0, self.data_offset)
+        # Buffer only the object table so offset fixes require a single backward write.
+        table = bytearray(memoryview(self.data)[self._table_start:self._table_end])
         previous = self.data_offset
         for obj in sorted(self.objects.values(), key=lambda item: item.start):
             # Preserve opaque inter-object bytes, then satisfy the original alignment.
-            gap = self.data[previous:obj.start]
-            if any(gap):
-                result.extend(gap)
-            result.extend(bytes((obj.start - len(result)) % 8))
-            value = changed.get(obj.path_id, self.raw(obj))
-            struct.pack_into('<qI', result, obj.offset_field, len(result) - self.data_offset, len(value))
-            result.extend(value)
+            if any(any(block) for block in self._blocks(previous, obj.start)):
+                self._copy(output, previous, obj.start)
+            output.write(bytes((obj.start - output.tell()) % 8))
+            start = output.tell()
             previous = obj.start + obj.size
-        result.extend(self.data[previous:])
-        struct.pack_into('>Q', result, 24, len(result))
-        return bytes(result)
+            if obj.path_id in changed:
+                output.write(changed[obj.path_id])
+            else:
+                self._copy(output, obj.start, previous)
+            struct.pack_into('<qI', table, obj.offset_field - self._table_start,
+                             start - self.data_offset, output.tell() - start)
+        self._copy(output, previous, len(self.data))
+        size = output.tell()
+        output.seek(24)
+        output.write(struct.pack('>Q', size))
+        output.seek(self._table_start)
+        output.write(table)
 
 
 def script_name(asset, obj):
