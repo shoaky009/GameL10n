@@ -16,6 +16,7 @@ use std::{
     borrow::Borrow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
+    fmt::Write as _,
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -1459,10 +1460,12 @@ impl OpenAiProvider {
                 policy.target_language, policy.style
             );
             for (source, target) in &matched_terminology {
-                system.push_str(&format!("术语：{source} → {target}\n"));
+                writeln!(system, "术语：{source} → {target}")
+                    .expect("writing translation prompt to String");
             }
             for message in feedback.get(&unit.id).into_iter().flatten() {
-                system.push_str(&format!("上次格式检查：{message}\n"));
+                writeln!(system, "上次格式检查：{message}")
+                    .expect("writing translation prompt to String");
             }
             (system, protected[0].text.clone())
         } else {
