@@ -1205,15 +1205,14 @@ impl EngineService {
         }
         let mut continuation = flow::continuation(
             &state,
-            &workspace,
             preparation_inventory.as_deref(),
             request.baseline_units.len(),
-            &self.disabled_families,
         )?;
         if let Some(advice) =
             font::staged_advice(self, request, &workspace, &mut state, cancellation).await
         {
-            continuation.push_str(&format!("\n暂存资源的字体检查：{advice}"));
+            use std::fmt::Write as _;
+            let _ = write!(continuation, "\n暂存资源的字体检查：{advice}");
         }
         state
             .extra
