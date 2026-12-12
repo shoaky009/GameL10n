@@ -672,25 +672,18 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             ExecutionError::Uncertain => ISSUE_REQUEST_OUTCOME_UNKNOWN,
             _ => ISSUE_PROVIDER_REQUEST_FAILED,
         };
-        mark_failed(
-            &units,
-            self.policy,
-            code,
-            &error.to_string(),
-            issues,
-            &mut self.failed,
-        );
+        let reason = error.to_string();
+        mark_failed(&units, self.policy, code, &reason, issues, &mut self.failed);
         self.save_issues(issues)?;
         let action = if self.options.candidate_only {
             "已保存失败记录。"
         } else {
             "继续后续文本。"
         };
-        self.emit_changes(
+        self.emit_failure_changes(
             format!("本批 {} 条文本翻译失败，{action}", units.len()),
             &units,
-            BTreeMap::new(),
-            issues,
+            &reason,
         );
         if self.options.candidate_only {
             return Err(error);

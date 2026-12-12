@@ -745,6 +745,16 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         (self.report)(progress);
     }
 
+    // When the last provider is disabled this batch can contain the entire remaining project.
+    fn emit_failure_changes(&mut self, message: String, units: &[&TranslationUnit], reason: &str) {
+        let mut progress = self.progress(STAGE_TRANSLATING, message);
+        progress.failure_updates = units
+            .iter()
+            .map(|unit| (unit.id.clone(), Some(reason.to_owned())))
+            .collect();
+        (self.report)(progress);
+    }
+
     fn save_journal(&self) -> Result<(), ExecutionError> {
         Ok(write_json(&self.journal_path, &self.journal)?)
     }
@@ -2252,6 +2262,7 @@ mod tests {
     async fn disabled_pool_marks_unassigned_rows_failed() {
         let unavailable = mock_once(401, json!({"error":{"message":"unauthorized"}}));
         let directory = tempfile::tempdir().unwrap();
+        let mut failures = BTreeMap::new();
         let result = TranslationEngine::new(directory.path().into(), None)
             .run(
                 &[unit("a", "one"), unit("b", "two"), unit("c", "three")],
@@ -2262,16 +2273,23 @@ mod tests {
                     ..Default::default()
                 },
                 &CancellationToken::new(),
-                |_| {},
+                |progress| {
+                    for (id, reason) in progress.failure_updates {
+                        assert!(failures.insert(id, reason.unwrap()).is_none());
+                    }
+                },
             )
             .await
             .unwrap();
         assert_eq!((result.completed, result.failed), (0, 3));
-        assert!(
-            load_issues(directory.path())
-                .iter()
-                .all(|issue| issue.code == ISSUE_PROVIDER_REQUEST_FAILED)
-        );
+        assert_eq!(failures.len(), 3);
+        let issues = load_issues(directory.path());
+        assert_eq!(issues.len(), failures.len());
+        for issue in issues {
+            assert_eq!(issue.code, ISSUE_PROVIDER_REQUEST_FAILED);
+            assert_eq!(failures[&issue.unit_id.unwrap()], issue.message);
+        }
+        assert_eq!(unavailable.1.try_iter().count(), 1);
         unavailable.2.join().unwrap();
     }
 
