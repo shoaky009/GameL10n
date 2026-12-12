@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::fmt::Write as _;
 
 /// User-visible tool activity includes targets, never source bodies or complete arguments.
 pub(crate) fn message(name: &str, args: &Value) -> String {
@@ -62,7 +63,7 @@ pub(crate) fn message(name: &str, args: &Value) -> String {
         "run_engine_component" => {
             let mut subject = fields(args, &["id", "operation", "archive"]);
             if let Some(output) = text(args, "output") {
-                subject.push_str(&format!(" → {output}"));
+                write!(subject, " → {output}").expect("writing tool activity subject to String");
             }
             subject
         }
@@ -213,7 +214,8 @@ fn items(args: &Value, key: &str) -> String {
         .collect::<Vec<_>>()
         .join("、");
     if values.len() > 3 {
-        result.push_str(&format!(" 等 {} 项", values.len()));
+        write!(result, " 等 {} 项", values.len())
+            .expect("writing tool activity item count to String");
     }
     result
 }
