@@ -1,6 +1,6 @@
 use crate::view::{AdaptationQuestionOption, App};
 use gamel10n_core::{TaskState, engine_tasks::ADAPTATION_RESULT_FILE, task_op};
-use gamel10n_engines::EngineProgress;
+use gamel10n_engines::{EngineProgress, adaptation::blocker_prompt};
 use serde_json::Value;
 use slint::{ModelRc, VecModel};
 use std::collections::BTreeMap;
@@ -421,29 +421,17 @@ fn blocker(value: &Value) -> String {
 }
 
 fn blocker_question(value: &Value) -> (String, String, bool, Vec<AdaptationQuestionOption>) {
-    if value["kind"].as_str() != Some("needs_input") {
+    let Some(prompt) = blocker_prompt(value) else {
         return (String::new(), String::new(), true, Vec::new());
-    }
+    };
     let Some(question) = value.get("question").and_then(Value::as_object) else {
-        return (
-            text(value, "nextAction").to_owned(),
-            "text".into(),
-            true,
-            Vec::new(),
-        );
+        return (prompt.into(), "text".into(), true, Vec::new());
     };
     let question_type = question
         .get("type")
         .and_then(Value::as_str)
         .filter(|kind| matches!(*kind, "text" | "single" | "multiple"))
         .unwrap_or("text")
-        .to_owned();
-    let fallback_prompt = text(value, "nextAction");
-    let prompt = question
-        .get("prompt")
-        .and_then(Value::as_str)
-        .filter(|prompt| !prompt.trim().is_empty())
-        .unwrap_or(fallback_prompt)
         .to_owned();
     let required = question
         .get("required")
@@ -465,7 +453,7 @@ fn blocker_question(value: &Value) -> (String, String, bool, Vec<AdaptationQuest
                 .collect()
         })
         .unwrap_or_default();
-    (prompt, question_type, required, options)
+    (prompt.into(), question_type, required, options)
 }
 
 pub fn progress_detail(progress: &EngineProgress) -> String {

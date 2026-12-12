@@ -6290,6 +6290,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resuming_a_repair_only_pairs_a_new_answer_with_the_pending_question() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir(&game).unwrap();
+        fs::write(game.join("dialogue"), b"original").unwrap();
+        let app = Application::open(root.path().join("data"), &crate::ToolPaths::development())
+            .await
+            .unwrap();
+        let id = app.add_project(&game).await.unwrap().id;
+        let session = app
+            .project_directory(&id)
+            .unwrap()
+            .join(ADAPTATION_SESSION_PATH);
+        let question = "从旧存档进入场景时，看到了哪句原文？";
+        let blocker = json!({
+            "kind":"needs_input", "summary":"需确认存档影响。",
+            "reason":"无法从文件判断运行结果。", "nextAction":"请回到旧存档。",
+            "question":{"type":"text","prompt":question}
+        });
+        write_json(
+            &session,
+            &json!({
+                "gameId":id, "gameDirectory":game, "objective":"Repair",
+                "userInstruction":"对白没有变化", "repairPatch":{"patchId":"trial"},
+                "repairIssue":"patchNotApplied", "lastStatus":"WaitingForUser", "blocker":blocker
+            }),
+        )
+        .unwrap();
+        let (endpoint, server) = local_analysis_responses(vec![
+            analysis_tool("report_blocker", blocker.clone()),
+            analysis_tool("report_blocker", blocker),
+        ])
+        .await;
+        use_local_analysis(&app, endpoint).await;
+
+        app.resume_adaptation(&id).await.unwrap();
+        let saved: Value = read_json(&session).unwrap();
+        assert_eq!(saved["userInstruction"], "对白没有变化");
+        assert!(saved.get("repairReplies").is_none());
+
+        let reply = "第二句仍是原文。";
+        app.resume_adaptation_with_instruction(&id, Some(reply.into()))
+            .await
+            .unwrap();
+        let requests = server.await;
+        assert_eq!(requests.len(), 2);
+        let pair = json!({"request":question,"reply":reply});
+        let saved: Value = read_json(&session).unwrap();
+        assert_eq!(saved["repairReplies"], json!([pair]));
+        let pair = pair.to_string();
+        assert!(
+            requests[1]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|message| message["content"].as_str())
+                .any(|content| content.contains(&pair))
+        );
+    }
+
+    #[tokio::test]
     async fn adaptation_logs_keep_model_progress_and_continuation_punctuation() {
         let tools = crate::ToolPaths::development();
         if !tools.python().is_file() {

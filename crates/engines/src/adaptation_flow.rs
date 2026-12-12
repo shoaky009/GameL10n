@@ -84,10 +84,7 @@ fn append_failure(state: &mut Session, call: &ToolCall, reason: &str) {
     state.messages.push(json!({"role":"tool","tool_call_id":call.id,"content":json!({"success":false,"error":reason}).to_string()}));
 }
 
-fn retain_repair_reply(state: &mut Session, request: &AdaptationRequest<'_>) {
-    if request.resume_session {
-        return;
-    }
+fn retain_repair_reply(state: &mut Session, request: &AdaptationRequest<'_>, reply: Option<&str>) {
     let previous_patch = state
         .extra
         .get("repairPatch")
@@ -106,18 +103,13 @@ fn retain_repair_reply(state: &mut Session, request: &AdaptationRequest<'_>) {
         state.extra.remove("repairReplies");
         return;
     }
-    let reply = request.user_instruction.trim();
-    if reply.is_empty()
-        || state.last_status != AdaptationStatus::WaitingForUser
-    {
+    if state.last_status != AdaptationStatus::WaitingForUser {
         return;
     }
-    let Some(question) = state
-        .extra
-        .get("blocker")
-        .filter(|blocker| blocker["kind"] == "needs_input")
-        .and_then(|blocker| blocker["nextAction"].as_str())
-    else {
+    let Some(reply) = reply.filter(|text| !text.is_empty()) else {
+        return;
+    };
+    let Some(question) = state.extra.get("blocker").and_then(blocker_prompt) else {
         return;
     };
     let excerpt = |value: &str| {
@@ -143,7 +135,11 @@ fn retain_repair_reply(state: &mut Session, request: &AdaptationRequest<'_>) {
 }
 
 pub(super) fn recover(state: &mut Session, request: &AdaptationRequest<'_>, identity: &str) {
-    retain_repair_reply(state, request);
+    let instruction = request.user_instruction.trim();
+    let changed_instruction = instruction != state.user_instruction;
+    // A plain resume reuses the saved instruction. A fresh repair can report the same result again.
+    let reply = (!request.resume_session || changed_instruction).then_some(instruction);
+    retain_repair_reply(state, request, reply);
     workflow::recover(state);
     if let Some(interrupted) = state.running_tool_id.take() {
         for ticket in &mut state.repairs {
@@ -183,7 +179,6 @@ pub(super) fn recover(state: &mut Session, request: &AdaptationRequest<'_>, iden
     }
     let changed_objective =
         !request.objective.is_empty() && !request.objective.eq_ignore_ascii_case(&state.objective);
-    let changed_instruction = request.user_instruction.trim() != state.user_instruction;
     let changed_task = changed_objective
         || changed_instruction
         || request.inputs.repair_issue != state.repair_issue;
@@ -206,10 +201,10 @@ pub(super) fn recover(state: &mut Session, request: &AdaptationRequest<'_>, iden
         state.extra.remove("contextVerificationPhases");
     }
     if changed_instruction {
-        state.extra.insert(
-            "instructionCleared".into(),
-            json!(request.user_instruction.trim().is_empty()),
-        );
+        state
+            .extra
+            .insert("instructionCleared".into(), json!(instruction.is_empty()));
+        state.user_instruction = instruction.into();
     }
     if state.extra.get("modelIdentity").and_then(Value::as_str) != Some(identity) {
         for call in std::mem::take(&mut state.pending_calls) {
@@ -226,7 +221,6 @@ pub(super) fn recover(state: &mut Session, request: &AdaptationRequest<'_>, iden
     if !request.objective.is_empty() {
         state.objective.clone_from(&request.objective);
     }
-    state.user_instruction = request.user_instruction.trim().into();
     state.repair_issue = request.inputs.repair_issue;
 }
 
@@ -3130,6 +3124,7 @@ mod tests {
             json!({"kind":"needs_input","nextAction":question}),
         );
         request.user_instruction = "No change".into();
+        state.user_instruction.clone_from(&request.user_instruction);
         request.resume_session = true;
         recover(&mut state, &request, "one");
         assert!(!state.extra.contains_key("repairReplies"));
@@ -3160,6 +3155,7 @@ mod tests {
         assert!(prompt.contains(&json!({"request":question,"reply":"No change"}).to_string()));
 
         state.last_status = AdaptationStatus::WaitingForUser;
+        request.resume_session = true;
         request.inputs.repair_patch = Some(json!({"patchId":"another-trial"}));
         recover(&mut state, &request, "two");
         assert!(!state.extra.contains_key("repairReplies"));

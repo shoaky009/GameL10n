@@ -361,6 +361,17 @@ pub struct AdaptationResult {
     pub verified_extraction: Option<Arc<VerifiedExtraction>>,
 }
 
+/// The question shown to the user. Older blocker reports only have a next action.
+pub fn blocker_prompt(blocker: &Value) -> Option<&str> {
+    if blocker["kind"] != "needs_input" {
+        return None;
+    }
+    blocker["question"]["prompt"]
+        .as_str()
+        .filter(|prompt| !prompt.trim().is_empty())
+        .or_else(|| blocker["nextAction"].as_str())
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReleaseFile {
