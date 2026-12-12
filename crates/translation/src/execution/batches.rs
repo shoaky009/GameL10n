@@ -46,6 +46,22 @@ struct InFlightBatch<'a> {
     outcome_unknown: bool,
 }
 
+impl InFlightBatch<'_> {
+    fn can_share_memory_write(&self, response: &TranslationResponse) -> bool {
+        !self.intent.candidate_only
+            && self.intent.retranslation_id.is_none()
+            && !self.outcome_unknown
+            && response.refused_ids.is_empty()
+    }
+}
+
+struct PaidBatch<'a> {
+    key: String,
+    groups: Batch<'a>,
+    provider_index: Option<usize>,
+    remaining_providers: Vec<usize>,
+}
+
 struct ReadyBatch<'a> {
     providers: Vec<usize>,
     groups: Batch<'a>,
@@ -104,6 +120,8 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         let mut ready: VecDeque<ReadyBatch<'_>> = VecDeque::new();
         let mut in_flight: HashMap<u64, InFlightBatch<'_>> = HashMap::new();
         let mut join_set = tokio::task::JoinSet::new();
+        let mut next_completion = None;
+        let mut paid = Vec::new();
         let mut next_task_id: u64 = 0;
         let run_cancel = self.cancellation.child_token();
         let mut stopping_error: Option<ExecutionError> = None;
@@ -116,7 +134,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
 
         loop {
             // A pending fallback gets priority over new work whenever its next provider is available.
-            while stopping_error.is_none() && !run_cancel.is_cancelled() {
+            while paid.is_empty() && stopping_error.is_none() && !run_cancel.is_cancelled() {
                 if self.options.candidate_only && !in_flight.is_empty() {
                     break;
                 }
@@ -238,10 +256,13 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     .get(&key)
                     .is_some_and(|receipt| receipt.response.is_some())
                 {
-                    match self
-                        .commit_batch(current, None, remaining_providers, &mut ready, &key, state)
-                        .await
-                    {
+                    let batch = PaidBatch {
+                        groups: current,
+                        provider_index: None,
+                        remaining_providers,
+                        key,
+                    };
+                    match self.commit_batches(vec![batch], &mut ready, state).await {
                         Ok(next_state) => state = next_state,
                         Err(err) => {
                             run_cancel.cancel();
@@ -325,7 +346,11 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     (task_id, Some(result))
                 });
             }
-            let Some(joined) = join_set.join_next().await else {
+            let joined = match next_completion.take() {
+                Some(joined) => Some(joined),
+                None => join_set.join_next().await,
+            };
+            let Some(joined) = joined else {
                 if let Some(err) = stopping_error {
                     return Err(err);
                 }
@@ -372,6 +397,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     }
                 }
                 Some(Ok(response)) => {
+                    let share_write = task.can_share_memory_write(&response);
                     let message = format!(
                         "{}（{}）已返回 {} 条译文，{} 条拒译。",
                         provider.display_name(),
@@ -379,32 +405,47 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         response.translations.len(),
                         response.refused_ids.len()
                     );
-                    match self.record_response(scope, task.intent, response, task.outcome_unknown) {
-                        Ok(key) => {
-                            self.emit(STAGE_TRANSLATING, message);
-                            match self
-                                .commit_batch(
-                                    task.groups,
-                                    Some(task.provider_index),
-                                    task.remaining_providers,
-                                    &mut ready,
-                                    &key,
-                                    state,
-                                )
-                                .await
-                            {
-                                Ok(next_state) => state = next_state,
-                                Err(err) => {
-                                    // Paid response is already persisted in journal; abort remaining tasks.
-                                    run_cancel.cancel();
-                                    while join_set.join_next().await.is_some() {}
-                                    return Err(err);
-                                }
-                            }
-                        }
+                    let key = match self.record_response(
+                        scope,
+                        task.intent,
+                        response,
+                        task.outcome_unknown,
+                    ) {
+                        Ok(key) => key,
                         Err(err) => {
+                            // Earlier receipts remain in the journal for recovery.
+                            paid.clear();
                             stopping_error.get_or_insert(err);
                             run_cancel.cancel();
+                            continue;
+                        }
+                    };
+                    self.emit(STAGE_TRANSLATING, message);
+                    paid.push(PaidBatch {
+                        key,
+                        groups: task.groups,
+                        provider_index: Some(task.provider_index),
+                        remaining_providers: task.remaining_providers,
+                    });
+                    // Only drain completions already available. Each paid response is durable
+                    // before taking the next one, and storage never waits for another API call.
+                    if share_write && paid.len() < OpenAiProvider::MAX_CONCURRENCY {
+                        next_completion = join_set.try_join_next();
+                        if let Some(Ok((id, Some(Ok(response))))) = &next_completion
+                            && in_flight[id].can_share_memory_write(response)
+                        {
+                            continue;
+                        }
+                    }
+                    match self
+                        .commit_batches(std::mem::take(&mut paid), &mut ready, state)
+                        .await
+                    {
+                        Ok(next_state) => state = next_state,
+                        Err(err) => {
+                            run_cancel.cancel();
+                            while join_set.join_next().await.is_some() {}
+                            return Err(err);
                         }
                     }
                 }
@@ -691,64 +732,74 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         Ok(())
     }
 
-    async fn commit_batch<'a>(
+    async fn commit_batches<'a>(
         &mut self,
-        mut groups: Batch<'a>,
-        provider_index: Option<usize>,
-        remaining_providers: Vec<usize>,
+        mut batches: Vec<PaidBatch<'a>>,
         ready: &mut VecDeque<ReadyBatch<'a>>,
-        key: &str,
         state: CommitState,
     ) -> Result<CommitState, ExecutionError> {
-        // The on-disk receipt is cleared only after the translations have been committed.
-        let Some(Receipt {
-            request,
-            response: Some(response),
-            prior_outcome_unknown,
-        }) = self.journal.pending.remove(key)
-        else {
-            return Err(ExecutionError::Invalid("翻译回执缺少响应。".into()));
-        };
-        if !prior_outcome_unknown && !response.refused_ids.is_empty() {
-            let (refused, remaining) = groups
-                .into_iter()
-                .partition(|group| response.refused_ids.contains(&group[0].id));
-            ready.push_front(ReadyBatch {
-                providers: remaining_providers,
-                groups: refused,
-                failure: ExecutionError::Refused,
-            });
-            groups = remaining;
+        // The on-disk receipts are cleared only after the whole write succeeds.
+        let mut responses = Vec::with_capacity(batches.len());
+        let mut unresolved_request = None;
+        for batch in &mut batches {
+            let Some(Receipt {
+                request,
+                response: Some(response),
+                prior_outcome_unknown,
+            }) = self.journal.pending.remove(&batch.key)
+            else {
+                return Err(ExecutionError::Invalid("翻译回执缺少响应。".into()));
+            };
+            if prior_outcome_unknown {
+                unresolved_request = Some((batch.key.clone(), request.clone()));
+            } else if !response.refused_ids.is_empty() {
+                let (refused, remaining) = std::mem::take(&mut batch.groups)
+                    .into_iter()
+                    .partition(|group| response.refused_ids.contains(&group[0].id));
+                ready.push_front(ReadyBatch {
+                    providers: std::mem::take(&mut batch.remaining_providers),
+                    groups: refused,
+                    failure: ExecutionError::Refused,
+                });
+                batch.groups = remaining;
+            }
+            responses.push((request, response));
         }
-        let units: Vec<_> = groups.iter().flatten().copied().collect();
-        let unresolved_request = prior_outcome_unknown.then(|| request.clone());
+        let units: Vec<_> = batches
+            .iter()
+            .flat_map(|batch| batch.groups.iter())
+            .flatten()
+            .copied()
+            .collect();
         let (mut state, outcome) = self
             .engine
-            .commit_response(&units, self.policy, self.options, request, response, state)
+            .commit_responses(&units, self.policy, self.options, responses, state)
             .await?;
         let updates = outcome.effective;
-        let before_completed = self.completed.len();
-        self.completed.extend(&updates)?;
-        if let Some(index) = provider_index {
-            let delta = self.completed.len().saturating_sub(before_completed);
-            self.provider_states[index].completed += delta;
-            if let Some(tracker) = &mut self.rate_tracker {
-                tracker.record(Instant::now(), delta);
+        for batch in batches {
+            let before_completed = self.completed.len();
+            for group in batch.groups {
+                let mut completed = 0usize;
+                for unit in group {
+                    if let Some(text) = updates.get(&unit.id) {
+                        self.completed.insert(&unit.id, text)?;
+                        completed += 1;
+                        self.failed.remove(&unit.id);
+                    } else {
+                        self.failed.insert(unit.id.clone());
+                    }
+                }
+                self.cache_hits += completed.saturating_sub(1);
             }
-        }
-        for group in &groups {
-            let mut completed = 0usize;
-            for unit in group {
-                if self.completed.contains_key(&unit.id) {
-                    completed += 1;
-                    self.failed.remove(&unit.id);
-                } else {
-                    self.failed.insert(unit.id.clone());
+            if let Some(index) = batch.provider_index {
+                let delta = self.completed.len() - before_completed;
+                self.provider_states[index].completed += delta;
+                if let Some(tracker) = &mut self.rate_tracker {
+                    tracker.record(Instant::now(), delta);
                 }
             }
-            self.cache_hits += completed.saturating_sub(1);
         }
-        if let Some(mut request) = unresolved_request {
+        if let Some((key, mut request)) = unresolved_request {
             let unresolved: Vec<_> = units
                 .iter()
                 .copied()
@@ -768,7 +819,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                 );
                 self.save_issues(&state.issues)?;
                 self.journal.pending.insert(
-                    key.to_owned(),
+                    key,
                     Receipt {
                         request,
                         response: None,

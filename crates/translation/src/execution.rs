@@ -351,13 +351,6 @@ impl CompletedTranslations {
         Ok(())
     }
 
-    fn extend(&mut self, translations: &BTreeMap<String, String>) -> Result<(), ExecutionError> {
-        for (id, text) in translations {
-            self.insert(id, text)?;
-        }
-        Ok(())
-    }
-
     fn contains_key(&self, id: &str) -> bool {
         self.ids.contains(id)
     }
@@ -517,13 +510,12 @@ impl TranslationEngine {
         run.finish()
     }
 
-    async fn commit_response(
+    async fn commit_responses(
         &self,
         units: &[&TranslationUnit],
         policy: &Arc<PreparedPolicy>,
         options: &TranslationOptions,
-        intent: TranslationIntent,
-        response: TranslationResponse,
+        responses: Vec<(TranslationIntent, TranslationResponse)>,
         mut state: CommitState,
     ) -> Result<(CommitState, CommittedResponse), ExecutionError> {
         let engine = self.clone();
@@ -534,43 +526,40 @@ impl TranslationEngine {
             retranslation_id: options.retranslation_id.clone(),
         };
         tokio::task::spawn_blocking(move || {
-            let updates = engine.commit_response_locked(
-                &units, &policy, &options, &intent, &response, &mut state,
-            )?;
+            let updates = engine
+                .commit_responses_locked(&units, &policy, &options, &responses, &mut state)?;
             Ok((state, updates))
         })
         .await
         .map_err(|error| ExecutionError::Invalid(format!("保存翻译结果失败：{error}")))?
     }
 
-    fn commit_response_locked(
+    fn commit_responses_locked(
         &self,
         units: &[TranslationUnit],
         policy: &PreparedPolicy,
         options: &CommitOptions,
-        intent: &TranslationIntent,
-        response: &TranslationResponse,
+        responses: &[(TranslationIntent, TranslationResponse)],
         state: &mut CommitState,
     ) -> Result<CommittedResponse, ExecutionError> {
         let CommitState { memory, issues } = state;
         let mut committed = CommittedResponse::default();
-        let translations: HashMap<_, _> = intent
-            .units
-            .iter()
-            .filter_map(|unit| {
-                response
-                    .translations
-                    .get(&unit.id)
-                    .map(|text| (unit.memory_key.as_str(), text))
-            })
-            .collect();
+        let mut translations = HashMap::new();
+        for (intent, response) in responses {
+            for unit in &intent.units {
+                if let Some(text) = response.translations.get(&unit.id) {
+                    translations.insert(unit.memory_key.as_str(), (text, &intent.provider));
+                }
+            }
+        }
         let mut entries = BTreeMap::new();
         let store = EditStore::open(&self.directory)?;
         store.update(|edits| -> Result<_, ExecutionError> {
             let mut changes = EditChanges::default();
             for unit in units {
                 let key = policy.memory_key(unit);
-                let response_text = translations.get(key.as_str()).copied();
+                let paid = translations.get(key.as_str()).copied();
+                let response_text = paid.map(|(text, _)| text);
                 let validation =
                     response_text.map_or_else(Vec::new, |text| text::validate(unit, text));
                 if response_text.is_some() && validation.is_empty() {
@@ -579,7 +568,7 @@ impl TranslationEngine {
                 let ordinary = !options.candidate_only && options.retranslation_id.is_none();
                 if ordinary
                     && validation.is_empty()
-                    && let Some(text) = response_text
+                    && let Some((text, provider)) = paid
                 {
                     entries.insert(
                         key.clone(),
@@ -588,7 +577,7 @@ impl TranslationEngine {
                             source_text: unit.source_text.clone(),
                             context: unit.context.clone(),
                             translation: text.clone(),
-                            provider: intent.provider.clone(),
+                            provider: provider.clone(),
                             created_at: now(),
                         },
                     );
@@ -1483,6 +1472,200 @@ mod tests {
             .unwrap();
         assert_eq!(result.translations["1"], "你好");
         assert_eq!(providers[0].request_count(), 1);
+    }
+
+    // On the single-thread test runtime, park the scheduler after dispatch and let
+    // both HTTP tasks finish. This exercises try_join_next without timing sleeps.
+    async fn run_ready_pair(
+        engine: &TranslationEngine,
+        units: &[TranslationUnit],
+        providers: &[OpenAiProvider; 2],
+        cancel: &CancellationToken,
+        mut report: impl FnMut(TranslationProgress),
+    ) -> Result<TranslationRunResult, ExecutionError> {
+        use std::{cell::Cell, future::poll_fn, task::Poll};
+        let policy = TranslationPolicy::default();
+        let options = TranslationOptions {
+            primary_provider_count: 2,
+            batch_size: 1,
+            ..Default::default()
+        };
+        let dispatched = Cell::new(false);
+        let run = engine.run(units, providers, &policy, &options, cancel, |progress| {
+            if progress
+                .provider_states
+                .iter()
+                .all(|state| state.in_flight == 1)
+            {
+                dispatched.set(true);
+            }
+            report(progress);
+        });
+        tokio::pin!(run);
+        poll_fn(|cx| {
+            assert!(run.as_mut().poll(cx).is_pending());
+            if dispatched.get() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while providers
+                .iter()
+                .any(|p| p.request_metrics().usage_requests == 0)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        run.await
+    }
+
+    #[tokio::test]
+    async fn ready_responses_share_a_memory_write_and_keep_provider_and_duplicate_counts() {
+        let first = mock_once(200, chat_reply(r#"{"0":"甲"}"#));
+        let second = mock_once(200, chat_reply(r#"{"0":"乙"}"#));
+        let providers = [local_provider(first.0), local_provider(second.0)];
+        let directory = tempfile::tempdir().unwrap();
+        let engine = TranslationEngine::new(directory.path().into(), None);
+        let policy = TranslationPolicy::default();
+        let left = unit("left", "hello");
+        let key = memory_key(&left, &policy);
+        let right = (0..4096)
+            .map(|i| unit("right", &format!("another {i}")))
+            .find(|unit| memory_key(unit, &policy)[..2] == key[..2])
+            .unwrap();
+        let units = [left, unit("duplicate", "hello"), right];
+        let shard = directory
+            .path()
+            .join(MEMORY_DIR)
+            .join(format!("{}.json", &key[..2]));
+        let journal_path = directory.path().join("translation-execution.json");
+        let mut returned = 0;
+        let mut writes = 0;
+        let result = run_ready_pair(
+            &engine,
+            &units,
+            &providers,
+            &CancellationToken::new(),
+            |progress| {
+                if progress.message.contains("已返回") {
+                    returned += 1;
+                    let journal: ExecutionJournal = read_json(&journal_path).unwrap();
+                    assert_eq!(
+                        journal
+                            .pending
+                            .values()
+                            .filter(|r| r.response.is_some())
+                            .count(),
+                        returned
+                    );
+                    assert!(!shard.exists());
+                }
+                if !progress.updates.is_empty() {
+                    writes += 1;
+                    assert_eq!(progress.updates.len(), 3);
+                    assert_eq!(progress.provider_states[0].completed, 2);
+                    assert_eq!(progress.provider_states[1].completed, 1);
+                    assert!(
+                        read_json::<ExecutionJournal>(&journal_path)
+                            .unwrap()
+                            .pending
+                            .is_empty()
+                    );
+                    assert!(shard.is_file());
+                }
+            },
+        )
+        .await
+        .unwrap();
+        first.2.join().unwrap();
+        second.2.join().unwrap();
+        assert_eq!(
+            (returned, writes, result.completed, result.cache_hits),
+            (2, 1, 3, 1)
+        );
+        assert_eq!(
+            (result.usage.input_tokens, result.usage.output_tokens),
+            (20, 4)
+        );
+        assert_eq!(result.translations["left"], "甲");
+        assert_eq!(result.translations["duplicate"], "甲");
+        assert_eq!(result.translations["right"], "乙");
+        let stored: Value = read_json(&shard).unwrap();
+        let entries = &stored["entries"];
+        assert_eq!(entries.as_object().unwrap().len(), 2);
+        assert_eq!(entries[&key]["provider"], providers[0].identity());
+        assert_eq!(
+            entries[memory_key(&units[2], &policy)]["provider"],
+            providers[1].identity()
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_shared_write_recovers_both_paid_responses_after_restart() {
+        let first = mock_once(200, chat_reply(r#"{"0":"甲"}"#));
+        let second = mock_once(200, chat_reply(r#"{"0":"乙"}"#));
+        let providers = [local_provider(first.0), local_provider(second.0)];
+        let directory = tempfile::tempdir().unwrap();
+        let engine = TranslationEngine::new(directory.path().into(), None);
+        let policy = TranslationPolicy::default();
+        let units = [unit("left", "hello"), unit("right", "goodbye")];
+        let mut keys = units.each_ref().map(|u| memory_key(u, &policy));
+        keys.sort();
+        assert_ne!(keys[0][..2], keys[1][..2]);
+        let shard = |key: &str| {
+            directory
+                .path()
+                .join(MEMORY_DIR)
+                .join(format!("{}.json", &key[..2]))
+        };
+        let cancel = CancellationToken::new();
+        let failed = run_ready_pair(&engine, &units, &providers, &cancel, |progress| {
+            assert!(progress.updates.is_empty());
+            if progress.message.contains("已返回") {
+                fs::create_dir_all(shard(&keys[1])).unwrap();
+            }
+        })
+        .await;
+        assert!(matches!(failed, Err(ExecutionError::Storage(_))));
+        first.2.join().unwrap();
+        second.2.join().unwrap();
+        assert!(shard(&keys[0]).is_file());
+        let path = directory.path().join("translation-execution.json");
+        let journal: ExecutionJournal = read_json(&path).unwrap();
+        assert_eq!(journal.pending.len(), 2);
+        assert!(journal.pending.values().all(|r| r.response.is_some()));
+        fs::remove_dir(shard(&keys[1])).unwrap();
+        let reopened = TranslationEngine::new(directory.path().into(), None);
+        let result = reopened
+            .run(
+                &units,
+                &providers,
+                &policy,
+                &Default::default(),
+                &cancel,
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.translations["left"], "甲");
+        assert_eq!(result.translations["right"], "乙");
+        assert_eq!(result.cache_hits, 2);
+        assert!(
+            providers
+                .iter()
+                .all(|provider| provider.request_count() == 1)
+        );
+        assert!(
+            read_json::<ExecutionJournal>(&path)
+                .unwrap()
+                .pending
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -2576,12 +2759,11 @@ mod tests {
             provider_request_id: None,
         };
         let (mut committed, _) = TranslationEngine::new(directory.path().into(), None)
-            .commit_response(
+            .commit_responses(
                 &[&units[0]],
                 &Arc::new(policy.clone().prepare(units.len())),
                 &options,
-                intent,
-                response,
+                vec![(intent, response)],
                 CommitState {
                     memory,
                     issues: Vec::new(),

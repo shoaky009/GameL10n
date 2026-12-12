@@ -96,12 +96,11 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                 .collect();
             let (committed, outcome) = self
                 .engine
-                .commit_response(
+                .commit_responses(
                     &recovery_units,
                     policy,
                     options,
-                    receipt.request.clone(),
-                    response.clone(),
+                    vec![(receipt.request.clone(), response.clone())],
                     state,
                 )
                 .await?;
