@@ -1,6 +1,6 @@
 //! Small recovery snapshots and append-only history; archived messages are read on demand.
 use super::*;
-use gamel10n_translation::files::{FileError, JsonLines, append_bytes, hash_bytes};
+use gamel10n_translation::files::{FileError, JsonLines, append_bytes};
 
 /// Persisted session metadata needed by the project lifecycle and resume UI.
 /// Reading this projection does not load the conversation history.
@@ -65,6 +65,35 @@ pub(crate) struct HistoryStorage {
     pub digest: String,
 }
 
+impl HistoryStorage {
+    fn append(
+        &mut self,
+        path: &Path,
+        messages: Vec<Value>,
+        offsets: &mut Vec<u64>,
+    ) -> Result<(), EngineError> {
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let count = messages.len();
+        let mut bytes = Vec::new();
+        for message in messages {
+            offsets.push(self.bytes + bytes.len() as u64);
+            serde_json::to_writer(&mut bytes, &message)?;
+            bytes.push(b'\n');
+        }
+        self.bytes = append_bytes(path, self.bytes, &bytes).map_err(file_error)?;
+        self.count += count;
+        // Each batch continues the chain using the preceding digest's lowercase hex text.
+        let digest = Sha256::new()
+            .chain_update(self.digest.as_bytes())
+            .chain_update(&bytes)
+            .finalize();
+        self.digest = format!("{digest:x}");
+        Ok(())
+    }
+}
+
 pub(super) fn restore(path: &Path, state: &mut Session) -> Result<(), EngineError> {
     state.history_file = path.with_file_name("session-history.jsonl");
     if let Some(storage) = &state.record.history_storage {
@@ -96,8 +125,10 @@ pub(super) fn restore(path: &Path, state: &mut Session) -> Result<(), EngineErro
 }
 
 pub(super) async fn save(path: &Path, state: &mut Session) -> Result<(), EngineError> {
-    let previous = state.history_storage.clone().unwrap_or_default();
-    let persisted = previous.count.saturating_sub(previous.base);
+    let persisted = state
+        .history_storage
+        .as_ref()
+        .map_or(0, |history| history.count.saturating_sub(history.base));
     if persisted > state.messages.len() || state.history_start > state.messages.len() {
         return Err(EngineError::Protocol(
             "会话历史位置不一致，不能覆盖已有记录。".into(),
@@ -108,49 +139,27 @@ pub(super) async fn save(path: &Path, state: &mut Session) -> Result<(), EngineE
     let keep_from = state.history_start;
     let mut snapshot = state.record.clone();
     let path = path.to_owned();
-    let history_file = path.with_file_name("session-history.jsonl");
-    let saved_history_file = history_file.clone();
-    let (storage, offsets) = tokio::task::spawn_blocking(move || -> Result<_, EngineError> {
-        let mut bytes = Vec::new();
-        for message in &added {
-            offsets.push(previous.bytes + bytes.len() as u64);
-            serde_json::to_writer(&mut bytes, message)?;
-            bytes.push(b'\n');
-        }
-        // The snapshot commits the history boundary after the append succeeds. Recovery reads
-        // up to that boundary even if an interrupted save left more bytes in the archive.
-        let end = if !bytes.is_empty() {
-            append_bytes(&history_file, previous.bytes, &bytes).map_err(file_error)?
-        } else {
-            previous.bytes
-        };
-        let digest = if bytes.is_empty() {
-            previous.digest.clone()
-        } else {
-            let mut content = previous.digest.as_bytes().to_vec();
-            content.extend_from_slice(&bytes);
-            hash_bytes(&content)
-        };
-        let storage = HistoryStorage {
-            bytes: end,
-            count: previous.count + added.len(),
-            base: previous.base + keep_from,
-            offset: offsets.get(keep_from).copied().unwrap_or(end),
-            digest,
-        };
-        snapshot.history_storage = Some(storage.clone());
-        snapshot.history_start = 0;
-        write_json(&path, &snapshot).map_err(file_error)?;
-        offsets.drain(..keep_from);
-        Ok((storage, offsets))
-    })
-    .await
-    .map_err(file_error)??;
+    let (storage, offsets, file) =
+        tokio::task::spawn_blocking(move || -> Result<_, EngineError> {
+            let history_file = path.with_file_name("session-history.jsonl");
+            let storage = snapshot.history_storage.get_or_insert_default();
+            // The snapshot commits the history boundary after the append succeeds. Recovery reads
+            // up to that boundary even if an interrupted save left more bytes in the archive.
+            storage.append(&history_file, added, &mut offsets)?;
+            storage.base += keep_from;
+            storage.offset = offsets.get(keep_from).copied().unwrap_or(storage.bytes);
+            snapshot.history_start = 0;
+            write_json(&path, &snapshot).map_err(file_error)?;
+            offsets.drain(..keep_from);
+            Ok((snapshot.history_storage, offsets, history_file))
+        })
+        .await
+        .map_err(file_error)??;
     state.messages.drain(..keep_from);
     state.history_start = 0;
-    state.history_storage = Some(storage);
+    state.history_storage = storage;
     state.history_offsets = offsets;
-    state.history_file = saved_history_file;
+    state.history_file = file;
     Ok(())
 }
 
@@ -226,6 +235,70 @@ mod tests {
             "previous"
         );
         assert!(!summary.completed());
+    }
+
+    #[tokio::test]
+    async fn history_digest_chains_only_new_json_lines_across_saves() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.json");
+        let mut state = Session::default();
+        let first = json!({"role":"user","content":"旧记录\n一"});
+        state.messages.push(first.clone());
+        save(&path, &mut state).await.unwrap();
+        let digest = hash_text(&format!("{first}\n"));
+        assert_eq!(state.history_storage.as_ref().unwrap().digest, digest);
+
+        state.history_start = 1;
+        save(&path, &mut state).await.unwrap();
+        let mut resumed = load_session(&path).unwrap();
+        assert_eq!(resumed.history_storage.as_ref().unwrap().digest, digest);
+        let second = json!({"role":"user","content":"新记录"});
+        let third = json!({"role":"assistant","content":"收到"});
+        resumed.messages.extend([second.clone(), third.clone()]);
+        save(&path, &mut resumed).await.unwrap();
+        let storage = resumed.history_storage.as_ref().unwrap();
+        assert_eq!(
+            storage.digest,
+            hash_text(&format!("{digest}{second}\n{third}\n"))
+        );
+        assert_eq!(storage.offset, format!("{first}\n").len() as u64);
+        let restored = load_session(&path).unwrap();
+        assert_eq!(restored.messages, [second, third]);
+    }
+
+    #[tokio::test]
+    async fn failed_snapshot_does_not_advance_the_committed_history_on_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.json");
+        let mut state = Session::default();
+        state.messages.push(json!({"role":"user","content":"one"}));
+        save(&path, &mut state).await.unwrap();
+        let committed = state.history_storage.as_ref().unwrap().bytes;
+        state.history_start = 1;
+        state.messages.push(json!({"role":"user","content":"two"}));
+
+        // This target shares the archive but cannot be replaced by a snapshot file.
+        let blocked = root.path().join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        assert!(save(&blocked, &mut state).await.is_err());
+        assert!(fs::metadata(&state.history_file).unwrap().len() > committed);
+        assert_eq!(state.history_storage.as_ref().unwrap().bytes, committed);
+        assert_eq!(state.history_offsets, [0]);
+        assert_eq!(state.messages.len(), 2);
+        assert_eq!(state.history_start, 1);
+        assert_eq!(load_session(&path).unwrap().messages.len(), 1);
+
+        save(&path, &mut state).await.unwrap();
+        let restored = load_session(&path).unwrap();
+        assert_eq!(restored.history_offsets, [committed]);
+        assert_eq!(restored.messages, [json!({"role":"user","content":"two"})]);
+        assert_eq!(
+            fs::read_to_string(&state.history_file)
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
     }
 
     #[tokio::test]
