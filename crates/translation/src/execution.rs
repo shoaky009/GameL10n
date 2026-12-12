@@ -10,8 +10,8 @@ use crate::{
     files::{hash_text, read_json, write_json},
     provider::{OpenAiProvider, ProviderError, TranslationResponse, diagnostic_codes},
     storage::{
-        MemoryEntry, StorageError, TranslationEdit, TranslationMemory, TranslationPolicy,
-        memory_key, now, read_recoverable,
+        MemoryEntry, PreparedPolicy, StorageError, TranslationEdit, TranslationMemory,
+        TranslationPolicy, now, read_recoverable,
     },
     text,
 };
@@ -22,6 +22,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufReader, BufWriter, Seek, Write},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
@@ -239,7 +240,7 @@ type Batch<'a> = Vec<Vec<&'a TranslationUnit>>;
 struct TranslationRun<'a, F> {
     engine: &'a TranslationEngine,
     providers: &'a [OpenAiProvider],
-    policy: &'a TranslationPolicy,
+    policy: &'a Arc<PreparedPolicy>,
     options: &'a TranslationOptions,
     cancellation: &'a CancellationToken,
     journal: ExecutionJournal,
@@ -456,10 +457,11 @@ impl TranslationEngine {
             memory,
             issues: load_issues(&self.directory),
         };
+        let prepared = Arc::new(policy.clone().prepare(units.len()));
         let mut run = TranslationRun {
             engine: self,
             providers,
-            policy,
+            policy: &prepared,
             options,
             cancellation,
             journal,
@@ -518,7 +520,7 @@ impl TranslationEngine {
     async fn commit_response(
         &self,
         units: &[&TranslationUnit],
-        policy: &TranslationPolicy,
+        policy: &Arc<PreparedPolicy>,
         options: &TranslationOptions,
         intent: TranslationIntent,
         response: TranslationResponse,
@@ -526,7 +528,7 @@ impl TranslationEngine {
     ) -> Result<(CommitState, CommittedResponse), ExecutionError> {
         let engine = self.clone();
         let units: Vec<_> = units.iter().map(|unit| (*unit).clone()).collect();
-        let policy = policy.clone();
+        let policy = Arc::clone(policy);
         let options = CommitOptions {
             candidate_only: options.candidate_only,
             retranslation_id: options.retranslation_id.clone(),
@@ -544,7 +546,7 @@ impl TranslationEngine {
     fn commit_response_locked(
         &self,
         units: &[TranslationUnit],
-        policy: &TranslationPolicy,
+        policy: &PreparedPolicy,
         options: &CommitOptions,
         intent: &TranslationIntent,
         response: &TranslationResponse,
@@ -567,7 +569,7 @@ impl TranslationEngine {
         store.update(|edits| -> Result<_, ExecutionError> {
             let mut changes = EditChanges::default();
             for unit in units {
-                let key = memory_key(unit, policy);
+                let key = policy.memory_key(unit);
                 let response_text = translations.get(key.as_str()).copied();
                 let validation =
                     response_text.map_or_else(Vec::new, |text| text::validate(unit, text));
@@ -592,10 +594,13 @@ impl TranslationEngine {
                     );
                 }
                 // Preserve drafts saved during a request and edits already committed by a resumed retranslation.
-                let saved_edit = edits.find(unit, &policy.target_language).filter(|edit| {
-                    !options.candidate_only
-                        && (ordinary || edit.retranslation_id == options.retranslation_id)
-                });
+                let saved_edit =
+                    edits
+                        .find(unit, &policy.settings.target_language)
+                        .filter(|edit| {
+                            !options.candidate_only
+                                && (ordinary || edit.retranslation_id == options.retranslation_id)
+                        });
                 let (text, validation) = if let Some(edit) = saved_edit {
                     (&edit.text, text::validate(unit, &edit.text))
                 } else if let Some(text) = response_text {
@@ -609,8 +614,12 @@ impl TranslationEngine {
                     continue;
                 }
                 if !ordinary && saved_edit.is_none() {
-                    let mut edit =
-                        TranslationEdit::new(unit, &policy.target_language, text.clone(), false);
+                    let mut edit = TranslationEdit::new(
+                        unit,
+                        &policy.settings.target_language,
+                        text.clone(),
+                        false,
+                    );
                     edit.is_generated = true;
                     edit.origin = crate::storage::TranslationOrigin::Automatic;
                     if options.candidate_only {
@@ -781,7 +790,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             self.failed.insert(unit.id.clone());
             issues.extend(record_validation_issues(
                 validation,
-                &memory_key(unit, self.policy),
+                &self.policy.memory_key(unit),
             ));
         }
         Ok(())
@@ -805,7 +814,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         edit_store.read(|edits| -> Result<(), ExecutionError> {
             for &unit in units {
                 if self.failed.contains(&unit.id)
-                    && let Some(edit) = edits.find(unit, &self.policy.target_language)
+                    && let Some(edit) = edits.find(unit, &self.policy.settings.target_language)
                     && text::validate(unit, &edit.text).is_empty()
                 {
                     self.completed.insert(&unit.id, &edit.text)?;
@@ -868,7 +877,7 @@ fn record_validation_issues(
 
 fn mark_failed(
     units: &[&TranslationUnit],
-    policy: &TranslationPolicy,
+    policy: &PreparedPolicy,
     code: &str,
     message: &str,
     issues: &mut Vec<RecordedIssue>,
@@ -882,7 +891,7 @@ fn mark_failed(
             code: code.into(),
             message: message.into(),
             unit_id: Some(unit.id.clone()),
-            memory_key: Some(memory_key(unit, policy)),
+            memory_key: Some(policy.memory_key(unit)),
         });
     }
 }
@@ -891,7 +900,7 @@ fn mark_failed(
 mod tests {
     use super::*;
     use crate::provider::{ApiProtocol, ProviderSettings, TranslationFormat};
-    use crate::storage::TranslationEdits;
+    use crate::storage::{TranslationEdits, memory_key};
     fn unit(id: &str, source: &str) -> TranslationUnit {
         TranslationUnit {
             id: id.into(),
@@ -1396,6 +1405,51 @@ mod tests {
         assert_eq!(data["items"].as_object().unwrap().len(), 1);
         assert_eq!(data["items"]["0"], "Goodbye");
         retry.2.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn indexed_glossary_matches_the_request_and_reuses_saved_translations() {
+        let root = tempfile::tempdir().unwrap();
+        let units: Vec<_> = (0..128)
+            .map(|i| unit(&i.to_string(), "Alice in Wonderland"))
+            .collect();
+        let mut policy = TranslationPolicy::default();
+        for i in 0..100 {
+            policy
+                .terminology
+                .insert(format!("Unused{i}"), "未匹配".into());
+        }
+        policy.terminology.insert("Alice".into(), "爱丽丝".into());
+        policy
+            .terminology
+            .insert("Wonderland".into(), "仙境".into());
+        let server = mock_once(200, chat_reply(r#"{"0":"爱丽丝在仙境"}"#));
+        let providers = [local_provider(server.0)];
+        let engine = TranslationEngine::new(root.path().into(), None);
+        let cancel = CancellationToken::new();
+        let options = TranslationOptions::default();
+        let first = engine
+            .run(&units, &providers, &policy, &options, &cancel, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(first.completed, units.len());
+        server.2.join().unwrap();
+        let request = server.1.recv().unwrap().to_string();
+        assert!(request.contains("爱丽丝") && request.contains("仙境"));
+        assert!(!request.contains("未匹配"));
+
+        let mut memory = TranslationMemory::load(root.path().join(MEMORY_DIR), None).unwrap();
+        assert_eq!(
+            memory.find(&units[0], &policy).unwrap(),
+            Some("爱丽丝在仙境")
+        );
+        policy.terminology.insert("Unused1".into(), "新值".into());
+        let next = engine
+            .run(&units, &providers, &policy, &options, &cancel, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(next.cache_hits, units.len());
+        assert_eq!(providers[0].request_count(), 1);
     }
 
     #[tokio::test]
@@ -2524,7 +2578,7 @@ mod tests {
         let (mut committed, _) = TranslationEngine::new(directory.path().into(), None)
             .commit_response(
                 &[&units[0]],
-                &policy,
+                &Arc::new(policy.clone().prepare(units.len())),
                 &options,
                 intent,
                 response,

@@ -91,7 +91,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     (!options.candidate_only && options.retranslation_id.is_none()
                         || requested.contains(unit.id.as_str())
                         || selected.is_none_or(|ids| ids.contains(unit.id.as_str())))
-                        && keys.contains(memory_key(unit, policy).as_str())
+                        && keys.contains(policy.memory_key(unit).as_str())
                 })
                 .collect();
             let (committed, outcome) = self
@@ -108,7 +108,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             state = committed;
             let compatible: HashSet<_> = recovery_units
                 .iter()
-                .map(|unit| memory_key(unit, policy))
+                .map(|unit| policy.memory_key(unit))
                 .collect();
             if receipt
                 .request
@@ -166,7 +166,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             for unit in units {
                 cancelled(self.cancellation)?;
                 if options.candidate_only {
-                    if let Some(candidate) = edits.candidate(unit, &policy.target_language)
+                    if let Some(candidate) = edits.candidate(unit, &policy.settings.target_language)
                         && text::validate(unit, &candidate.text).is_empty()
                     {
                         self.completed.insert(&unit.id, &candidate.text)?;
@@ -174,7 +174,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     }
                     continue;
                 }
-                let edit = edits.find(unit, &policy.target_language);
+                let edit = edits.find(unit, &policy.settings.target_language);
                 if options.retranslation_id.is_some()
                     && edit.is_none_or(|edit| edit.retranslation_id != options.retranslation_id)
                 {
@@ -191,12 +191,12 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         // Visit each prefix together so a bounded cache does not reread it for every source row.
         let mut keyed_units: Vec<_> = history_units
             .into_iter()
-            .map(|unit| (memory_key(unit, policy), unit))
+            .map(|unit| (policy.memory_key(unit), unit))
             .collect();
         keyed_units.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
         for (key, unit) in keyed_units {
             cancelled(self.cancellation)?;
-            if let Some(text) = state.memory.find_with_key(unit, policy, key)?
+            if let Some(text) = state.memory.find_with_key(unit, &policy.settings, key)?
                 && text::validate(unit, text).is_empty()
             {
                 self.completed.insert(&unit.id, text)?;
@@ -226,7 +226,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         for unit in units.iter().filter(|unit| {
             !self.completed.contains_key(&unit.id) && !self.failed.contains(&unit.id)
         }) {
-            let key = memory_key(unit, policy);
+            let key = policy.memory_key(unit);
             let index = *by_key.entry(key).or_insert_with(|| {
                 let index = groups.len();
                 groups.push(Vec::new());
@@ -260,7 +260,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         }
         let mut blocked = Vec::new();
         groups.retain(|group| {
-            if uncertain.contains(memory_key(group[0], policy).as_str()) {
+            if uncertain.contains(policy.memory_key(group[0]).as_str()) {
                 blocked.extend(group.iter().copied());
                 false
             } else {

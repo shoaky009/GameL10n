@@ -6,7 +6,7 @@ struct ProviderBatch<'a> {
 }
 
 impl<'a> ProviderBatch<'a> {
-    fn new(groups: &Batch<'a>, issues: &[RecordedIssue], policy: &TranslationPolicy) -> Self {
+    fn new(groups: &Batch<'a>, issues: &[RecordedIssue], policy: &PreparedPolicy) -> Self {
         let units: Vec<_> = groups.iter().map(|group| group[0]).collect();
         let feedback = units
             .iter()
@@ -24,7 +24,7 @@ impl<'a> ProviderBatch<'a> {
                             && issue
                                 .memory_key
                                 .as_ref()
-                                .is_none_or(|key| *key == memory_key(unit, policy))
+                                .is_none_or(|key| *key == policy.memory_key(unit))
                     })
                     .map(|issue| issue.message.clone())
                     .collect();
@@ -194,7 +194,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                 {
                     let (refused, remaining): (Batch, Batch) = current
                         .into_iter()
-                        .partition(|group| keys.contains(&memory_key(group[0], self.policy)));
+                        .partition(|group| keys.contains(&self.policy.memory_key(group[0])));
                     if !refused.is_empty() {
                         ready.push_front(ReadyBatch {
                             providers: remaining_providers.clone(),
@@ -261,7 +261,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         .iter()
                         .map(|unit| PendingTranslation {
                             id: unit.id.clone(),
-                            memory_key: memory_key(unit, self.policy),
+                            memory_key: self.policy.memory_key(unit),
                         })
                         .collect(),
                     candidate_only: self.options.candidate_only,
@@ -301,7 +301,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     .iter()
                     .map(|unit| (*unit).clone())
                     .collect();
-                let owned_policy = self.policy.clone();
+                let owned_policy = Arc::clone(self.policy);
                 let owned_feedback = provider_batch.feedback.clone();
                 let owned_provider = provider.clone();
                 let cancel = run_cancel.clone();
@@ -575,7 +575,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                             .iter()
                             .map(|unit| (*unit).clone())
                             .collect();
-                        let owned_policy = self.policy.clone();
+                        let owned_policy = Arc::clone(self.policy);
                         let owned_feedback = task.batch.feedback.clone();
                         let owned_provider = provider.clone();
                         let cancel = run_cancel.clone();
@@ -630,7 +630,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             for group in &mut *batch {
                 let mut remaining = Vec::new();
                 for &unit in group.iter() {
-                    if let Some(edit) = edits.find(unit, &self.policy.target_language) {
+                    if let Some(edit) = edits.find(unit, &self.policy.settings.target_language) {
                         if !issues.is_empty() {
                             edited_ids.insert(unit.id.as_str());
                         }
@@ -752,11 +752,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             let unresolved: Vec<_> = units
                 .iter()
                 .copied()
-                .filter(|unit| {
-                    !outcome
-                        .settled_keys
-                        .contains(&memory_key(unit, self.policy))
-                })
+                .filter(|unit| !outcome.settled_keys.contains(&self.policy.memory_key(unit)))
                 .collect();
             request
                 .units
@@ -857,12 +853,12 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
 fn request_key(
     provider: &str,
     units: &[&TranslationUnit],
-    policy: &TranslationPolicy,
+    policy: &PreparedPolicy,
     options: &TranslationOptions,
 ) -> String {
     let units = units
         .iter()
-        .map(|unit| json!({"Id": unit.id, "Key": memory_key(unit, policy)}))
+        .map(|unit| json!({"Id": unit.id, "Key": policy.memory_key(unit)}))
         .collect::<Vec<_>>();
     let mut key = legacy_json(&json!({"Provider": provider, "Units": units}));
     if options.candidate_only {

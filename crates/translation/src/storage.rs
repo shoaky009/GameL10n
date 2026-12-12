@@ -6,6 +6,7 @@ use crate::{
     files::{self, hash_text, read_json, write_json, write_json_compact},
     text::{DOUBLE_BRACKET_CLOSE, DOUBLE_BRACKET_OPEN},
 };
+use aho_corasick::AhoCorasick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -65,6 +66,115 @@ impl Default for TranslationPolicy {
     }
 }
 
+/// One immutable glossary and its optional search index for a run or workbench load.
+pub struct PreparedPolicy {
+    pub(crate) settings: TranslationPolicy,
+    matcher: Option<AhoCorasick>,
+}
+
+impl TranslationPolicy {
+    pub fn prepare(self, unit_count: usize) -> PreparedPolicy {
+        // Small selections and short glossaries rarely amortize building an automaton.
+        // Empty patterns have legacy cache semantics, so keep the literal matcher for them.
+        let matcher = if unit_count >= 64
+            && self.terminology.len() >= 32
+            && !self.terminology.contains_key("")
+        {
+            AhoCorasick::new(self.terminology.keys()).ok()
+        } else {
+            None
+        };
+        PreparedPolicy {
+            settings: self,
+            matcher,
+        }
+    }
+}
+
+impl PreparedPolicy {
+    pub fn into_policy(self) -> TranslationPolicy {
+        self.settings
+    }
+
+    pub fn memory_key(&self, unit: &TranslationUnit) -> String {
+        let Some(matcher) = &self.matcher else {
+            return memory_key(unit, &self.settings);
+        };
+        let mut found = BTreeMap::new();
+        self.collect_terms(matcher, unit, &mut found);
+        let terms = found.into_iter().map(|(k, v)| [k, v]).collect();
+        key_with_terms(
+            unit,
+            &self.settings,
+            !emphasis_groups(&unit.source_text).is_empty(),
+            terms,
+        )
+    }
+
+    fn collect_terms<'a>(
+        &'a self,
+        matcher: &AhoCorasick,
+        unit: &TranslationUnit,
+        found: &mut BTreeMap<&'a str, &'a str>,
+    ) {
+        for field in [&unit.source_text, &unit.context]
+            .into_iter()
+            .chain(&unit.speaker)
+        {
+            for (index, hit) in matcher.find_overlapping_iter(field).enumerate() {
+                if found.len() == self.settings.terminology.len() {
+                    return;
+                }
+                // Repeated prefixes can produce many overlapping hits for a single term.
+                if index == self.settings.terminology.len() {
+                    for (source, target) in &self.settings.terminology {
+                        if contains_term(unit, source) {
+                            found.insert(source, target);
+                        }
+                    }
+                    return;
+                }
+                let term = &field[hit.range()];
+                if let Some((source, target)) = self.settings.terminology.get_key_value(term) {
+                    found.insert(source, target);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn batch_terms(
+        &self,
+        units: &[impl std::borrow::Borrow<TranslationUnit>],
+    ) -> BTreeMap<&str, &str> {
+        let mut found = BTreeMap::new();
+        if let Some(matcher) = &self.matcher {
+            for unit in units {
+                self.collect_terms(matcher, unit.borrow(), &mut found);
+            }
+        } else {
+            for (source, target) in &self.settings.terminology {
+                if !source.is_empty()
+                    && units
+                        .iter()
+                        .any(|unit| contains_term(unit.borrow(), source))
+                {
+                    found.insert(source.as_str(), target.as_str());
+                }
+            }
+        }
+        found
+    }
+}
+
+fn contains_term(unit: &TranslationUnit, term: &str) -> bool {
+    unit.source_text.contains(term)
+        || unit.context.contains(term)
+        || unit
+            .speaker
+            .as_deref()
+            .is_some_and(|speaker| speaker.contains(term))
+}
+
 fn protection_signature(unit: &TranslationUnit) -> String {
     let mut tokens: Vec<_> = unit
         .protected_tokens
@@ -118,19 +228,21 @@ pub fn memory_key(unit: &TranslationUnit, policy: &TranslationPolicy) -> String 
 }
 
 fn key_with_emphasis(unit: &TranslationUnit, policy: &TranslationPolicy, emphasis: bool) -> String {
-    let mut terms: Vec<_> = policy
+    let terms = policy
         .terminology
         .iter()
-        .filter(|(term, _)| {
-            unit.source_text.contains(term.as_str())
-                || unit.context.contains(term.as_str())
-                || unit
-                    .speaker
-                    .as_deref()
-                    .is_some_and(|speaker| speaker.contains(term.as_str()))
-        })
-        .map(|(source, target)| [source, target])
+        .filter(|(term, _)| contains_term(unit, term))
+        .map(|(source, target)| [source.as_str(), target.as_str()])
         .collect();
+    key_with_terms(unit, policy, emphasis, terms)
+}
+
+fn key_with_terms(
+    unit: &TranslationUnit,
+    policy: &TranslationPolicy,
+    emphasis: bool,
+    mut terms: Vec<[&str; 2]>,
+) -> String {
     terms.sort_by(|left, right| left[0].encode_utf16().cmp(right[0].encode_utf16()));
     let version = format!(
         "{}{}",
@@ -541,6 +653,65 @@ mod tests {
             shared_text_group: None,
         }
     }
+    #[test]
+    fn indexed_terms_preserve_overlaps_field_boundaries_and_utf16_key_order() {
+        let mut policy = TranslationPolicy::default();
+        for i in 0..100 {
+            policy
+                .terminology
+                .insert(format!("unused-{i}"), i.to_string());
+        }
+        for source in [
+            "朝",
+            "明日の朝",
+            "明日",
+            "美咲",
+            "美",
+            "ab",
+            "AB",
+            "𐀀",
+            "\u{e000}",
+            "朝駅",
+            "駅美",
+            "story",
+        ] {
+            policy
+                .terminology
+                .insert(source.into(), format!("訳 {source}"));
+        }
+        let mut first = unit("[[LOUD]]明日の朝、明日の朝", "駅");
+        first.speaker = Some("美咲".into());
+        first.protected_tokens = Some(vec!["[[LOUD]]".into()]);
+        let units = [
+            first,
+            unit("ab 𐀀、\u{e000}", "明日"),
+            unit("none", ""),
+            unit(&format!("{}美咲", "朝".repeat(1000)), "明日"),
+        ];
+        let indexed = policy.clone().prepare(1000);
+        let literal = policy.clone().prepare(1);
+        assert!(indexed.matcher.is_some());
+        assert!(literal.matcher.is_none());
+        for unit in &units {
+            assert_eq!(indexed.memory_key(unit), memory_key(unit, &policy));
+        }
+        let found = indexed.batch_terms(&units);
+        assert_eq!(found, literal.batch_terms(&units));
+        assert_eq!(found.len(), 8);
+        for missing in ["AB", "朝駅", "駅美", "story"] {
+            assert!(!found.contains_key(missing));
+        }
+
+        policy.terminology.insert(String::new(), "legacy".into());
+        let empty_term = policy.clone().prepare(1000);
+        assert!(empty_term.matcher.is_none());
+        assert!(!empty_term.batch_terms(&units).contains_key(""));
+        assert_eq!(
+            empty_term.memory_key(&units[0]),
+            memory_key(&units[0], &policy)
+        );
+    }
+
     #[test]
     fn source_signature_matches_dotnet_fixture() {
         assert_eq!(

@@ -1,7 +1,9 @@
 //! OpenAI-compatible HTTP APIs for translation and host-owned tool conversations.
 
 use crate::{
-    DEFAULT_UNIT_KIND, TokenUsage, TranslationUnit, files::hash_text, storage::TranslationPolicy,
+    DEFAULT_UNIT_KIND, TokenUsage, TranslationUnit,
+    files::hash_text,
+    storage::{PreparedPolicy, TranslationPolicy},
     text::ProtectedText,
 };
 use reqwest::{
@@ -394,28 +396,6 @@ pub struct ExtractedTerm {
 pub struct TerminologyExtractionResult {
     pub entries: Vec<ExtractedTerm>,
     pub usage: TokenUsage,
-}
-
-fn filter_batch_terminology<'a, U: Borrow<TranslationUnit>>(
-    terminology: &'a BTreeMap<String, String>,
-    units: &[U],
-) -> BTreeMap<&'a str, &'a str> {
-    terminology
-        .iter()
-        .filter(|(source, _)| {
-            !source.is_empty()
-                && units.iter().any(|unit| {
-                    let unit = unit.borrow();
-                    unit.source_text.contains(source.as_str())
-                        || unit.context.contains(source.as_str())
-                        || unit
-                            .speaker
-                            .as_deref()
-                            .is_some_and(|speaker| speaker.contains(source.as_str()))
-                })
-        })
-        .map(|(source, target)| (source.as_str(), target.as_str()))
-        .collect()
 }
 
 struct OrderedObject<'a, V>(&'a [(String, V)]);
@@ -1423,14 +1403,19 @@ impl OpenAiProvider {
         feedback: &BTreeMap<String, Vec<String>>,
         cancellation: &CancellationToken,
     ) -> Result<TranslationResponse, ProviderError> {
-        self.translate_batch(units, policy, feedback, cancellation)
-            .await
+        self.translate_batch(
+            units,
+            &policy.clone().prepare(units.len()),
+            feedback,
+            cancellation,
+        )
+        .await
     }
 
     pub(crate) async fn translate_batch(
         &self,
         units: &[impl Borrow<TranslationUnit>],
-        policy: &TranslationPolicy,
+        policy: &PreparedPolicy,
         feedback: &BTreeMap<String, Vec<String>>,
         cancellation: &CancellationToken,
     ) -> Result<TranslationResponse, ProviderError> {
@@ -1441,7 +1426,7 @@ impl OpenAiProvider {
     async fn translate_with_limit(
         &self,
         units: &[impl Borrow<TranslationUnit>],
-        policy: &TranslationPolicy,
+        prepared: &PreparedPolicy,
         feedback: &BTreeMap<String, Vec<String>>,
         cancellation: &CancellationToken,
         maximum_output_tokens: Option<u32>,
@@ -1465,7 +1450,8 @@ impl OpenAiProvider {
             .map(|(index, unit)| ProtectedText::new(unit.borrow(), &prefix, index))
             .collect();
         let plain = self.settings.translation_format == TranslationFormat::PlainText;
-        let matched_terminology = filter_batch_terminology(&policy.terminology, units);
+        let policy = &prepared.settings;
+        let matched_terminology = prepared.batch_terms(units);
         let (system, data) = if plain {
             let unit = units[0].borrow();
             let mut system = format!(
@@ -1698,7 +1684,7 @@ impl OpenAiProvider {
             let response = self
                 .translate_with_limit(
                     &[unit],
-                    &TranslationPolicy::default(),
+                    &TranslationPolicy::default().prepare(1),
                     &BTreeMap::new(),
                     cancellation,
                     Some(512),
@@ -3612,7 +3598,12 @@ mod tests {
             protected_tokens: None,
             shared_text_group: None,
         }];
-        let filtered = filter_batch_terminology(&terminology, &units);
+        let prepared = TranslationPolicy {
+            terminology,
+            ..Default::default()
+        }
+        .prepare(units.len());
+        let filtered = prepared.batch_terms(&units);
         assert_eq!(filtered.len(), 3);
         assert_eq!(filtered.get("Alice"), Some(&"爱丽丝"));
         assert_eq!(filtered.get("Bob"), Some(&"鲍勃"));
@@ -4035,7 +4026,7 @@ mod tests {
             protected_tokens: None,
             shared_text_group: None,
         };
-        let policy = TranslationPolicy::default();
+        let policy = TranslationPolicy::default().prepare(1);
         let feedback = BTreeMap::new();
         let cancel = CancellationToken::new();
 

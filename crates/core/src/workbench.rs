@@ -357,10 +357,12 @@ impl Workbench {
         let mut resources = std::collections::BTreeSet::new();
         let mut kinds = std::collections::BTreeSet::new();
         let mut by_id = patch_rows.unwrap_or_else(|| (0..units.len()).collect());
+        let prepared = policy.prepare(by_id.len());
         let mut ordered: Vec<_> = by_id
             .iter()
-            .map(|&index| (memory_key(&units[index], &policy), index))
+            .map(|&index| (prepared.memory_key(&units[index]), index))
             .collect();
+        let policy = prepared.into_policy();
         ordered.sort_unstable();
         edits
             .read(|edits| -> Result<(), CoreError> {

@@ -1666,6 +1666,7 @@ dependencies = [
 name = "gamel10n-translation"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "chrono",
  "regex",
  "reqwest",
