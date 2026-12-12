@@ -42,7 +42,7 @@ use gamel10n_engines::{
 };
 use gamel10n_translation::{
     SharedTextGroups, ValidationIssue,
-    files::{hash_file, hash_text, read_json, write_json, write_json_compact},
+    files::{hash_file, hash_json, read_json, write_json, write_json_compact},
     provider::{ApiProtocol, OpenAiProvider, ProviderSettings, TranslationFormat},
     storage::SHA256_HEX_LEN,
 };
@@ -95,6 +95,28 @@ pub struct PatchResult {
     pub text_policy: Option<PatchTextPolicy>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+// Compact JSON field order and omission rules are part of the v4 patch directory name.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PatchFingerprint<'a> {
+    adapter: Value,
+    sources: &'a BTreeMap<String, String>,
+    texts: &'a BTreeMap<String, String>,
+    version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    builder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    additional_text_copies: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shared_text_aliases: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_language: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource_order: Option<&'a [String]>,
+    #[serde(flatten)]
+    context: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -2348,44 +2370,25 @@ impl Application {
             .as_ref()
             .filter(|p| p.uses_target_language())
             .map(|_| language.clone());
-        let fingerprint = {
-            let adapter_identity = adapter.patch_identity()?;
-            let mut inputs = json!({
-                "adapter": adapter_identity,
-                "sources": hashes,
-                "texts": translations,
-                "version": PATCH_FINGERPRINT_VERSION,
-            });
-            if let Some(builder) = service
+        let fingerprint = hash_json(&PatchFingerprint {
+            adapter: adapter.patch_identity()?,
+            sources: &hashes,
+            texts: &translations,
+            version: PATCH_FINGERPRINT_VERSION,
+            builder: service
                 .patch_builder_fingerprint(&adapter, cancellation)
-                .await?
-            {
-                inputs["builder"] = json!(builder);
-            }
-            if copy_count != 0 {
-                inputs["additionalTextCopies"] = json!(copy_count);
-            }
-            if !shared_unit_ids.is_empty() {
-                inputs["sharedTextAliases"] = json!(shared_unit_ids);
-            }
-            if let Some(language) = &target_language {
-                inputs["targetLanguage"] = json!(language);
-            }
-            if files.len() > 1 {
-                inputs["resourceOrder"] = json!(files);
-            }
-            if let Some(probe) = &probe {
-                for (field, value) in probe.request_context() {
-                    if !value.is_null() {
-                        inputs[field] = value;
-                    }
-                }
-            }
-            hash_text(
-                &serde_json::to_string(&inputs)
-                    .map_err(|e| CoreError::InvalidData(e.to_string()))?,
-            )
-        };
+                .await?,
+            additional_text_copies: (copy_count != 0).then_some(copy_count),
+            shared_text_aliases: (!shared_unit_ids.is_empty()).then_some(&shared_unit_ids),
+            target_language: target_language.as_deref(),
+            resource_order: (files.len() > 1).then_some(&files),
+            context: probe
+                .iter()
+                .flat_map(ProbeResult::request_context)
+                .filter(|(_, value)| !value.is_null())
+                .collect(),
+        })
+        .map_err(|e| CoreError::InvalidData(e.to_string()))?;
         let destination = root.join(PATCHES_DIR).join(&fingerprint);
         let result_record = root
             .join(PATCHES_DIR)
@@ -2604,10 +2607,8 @@ impl Application {
             validation: serde_json::to_value(validation)
                 .map_err(|e| CoreError::InvalidData(e.to_string()))?,
             warnings: built.warnings,
-            source_fingerprint: hash_text(
-                &serde_json::to_string(&hashes)
-                    .map_err(|e| CoreError::InvalidData(e.to_string()))?,
-            ),
+            source_fingerprint: hash_json(&hashes)
+                .map_err(|e| CoreError::InvalidData(e.to_string()))?,
             extra: {
                 let mut extra = BTreeMap::from([
                     ("adapterVersionRef".into(), json!(adapter_version)),
@@ -3263,6 +3264,52 @@ pub(crate) fn prepare_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gamel10n_translation::files::hash_text;
+
+    #[test]
+    fn patch_fingerprint_preserves_v4_json_with_and_without_optional_fields() {
+        let sources = BTreeMap::from([("a".into(), "1".into()), ("b".into(), "2".into())]);
+        let texts = BTreeMap::from([
+            ("z".into(), "長い訳文".repeat(4096)),
+            ("a\"\\\n".into(), "对白\t🎲\u{0}".into()),
+        ]);
+        let mut input = PatchFingerprint {
+            adapter: json!({"id":"adapter","version":"2"}),
+            sources: &sources,
+            texts: &texts,
+            version: PATCH_FINGERPRINT_VERSION,
+            builder: None,
+            additional_text_copies: None,
+            shared_text_aliases: None,
+            target_language: None,
+            resource_order: None,
+            context: BTreeMap::new(),
+        };
+        let mut legacy = json!({
+            "adapter": input.adapter, "sources": sources, "texts": texts, "version": 4
+        });
+        assert_eq!(hash_json(&input).unwrap(), hash_text(&legacy.to_string()));
+
+        let aliases = ["alias".into()];
+        let order = ["b".into(), "a".into()];
+        input.builder = Some("builder".into());
+        input.additional_text_copies = Some(2);
+        input.shared_text_aliases = Some(&aliases);
+        input.target_language = Some("zh-CN");
+        input.resource_order = Some(&order);
+        input.context = BTreeMap::from([
+            ("originalExecutable".into(), json!("game.exe")),
+            ("buildHints".into(), json!({"usesTargetLanguage":true})),
+        ]);
+        legacy["builder"] = json!("builder");
+        legacy["additionalTextCopies"] = json!(2);
+        legacy["sharedTextAliases"] = json!(aliases);
+        legacy["targetLanguage"] = json!("zh-CN");
+        legacy["resourceOrder"] = json!(order);
+        legacy["buildHints"] = json!({"usesTargetLanguage":true});
+        legacy["originalExecutable"] = json!("game.exe");
+        assert_eq!(hash_json(&input).unwrap(), hash_text(&legacy.to_string()));
+    }
 
     #[tokio::test]
     async fn repair_request_compares_the_last_tested_patch_after_reinstallation() {

@@ -275,6 +275,17 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
     hex_digest(&Sha256::digest(bytes))
 }
 
+/// SHA-256 of compact JSON, without retaining the serialized document.
+pub fn hash_json(value: &impl Serialize) -> serde_json::Result<String> {
+    let mut hash = Sha256::new();
+    {
+        let mut writer = BufWriter::new(&mut hash);
+        serde_json::to_writer(&mut writer, value)?;
+        writer.flush().map_err(serde_json::Error::io)?;
+    }
+    Ok(hex_digest(&hash.finalize()))
+}
+
 pub fn hash_file(path: &Path) -> Result<String, FileError> {
     let mut stream = File::open(path).map_err(|error| io_error(path, error))?;
     let mut hash = Sha256::new();
