@@ -12,6 +12,17 @@ pub const LOGS_DIR: &str = "logs";
 const FILE_PROGRESS_CHANNEL_CAPACITY: usize = 32;
 const LOG_TAIL_MAX_BYTES: u64 = 50_000;
 
+fn is_log_entry_start(line: &str) -> bool {
+    line.starts_with('[') && line.as_bytes().get(3) == Some(&b':')
+}
+
+fn append_log_line(output: &mut String, line: &str) {
+    if !output.is_empty() {
+        output.push('\n');
+    }
+    output.push_str(line);
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum LogSource {
     Application,
@@ -180,18 +191,18 @@ impl Application {
             file.read_to_end(&mut bytes)?;
             let text = String::from_utf8_lossy(&bytes);
             let mut in_message = false;
-            let mut lines = Vec::new();
+            let mut output = String::with_capacity(text.len());
             for line in text.lines() {
-                if line.starts_with('[') && line.as_bytes().get(3) == Some(&b':') {
+                if is_log_entry_start(line) {
                     in_message = true;
                 } else if serde_json::from_str::<serde_json::Value>(line).is_ok() {
                     in_message = false;
                 }
                 if in_message {
-                    lines.push(line);
+                    append_log_line(&mut output, line);
                 }
             }
-            Ok(lines.join("\n"))
+            Ok(output)
         })
         .await?
     }
