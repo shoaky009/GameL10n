@@ -783,56 +783,31 @@ fn review_message(
 
 // Stream compact JSON array bytes directly into SHA-256 so large transcripts are never cloned
 // or materialized as multi-megabyte temporary strings just to verify prefix stability.
-fn hash_message_slices(messages: &[Value], prefix_len: Option<usize>) -> (Option<String>, String) {
-    struct HashWriter(sha2::Sha256);
-
-    impl std::io::Write for HashWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            use sha2::Digest;
-            self.0.update(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
+fn hash_message_slices(
+    messages: &[Value],
+    prefix_len: Option<usize>,
+) -> serde_json::Result<(Option<String>, String)> {
+    fn finish_array(hash: Sha256) -> String {
+        format!("{:x}", hash.chain_update(b"]").finalize())
     }
 
-    fn finish_hex(mut hasher: sha2::Sha256) -> String {
-        use sha2::Digest;
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        hasher.update(b"]");
-        let digest = hasher.finalize();
-        let mut output = String::with_capacity(digest.len() * 2);
-        for byte in digest {
-            output.push(HEX[(byte >> 4) as usize] as char);
-            output.push(HEX[(byte & 15) as usize] as char);
-        }
-        output
-    }
-
-    use sha2::Digest;
-    let mut writer = HashWriter(sha2::Sha256::new());
-    writer.0.update(b"[");
-    let mut prefix_hash = if prefix_len == Some(0) && !messages.is_empty() {
-        Some(finish_hex(writer.0.clone()))
-    } else {
-        None
-    };
+    let mut hash = Sha256::new().chain_update(b"[");
+    let mut prefix_hash = None;
     for (index, message) in messages.iter().enumerate() {
+        // Close the shorter array before the separator for the next message.
+        if prefix_len == Some(index) {
+            prefix_hash = Some(finish_array(hash.clone()));
+        }
         if index > 0 {
-            writer.0.update(b",");
+            hash.update(b",");
         }
-        let _ = serde_json::to_writer(&mut writer, message);
-        if prefix_len == Some(index + 1) && index + 1 < messages.len() {
-            prefix_hash = Some(finish_hex(writer.0.clone()));
-        }
+        serde_json::to_writer(&mut hash, message)?;
     }
-    let full_hash = finish_hex(writer.0);
+    let full_hash = finish_array(hash);
     if prefix_len == Some(messages.len()) {
         prefix_hash = Some(full_hash.clone());
     }
-    (prefix_hash, full_hash)
+    Ok((prefix_hash, full_hash))
 }
 
 // Compare local requests within the same segment. Provider cache usage is reported separately.
@@ -841,7 +816,7 @@ fn request_prefix(
     messages: &[Value],
     instructions: &str,
     tools: &str,
-) -> Value {
+) -> serde_json::Result<Value> {
     let segment_start = session_store::base(state) + state.history_start;
     let previous = state.extra.get("requestPrefix");
     let same_segment = previous.is_some_and(|previous| {
@@ -853,24 +828,23 @@ fn request_prefix(
         .and_then(|value| value["messages"].as_u64())
         .and_then(|value| usize::try_from(value).ok())
         .unwrap_or(0);
-    let prefix_len =
-        (same_segment && previous_messages <= messages.len()).then_some(previous_messages);
-    let (prefix_sha256, full_sha256) = hash_message_slices(messages, prefix_len);
-    let preserved = if same_segment {
-        Some(
-            previous_messages <= messages.len()
-                && previous.is_some_and(|previous| {
-                    prefix_sha256
-                        .as_deref()
-                        .is_some_and(|digest| previous["sha256"] == digest)
-                }),
-        )
-    } else {
-        None
-    };
-    let result = json!({"segmentStart":segment_start,"preserved":preserved,"previousMessages":previous_messages,"messages":messages.len()});
-    state.extra.insert("requestPrefix".into(), json!({"segmentStart":segment_start,"instructions":instructions,"tools":tools,"messages":messages.len(),"sha256":full_sha256}));
-    result
+    let (prefix, digest) = hash_message_slices(messages, same_segment.then_some(previous_messages))?;
+    let preserved = same_segment.then(|| {
+        previous
+            .zip(prefix.as_deref())
+            .is_some_and(|(previous, hash)| previous["sha256"] == hash)
+    });
+    state.extra.insert(
+        "requestPrefix".into(),
+        json!({
+            "segmentStart": segment_start, "instructions": instructions, "tools": tools,
+            "messages": messages.len(), "sha256": digest,
+        }),
+    );
+    Ok(json!({
+        "segmentStart": segment_start, "preserved": preserved,
+        "previousMessages": previous_messages, "messages": messages.len(),
+    }))
 }
 
 #[expect(
@@ -1345,7 +1319,7 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
             &messages,
             &self.instruction_fingerprint,
             &self.tool_fingerprint,
-        );
+        )?;
         save_session(self.path, state).await?;
         let requested = output_limit.min((remaining - estimated).min(u64::from(u32::MAX)) as u32);
         if !self.wait_for_retry(state).await? {
@@ -4501,7 +4475,7 @@ mod tests {
         ];
         let expected_full = hash_text(&json!(&messages).to_string());
         for prefix in [None, Some(0), Some(1), Some(2), Some(3)] {
-            let (prefix_hash, full_hash) = hash_message_slices(&messages, prefix);
+            let (prefix_hash, full_hash) = hash_message_slices(&messages, prefix).unwrap();
             assert_eq!(full_hash, expected_full);
             assert_eq!(
                 prefix_hash,
@@ -4509,9 +4483,24 @@ mod tests {
             );
         }
         let empty: Vec<Value> = Vec::new();
-        let (prefix_hash, full_hash) = hash_message_slices(&empty, Some(0));
+        let (prefix_hash, full_hash) = hash_message_slices(&empty, Some(0)).unwrap();
         assert_eq!(full_hash, hash_text("[]"));
         assert_eq!(prefix_hash, Some(hash_text("[]")));
+    }
+
+    #[test]
+    fn request_prefix_distinguishes_shortened_history_from_a_new_segment() {
+        let mut state = Session::default();
+        let messages = [json!({"role":"user","content":"继续\n🙂"})];
+        let first = request_prefix(&mut state, &messages, "system", "tools").unwrap();
+        assert!(first["preserved"].is_null());
+        let same = request_prefix(&mut state, &messages, "system", "tools").unwrap();
+        assert_eq!(same["preserved"], true);
+        let shorter = request_prefix(&mut state, &[], "system", "tools").unwrap();
+        assert_eq!(shorter["preserved"], false);
+        assert_eq!(shorter["previousMessages"], 1);
+        let changed = request_prefix(&mut state, &messages, "new system", "tools").unwrap();
+        assert!(changed["preserved"].is_null());
     }
 
     #[test]
