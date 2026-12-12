@@ -109,7 +109,7 @@ pub(super) fn ensure(
         let Some(analysis) = load_analysis(dir, project, &mut markers)?.map(Arc::new) else {
             return Ok(None);
         };
-        let state = Workbench::load(dir.into(), legacy.into(), &analysis, policy.clone())?;
+        let state = Workbench::load(dir.into(), legacy.into(), &analysis, policy.clone(), None)?;
         let latest = inputs(dir, legacy, project, policy)?;
         if latest == key {
             return Pages::build(

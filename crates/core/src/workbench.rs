@@ -331,6 +331,7 @@ impl Workbench {
         legacy_memory: PathBuf,
         analysis: &Arc<CachedAnalysis>,
         policy: TranslationPolicy,
+        patch_rows: Option<Vec<usize>>,
     ) -> Result<Self, CoreError> {
         let units = &analysis.extraction().units;
         let fixed_output_encoding = analysis
@@ -341,17 +342,23 @@ impl Workbench {
             .map_err(storage_error)?;
         let edits =
             gamel10n_translation::edits::EditStore::open(&directory).map_err(storage_error)?;
-        let failures: HashMap<_, _> = load_issues(&directory)
-            .into_iter()
-            .filter_map(|issue| issue.unit_id.clone().map(|id| (id, issue)))
-            .collect();
+        // Previous request failures are display metadata. Only the saved text and its
+        // current validation issues determine whether a patch can use it.
+        let failures: HashMap<_, _> = if patch_rows.is_some() {
+            HashMap::new()
+        } else {
+            load_issues(&directory)
+                .into_iter()
+                .filter_map(|issue| issue.unit_id.clone().map(|id| (id, issue)))
+                .collect()
+        };
         let mut rows = HashMap::new();
         let mut resources = std::collections::BTreeSet::new();
         let mut kinds = std::collections::BTreeSet::new();
-        let mut ordered: Vec<_> = units
+        let mut by_id = patch_rows.unwrap_or_else(|| (0..units.len()).collect());
+        let mut ordered: Vec<_> = by_id
             .iter()
-            .enumerate()
-            .map(|(index, unit)| (memory_key(unit, &policy), index))
+            .map(|&index| (memory_key(&units[index], &policy), index))
             .collect();
         ordered.sort_unstable();
         edits
@@ -386,7 +393,6 @@ impl Workbench {
                 Ok(())
             })
             .map_err(storage_error)??;
-        let mut by_id: Vec<_> = (0..units.len()).collect();
         by_id.sort_unstable_by(|&a, &b| units[a].id.cmp(&units[b].id));
         Ok(Self {
             policy,
@@ -740,6 +746,15 @@ impl Application {
         id: &str,
         analysis: Option<Arc<CachedAnalysis>>,
     ) -> Result<(Arc<CachedAnalysis>, Arc<Mutex<Workbench>>), CoreError> {
+        self.load_workbench(id, analysis, None).await
+    }
+
+    async fn load_workbench(
+        &self,
+        id: &str,
+        analysis: Option<Arc<CachedAnalysis>>,
+        patch_selection: Option<&HashSet<&str>>,
+    ) -> Result<(Arc<CachedAnalysis>, Arc<Mutex<Workbench>>), CoreError> {
         let analysis =
             analysis.ok_or_else(|| CoreError::InvalidData("请先识别并提取游戏文本。".into()))?;
         let project = self.store.get(id).await?;
@@ -758,9 +773,18 @@ impl Application {
         let revision = self
             .workbench_revision
             .load(std::sync::atomic::Ordering::Relaxed);
+        let patch_rows = patch_selection.map(|ids| {
+            analysis
+                .extraction()
+                .units
+                .iter()
+                .enumerate()
+                .filter_map(|(i, unit)| ids.contains(unit.id.as_str()).then_some(i))
+                .collect()
+        });
         let cached = Arc::clone(&analysis);
         let workbench = tokio::task::spawn_blocking(move || {
-            Workbench::load(directory, legacy, &cached, policy)
+            Workbench::load(directory, legacy, &cached, policy, patch_rows)
         })
         .await??;
         let mut cache = self.workbenches.lock().await;
@@ -774,11 +798,12 @@ impl Application {
                 return Ok((analysis, current));
             }
         }
-        // A load that overlapped the last batch can still contain drafts from before the commit.
-        if revision
-            != self
-                .workbench_revision
-                .load(std::sync::atomic::Ordering::Relaxed)
+        // Patch selections are incomplete. A load overlapping a batch commit may contain old drafts.
+        if patch_selection.is_some()
+            || revision
+                != self
+                    .workbench_revision
+                    .load(std::sync::atomic::Ordering::Relaxed)
         {
             return Ok((analysis, Arc::new(Mutex::new(workbench))));
         }
@@ -1101,8 +1126,9 @@ impl Application {
         id: &str,
         copies: &BTreeMap<String, String>,
     ) -> Result<(), CoreError> {
+        let selected = copies.keys().map(String::as_str).collect();
         let (analysis, workbench) = self
-            .workbench_for(id, self.cached_analysis(id).await?)
+            .load_workbench(id, self.cached_analysis(id).await?, Some(&selected))
             .await?;
         let workbench = workbench.lock().await;
         let units = &analysis.extraction().units;
@@ -1189,12 +1215,12 @@ impl Application {
         unit_ids: Option<&[String]>,
         reviewed_only: bool,
     ) -> Result<(String, BTreeMap<String, String>), CoreError> {
-        let (analysis, workbench) = self
-            .workbench_for(id, self.cached_analysis(id).await?)
-            .await?;
-        let workbench = workbench.lock().await;
         let selected: Option<HashSet<_>> =
             unit_ids.map(|ids| ids.iter().map(String::as_str).collect());
+        let (analysis, workbench) = self
+            .load_workbench(id, self.cached_analysis(id).await?, selected.as_ref())
+            .await?;
+        let workbench = workbench.lock().await;
         let mut result = BTreeMap::new();
         let mut selected_count = 0;
         let mut invalid_units = crate::patch_failure::LocatedUnits::default();
@@ -1394,6 +1420,69 @@ mod tests {
             .unwrap();
         (root, app, project.id, units)
     }
+
+    #[tokio::test]
+    async fn cold_patch_selections_keep_edits_and_conflicts_out_of_the_full_cache() {
+        let (_root, app, id, units) = fixture().await;
+        let mut edits = TranslationEdits::default();
+        edits.entries.insert(
+            "2".into(),
+            TranslationEdit::new(&units[1], "简体中文", "回头见".into(), true),
+        );
+        edits.save(&app.project_directory(&id).unwrap()).unwrap();
+
+        let selected = ["2".into(), "2".into()];
+        let expected = BTreeMap::from([("2".into(), "回头见".into())]);
+        assert_eq!(
+            app.saved_translations(&id, Some(&selected), true)
+                .await
+                .unwrap(),
+            expected
+        );
+        app.check_patch_copies(&id, &expected).await.unwrap();
+        let conflict = app
+            .check_patch_copies(&id, &BTreeMap::from([("1".into(), "不同[name]".into())]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(conflict, CoreError::PatchTextLocation { unit_ids, .. } if unit_ids == ["1"])
+        );
+        for stale in [vec![], vec!["2".into(), "absent".into()]] {
+            let error = app
+                .saved_translations(&id, Some(&stale), false)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("选区为空或已失效"));
+        }
+        assert!(!app.workbenches.lock().await.contains_key(&id));
+        let all = app.saved_translations(&id, None, false).await.unwrap();
+        assert_eq!(all["1"], "你好[name]");
+        assert_eq!(all["2"], "回头见");
+        assert_eq!(
+            app.saved_translations(&id, Some(&selected), true)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn patch_selection_does_not_read_unrelated_memory_shards() {
+        let (_root, app, id, units) = fixture().await;
+        let policy = policy(&app.store.get(&id).await.unwrap().settings);
+        let key = memory_key(&units[0], &policy);
+        let other = memory_key(&units[1], &policy);
+        assert_ne!(&key[..2], &other[..2]);
+        let dir = app.project_directory(&id).unwrap().join(MEMORY_DIR);
+        std::fs::write(dir.join(format!("{}.json", &other[..2])), b"{").unwrap();
+        let saved = app
+            .saved_translations(&id, Some(&["1".into()]), false)
+            .await
+            .unwrap();
+        assert_eq!(saved["1"], "你好[name]");
+        assert!(app.saved_translations(&id, None, false).await.is_err());
+    }
+
     #[test]
     fn glossary_uses_existing_equal_sign_and_preserves_values() {
         assert_eq!(

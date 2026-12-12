@@ -435,21 +435,29 @@ async fn selected_edit_patch_install_restore_and_restart_preserve_originals() {
     )
     .await
     .unwrap();
+    let options = || gamel10n_translation::execution::TranslationOptions {
+        collect_translations: false,
+        unit_ids: Some(vec![selected.clone()]),
+        build_patch_after: true,
+        ..Default::default()
+    };
+    // A completed task cannot be resumed. Interrupt the selected build after saving the edit.
+    let unavailable = game.join("script.offline");
+    fs::rename(&script, &unavailable).unwrap();
+    assert!(app.translate_project(&project.id, options()).await.is_err());
+    let pending = app.translation_scope(&project.id).await.unwrap().unwrap();
+    assert!(!pending.completed && pending.build_patch_after);
+    assert_eq!(
+        pending.unit_ids.as_deref(),
+        Some(std::slice::from_ref(&selected))
+    );
+    fs::rename(&unavailable, &script).unwrap();
     let mut events = app.subscribe();
-    for resume in [false, true] {
+    for resume in [true, false] {
         let result = if resume {
             app.resume_translation(&project.id, false).await
         } else {
-            app.translate_project(
-                &project.id,
-                gamel10n_translation::execution::TranslationOptions {
-                    collect_translations: false,
-                    unit_ids: Some(vec![selected.clone()]),
-                    build_patch_after: true,
-                    ..Default::default()
-                },
-            )
-            .await
+            app.translate_project(&project.id, options()).await
         }
         .unwrap();
         assert_eq!(result.cache_hits, 1);
