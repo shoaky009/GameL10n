@@ -3,7 +3,7 @@ mod workbench_v1;
 use crate::{
     CoreError, GameProject,
     application::{EXTRACTION_DIR, NATIVE_EXTRACTION_FILE},
-    workbench::page_file::Pages,
+    workbench::{Workbench, page_file::Pages},
 };
 use gamel10n_translation::{
     execution::{MEMORY_DIR, TRANSLATION_ERRORS_FILE},
@@ -18,8 +18,7 @@ struct Versions {
     version: u32,
 }
 
-pub(crate) use workbench_v1::Stamp;
-use workbench_v1::stamp;
+pub(crate) use workbench_v1::{Stamp, stamp, workbench_key};
 const CURRENT_VERSION: u32 = 2;
 const RECORD: &str = "project-migrations.json";
 pub(crate) const FOLDER: &str = "workbench-v1";
@@ -76,6 +75,7 @@ pub(crate) fn open(
     project: &GameProject,
     policy: &TranslationPolicy,
     repair: bool,
+    cached: Option<&tokio::sync::Mutex<Workbench>>,
 ) -> Result<Option<Pages>, CoreError> {
     let root = directory.join(FOLDER);
     let inputs = workbench_v1::inputs(directory, legacy, project, policy)?;
@@ -109,7 +109,7 @@ pub(crate) fn open(
             fs::remove_file(entry.path())?;
         }
     }
-    let pages = workbench_v1::ensure(directory, legacy, project, policy, &root, repair)?;
+    let pages = workbench_v1::ensure(directory, legacy, project, policy, &root, repair, cached)?;
     if pages.is_some() && previous < CURRENT_VERSION {
         write_json(
             &record,

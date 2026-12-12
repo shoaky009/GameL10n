@@ -188,7 +188,11 @@ pub struct TextPage {
 }
 
 pub(crate) enum CachedAnalysis {
-    Native(Box<StoredAnalysis>),
+    Native {
+        data: Box<StoredAnalysis>,
+        stamp: crate::project_migrations::Stamp,
+        markers: BTreeMap<String, bool>,
+    },
     Legacy(ExtractionResult),
     Preview(Arc<ExtractionResult>),
 }
@@ -196,10 +200,11 @@ pub(crate) enum CachedAnalysis {
 pub(crate) fn load_analysis(
     directory: &Path,
     project: &GameProject,
-    markers: &mut BTreeMap<String, bool>,
 ) -> Result<Option<CachedAnalysis>, CoreError> {
     let path = directory.join(NATIVE_EXTRACTION_FILE);
     if path.is_file() {
+        let stamp = crate::project_migrations::stamp(&path)?;
+        let mut markers = BTreeMap::new();
         let mut native: StoredAnalysis = read_json(&path)?;
         if !matches!(
             native.schema_version,
@@ -246,7 +251,11 @@ pub(crate) fn load_analysis(
                 }
             }
         }
-        return Ok(Some(CachedAnalysis::Native(Box::new(native))));
+        return Ok(Some(CachedAnalysis::Native {
+            data: Box::new(native),
+            stamp,
+            markers,
+        }));
     }
     Ok(crate::legacy::load(directory, project)?.map(CachedAnalysis::Legacy))
 }
@@ -254,7 +263,7 @@ pub(crate) fn load_analysis(
 impl CachedAnalysis {
     pub(crate) fn extraction(&self) -> &ExtractionResult {
         match self {
-            Self::Native(native) => &native.extraction,
+            Self::Native { data, .. } => &data.extraction,
             Self::Legacy(extraction) => extraction,
             Self::Preview(extraction) => extraction,
         }
@@ -262,7 +271,7 @@ impl CachedAnalysis {
 
     pub(crate) fn native(&self) -> Result<&StoredAnalysis, CoreError> {
         match self {
-            Self::Native(native) => Ok(native),
+            Self::Native { data, .. } => Ok(data),
             Self::Preview(_) => Err(CoreError::InvalidData(
                 "补丁需要已完成识别的正式文本。".into(),
             )),
@@ -832,10 +841,8 @@ impl Application {
         }
         let directory = self.store.directory(id)?;
         let project = self.store.get(id).await?;
-        let stored = tokio::task::spawn_blocking(move || {
-            load_analysis(&directory, &project, &mut BTreeMap::new())
-        })
-        .await??;
+        let stored =
+            tokio::task::spawn_blocking(move || load_analysis(&directory, &project)).await??;
         let Some(stored) = stored else {
             return Ok(None);
         };
@@ -1460,10 +1467,15 @@ impl Application {
             .await?;
         // The extraction file is the commit point. Even if the lightweight summary
         // cannot be saved, subsequent operations must use these committed texts.
-        self.analysis
-            .lock()
-            .await
-            .insert(id, Arc::new(CachedAnalysis::Native(Box::new(stored))));
+        self.analysis.lock().await.insert(
+            id,
+            Arc::new(CachedAnalysis::Native {
+                data: Box::new(stored),
+                // Only a disk load captures the resource markers used to filter these units.
+                stamp: None,
+                markers: BTreeMap::new(),
+            }),
+        );
         if let Some(entry) = self.tasks.lock().await.get_mut(id) {
             entry.clear_preview(&self.events);
         }

@@ -30,9 +30,11 @@ impl Session {
         policy: &TranslationPolicy,
         mut observed: Stamps,
         mut repair: bool,
+        cached: Option<&Mutex<Workbench>>,
     ) -> Result<Option<Self>, CoreError> {
         loop {
-            let pages = match project_migrations::open(dir, legacy, project, policy, repair) {
+            let pages = match project_migrations::open(dir, legacy, project, policy, repair, cached)
+            {
                 Ok(Some(pages)) => pages,
                 Ok(None) => return Ok(None),
                 Err(CoreError::Io(e))
@@ -454,6 +456,7 @@ impl Application {
             }
             Arc::clone(&slot.as_ref().expect("selected project").session)
         };
+        let workbenches = Arc::clone(&self.workbenches);
         tokio::task::spawn_blocking(move || {
             let _project = project_guard;
             let mut slot = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -468,7 +471,19 @@ impl Application {
                 }
                 let result = (|| {
                     if slot.is_none() {
-                        *slot = Session::open(&dir, &legacy, &project, &policy, observed, repair)?;
+                        let cached = workbenches
+                            .try_lock()
+                            .ok()
+                            .and_then(|cache| cache.get(&project.id).cloned());
+                        *slot = Session::open(
+                            &dir,
+                            &legacy,
+                            &project,
+                            &policy,
+                            observed,
+                            repair,
+                            cached.as_deref(),
+                        )?;
                     }
                     let Some(session) = slot.as_mut() else {
                         return Ok(None);

@@ -1,6 +1,6 @@
 use crate::{
     CoreError, GameProject,
-    application::{EXTRACTION_DIR, NATIVE_EXTRACTION_FILE, load_analysis},
+    application::{CachedAnalysis, EXTRACTION_DIR, NATIVE_EXTRACTION_FILE, load_analysis},
     patching::BACKUP_SUFFIX,
     workbench::{Workbench, page_file::Pages},
 };
@@ -11,7 +11,7 @@ use gamel10n_translation::{
 };
 use std::{collections::BTreeMap, fs, io, path::Path, sync::Arc, time::SystemTime};
 pub(crate) type Stamp = Option<(u64, SystemTime)>;
-pub(super) fn stamp(path: &Path) -> io::Result<Stamp> {
+pub(crate) fn stamp(path: &Path) -> io::Result<Stamp> {
     match fs::metadata(path) {
         Ok(m) => Ok(Some((m.len(), m.modified()?))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -85,6 +85,27 @@ pub(super) fn inputs(
         .map_err(|e| CoreError::InvalidData(e.to_string()))?;
     Ok(hash_bytes(&bytes))
 }
+
+/// Capture the inputs before loading translations. A later page build verifies the
+/// same key under the migration lock, including the extraction that supplied the units.
+pub(crate) fn workbench_key(
+    dir: &Path,
+    legacy: &Path,
+    project: &GameProject,
+    policy: &TranslationPolicy,
+    analysis: &CachedAnalysis,
+) -> Option<String> {
+    let CachedAnalysis::Native {
+        stamp: Some(source),
+        ..
+    } = analysis
+    else {
+        return None;
+    };
+    let key = inputs(dir, legacy, project, policy).ok()?;
+    (stamp(&dir.join(NATIVE_EXTRACTION_FILE)).ok()? == Some(*source)).then_some(key)
+}
+
 pub(super) fn ensure(
     dir: &Path,
     legacy: &Path,
@@ -92,6 +113,7 @@ pub(super) fn ensure(
     policy: &TranslationPolicy,
     root: &Path,
     repair: bool,
+    cached: Option<&tokio::sync::Mutex<Workbench>>,
 ) -> Result<Option<Pages>, CoreError> {
     let mut key = inputs(dir, legacy, project, policy)?;
     if !repair
@@ -102,25 +124,29 @@ pub(super) fn ensure(
     if let Some(pages) = super::recoverable(Pages::reindex(root, &key, &project.game_directory))? {
         return Ok(Some(pages));
     }
+    if !repair
+        && let Some(state) = cached.and_then(|cached| cached.try_lock().ok())
+        && let Some(analysis) = state.page_source(&key)
+        && let Some(pages) = super::recoverable(Pages::build(
+            root,
+            &key,
+            &project.game_directory,
+            &analysis,
+            &state,
+        ))?
+    {
+        return Ok(Some(pages));
+    }
     // Source files can be replaced by a translation or extraction in another process.
     // Publish only pages built from a stable set of committed inputs.
     loop {
-        let mut markers = BTreeMap::new();
-        let Some(analysis) = load_analysis(dir, project, &mut markers)?.map(Arc::new) else {
+        let Some(analysis) = load_analysis(dir, project)?.map(Arc::new) else {
             return Ok(None);
         };
         let state = Workbench::load(dir.into(), legacy.into(), &analysis, policy.clone(), None)?;
         let latest = inputs(dir, legacy, project, policy)?;
         if latest == key {
-            return Pages::build(
-                root,
-                &key,
-                &project.game_directory,
-                &markers,
-                &analysis.extraction().units,
-                &state,
-            )
-            .map(Some);
+            return Pages::build(root, &key, &project.game_directory, &analysis, &state).map(Some);
         }
         key = latest;
     }

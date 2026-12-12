@@ -1,6 +1,6 @@
 //! Framed workbench pages. Each section carries its own checksum so random reads need only verify one page.
 use super::{FixedOutputEncoding, RowState, WorkbenchSummary, validate_text};
-use crate::CoreError;
+use crate::{CoreError, application::CachedAnalysis};
 use gamel10n_translation::{TranslationUnit, ValidationIssue};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -245,17 +245,24 @@ struct PageContext {
     fixed_output_encoding: Option<FixedOutputEncoding>,
 }
 
+impl PageContext {
+    fn validate(&self, game: &Path) -> Result<(), CoreError> {
+        if self.markers.iter().any(|(name, expected)| {
+            gamel10n_engines::discovery::resolve_relative(game, name).is_ok_and(|p| p.is_file())
+                != *expected
+        }) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
 fn read_context(file: &mut File, game: &Path) -> Result<PageContext, CoreError> {
     let end = file.metadata()?.len();
     let offset = file.stream_position()?;
     let context: PageContext =
         serde_json::from_slice(&read_section(file, offset, end)?).map_err(json_error)?;
-    if context.markers.iter().any(|(name, expected)| {
-        gamel10n_engines::discovery::resolve_relative(game, name).is_ok_and(|p| p.is_file())
-            != *expected
-    }) {
-        return Err(invalid());
-    }
+    context.validate(game)?;
     Ok(context)
 }
 fn publish(temp: NamedTempFile, path: &Path) -> Result<(), CoreError> {
@@ -268,10 +275,18 @@ impl Pages {
         root: &Path,
         key: &str,
         game: &Path,
-        markers: &BTreeMap<String, bool>,
-        units: &[TranslationUnit],
+        analysis: &CachedAnalysis,
         workbench: &super::Workbench,
     ) -> Result<Self, CoreError> {
+        let units = &analysis.extraction().units;
+        let context = PageContext {
+            markers: match analysis {
+                CachedAnalysis::Native { markers, .. } => markers.clone(),
+                _ => BTreeMap::new(),
+            },
+            fixed_output_encoding: workbench.fixed_output_encoding,
+        };
+        context.validate(game)?;
         let mut temp = tempfile::Builder::new()
             .prefix(TEMP_PREFIX)
             .tempfile_in(root)?;
@@ -279,13 +294,7 @@ impl Pages {
         file.write_all(MAGIC)?;
         file.write_all(key.as_bytes())?;
         file.write_all(&(units.len() as u64).to_le_bytes())?;
-        write_section(
-            file,
-            &encode(&PageContext {
-                markers: markers.clone(),
-                fixed_output_encoding: workbench.fixed_output_encoding,
-            })?,
-        )?;
+        write_section(file, &encode(&context)?)?;
         for (page, chunk) in units.chunks(SIZE).enumerate() {
             let mut search = Vec::new();
             let mut details = Vec::with_capacity(chunk.len());

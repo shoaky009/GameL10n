@@ -265,6 +265,7 @@ impl RowState {
 /// Holds drafts and edit metadata only; source units stay in the application's extraction cache.
 pub struct Workbench {
     analysis: Weak<CachedAnalysis>,
+    page_key: Option<String>,
     policy: TranslationPolicy,
     fixed_output_encoding: Option<FixedOutputEncoding>,
     // Ordinals belong to this extraction only. Rows with no translation or review state share an empty view.
@@ -398,6 +399,7 @@ impl Workbench {
             policy,
             fixed_output_encoding,
             analysis: Arc::downgrade(analysis),
+            page_key: None,
             by_id,
             rows,
             edits,
@@ -409,6 +411,13 @@ impl Workbench {
 
     fn matches_input(&self, analysis: &Arc<CachedAnalysis>, policy: &TranslationPolicy) -> bool {
         self.policy == *policy && self.analysis.ptr_eq(&Arc::downgrade(analysis))
+    }
+
+    pub(crate) fn page_source(&self, key: &str) -> Option<Arc<CachedAnalysis>> {
+        if self.page_key.as_deref() != Some(key) {
+            return None;
+        }
+        self.analysis.upgrade()
     }
 
     fn index(&self, units: &[TranslationUnit], id: &str) -> Option<usize> {
@@ -567,6 +576,7 @@ impl Workbench {
         progress: &gamel10n_translation::execution::TranslationProgress,
         options: &gamel10n_translation::execution::TranslationOptions,
     ) {
+        self.page_key = None;
         let Some(analysis) = self.analysis.upgrade() else {
             return;
         };
@@ -783,8 +793,17 @@ impl Application {
                 .collect()
         });
         let cached = Arc::clone(&analysis);
-        let workbench = tokio::task::spawn_blocking(move || {
-            Workbench::load(directory, legacy, &cached, policy, patch_rows)
+        let workbench = tokio::task::spawn_blocking(move || -> Result<_, CoreError> {
+            let page_key = if patch_rows.is_none() {
+                crate::project_migrations::workbench_key(
+                    &directory, &legacy, &project, &policy, &cached,
+                )
+            } else {
+                None
+            };
+            let mut state = Workbench::load(directory, legacy, &cached, policy, patch_rows)?;
+            state.page_key = page_key;
+            Ok(state)
         })
         .await??;
         let mut cache = self.workbenches.lock().await;

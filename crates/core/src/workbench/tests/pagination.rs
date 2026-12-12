@@ -447,6 +447,56 @@ async fn fixed_encoding_flags_saved_translations_and_edits_in_paged_workbench() 
 }
 
 #[tokio::test]
+async fn pages_from_saved_translations_match_a_disk_rebuild_and_keep_edits_separate() {
+    let (_root, app, id, units) = fixture().await;
+    let dir = app.project_directory(&id).unwrap();
+    let mut edits = TranslationEdits::default();
+    edits.entries.insert(
+        "2".into(),
+        TranslationEdit::new(&units[1], "简体中文", "回头见".into(), true),
+    );
+    edits.save(&dir).unwrap();
+    let saved = app.saved_translations(&id, None, false).await.unwrap();
+    assert_eq!(saved["2"], "回头见");
+    let cached = app.workbenches.lock().await[&id].clone();
+    assert!(cached.lock().await.page_key.is_some());
+    let row = app.workbench_row(&id, "2").await.unwrap();
+    assert_eq!(row.text.as_deref(), Some("回头见"));
+    assert_eq!(row.model_text.as_deref(), Some("再见"));
+    let pages = dir.join("workbench-v1/pages.bin");
+    let index = dir.join("workbench-v1/pages.idx");
+    let first = (
+        std::fs::read(&pages).unwrap(),
+        std::fs::read(&index).unwrap(),
+    );
+    app.workbenches.lock().await.remove(&id);
+    std::fs::remove_file(&pages).unwrap();
+    let row = app.workbench_row(&id, "2").await.unwrap();
+    assert!(row.reviewed);
+    assert_eq!(std::fs::read(&pages).unwrap(), first.0);
+    assert_eq!(std::fs::read(&index).unwrap(), first.1);
+}
+
+#[tokio::test]
+async fn previously_loaded_units_cannot_supply_pages_for_a_replaced_extraction() {
+    use gamel10n_translation::files::{read_json, write_json};
+    let (_root, app, id, _) = fixture().await;
+    let _old = app.cached_analysis(&id).await.unwrap().unwrap();
+    let native = app
+        .project_directory(&id)
+        .unwrap()
+        .join("extraction/native.json");
+    let mut stored: crate::StoredAnalysis = read_json(&native).unwrap();
+    stored.extraction.units[1].source_text = "Different source".into();
+    write_json(&native, &stored).unwrap();
+    let (_, state) = app.workbench(&id).await.unwrap();
+    assert!(state.lock().await.page_key.is_none());
+    let row = app.workbench_row(&id, "2").await.unwrap();
+    assert_eq!(row.unit.source_text, "Different source");
+    assert!(row.text.is_none());
+}
+
+#[tokio::test]
 async fn concurrent_readers_migrate_once_and_refresh_after_new_translations() {
     let (root, app, id, units) = fixture().await;
     let directory = app.project_directory(&id).unwrap();
@@ -464,6 +514,8 @@ async fn concurrent_readers_migrate_once_and_refresh_after_new_translations() {
     }
     let committed = std::fs::metadata(&record).unwrap().modified().unwrap();
     assert!(!interrupted.exists());
+    let saved = app.saved_translations(&id, None, false).await.unwrap();
+    assert_eq!(saved["2"], "再见");
     let policy = policy(&app.open_project(&id).await.unwrap().settings);
     let key = memory_key(&units[1], &policy);
     let mut memory = TranslationMemory::load(directory.join("memory"), None).unwrap();
@@ -520,6 +572,8 @@ async fn reopening_pages_checks_the_game_markers_that_control_resource_compatibi
         unit.resource_path = stored.resource_files[1].clone();
     }
     write_json(&native, &stored).unwrap();
+    let (_, cached) = app.workbench(&id).await.unwrap();
+    assert!(cached.lock().await.page_key.is_some());
     assert_eq!(
         app.workbench_page(&id, &Default::default(), 0, 100)
             .await
@@ -527,11 +581,18 @@ async fn reopening_pages_checks_the_game_markers_that_control_resource_compatibi
             .total,
         3
     );
-    drop(app);
     let runtime = root.path().join("game/tyrano");
     std::fs::create_dir_all(runtime.join("plugins/kag")).unwrap();
     std::fs::write(runtime.join("tyrano.js"), []).unwrap();
     std::fs::write(runtime.join("plugins/kag/kag.js"), []).unwrap();
+    app.invalidate_paged_workbench(&id);
+    assert_eq!(
+        app.matching_text_ids(&id, &Default::default())
+            .await
+            .unwrap(),
+        ["2", "3"]
+    );
+    drop(app);
     let reopen = Application::open(root.path().join("data"), &crate::ToolPaths::new("missing"))
         .await
         .unwrap();
