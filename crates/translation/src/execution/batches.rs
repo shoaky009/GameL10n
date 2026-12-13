@@ -42,6 +42,7 @@ struct InFlightBatch<'a> {
     remaining_providers: Vec<usize>,
     intent: TranslationIntent,
     retries: usize,
+    previously_pending: bool,
     failure: ExecutionError,
     outcome_unknown: bool,
 }
@@ -282,14 +283,13 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     candidate_only: self.options.candidate_only,
                     retranslation_id: self.options.retranslation_id.clone(),
                 };
-                self.journal.pending.insert(
-                    key,
-                    Receipt {
-                        request: intent.clone(),
-                        response: None,
-                        prior_outcome_unknown: false,
-                    },
-                );
+                let receipt = Receipt {
+                    request: intent.clone(),
+                    response: None,
+                    prior_outcome_unknown: false,
+                };
+                // The same key may have an older unresolved attempt, even after a restart.
+                let previously_pending = self.journal.pending.insert(key, receipt).is_some();
                 if let Err(err) = self.save_journal() {
                     stopping_error = Some(err);
                     run_cancel.cancel();
@@ -326,6 +326,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         remaining_providers,
                         intent,
                         retries: 0,
+                        previously_pending,
                         failure: next.failure,
                         outcome_unknown: false,
                     },
@@ -358,11 +359,13 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             let provider = &self.providers[task.provider_index];
             let scope = &refusal_scopes[task.provider_index];
 
+            let result = match result {
+                Some(Err(error)) if error.is_cancelled() && !error.outcome_unknown => None,
+                other => other,
+            };
             match result {
                 None => {
-                    // The retry was cancelled before dispatch. Only a previous attempt
-                    // with an unknown outcome still needs a pending receipt.
-                    if !task.outcome_unknown {
+                    if !task.previously_pending && !task.outcome_unknown {
                         self.journal.pending.remove(&task.intent.request_key);
                         if let Err(err) = self.save_journal() {
                             stopping_error = Some(err);

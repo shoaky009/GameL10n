@@ -1238,7 +1238,7 @@ impl OpenAiProvider {
         }
         let started = std::time::Instant::now();
         let mut attempted = false;
-        let result = if mode.streams() {
+        let mut result = if mode.streams() {
             self.receive_agent_stream(
                 request,
                 payload_len,
@@ -1258,6 +1258,13 @@ impl OpenAiProvider {
             .await
         };
         if attempted {
+            // Once send() has started, cancelling a batch cannot rule out provider charges.
+            if tools.is_none()
+                && let Err(error) = &mut result
+                && error.is_cancelled()
+            {
+                error.outcome_unknown = true;
+            }
             let mut metrics = self
                 .metrics
                 .lock()

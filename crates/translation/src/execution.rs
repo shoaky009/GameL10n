@@ -2346,6 +2346,81 @@ mod tests {
         second.2.join().unwrap();
     }
 
+    async fn cancel_before_send(
+        engine: &TranslationEngine,
+        units: &[TranslationUnit],
+        providers: &[OpenAiProvider],
+    ) {
+        let cancel = CancellationToken::new();
+        let result = engine
+            .run(
+                units,
+                providers,
+                &TranslationPolicy::default(),
+                &Default::default(),
+                &cancel,
+                |progress| {
+                    if progress.message.starts_with("正在使用") {
+                        cancel.cancel();
+                    }
+                },
+            )
+            .await;
+        assert!(matches!(result, Err(ExecutionError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn cancelling_before_dispatch_leaves_no_uncertain_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = TranslationEngine::new(directory.path().into(), None);
+        let providers = [provider()];
+        cancel_before_send(&engine, &[unit("one", "hello")], &providers).await;
+        assert_eq!(providers[0].request_count(), 0);
+        let journal: ExecutionJournal =
+            read_json(&directory.path().join("translation-execution.json")).unwrap();
+        assert!(journal.pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelling_in_flight_then_before_resend_keeps_the_original_uncertainty() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = TranslationEngine::new(directory.path().into(), None);
+        let units = [unit("one", "hello")];
+        let policy = TranslationPolicy::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let providers = [local_provider(format!(
+            "http://{}/v1",
+            listener.local_addr().unwrap()
+        ))];
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let server = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.read_exact(&mut [0; 4]).await.unwrap();
+            stop.cancel();
+        });
+        let result = engine
+            .run(
+                &units,
+                &providers,
+                &policy,
+                &Default::default(),
+                &cancel,
+                |_| {},
+            )
+            .await;
+        server.await.unwrap();
+        assert!(matches!(result, Err(ExecutionError::Cancelled)));
+        assert_eq!(providers[0].request_count(), 1);
+
+        cancel_before_send(&engine, &units, &providers).await;
+        let journal: ExecutionJournal =
+            read_json(&directory.path().join("translation-execution.json")).unwrap();
+        assert_eq!(journal.pending.len(), 1);
+        assert_eq!(providers[0].request_count(), 1);
+    }
+
     #[tokio::test]
     async fn cancelling_a_rate_limited_retry_keeps_the_batch_resumable() {
         let server = mock_sequence(vec![
