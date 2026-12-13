@@ -1273,7 +1273,8 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
-    pub(super) async fn fixture() -> (tempfile::TempDir, Application, String, Vec<TranslationUnit>) {
+    pub(super) async fn fixture() -> (tempfile::TempDir, Application, String, Vec<TranslationUnit>)
+    {
         let root = tempfile::tempdir().unwrap();
         let game = root.path().join("game");
         std::fs::create_dir(&game).unwrap();
