@@ -399,11 +399,12 @@ pub struct TerminologyExtractionResult {
     pub usage: TokenUsage,
 }
 
-struct OrderedObject<'a, V>(&'a [(String, V)]);
+// JSON encodes integer map keys as strings. Keep numeric batch order even past "9".
+struct OrderedObject<'a, V>(&'a [(usize, V)]);
 
 impl<V: Serialize> Serialize for OrderedObject<'_, V> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.0.iter().map(|(key, value)| (key.as_str(), value)))
+        serializer.collect_map(self.0.iter().map(|(index, value)| (index, value)))
     }
 }
 
@@ -448,8 +449,7 @@ fn build_json_batch_request<U: Borrow<TranslationUnit>>(
     let mut items = Vec::with_capacity(units.len());
     let mut meta = Vec::new();
     for (index, unit) in units.iter().map(Borrow::borrow).enumerate() {
-        let id = index.to_string();
-        items.push((id.clone(), protected[index].text.as_str()));
+        items.push((index, protected[index].text.as_str()));
         let speaker = unit
             .speaker
             .as_deref()
@@ -469,7 +469,7 @@ fn build_json_batch_request<U: Borrow<TranslationUnit>>(
         .then_some(&protected[index].counts);
         if speaker.is_some() || kind.is_some() || markers.is_some() || unit_feedback.is_some() {
             meta.push((
-                id,
+                index,
                 JsonBatchItemMeta {
                     speaker,
                     kind,
@@ -4010,6 +4010,12 @@ mod tests {
         assert!(plain_parsed.get("meta").is_none());
         assert!(plain_parsed.get("terms").is_none());
         assert!(plain_data.find("\"2\":").unwrap() < plain_data.find("\"10\":").unwrap());
+        let legacy_items: serde_json::Map<_, _> = plain_units
+            .iter()
+            .enumerate()
+            .map(|(i, unit)| (i.to_string(), json!(unit.source_text)))
+            .collect();
+        assert_eq!(plain_data, json!({"items": legacy_items}).to_string());
 
         // Retry feedback includes markers and terms while still omitting context.
         let retry_feedback = BTreeMap::from([("u0".into(), vec!["缺少占位符".into()])]);
