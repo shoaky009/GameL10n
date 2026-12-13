@@ -743,7 +743,7 @@ pub(super) fn build(
                     .as_str()
                     .or_else(|| message["output"].as_str())
                     .unwrap_or_default();
-                let result = serde_json::from_str::<Value>(content).unwrap_or(json!(content));
+                let result = serde_json::from_str::<Value>(content).unwrap_or(Value::Null);
                 let diagnostics: serde_json::Map<_, _> = [
                     "success",
                     "error",

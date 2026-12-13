@@ -624,6 +624,21 @@ impl Session {
     }
 }
 
+fn stored_call_id(message: &Value) -> Option<&str> {
+    message
+        .get("tool_call_id")
+        .or_else(|| message.get("toolCallId"))
+        .or_else(|| message.get("call_id"))
+        .and_then(Value::as_str)
+}
+
+fn message_content(message: &Value) -> Option<&str> {
+    message
+        .get("content")
+        .or_else(|| message.get("output"))
+        .and_then(Value::as_str)
+}
+
 fn restore_protocol_read(session: &mut Session) {
     if !session.extra.contains_key("protocolRead") {
         let calls: BTreeSet<_> = session
@@ -634,16 +649,8 @@ fn restore_protocol_read(session: &mut Session) {
             .map(|(id, _)| id)
             .collect();
         let read = session.messages.iter().any(|message| {
-            message
-                .get("tool_call_id")
-                .or_else(|| message.get("toolCallId"))
-                .or_else(|| message.get("call_id"))
-                .and_then(Value::as_str)
-                .is_some_and(|id| calls.contains(id))
-                && message
-                    .get("content")
-                    .or_else(|| message.get("output"))
-                    .and_then(Value::as_str)
+            stored_call_id(message).is_some_and(|id| calls.contains(id))
+                && message_content(message)
                     .and_then(|content| serde_json::from_str::<Value>(content).ok())
                     .is_some_and(|result| {
                         result["success"] != false && result["protocol"].as_str().is_some()
@@ -3370,34 +3377,17 @@ pub(crate) fn read_tool_result(
         page["toolCallId"] = json!(id);
         return Ok(page);
     }
-    let content = state.messages.iter().rev().find_map(|message| {
-        let call_id = message
-            .get("tool_call_id")
-            .or_else(|| message.get("toolCallId"))
-            .or_else(|| message.get("call_id"))
-            .and_then(Value::as_str);
-        if call_id != Some(id) {
-            return None;
-        }
-        message
-            .get("content")
-            .or_else(|| message.get("output"))
-            .and_then(Value::as_str)
-    });
+    let content = state
+        .messages
+        .iter()
+        .rev()
+        .filter(|message| stored_call_id(message) == Some(id))
+        .find_map(message_content);
     let mut archived = None;
     if content.is_none() {
         session_store::visit(state, |_, message| {
-            let call_id = message
-                .get("tool_call_id")
-                .or_else(|| message.get("toolCallId"))
-                .or_else(|| message.get("call_id"))
-                .and_then(Value::as_str);
-            if call_id == Some(id) {
-                archived = message
-                    .get("content")
-                    .or_else(|| message.get("output"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
+            if stored_call_id(message) == Some(id) {
+                archived = message_content(message).map(str::to_owned);
             }
             Ok(true)
         })?;
@@ -3482,7 +3472,9 @@ pub(crate) fn optional_text<'a>(
         .map(|value| value.unwrap_or(default))
 }
 
-fn readable_message(message: &Value) -> String {
+fn readable_message(message: &Value) -> Cow<'_, str> {
+    use std::fmt::Write as _;
+
     fn append(output: &mut String, value: &Value) {
         match value {
             Value::Object(object) => {
@@ -3504,19 +3496,16 @@ fn readable_message(message: &Value) -> String {
                 output.push('\n');
                 output.push_str(value);
             }
-            _ => output.push_str(&value.to_string()),
+            _ => {
+                let _ = write!(output, "{value}");
+            }
         }
     }
-    let mut output = message
-        .get("content")
-        .or_else(|| message.get("output"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
+    let mut output = Cow::Borrowed(message_content(message).unwrap_or_default());
     if let Some(parts) = message.get("content").and_then(Value::as_array) {
         for part in parts {
             if let Some(text) = part.get("text").and_then(Value::as_str) {
-                output.push_str(text);
+                output.to_mut().push_str(text);
             }
         }
     }
@@ -3525,17 +3514,16 @@ fn readable_message(message: &Value) -> String {
         .or_else(|| message.get("tool_calls"))
         .filter(|calls| calls.as_array().is_some_and(|calls| !calls.is_empty()))
     {
-        output.push('\n');
-        output.push_str(&visible_json(calls).to_string());
+        let _ = write!(output.to_mut(), "\n{}", visible_json(calls));
     }
     if let Some(data) = message.get("providerData") {
-        append(&mut output, data);
+        append(output.to_mut(), data);
     }
     if message
         .get("type")
         .is_some_and(|kind| kind != "message" && kind != "function_call_output")
     {
-        append(&mut output, message);
+        append(output.to_mut(), message);
     }
     output
 }
@@ -5782,6 +5770,25 @@ else:
         content.push('a');
         assert!(validate_tool_arguments(&json!({"s":content})).is_err());
         assert!(validate_tool_arguments(&json!([])).is_err());
+    }
+
+    #[test]
+    fn history_search_borrows_plain_content_and_keeps_visible_metadata_in_order() {
+        for message in [
+            json!({"role":"tool","content":"诊断"}),
+            json!({"type":"function_call_output","output":"诊断"}),
+        ] {
+            assert!(matches!(readable_message(&message), Cow::Borrowed("诊断")));
+        }
+        let message = json!({
+            "content":[{"text":"ab"},{"text":"中"}],
+            "toolCalls":[{"name":"test","encrypted_content":"hidden"}],
+            "providerData":{"tokens":2,"nested":[{"ok":true,"encrypted_content":"private"}]},
+        });
+        assert_eq!(
+            readable_message(&message),
+            "ab中\n[{\"name\":\"test\"}]\ntokens:2\nnested:\nok:true"
+        );
     }
 
     #[test]
