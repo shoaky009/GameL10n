@@ -1,45 +1,43 @@
 use super::*;
 
-struct ProviderBatch<'a> {
-    units: Vec<&'a TranslationUnit>,
-    feedback: BTreeMap<String, Vec<String>>,
-}
-
-impl<'a> ProviderBatch<'a> {
-    fn new(groups: &Batch<'a>, issues: &[RecordedIssue], policy: &PreparedPolicy) -> Self {
-        let units: Vec<_> = groups.iter().map(|group| group[0]).collect();
-        let feedback = units
-            .iter()
-            .map(|unit| {
-                let messages = issues
-                    .iter()
-                    .filter(|issue| {
-                        issue.unit_id.as_deref() == Some(&unit.id)
-                            && !matches!(
-                                issue.code.as_str(),
-                                ISSUE_PROVIDER_REFUSAL
-                                    | ISSUE_PROVIDER_REQUEST_FAILED
-                                    | ISSUE_REQUEST_OUTCOME_UNKNOWN
-                            )
-                            && issue
-                                .memory_key
-                                .as_ref()
-                                .is_none_or(|key| *key == policy.memory_key(unit))
-                    })
-                    .map(|issue| issue.message.clone())
-                    .collect();
-                (unit.id.clone(), messages)
-            })
-            .collect();
-        Self { units, feedback }
+fn validation_feedback(
+    units: &[PendingTranslation],
+    issues: &[RecordedIssue],
+) -> BTreeMap<String, Vec<String>> {
+    let mut feedback = BTreeMap::new();
+    if issues.is_empty() {
+        return feedback;
     }
+    for unit in units {
+        let messages: Vec<_> = issues
+            .iter()
+            .filter(|issue| {
+                issue.unit_id.as_deref() == Some(&unit.id)
+                    && !matches!(
+                        issue.code.as_str(),
+                        ISSUE_PROVIDER_REFUSAL
+                            | ISSUE_PROVIDER_REQUEST_FAILED
+                            | ISSUE_REQUEST_OUTCOME_UNKNOWN
+                    )
+                    && issue
+                        .memory_key
+                        .as_ref()
+                        .is_none_or(|key| key == &unit.memory_key)
+            })
+            .map(|issue| issue.message.clone())
+            .collect();
+        if !messages.is_empty() {
+            feedback.insert(unit.id.clone(), messages);
+        }
+    }
+    feedback
 }
 
 type BatchCompletion = (u64, Option<Result<TranslationResponse, ProviderError>>);
 
 struct InFlightBatch<'a> {
     groups: Batch<'a>,
-    batch: ProviderBatch<'a>,
+    feedback: BTreeMap<String, Vec<String>>,
     provider_index: usize,
     remaining_providers: Vec<usize>,
     intent: TranslationIntent,
@@ -116,7 +114,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         let refusal_scopes: Vec<_> = self
             .providers
             .iter()
-            .map(|provider| request_key(provider.identity(), &[], self.policy, self.options))
+            .map(|provider| request_key(provider.identity(), &[], self.options))
             .collect();
         let mut groups = groups.into_iter().peekable();
         let mut ready: VecDeque<ReadyBatch<'_>> = VecDeque::new();
@@ -241,13 +239,14 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     });
                 }
 
-                let provider_batch = ProviderBatch::new(&current, &state.issues, self.policy);
-                let key = request_key(
-                    provider.identity(),
-                    &provider_batch.units,
-                    self.policy,
-                    self.options,
-                );
+                let units: Vec<_> = current
+                    .iter()
+                    .map(|group| PendingTranslation {
+                        id: group[0].id.clone(),
+                        memory_key: self.policy.memory_key(group[0]),
+                    })
+                    .collect();
+                let key = request_key(provider.identity(), &units, self.options);
                 if !self.options.candidate_only && self.previously_refused_batch(&key) {
                     ready.push_front(ReadyBatch {
                         providers: remaining_providers,
@@ -279,14 +278,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     request_key: key.clone(),
                     provider: provider.identity().into(),
                     sent_at: now(),
-                    units: provider_batch
-                        .units
-                        .iter()
-                        .map(|unit| PendingTranslation {
-                            id: unit.id.clone(),
-                            memory_key: self.policy.memory_key(unit),
-                        })
-                        .collect(),
+                    units,
                     candidate_only: self.options.candidate_only,
                     retranslation_id: self.options.retranslation_id.clone(),
                 };
@@ -313,26 +305,23 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         provider.display_name(),
                         index + 1,
                         self.providers.len(),
-                        provider_batch.units.len()
+                        intent.units.len()
                     ),
                 );
 
                 let task_id = next_task_id;
                 next_task_id += 1;
-                let owned_units: Vec<TranslationUnit> = provider_batch
-                    .units
-                    .iter()
-                    .map(|unit| (*unit).clone())
-                    .collect();
+                let feedback = validation_feedback(&intent.units, &state.issues);
+                let owned_units: Vec<_> = current.iter().map(|group| group[0].clone()).collect();
                 let owned_policy = Arc::clone(self.policy);
-                let owned_feedback = provider_batch.feedback.clone();
+                let owned_feedback = feedback.clone();
                 let owned_provider = provider.clone();
                 let cancel = run_cancel.clone();
                 in_flight.insert(
                     task_id,
                     InFlightBatch {
                         groups: current,
-                        batch: provider_batch,
+                        feedback,
                         provider_index: index,
                         remaining_providers,
                         intent,
@@ -622,14 +611,13 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                             (!immediate).then_some(Duration::from_secs(RETRY_DELAY_SECS));
                         let new_task_id = next_task_id;
                         next_task_id += 1;
-                        let owned_units: Vec<TranslationUnit> = task
-                            .batch
-                            .units
+                        let owned_units: Vec<_> = task
+                            .groups
                             .iter()
-                            .map(|unit| (*unit).clone())
+                            .map(|group| group[0].clone())
                             .collect();
                         let owned_policy = Arc::clone(self.policy);
-                        let owned_feedback = task.batch.feedback.clone();
+                        let owned_feedback = task.feedback.clone();
                         let owned_provider = provider.clone();
                         let cancel = run_cancel.clone();
                         let disabled = disabled_signals[task.provider_index].clone();
@@ -954,15 +942,17 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
 
 fn request_key(
     provider: &str,
-    units: &[&TranslationUnit],
-    policy: &PreparedPolicy,
+    units: &[PendingTranslation],
     options: &TranslationOptions,
 ) -> String {
-    let units = units
-        .iter()
-        .map(|unit| json!({"Id": unit.id, "Key": policy.memory_key(unit)}))
-        .collect::<Vec<_>>();
-    let mut key = legacy_json(&json!({"Provider": provider, "Units": units}));
+    let mut request = json!({"Provider": provider});
+    request["Units"] = Value::Array(
+        units
+            .iter()
+            .map(|unit| json!({"Id": unit.id, "Key": unit.memory_key}))
+            .collect(),
+    );
+    let mut key = legacy_json(&request);
     if options.candidate_only {
         key.push_str("\ncandidate");
     }

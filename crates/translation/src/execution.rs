@@ -2176,6 +2176,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn batch_feedback_only_includes_validation_issues_for_the_current_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let units = [unit("one", "Hello"), unit("two", "Goodbye")];
+        let policy = TranslationPolicy::default();
+        let key = memory_key(&units[0], &policy);
+        let issue = |id: &str, code: &str, message: &str, key: Option<&str>| RecordedIssue {
+            unit_id: Some(id.into()),
+            code: code.into(),
+            message: message.into(),
+            memory_key: key.map(str::to_owned),
+        };
+        write_json(
+            &directory.path().join(TRANSLATION_ERRORS_FILE),
+            &[
+                issue("one", "marker", "缺少占位符", Some(&key)),
+                issue("one", "line", "过期的反馈", Some("old-key")),
+                issue("one", ISSUE_PROVIDER_REFUSAL, "拒译", None),
+                issue("one", "line", "保留换行", None),
+                issue("two", ISSUE_PROVIDER_REQUEST_FAILED, "请求失败", None),
+                issue("two", ISSUE_REQUEST_OUTCOME_UNKNOWN, "结果未知", None),
+            ],
+        )
+        .unwrap();
+        let server = mock_once(200, chat_reply(r#"{"0":"你好","1":"再见"}"#));
+        let result = TranslationEngine::new(directory.path().into(), None)
+            .run(
+                &units,
+                &[local_provider(server.0)],
+                &policy,
+                &TranslationOptions::default(),
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.completed, 2);
+        let request = server.1.recv().unwrap();
+        let payload: Value =
+            serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            payload["meta"],
+            json!({"0":{"feedback":["缺少占位符","保留换行"]}})
+        );
+        server.2.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn legacy_refusal_files_only_apply_when_resuming_the_legacy_task() {
         let directory = tempfile::tempdir().unwrap();
         let server = mock_once(200, chat_reply(r#"{"0":"你好"}"#));
