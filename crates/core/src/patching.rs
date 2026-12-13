@@ -841,7 +841,10 @@ impl PatchInstaller {
             } else {
                 None
             };
-            journal.entries[position].restoring = true;
+            // A first install can still be pending. Its journal already covers both
+            // rollback outcomes (the original is back, or an added file is absent).
+            let entry = &mut journal.entries[position];
+            entry.restoring = entry.installed_sha256.is_some();
             journal
                 .extra
                 .insert("launchPending".into(), Value::Bool(true));
@@ -1161,6 +1164,10 @@ impl PatchInstaller {
             } else if overwrite_modified
                 && (!entry.original_existed || self.find_original_backup(game, &entry)?.is_some())
             {
+                if entry.installed_sha256.is_none() {
+                    // Keep the only recorded payload until restore_selected finishes rollback.
+                    continue;
+                }
                 journal.entries[position].pending_sha256 = None;
             } else {
                 conflicts.push(entry.relative_path.clone());
@@ -3135,6 +3142,52 @@ mod tests {
         let journal = fixture.installer.read_journal(&fixture.game).unwrap();
         assert!(journal.entries.is_empty());
         assert!(!journal.extra.contains_key("launchPending"));
+    }
+
+    #[test]
+    fn confirmed_restore_can_undo_an_interrupted_first_install_after_an_external_edit() {
+        for original_existed in [true, false] {
+            let fixture = Fixture::new();
+            let target = fixture.game.join("data.bin");
+            let backup = fixture.game.join("data.bin.bak");
+            let mut entry = fixture.entry();
+            if original_existed {
+                fs::write(&backup, b"original").unwrap();
+            } else {
+                entry.original_existed = false;
+                entry.original_sha256 = None;
+                entry.backup_relative_path = None;
+            }
+            fixture.save_entry(entry);
+            fs::write(&target, b"game saved settings").unwrap();
+
+            let installer = &fixture.installer;
+            let declined = installer.restore(&fixture.game).unwrap();
+            assert_eq!(declined.conflicts, ["data.bin"]);
+            assert_eq!(fs::read(&target).unwrap(), b"game saved settings");
+            assert!(
+                installer
+                    .read_journal(&fixture.game)
+                    .unwrap()
+                    .operation_pending()
+            );
+
+            let restored = installer
+                .restore_overwriting_modified(&fixture.game)
+                .unwrap();
+            assert!(restored.conflicts.is_empty());
+            if original_existed {
+                assert_eq!(restored.restored_files, 1);
+                assert_eq!(fs::read(&target).unwrap(), b"original");
+                assert!(!backup.exists());
+            } else {
+                assert_eq!(restored.removed_files, 1);
+                assert!(!target.exists());
+            }
+            let journal = installer.read_journal(&fixture.game).unwrap();
+            assert!(journal.entries.is_empty());
+            assert!(!journal.operation_pending());
+        }
     }
 
     #[test]
