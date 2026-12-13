@@ -180,50 +180,52 @@ export component TaskFeedback inherits Rectangle {
     }
 }
 
-export component AdaptationReport inherits VerticalLayout {
-    spacing: 16px; alignment: start;
-    if App.adaptation-awaiting-input: Rectangle {
-        background: Theme.subtle-bg;
-        border-width: 1px;
-        border-color: Theme.pending;
-        border-radius: 6px;
-        VerticalLayout {
-            padding: 12px;
-            spacing: 8px;
-            SectionHeading { text: "需要补充信息"; color: Theme.pending; }
-            ReportText { text: App.adaptation-question; }
-            if App.adaptation-question-type != QuestionType.text: VerticalLayout {
-                spacing: 4px;
-                Caption { text: App.adaptation-question-type == QuestionType.single ? "请选择一项" : "可选择多项"; }
-                for option[index] in App.adaptation-question-options: CheckBox {
-                    text: option.label;
-                    checked <=> option.selected;
-                    toggled => {
-                        if App.adaptation-question-type == QuestionType.single {
-                            App.select-adaptation-option(index);
-                        }
+component AdaptationQuestion inherits Rectangle {
+    background: Theme.subtle-bg;
+    border-width: 1px;
+    border-color: Theme.pending;
+    border-radius: 6px;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        SectionHeading { text: App.adaptation-question-required ? "需要补充信息" : "补充信息（可选）"; color: Theme.pending; }
+        ReportText { text: App.adaptation-question; }
+        if App.adaptation-question-type != QuestionType.text: VerticalLayout {
+            spacing: 4px;
+            Caption { text: App.adaptation-question-type == QuestionType.single ? "请选择一项" : "可选择多项"; }
+            for option[index] in App.adaptation-question-options: CheckBox {
+                text: option.label;
+                checked <=> option.selected;
+                toggled => {
+                    if App.adaptation-question-type == QuestionType.single {
+                        App.select-adaptation-option(index);
                     }
                 }
             }
-            TextEdit {
-                text <=> App.adaptation-answer;
-                height: 92px;
-                placeholder-text: App.adaptation-question-type == QuestionType.text
-                    ? "填写模型需要的事实、现象或测试结果"
-                    : "补充说明（可选）";
+        }
+        TextEdit {
+            text <=> App.adaptation-answer;
+            height: 92px;
+            placeholder-text: App.adaptation-question-type == QuestionType.text
+                ? "填写模型需要的事实、现象或测试结果"
+                : "补充说明（可选）";
+        }
+        HorizontalLayout { spacing: 8px;
+            ActionButton {
+                text: "提交并继续";
+                icon: "send";
+                primary: true;
+                enabled: App.resume-adaptation-enabled;
+                clicked => { App.action("adaptation-answer", ""); }
             }
-            HorizontalLayout { spacing: 8px;
-                ActionButton {
-                    text: "提交并继续";
-                    icon: "send";
-                    primary: true;
-                    enabled: App.adaptation-awaiting-input && !App.busy && !App.review-running;
-                    clicked => { App.action("adaptation-answer", ""); }
-                }
-                Caption { text: "提交后会从已保存的会话继续分析。"; vertical-alignment: center; }
-            }
+            Caption { text: "提交后会从已保存的会话继续分析。"; vertical-alignment: center; }
         }
     }
+}
+
+export component AdaptationReport inherits VerticalLayout {
+    spacing: 16px; alignment: start;
+    if App.adaptation-awaiting-input: AdaptationQuestion {}
     if App.adaptation-blocker != "": VerticalLayout { spacing: 8px;
         SectionHeading { text: "当前阻碍"; }
         ReportText { text: App.adaptation-blocker; }
@@ -320,6 +322,7 @@ component CompletedRecognition inherits ScrollView {
     private property <string> project-key: App.project-id;
     changed project-key => { self.content-y = 0px; }
     VerticalLayout { padding: 10px; spacing: 8px; alignment: start;
+        if App.adaptation-awaiting-input: AdaptationQuestion {}
         if App.recognition-failure-message != "": RecognitionFailure {}
         if App.source-materials-cleared || App.recognition-failure-message != "" || App.adaptation-result-title == "上次适配结果": Caption {
             text: App.source-materials-cleared ? "工作文件已清理，成果已保留" : "已有提取结果仍可用";
@@ -372,9 +375,9 @@ export component Recognition inherits VerticalLayout {
     spacing: 12px;
     HorizontalLayout { spacing: 12px;
         HorizontalLayout { spacing: 8px; horizontal-stretch: 0;
-            if App.can-resume-adaptation: ActionButton {
+            if App.can-resume-adaptation && !App.adaptation-awaiting-input: ActionButton {
                 text: "继续智能识别"; icon: "play"; primary: true;
-                enabled: (!App.busy || (App.preview-translation-running && App.task-operation == "translate")) && !App.review-running;
+                enabled: App.resume-adaptation-enabled;
                 clicked => { App.action("resume-adaptation", ""); }
             }
             ActionButton {
@@ -428,11 +431,19 @@ export component Recognition inherits VerticalLayout {
             VerticalLayout { alignment: center; horizontal-stretch: 0;
                 StatusDot {
                     size: 9px;
-                    tint: App.recognition-running ? Theme.automatic : App.recognition-failure-message != "" ? Theme.error : App.recognition-ready ? App.adaptation-pending-coverage != "" ? Theme.pending : Theme.success : App.recognition != "" ? Theme.pending : Theme.muted;
+                    tint: App.recognition-running ? Theme.automatic
+                        : App.adaptation-awaiting-input ? Theme.pending
+                        : App.recognition-failure-message != "" ? Theme.error
+                        : App.recognition-ready ? App.adaptation-pending-coverage != "" ? Theme.pending : Theme.success
+                        : App.recognition != "" ? Theme.pending : Theme.muted;
                 }
             }
             Heading {
-                text: App.recognition-running ? App.status : App.recognition-failure-message != "" ? "识别未完成" : App.recognition-ready ? App.adaptation-pending-coverage != "" ? "部分文字可试译" : "文本可试译" : App.recognition != "" ? "覆盖待确认" : "等待识别";
+                text: App.recognition-running ? App.status
+                    : App.adaptation-awaiting-input ? "等待补充信息"
+                    : App.recognition-failure-message != "" ? "识别未完成"
+                    : App.recognition-ready ? App.adaptation-pending-coverage != "" ? "部分文字可试译" : "文本可试译"
+                    : App.recognition != "" ? "覆盖待确认" : "等待识别";
                 font-size: 16px; vertical-alignment: center;
             }
             Rectangle { horizontal-stretch: 1; }

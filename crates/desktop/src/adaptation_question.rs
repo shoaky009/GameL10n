@@ -182,6 +182,60 @@ mod tests {
     }
 
     #[test]
+    fn a_question_can_be_answered_with_or_without_existing_extraction() {
+        use i_slint_backend_testing::ElementHandle;
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = MainWindow::new().unwrap();
+        install_callbacks(&ui);
+        let app = ui.global::<App>();
+        app.set_ready(true);
+        app.set_project_id("fixture".into());
+        app.set_page(crate::ui_contract::page::PROJECT);
+        app.set_tab(crate::ui_contract::project_tab::RECOGNITION);
+        let submissions = Rc::new(Cell::new(0));
+        let submitted = submissions.clone();
+        app.on_action(move |name, _| {
+            assert_eq!(name, "adaptation-answer");
+            submitted.set(submitted.get() + 1);
+        });
+        ui.show().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(1420, 900));
+        let result = json!({"status":"WaitingForUser","blocker":choice_question("single")});
+        for (units, pending, ready) in [(12, false, true), (12, true, false), (0, false, false)] {
+            let extra = BTreeMap::from([(
+                "analysis".into(),
+                json!({"unitCount":units, "coveragePending":pending}),
+            )]);
+            let view = || RecognitionView::new(&extra, None, &Value::Null, &result);
+            view().apply(&app, true);
+            assert_eq!(app.get_recognition_ready(), ready);
+            assert!(app.get_adaptation_awaiting_input());
+            // Slint requires compiler debug info to inspect the live widget tree.
+            if option_env!("SLINT_EMIT_DEBUG_INFO").is_some() {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+                let find = |text| ElementHandle::find_by_accessible_label(&ui, text).next();
+                assert!(find("继续智能识别").is_none());
+                let option = find("译文").expect("visible answer option");
+                option.invoke_accessible_default_action();
+                assert!(Answer::capture(&app).instruction().unwrap().contains("译文"));
+                let submit = find("提交并继续").expect("visible submit button");
+                let before = submissions.get();
+                app.set_busy(true);
+                submit.invoke_accessible_default_action();
+                assert_eq!(submissions.get(), before);
+                app.set_busy(false);
+                submit.invoke_accessible_default_action();
+                assert_eq!(submissions.get(), before + 1);
+                view().apply(&app, false);
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+                assert!(find("提交并继续").is_none());
+            }
+        }
+    }
+
+    #[test]
     fn only_a_resumable_waiting_result_keeps_a_question_and_its_draft() {
         i_slint_backend_testing::init_no_event_loop();
         let ui = MainWindow::new().unwrap();

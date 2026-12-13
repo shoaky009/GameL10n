@@ -282,6 +282,9 @@ export global App {
     in-out property <bool> recognition-ready;
     in-out property <bool> recognition-running;
     in-out property <bool> can-resume-adaptation;
+    out property <bool> resume-adaptation-enabled:
+        can-resume-adaptation && !recognition-running && !review-running
+        && (!busy || (preview-translation-running && task-operation == "translate"));
     in-out property <string> recognition-warnings;
     in-out property <string> recognition-failure-title;
     in-out property <string> recognition-failure-message;

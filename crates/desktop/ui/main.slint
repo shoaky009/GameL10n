@@ -305,7 +305,12 @@ component MainContent inherits FocusScope {
                     }
                     VerticalLayout { spacing: 0px;
                         HorizontalLayout { spacing: 4px;
-                            TabItem { text: "识别与适配"; icon: "search"; selected: App.tab == 0; has-indicator: App.recognition-running || App.recognition-failure-message != ""; indicator-color: App.recognition-failure-message != "" ? Theme.error : Theme.accent; clicked => { App.action("tab", "0"); } }
+                            TabItem {
+                                text: "识别与适配"; icon: "search"; selected: App.tab == 0;
+                                has-indicator: App.recognition-running || App.adaptation-awaiting-input || App.recognition-failure-message != "";
+                                indicator-color: App.adaptation-awaiting-input ? Theme.pending : App.recognition-failure-message != "" ? Theme.error : Theme.accent;
+                                clicked => { App.action("tab", "0"); }
+                            }
                             TabItem { text: "翻译与校对"; icon: "languages"; selected: App.tab == 1; has-indicator: App.preview-translation-running || App.editor-dirty; indicator-color: App.editor-dirty ? Theme.pending : Theme.accent; clicked => { App.action("tab", "1"); } }
                             TabItem { text: "补丁与验证"; icon: "package"; selected: App.tab == 2; has-indicator: App.patch-path != "" || App.patch-pending-changes > 0 || App.patch-installed-adapter-outdated; indicator-color: App.patch-pending-changes > 0 || App.patch-latest-not-installed || App.patch-adapter-rebuild-needed ? Theme.pending : Theme.success; clicked => { App.action("tab", "2"); } }
                             TabItem { text: "项目设置"; icon: "settings"; selected: App.tab == 3; clicked => { App.action("tab", "3"); } }
