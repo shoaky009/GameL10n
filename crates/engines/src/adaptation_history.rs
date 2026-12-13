@@ -60,20 +60,6 @@ pub(super) fn successful(value: &Value) -> bool {
     true
 }
 
-fn head(value: &str, length: usize) -> &str {
-    value
-        .char_indices()
-        .nth(length)
-        .map_or(value, |(end, _)| &value[..end])
-}
-
-fn tail(value: &str, length: usize) -> &str {
-    value
-        .char_indices()
-        .nth_back(length)
-        .map_or(value, |(offset, c)| &value[offset + c.len_utf8()..])
-}
-
 fn process_preview<'a>(mut value: Value, original: &'a str, id: &str) -> Cow<'a, str> {
     if !value.is_object() {
         return Cow::Borrowed(original);
@@ -103,9 +89,9 @@ fn process_preview<'a>(mut value: Value, original: &'a str, id: &str) -> Cow<'a,
             }
             let shortened = format!(
                 "{}\n[... {} characters omitted ...]\n{}",
-                head(text, start),
+                first_chars(text, start),
                 count - limit,
-                tail(text, limit - start)
+                last_chars(text, limit - start)
             );
             streams.push(json!({
                 "path": if nested { format!("result.{name}") } else { name.into() },
@@ -208,8 +194,8 @@ pub(super) fn for_request(history: &[Value]) -> Replay {
                 "toolCallId": id,
                 "originalCharacters": original.chars().count(),
                 "identicalTo": previous,
-                "preview": head(&preview, 1536),
-                "tail": tail(&preview, 512),
+                "preview": first_chars(&preview, 1536),
+                "tail": last_chars(&preview, 512),
                 "readBack": read_back,
             });
             Cow::Owned(summary.to_string())
@@ -320,8 +306,8 @@ pub(super) fn failures(history: &[Value], start: usize, base: usize) -> Vec<Valu
                 "callMessageIndex": call_index,
                 "messageIndex": base + index,
                 "diagnostics": diagnostics,
-                "preview": head(&preview, 1024),
-                "tail": tail(&preview, 512),
+                "preview": first_chars(&preview, 1024),
+                "tail": last_chars(&preview, 512),
             }))
         })
         .take(8)
@@ -345,7 +331,7 @@ impl Preview {
 
 impl std::fmt::Write for Preview {
     fn write_str(&mut self, text: &str) -> std::fmt::Result {
-        let kept = head(text, self.remaining);
+        let kept = first_chars(text, self.remaining);
         self.text.push_str(kept);
         self.remaining -= kept.chars().count();
         if self.remaining == 0 {

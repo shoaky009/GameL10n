@@ -547,19 +547,13 @@ fn result_trace(value: &Value) -> Value {
     }
     for key in ["error", "reportError"] {
         if let Some(error) = value[key].as_str() {
-            result.insert(
-                key.into(),
-                json!(error.chars().take(600).collect::<String>()),
-            );
+            result.insert(key.into(), json!(first_chars(error, 600)));
         }
     }
     if !history::successful(value)
         && let Some(error) = failure_diagnostic(value)
     {
-        result.insert(
-            "error".into(),
-            json!(error.chars().take(600).collect::<String>()),
-        );
+        result.insert("error".into(), json!(first_chars(error, 600)));
     }
     if let Some(report) = value["report"].as_object() {
         result.insert(

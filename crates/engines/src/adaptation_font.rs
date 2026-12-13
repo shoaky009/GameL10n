@@ -114,7 +114,7 @@ fn source_font_observation(state: &Session, report: &Value) -> Option<Value> {
         "resource":resource, "face":name("face")?, "file":name("file")?,
         "selection":name("selection"), "registrationScript":name("registrationScript"),
         "dialogueScript":name("dialogueScript"), "sampleLanguage":"zh-Hans",
-        "missingCount":count, "missingSample":missing.chars().take(8).collect::<String>(),
+        "missingCount":count, "missingSample":first_chars(missing, 8),
     });
     Some(json!({
         "segmentStart":session_store::base(state) + state.history_start,
@@ -778,8 +778,8 @@ pub(super) fn sample_excerpts(
                 {
                     sample["baseline"] = json!({
                         "offset":offset, "resourcePath":unit.resource_path, "kind":unit.kind,
-                        "locatorExcerpt":unit.locator.chars().take(200).collect::<String>(),
-                        "sourceExcerpt":unit.source_text.chars().take(120).collect::<String>()
+                        "locatorExcerpt":first_chars(&unit.locator, 200),
+                        "sourceExcerpt":first_chars(&unit.source_text, 120)
                     });
                 }
                 sample

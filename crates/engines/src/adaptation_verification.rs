@@ -477,10 +477,10 @@ async fn discover_inputs(
             let mut names = paths
                 .by_ref()
                 .take(8)
-                .map(|path| path.chars().take(160).collect::<String>())
+                .map(|path| first_chars(path, 160))
                 .collect::<Vec<_>>();
             if paths.next().is_some() {
-                names.push("…".into());
+                names.push("…");
             }
             names.join("、")
         };

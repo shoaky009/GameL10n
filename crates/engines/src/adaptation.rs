@@ -676,6 +676,20 @@ pub(crate) fn visible_json(value: &Value) -> Value {
     }
 }
 
+fn first_chars(value: &str, length: usize) -> &str {
+    value
+        .char_indices()
+        .nth(length)
+        .map_or(value, |(end, _)| &value[..end])
+}
+
+fn last_chars(value: &str, length: usize) -> &str {
+    value
+        .char_indices()
+        .nth_back(length)
+        .map_or(value, |(offset, c)| &value[offset + c.len_utf8()..])
+}
+
 fn visible_json_bytes(value: &Value) -> usize {
     match value {
         Value::Object(object) => object
@@ -923,7 +937,7 @@ impl EngineService {
         {
             state.extra.insert("failedBuildReplay".into(), json!({
                 "translationCount":translations.len(),
-                "diagnostic":request.inputs.failed_build_diagnostic.as_ref().map(|diagnostic| diagnostic.chars().take(1400).collect::<String>()),
+                "diagnostic":request.inputs.failed_build_diagnostic.as_ref().map(|diagnostic| first_chars(diagnostic, 1400)),
                 "verification":"完整 test_adapter 会复测实际失败的构建译文，并核对回读结果。"
             }));
         }
@@ -2766,7 +2780,7 @@ impl EngineService {
             } else {
                 "已发布部分文字支持；仍有未覆盖内容。\n"
             },
-            summary.trim().chars().take(2000).collect::<String>(),
+            first_chars(summary.trim(), 2000),
             if pending.is_empty() {
                 String::new()
             } else {
@@ -3699,7 +3713,7 @@ pub(crate) fn page_text(content: &str, args: &Value) -> Value {
         }
     }
     let offset = content[..byte_offset].chars().count();
-    let text: String = content[byte_offset..].chars().take(length).collect();
+    let text = first_chars(&content[byte_offset..], length);
     let next = offset + text.chars().count();
     json!({"content":text,"offset":offset,"nextOffset":next,"more":byte_offset+text.len()<content.len(),"queryFound":true})
 }
@@ -5770,6 +5784,31 @@ else:
         content.push('a');
         assert!(validate_tool_arguments(&json!({"s":content})).is_err());
         assert!(validate_tool_arguments(&json!([])).is_err());
+    }
+
+    #[test]
+    fn preview_lengths_count_scalars_while_readback_offsets_count_utf16_units() {
+        let text = "字😀e\u{301}⚙";
+        let n = text.chars().count();
+        for len in 0..=n + 1 {
+            assert_eq!(
+                first_chars(text, len),
+                text.chars().take(len).collect::<String>()
+            );
+            assert_eq!(
+                last_chars(text, len),
+                text.chars().skip(n.saturating_sub(len)).collect::<String>()
+            );
+        }
+        let args = json!({"offset":2,"length":1});
+        let page = page_text(text, &args);
+        assert_eq!(page["content"], "e");
+        assert_eq!(page["nextOffset"], 3);
+        let readback = readback_page(text, &args, 0, true).unwrap();
+        assert_eq!(readback["content"], "😀");
+        assert_eq!(readback["offset"], 1);
+        assert_eq!(readback["length"], 2);
+        assert_eq!(readback["totalCharacters"], 6);
     }
 
     #[test]

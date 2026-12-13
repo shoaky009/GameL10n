@@ -242,18 +242,13 @@ fn append_context_json(content: &mut String, heading: &str, value: &Value) -> us
     content.len() - start
 }
 
-fn short(value: &str, limit: usize) -> String {
-    value.chars().take(limit).collect()
-}
-
 fn long_feedback(full: &str, source: &str) -> Option<(String, Value)> {
     full.chars().nth(6000)?;
-    let tail = full
-        .char_indices()
-        .rev()
-        .nth(1535)
-        .map_or("", |(i, _)| &full[i..]);
-    let preview = format!("{}\n[…]\n{tail}", short(full, 1536));
+    let preview = format!(
+        "{}\n[…]\n{}",
+        first_chars(full, 1536),
+        last_chars(full, 1536)
+    );
     let readback = json!({
         "tool":"read_session_history","arguments":{"source":source},
         "totalCharacters":full.encode_utf16().count(),"sha256":hash_text(full)
@@ -266,7 +261,7 @@ fn bounded(value: &Value, limit: usize) -> Value {
     if text.chars().count() <= limit {
         value.clone()
     } else {
-        json!({"preview":short(&text,limit),"truncated":true,"readBack":"read_session_history or read_tool_result"})
+        json!({"preview":first_chars(&text,limit),"truncated":true,"readBack":"read_session_history or read_tool_result"})
     }
 }
 
@@ -594,7 +589,7 @@ fn snapshot(
         .and_then(|file| {
             let mut text = Vec::new();
             file.take(32 * 1024).read_to_end(&mut text).ok()?;
-            Some(short(&String::from_utf8_lossy(&text), 8000))
+            Some(first_chars(&String::from_utf8_lossy(&text), 8000).to_owned())
         });
     let discovery = state
         .extra
@@ -678,7 +673,7 @@ fn snapshot(
         "problem":state.decision.current_problem,"modelHypotheses":state.decision.hypotheses,
         "objectiveGuidance":flow::objective_context(&state.objective),
         "references":state.decision.references,
-        "notes":short(&state.notes,8000),"workNotes":work_notes,"nextAction":state.next_action,
+        "notes":first_chars(&state.notes,8000),"workNotes":work_notes,"nextAction":state.next_action,
         "notesTurn":notes_turn,
         "notesUse":(!state.notes.is_empty()).then_some("Historical model notes; current source and host verification take precedence. Use saved evidence locations instead of rediscovering established facts."),
         "implementationChangedSinceNotes":notes_turn.zip(state.extra.get("lastImplementationTurn").and_then(Value::as_u64)).map(|(notes,implementation)| implementation>notes),
@@ -766,7 +761,7 @@ pub(super) fn build(
                 .collect();
                 excerpts.insert(
                     index,
-                    json!({"diagnostics":diagnostics,"reportIdentity":result.get("report").map(|report| json!({"file":report["file"],"sha256":report["sha256"],"status":report["status"],"tested":report["tested"],"matched":report["matched"]})),"preview":short(content,1024)}),
+                    json!({"diagnostics":diagnostics,"reportIdentity":result.get("report").map(|report| json!({"file":report["file"],"sha256":report["sha256"],"status":report["status"],"tested":report["tested"],"matched":report["matched"]})),"preview":first_chars(content,1024)}),
                 );
             }
         };
