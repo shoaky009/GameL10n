@@ -359,8 +359,8 @@ pub(super) fn update(state: &mut Session, args: &Value) -> Result<(), EngineErro
         let mut names = BTreeMap::new();
         session_store::visit(state, |index, message| {
             for (id, name) in history::calls(message) {
-                if missing.contains(&id) {
-                    names.insert(id, name);
+                if missing.contains(id) {
+                    names.insert(id.to_owned(), name.to_owned());
                 }
             }
             if let Some(id) = message_id(message)
@@ -490,7 +490,7 @@ pub(super) fn bootstrap(state: &mut Session) {
             let id = message_id(message)?;
             Some(EvidenceRef {
                 tool_call_id: id.into(),
-                tool: names.get(id).cloned().unwrap_or_default(),
+                tool: names.get(id).copied().unwrap_or_default().into(),
                 message_index: session_store::base(state) + index,
                 question_id: None,
                 input_fingerprint: None,
@@ -794,8 +794,8 @@ pub(super) fn build(
     let retrieval_ids: BTreeSet<_> = selected
         .iter()
         .flat_map(history::calls)
-        .filter(|(_, name)| matches!(name.as_str(), "read_tool_result" | "read_session_history"))
-        .map(|(id, _)| id)
+        .filter(|&(_, name)| matches!(name, "read_tool_result" | "read_session_history"))
+        .map(|(id, _)| id.to_owned())
         .collect();
     let original_retrieval_bytes: usize = selected
         .iter()

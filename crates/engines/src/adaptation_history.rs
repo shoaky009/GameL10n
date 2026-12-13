@@ -7,15 +7,15 @@ pub(super) struct Replay {
     pub process_bytes_saved: usize,
 }
 
-pub(super) fn calls(message: &Value) -> Vec<(String, String)> {
-    fn collect(value: &Value, result: &mut Vec<(String, String)>) {
+pub(super) fn calls(message: &Value) -> Vec<(&str, &str)> {
+    fn collect<'a>(value: &'a Value, result: &mut Vec<(&'a str, &'a str)>) {
         if let Some(items) = value.as_array() {
             for item in items {
                 collect(item, result);
             }
         } else if value["type"] == "function_call" {
             if let (Some(id), Some(name)) = (value["call_id"].as_str(), value["name"].as_str()) {
-                result.push((id.into(), name.into()));
+                result.push((id, name));
             }
         } else {
             for field in ["tool_calls", "toolCalls"] {
@@ -25,7 +25,7 @@ pub(super) fn calls(message: &Value) -> Vec<(String, String)> {
                             .as_str()
                             .or_else(|| item["name"].as_str());
                         if let (Some(id), Some(name)) = (item["id"].as_str(), name) {
-                            result.push((id.into(), name.into()));
+                            result.push((id, name));
                         }
                     }
                 }
@@ -136,32 +136,31 @@ pub(super) fn for_request(history: &[Value]) -> Replay {
         process_bytes_saved: 0,
     };
     let mut seen = BTreeMap::new();
-    for message in &mut result.messages {
-        for (id, name) in calls(message) {
+    for (source, message) in history.iter().zip(&mut result.messages) {
+        for (id, name) in calls(source) {
             if name == "read_tool_result" {
                 retrieved.insert(id);
             }
         }
-        if message["role"] != "tool" {
+        if source["role"] != "tool" {
             continue;
         }
-        let Some(id) = message["tool_call_id"]
+        let Some(id) = source["tool_call_id"]
             .as_str()
-            .or_else(|| message["toolCallId"].as_str())
-            .map(str::to_owned)
+            .or_else(|| source["toolCallId"].as_str())
         else {
             continue;
         };
-        let Some(original) = message["content"].as_str() else {
+        let Some(original) = source["content"].as_str() else {
             continue;
         };
-        if retrieved.contains(&id) {
+        if retrieved.contains(id) {
             continue;
         }
         let parsed = serde_json::from_str(original).unwrap_or(Value::Null);
         let success = successful(&parsed);
         let reported = parsed["report"].is_object() || parsed["result"]["report"].is_object();
-        let preview = process_preview(parsed, original, &id);
+        let preview = process_preview(parsed, original, id);
         result.process_bytes_saved += original.len().saturating_sub(preview.len());
         let fingerprint = (original.len() > 2048).then(|| hash_text(original));
         let previous = fingerprint.as_ref().and_then(|key| seen.get(key));

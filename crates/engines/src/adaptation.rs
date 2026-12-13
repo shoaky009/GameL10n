@@ -629,7 +629,7 @@ fn restore_protocol_read(session: &mut Session) {
             .messages
             .iter()
             .flat_map(history::calls)
-            .filter(|(_, name)| name == "adapter_protocol")
+            .filter(|&(_, name)| name == "adapter_protocol")
             .map(|(id, _)| id)
             .collect();
         let read = session.messages.iter().any(|message| {
