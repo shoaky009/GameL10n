@@ -24,8 +24,8 @@ use crate::{
     AdapterHandle, CancellationToken, EngineError, EngineProgress, EngineService, PackageManifest,
     ProgressCallback, VerificationResult, VerifiedExtraction,
     discovery::{Inventory, resolve_relative, validate_pattern},
-    protocol::{AdapterRequest, OP_BUILD, OP_EXTRACT},
-    service::{ADAPTERS_DIR, ReferenceKind, hashes},
+    protocol::AdapterRequest,
+    service::{ADAPTERS_DIR, ReferenceKind},
 };
 
 mod builtins;
