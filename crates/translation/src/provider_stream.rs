@@ -6,25 +6,9 @@ const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IGNORED_EVENT_TYPES: usize = 16;
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 
-/// Measure compact JSON including escaping, without allocating a second response buffer.
 fn encoded_len(value: &Value) -> Result<usize, ProviderError> {
-    struct ByteCount(usize);
-
-    impl std::io::Write for ByteCount {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 += bytes.len();
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut size = ByteCount(0);
-    serde_json::to_writer(&mut size, value)
-        .map_err(|_| invalid("Cannot encode the completed response."))?;
-    Ok(size.0)
+    crate::files::compact_json_len(value)
+        .map_err(|_| invalid("Cannot encode the completed response."))
 }
 
 fn invalid(detail: &str) -> ProviderError {

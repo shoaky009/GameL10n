@@ -11,7 +11,7 @@ use std::{
 
 use gamel10n_translation::{
     TokenUsage,
-    files::{hash_file, hash_text, read_json, write_json},
+    files::{compact_json_len, hash_file, hash_text, read_json, write_json},
     provider::{ESTIMATED_BYTES_PER_TOKEN, OpenAiProvider},
 };
 use serde::{Deserialize, Serialize};
@@ -298,6 +298,7 @@ impl EngineService {
             json!({"role":"user","content":json!({"task":"总结当前项目对后续同引擎/格式变体的可靠经验，无有用改进时 improvement=null。","overview":overview,"existingKnowledge":read_knowledge(knowledge_directory,&json!({}),None)?}).to_string()}),
         ];
         let tools = review_tools();
+        let tools_bytes = compact_json_len(&tools)?;
         let mut usage = TokenUsage::default();
         let requests_before = provider.request_count();
         let mut inspected = BTreeMap::new();
@@ -308,8 +309,7 @@ impl EngineService {
                 return Err(EngineError::Cancelled);
             }
             let request_messages = evidence::request_messages(&messages, latest_exchange);
-            let estimated = (serde_json::to_vec(&request_messages)?.len()
-                + serde_json::to_vec(&tools)?.len()) as u64
+            let estimated = (compact_json_len(&request_messages)? + tools_bytes) as u64
                 / ESTIMATED_BYTES_PER_TOKEN
                 + 1;
             let remaining = limits.maximum_tokens.saturating_sub(usage.total_tokens());

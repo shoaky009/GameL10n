@@ -14,7 +14,7 @@ use std::{
 
 use gamel10n_translation::{
     TokenUsage, TranslationUnit,
-    files::{hash_file, hash_text, read_json, write_json},
+    files::{compact_json_len, hash_file, hash_text, read_json, write_json},
     provider::{Completion, OpenAiProvider, ToolCall},
 };
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
@@ -691,7 +691,7 @@ pub(crate) fn completion_usage(
         usage.estimated = true;
     }
     if usage.output_tokens == 0 {
-        usage.output_tokens = (serde_json::to_vec(&response.output_items)?.len()
+        usage.output_tokens = (compact_json_len(&response.output_items)?
             + response.text.len()
             + response
                 .tool_calls
@@ -719,7 +719,7 @@ fn adaptation_inventory<'a>(
 }
 
 fn validate_tool_arguments(args: &Value) -> Result<(), EngineError> {
-    if !args.is_object() || serde_json::to_vec(args)?.len() > 512 * 1024 {
+    if !args.is_object() || compact_json_len(args)? > 512 * 1024 {
         return Err(EngineError::Protocol(
             "工具参数必须为不超过 512 KiB 的对象。".into(),
         ));
@@ -5770,6 +5770,17 @@ else:
             .expect_err("cancelled reuse");
         assert!(matches!(error, EngineError::Cancelled));
         assert_eq!(events.lock().expect("events").len(), 1);
+    }
+
+    #[test]
+    fn validate_tool_arguments_limits_the_encoded_object_size() {
+        let mut content = String::from("中文😀\n\"\\");
+        let overhead = serde_json::to_vec(&json!({"s":content})).unwrap().len();
+        content.push_str(&"a".repeat(512 * 1024 - overhead));
+        validate_tool_arguments(&json!({"s":content})).unwrap();
+        content.push('a');
+        assert!(validate_tool_arguments(&json!({"s":content})).is_err());
+        assert!(validate_tool_arguments(&json!([])).is_err());
     }
 
     #[test]

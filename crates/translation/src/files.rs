@@ -275,6 +275,29 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
     hex_digest(&Sha256::digest(bytes))
 }
 
+/// Count the UTF-8 bytes of compact JSON, including escapes, without buffering it.
+pub fn compact_json_len<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<usize> {
+    struct ByteCount(usize);
+
+    impl Write for ByteCount {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_add(bytes.len())
+                .ok_or_else(|| io::Error::other("JSON byte count overflow"))?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut size = ByteCount(0);
+    serde_json::to_writer(&mut size, value)?;
+    Ok(size.0)
+}
+
 /// SHA-256 of compact JSON, without retaining the serialized document.
 pub fn hash_json(value: &impl Serialize) -> serde_json::Result<String> {
     let mut hash = Sha256::new();
@@ -315,6 +338,17 @@ fn hex_digest(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_json_len_matches_encoded_slices_and_propagates_errors() {
+        let values = [serde_json::json!({"文本": ["😀\n\"\\", null, 42]})];
+        assert_eq!(
+            compact_json_len(&values[..]).unwrap(),
+            serde_json::to_vec(&values).unwrap().len()
+        );
+        let invalid = std::collections::BTreeMap::from([((1, 2), "value")]);
+        assert!(compact_json_len(&invalid).is_err());
+    }
 
     #[test]
     fn write_json_compact_omits_formatting_whitespace_and_roundtrips() {
