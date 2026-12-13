@@ -616,14 +616,20 @@ fn context_text(
     let after = after
         .filter(|v| v.resource_path == unit.resource_path)
         .map_or("（本资源末条文本）", |u| u.source_text.as_str());
-    format!(
-        "上一条：{before}\n\n下一条：{after}{}",
-        if unit.context.is_empty() {
-            String::new()
-        } else {
-            format!("\n\n提取上下文：{}", unit.context)
-        }
-    )
+    let context_label = if unit.context.is_empty() {
+        ""
+    } else {
+        "\n\n提取上下文："
+    };
+    [
+        "上一条：",
+        before,
+        "\n\n下一条：",
+        after,
+        context_label,
+        &unit.context,
+    ]
+    .concat()
 }
 
 pub(crate) fn policy(settings: &Value) -> TranslationPolicy {

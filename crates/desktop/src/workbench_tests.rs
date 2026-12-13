@@ -284,7 +284,7 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
             locator: index.to_string(),
             source_text: format!("Source line {index:03}"),
             context: "Local proofreading fixture".into(),
-            speaker: None,
+            speaker: (index == 1).then(|| "ミナ".into()),
             kind: "dialogue".into(),
             protected_tokens: None,
             shared_text_group: None,
@@ -363,6 +363,22 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
         invoke_action(&ui, &ctx, "texts", "0").await;
         assert_eq!(app.get_text_total(), 221);
         assert_eq!(app.get_texts().row_count(), 100);
+        assert_eq!(
+            app.get_texts().row_data(0).unwrap().metadata.as_str(),
+            "对白 / 旁白"
+        );
+        assert_eq!(
+            app.get_texts().row_data(1).unwrap().metadata.as_str(),
+            "ミナ · 对白 / 旁白"
+        );
+        assert_eq!(
+            app.get_editor_context().as_str(),
+            "上一条：（本资源首条文本）\n\n下一条：Source line 001\n\n提取上下文：Local proofreading fixture"
+        );
+        assert_eq!(
+            app.get_editor_validation().as_str(),
+            "尚未翻译，可输入译文或使用翻译功能。"
+        );
         ui.show().unwrap();
         ui.window().set_size(slint::PhysicalSize::new(1420, 900));
 

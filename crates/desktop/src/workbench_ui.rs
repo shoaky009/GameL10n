@@ -384,40 +384,36 @@ fn origin_code(row: &WorkbenchRow) -> i32 {
     }
 }
 
-fn row_metadata(row: &WorkbenchRow) -> String {
+fn row_metadata(row: &WorkbenchRow) -> slint::SharedString {
     let kind = WorkbenchKind::from_kind(&row.unit.kind)
         .map(kind_label)
         .unwrap_or(&row.unit.kind);
-    format!(
-        "{}{}",
-        row.unit
-            .speaker
-            .as_ref()
-            .map(|speaker| format!("{speaker} · "))
-            .unwrap_or_default(),
-        kind
-    )
+    match &row.unit.speaker {
+        Some(speaker) => format!("{speaker} · {kind}").into(),
+        None => kind.into(),
+    }
 }
 
 fn validation_message(row: &WorkbenchRow) -> String {
-    let validation = if row.text.is_none() {
-        "尚未翻译，可输入译文或使用翻译功能。".into()
-    } else if row.issues.is_empty() {
-        "文本格式检查通过。确认校对前请检查含义、角色名和控制标记。".into()
-    } else {
-        format!(
-            "{}\n可保留为草稿；修正后才能确认校对或加入补丁。",
-            row.issues
-                .iter()
-                .map(|issue| issue.message.as_str())
-                .collect::<Vec<_>>()
-                .join("；")
-        )
-    };
-    match &row.failure {
-        Some(failure) => format!("{failure}\n{validation}"),
-        None => validation,
+    let mut message = String::new();
+    if let Some(failure) = &row.failure {
+        message.push_str(failure);
+        message.push('\n');
     }
+    if row.text.is_none() {
+        message.push_str("尚未翻译，可输入译文或使用翻译功能。");
+    } else if row.issues.is_empty() {
+        message.push_str("文本格式检查通过。确认校对前请检查含义、角色名和控制标记。");
+    } else {
+        for (index, issue) in row.issues.iter().enumerate() {
+            if index > 0 {
+                message.push('；');
+            }
+            message.push_str(&issue.message);
+        }
+        message.push_str("\n可保留为草稿；修正后才能确认校对或加入补丁。");
+    }
+    message
 }
 
 async fn render_editor(ctx: &Context, input: &UiInput, editor_id: &str) -> Result<(), CoreError> {
@@ -438,9 +434,8 @@ async fn render_editor_from(
     let mut context = app.workbench_context(id, editor_id).await?;
     let project = app.open_project(id).await?;
     if let Some(previous) = &row.previous_edit {
-        context.push_str(&format!(
-            "\n\n原文、上下文或目标语言已变化，旧校对未自动采用：\n{previous}"
-        ));
+        context.push_str("\n\n原文、上下文或目标语言已变化，旧校对未自动采用：\n");
+        context.push_str(previous);
     }
     let terminology = parse_terminology(
         project
@@ -688,11 +683,11 @@ async fn load_texts(
                     invalid: !row.issues.is_empty(),
                     failed: row.failure.is_some(),
                     candidate: row.candidate.is_some(),
-                    id: row.unit.id.clone().into(),
+                    id: row.unit.id.as_str().into(),
                     location: format!("{} · {}", row.unit.resource_path, row.unit.locator).into(),
                     source: row.unit.source_text.into(),
                     translation: row.text.unwrap_or_default().into(),
-                    metadata: metadata.into(),
+                    metadata,
                     selected: selected.contains(row.unit.id.as_str()),
                 }
             })
