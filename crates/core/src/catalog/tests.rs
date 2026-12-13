@@ -1,4 +1,6 @@
 use super::*;
+use gamel10n_engines::discovery::PACKAGE_MANIFEST_FILE;
+use gamel10n_translation::files::hash_text;
 
 fn index(root: &Path, count: usize) {
     let mut families = serde_json::Map::new();
