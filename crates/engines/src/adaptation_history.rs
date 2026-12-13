@@ -75,6 +75,9 @@ fn tail(value: &str, length: usize) -> String {
 }
 
 fn process_preview(value: &Value, original: &str, id: &str) -> String {
+    if !value.is_object() {
+        return original.into();
+    }
     let mut value = value.clone();
     let mut streams = Vec::new();
     for nested in [false, true] {
@@ -286,6 +289,16 @@ mod tests {
             ],
         );
         assert_eq!(request, [system, raw, chat, reasoning, call, result]);
+    }
+
+    #[test]
+    fn replay_preserves_non_object_tool_results() {
+        for content in ["false", "42", r#""text""#, r#"["line"]"#, "null", "raw text"] {
+            let messages = [json!({"role":"tool","tool_call_id":"t","content":content})];
+            let replay = for_request(&messages);
+            assert_eq!(replay.messages, messages);
+            assert_eq!(replay.omitted, 0);
+        }
     }
 
     #[test]
