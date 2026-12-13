@@ -915,29 +915,30 @@ mod tests {
         })
         .unwrap()
     }
-    fn mock_once(
-        status: u16,
-        body: Value,
-    ) -> (
+    type MockServer = (
         String,
         std::sync::mpsc::Receiver<Value>,
         std::thread::JoinHandle<()>,
-    ) {
+    );
+
+    fn mock_once(status: u16, body: Value) -> MockServer {
         mock_sequence(vec![(status, body)])
     }
-    fn mock_sequence(
+
+    fn mock_sequence(responses: Vec<(u16, Value)>) -> MockServer {
+        mock_sequence_with_gate(responses, None)
+    }
+
+    fn mock_sequence_with_gate(
         responses: Vec<(u16, Value)>,
-    ) -> (
-        String,
-        std::sync::mpsc::Receiver<Value>,
-        std::thread::JoinHandle<()>,
-    ) {
+        after_first: Option<std::sync::mpsc::Receiver<()>>,
+    ) -> MockServer {
         use std::io::Read;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
         let handle = std::thread::spawn(move || {
-            for (status, body) in responses {
+            for (index, (status, body)) in responses.into_iter().enumerate() {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -973,18 +974,33 @@ mod tests {
                         break;
                     }
                 }
+                if index == 1
+                    && let Some(gate) = &after_first
+                {
+                    gate.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
                 let body = body.to_string();
                 write!(stream,"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nRetry-After: 0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
             }
         });
         (format!("http://{address}/v1"), receiver, handle)
     }
+
     fn local_provider(endpoint: String) -> OpenAiProvider {
         local_provider_with_format(endpoint, TranslationFormat::JsonBatch)
     }
+
     fn local_provider_with_format(
         endpoint: String,
         translation_format: TranslationFormat,
+    ) -> OpenAiProvider {
+        local_provider_with_concurrency(endpoint, translation_format, None)
+    }
+
+    fn local_provider_with_concurrency(
+        endpoint: String,
+        translation_format: TranslationFormat,
+        max_concurrency: Option<usize>,
     ) -> OpenAiProvider {
         OpenAiProvider::new(ProviderSettings {
             endpoint,
@@ -993,7 +1009,7 @@ mod tests {
             protocol: ApiProtocol::ChatCompletions,
             translation_format,
             analysis_reasoning_effort: Some("high".into()),
-            max_concurrency: None,
+            max_concurrency,
         })
         .unwrap()
     }
@@ -1474,20 +1490,22 @@ mod tests {
         assert_eq!(providers[0].request_count(), 1);
     }
 
-    // On the single-thread test runtime, park the scheduler after dispatch and let
-    // both HTTP tasks finish. This exercises try_join_next without timing sleeps.
-    async fn run_ready_pair(
+    // Keep the scheduler parked while the local HTTP tasks complete on the test
+    // runtime. The gate lets a successful reply finish before a different outcome.
+    async fn run_ready_batches(
         engine: &TranslationEngine,
         units: &[TranslationUnit],
-        providers: &[OpenAiProvider; 2],
+        providers: &[OpenAiProvider],
+        batch_size: usize,
+        after_first: Option<std::sync::mpsc::Sender<()>>,
         cancel: &CancellationToken,
         mut report: impl FnMut(TranslationProgress),
     ) -> Result<TranslationRunResult, ExecutionError> {
         use std::{cell::Cell, future::poll_fn, task::Poll};
         let policy = TranslationPolicy::default();
         let options = TranslationOptions {
-            primary_provider_count: 2,
-            batch_size: 1,
+            primary_provider_count: providers.len(),
+            batch_size,
             ..Default::default()
         };
         let dispatched = Cell::new(false);
@@ -1495,7 +1513,7 @@ mod tests {
             if progress
                 .provider_states
                 .iter()
-                .all(|state| state.in_flight == 1)
+                .all(|state| state.in_flight == state.max_concurrency)
             {
                 dispatched.set(true);
             }
@@ -1512,16 +1530,60 @@ mod tests {
         })
         .await;
         tokio::time::timeout(Duration::from_secs(5), async {
-            while providers
-                .iter()
-                .any(|p| p.request_metrics().usage_requests == 0)
-            {
+            if let Some(gate) = after_first {
+                while providers[0].request_metrics().usage_requests == 0 {
+                    tokio::task::yield_now().await;
+                }
+                gate.send(()).unwrap();
+            }
+            while providers.iter().any(|provider| {
+                let metrics = provider.request_metrics();
+                metrics.usage_requests + metrics.failed_requests < provider.max_concurrency() as u64
+            }) {
                 tokio::task::yield_now().await;
             }
         })
         .await
         .unwrap();
         run.await
+    }
+
+    #[tokio::test]
+    async fn queued_auth_failure_disables_the_provider_before_dispatching_more_work() {
+        let (release, gate) = std::sync::mpsc::channel();
+        let (endpoint, requests, server) = mock_sequence_with_gate(
+            vec![
+                (200, chat_reply(r#"{"0":"甲"}"#)),
+                (401, json!({"error":{"message":"unauthorized"}})),
+            ],
+            Some(gate),
+        );
+        let provider =
+            local_provider_with_concurrency(endpoint, TranslationFormat::JsonBatch, Some(2));
+        let directory = tempfile::tempdir().unwrap();
+        let engine = TranslationEngine::new(directory.path().into(), None);
+        let units = [unit("a", "one"), unit("b", "two"), unit("c", "three")];
+        let mut dispatched = 0;
+        let result = run_ready_batches(
+            &engine,
+            &units,
+            std::slice::from_ref(&provider),
+            1,
+            Some(release),
+            &CancellationToken::new(),
+            |progress| {
+                if progress.message.starts_with("正在使用") {
+                    dispatched += 1;
+                }
+            },
+        )
+        .await
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(dispatched, 2);
+        assert_eq!(requests.try_iter().count(), 2);
+        assert_eq!(provider.request_count(), 2);
+        assert_eq!((result.completed, result.failed), (1, 2));
     }
 
     #[tokio::test]
@@ -1546,10 +1608,12 @@ mod tests {
         let journal_path = directory.path().join("translation-execution.json");
         let mut returned = 0;
         let mut writes = 0;
-        let result = run_ready_pair(
+        let result = run_ready_batches(
             &engine,
             &units,
             &providers,
+            1,
+            None,
             &CancellationToken::new(),
             |progress| {
                 if progress.message.contains("已返回") {
@@ -1624,7 +1688,7 @@ mod tests {
                 .join(format!("{}.json", &key[..2]))
         };
         let cancel = CancellationToken::new();
-        let failed = run_ready_pair(&engine, &units, &providers, &cancel, |progress| {
+        let failed = run_ready_batches(&engine, &units, &providers, 1, None, &cancel, |progress| {
             assert!(progress.updates.is_empty());
             if progress.message.contains("已返回") {
                 fs::create_dir_all(shard(&keys[1])).unwrap();

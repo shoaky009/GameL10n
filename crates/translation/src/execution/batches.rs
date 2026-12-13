@@ -133,11 +133,12 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             .collect();
 
         loop {
-            // A pending fallback gets priority over new work whenever its next provider is available.
-            while paid.is_empty() && stopping_error.is_none() && !run_cancel.is_cancelled() {
+            // A queued result can disable a provider or stop the run before the next request.
+            while next_completion.is_none() && stopping_error.is_none() && !run_cancel.is_cancelled() {
                 if self.options.candidate_only && !in_flight.is_empty() {
                     break;
                 }
+                // A pending fallback gets priority when its next provider is available.
                 let next_item = if let Some(pos) = ready
                     .iter()
                     .position(|batch| !matches!(self.select_slot(&batch.providers), Slot::Busy))
