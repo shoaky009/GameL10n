@@ -820,9 +820,21 @@ impl EngineService {
         Ok(true)
     }
 
-    pub async fn adapt(
+    pub fn adapt(
         &self,
         request: &AdaptationRequest<'_>,
+        provider: &OpenAiProvider,
+        cancellation: &CancellationToken,
+        progress: ProgressCallback<'_>,
+    ) -> impl Future<Output = Result<AdaptationResult, EngineError>> {
+        self.adapt_with_reply(request, None, provider, cancellation, progress)
+    }
+
+    /// A reply answers the current blocker without changing the task's instructions.
+    pub async fn adapt_with_reply(
+        &self,
+        request: &AdaptationRequest<'_>,
+        blocker_reply: Option<&str>,
         provider: &OpenAiProvider,
         cancellation: &CancellationToken,
         progress: ProgressCallback<'_>,
@@ -899,7 +911,7 @@ impl EngineService {
             ));
         }
         normalize_messages(&mut state.messages);
-        flow::recover(&mut state, request, provider.identity());
+        flow::recover(&mut state, request, provider.identity(), blocker_reply)?;
         // Older sessions first saved model messages after automatic preparation completed.
         let prepared_for_model = request.resume_session
             && session_store::has_history(&state)
@@ -3419,6 +3431,14 @@ pub(crate) fn read_tool_result(
 fn read_session_history(state: &Session, args: &Value) -> Result<Value, EngineError> {
     match optional_text(args, "source", "messages")? {
         "userInstruction" => return readback_page(&state.user_instruction, args, 0, true),
+        "blockerReply" => {
+            let reply = state
+                .extra
+                .get("blockerReplyText")
+                .and_then(Value::as_str)
+                .ok_or_else(|| EngineError::Protocol("当前回答没有额外的长文本。".into()))?;
+            return readback_page(reply, args, 0, true);
+        }
         "messages" => {}
         _ => return Err(EngineError::Protocol("不支持的会话内容来源。".into())),
     }

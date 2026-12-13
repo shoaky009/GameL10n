@@ -86,62 +86,72 @@ fn append_failure(state: &mut Session, call: &ToolCall, reason: &str) {
     state.push_tool_result(&call.id, failure.to_string());
 }
 
-fn retain_repair_reply(state: &mut Session, request: &AdaptationRequest<'_>, reply: Option<&str>) {
-    let previous_patch = state
+fn same_repair(state: &Session, request: &AdaptationRequest<'_>) -> bool {
+    let previous = state
         .extra
         .get("repairPatch")
         .and_then(|p| p["patchId"].as_str());
-    let patch = request
+    let current = request
         .inputs
         .repair_patch
         .as_ref()
         .and_then(|p| p["patchId"].as_str());
-    if !request.objective.eq_ignore_ascii_case("repair")
-        || !state.objective.eq_ignore_ascii_case("repair")
-        || previous_patch.is_none()
-        || previous_patch != patch
-        || state.repair_issue != request.inputs.repair_issue
-    {
-        state.extra.remove("repairReplies");
-        return;
-    }
-    if state.last_status != AdaptationStatus::WaitingForUser {
-        return;
-    }
-    let Some(reply) = reply.filter(|text| !text.is_empty()) else {
-        return;
-    };
-    let Some(question) = state.extra.get("blocker").and_then(blocker_prompt) else {
-        return;
-    };
-    let excerpt = |value: &str| {
-        let mut chars = value.chars();
-        let mut text: String = chars.by_ref().take(480).collect();
-        if chars.next().is_some() {
-            text.push('…');
-        }
-        text
-    };
-    let pair = json!({"request":excerpt(question),"reply":excerpt(reply)});
-    let replies = state
-        .extra
-        .entry("repairReplies".to_owned())
-        .or_insert_with(|| json!([]));
-    if let Some(replies) = replies.as_array_mut() {
-        replies.retain(|prior| *prior != pair);
-        replies.push(pair);
-        if replies.len() > 3 {
-            replies.remove(0);
-        }
-    }
+    request.objective.eq_ignore_ascii_case("repair")
+        && state.objective.eq_ignore_ascii_case("repair")
+        && previous.is_some()
+        && previous == current
+        && state.repair_issue == request.inputs.repair_issue
 }
 
-pub(super) fn recover(state: &mut Session, request: &AdaptationRequest<'_>, identity: &str) {
+pub(super) fn recover(
+    state: &mut Session,
+    request: &AdaptationRequest<'_>,
+    identity: &str,
+    blocker_reply: Option<&str>,
+) -> Result<(), EngineError> {
     let instruction = request.user_instruction.trim();
-    let changed_instruction = instruction != state.user_instruction;
-    // A plain resume reuses the saved instruction. A fresh repair can report the same result again.
-    let reply = (!request.resume_session || changed_instruction).then_some(instruction);
-    retain_repair_reply(state, request, reply);
+    let changed_instruction = instruction != state.user_instruction.trim();
+    let changed_objective =
+        !request.objective.is_empty() && !request.objective.eq_ignore_ascii_case(&state.objective);
+    let changed_task = changed_objective
+        || changed_instruction
+        || request.inputs.repair_issue != state.repair_issue;
+    let repair = same_repair(state, request);
+    let question = state
+        .extra
+        .get("blocker")
+        .filter(|_| state.last_status == AdaptationStatus::WaitingForUser)
+        .and_then(blocker_prompt);
+    let exchange = match (question, blocker_reply.map(str::trim)) {
+        (Some(prompt), Some(reply))
+            if request.resume_session && !changed_task && !reply.is_empty() =>
+        {
+            Some((prompt.to_owned(), reply))
+        }
+        (_, Some(_)) => {
+            return Err(EngineError::Rejected(
+                "当前会话没有匹配的待回答问题。".into(),
+            ));
+        }
+        // A fresh report on the same patch can also answer the last requested test.
+        (Some(prompt), None) if !request.resume_session && repair && !instruction.is_empty() => {
+            Some((prompt.to_owned(), instruction))
+        }
+        _ => None,
+    };
+    if !repair {
+        state.extra.remove("repairReplies");
+    }
+    if !request.resume_session || changed_task || repair {
+        state.extra.remove("blockerReplies");
+    }
+    if let Some((prompt, reply)) = exchange {
+        decision::record_reply(state, prompt, reply, repair)?;
+    } else if !state.extra.contains_key("repairReplies")
+        && !state.extra.contains_key("blockerReplies")
+    {
+        state.extra.remove("blockerReplyText");
+    }
     // Preparation can save or finish the run before the first model call.
     state.extra.remove("blocker");
     state.next_action.clear();
@@ -185,11 +195,6 @@ pub(super) fn recover(state: &mut Session, request: &AdaptationRequest<'_>, iden
             .extra
             .insert("pendingCallsAreSequential".into(), json!(false));
     }
-    let changed_objective =
-        !request.objective.is_empty() && !request.objective.eq_ignore_ascii_case(&state.objective);
-    let changed_task = changed_objective
-        || changed_instruction
-        || request.inputs.repair_issue != state.repair_issue;
     if changed_task {
         state.workflow.needs_verification = false;
         decision::reset_problem(state);
@@ -230,6 +235,7 @@ pub(super) fn recover(state: &mut Session, request: &AdaptationRequest<'_>, iden
         state.objective.clone_from(&request.objective);
     }
     state.repair_issue = request.inputs.repair_issue;
+    Ok(())
 }
 
 pub(super) fn native_runtime_changed(state: &mut Session) {
@@ -1629,15 +1635,22 @@ mod tests {
             let path = workspace.join("session.json");
             save_session(&path, &mut state).await.unwrap();
             let (provider, server) = model(vec![]);
-            let completed = Box::pin(service.adapt(&request, &provider, &cancel, None))
-                .await
-                .unwrap();
+            let completed = Box::pin(service.adapt_with_reply(
+                &request,
+                Some("已放入样本"),
+                &provider,
+                &cancel,
+                None,
+            ))
+            .await
+            .unwrap();
             assert!(server.join().unwrap().is_empty());
             assert_eq!(completed.status, status);
             assert!(completed.blocker.is_null());
             let saved = load_session(&path).unwrap();
             assert_eq!(saved.last_status, status);
             assert!(!saved.extra.contains_key("blocker"));
+            assert_eq!(saved.extra["blockerReplies"][0]["reply"], "已放入样本");
         }
     }
 
@@ -2418,7 +2431,7 @@ mod tests {
             }).map(budgeted_response).collect::<Vec<_>>();
             let original_responses = responses.clone();
             let (provider, server) = model_with_protocol(responses, protocol);
-            recover(&mut state, &request, provider.identity());
+            recover(&mut state, &request, provider.identity(), None).unwrap();
             let events = std::sync::Mutex::new(Vec::new());
             let trace = |entry| {
                 events.lock().unwrap().push(entry);
@@ -2450,7 +2463,7 @@ mod tests {
                     state = load_session(&path).unwrap();
                     request.objective = "Repair".into();
                     request.user_instruction = "保留文本 ID，仅修正字段定位。".into();
-                    recover(&mut state, &request, provider.identity());
+                    recover(&mut state, &request, provider.identity(), None).unwrap();
                 }
             }
             let requests = server.join().unwrap();
@@ -3136,6 +3149,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn answers_without_a_patch_survive_compaction_and_are_scoped_to_the_task() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, mut request, workspace, mut state) = fixture(root.path());
+        request.resume_session = true;
+        request.user_instruction = "只处理对白".into();
+        state.user_instruction.clone_from(&request.user_instruction);
+        let reply = format!("开头{}报错位置{}结尾", "甲".repeat(3200), "乙".repeat(3200));
+        let blocker = json!({"kind":"needs_input","nextAction":"出现什么错误？"});
+        state.extra.insert("blocker".into(), blocker);
+        assert!(recover(&mut state, &request, "model", Some(&reply)).is_err());
+        state.last_status = AdaptationStatus::WaitingForUser;
+        recover(&mut state, &request, "model", Some(&reply)).unwrap();
+        let path = workspace.join("session.json");
+        save_session(&path, &mut state).await.unwrap();
+        let mut state = load_session(&path).unwrap();
+        let args = &state.extra["blockerReplies"][0]["readback"]["arguments"];
+        assert_eq!(args["source"], "blockerReply");
+        let page =
+            read_session_history(&state, &json!({"source":"blockerReply","query":"报错位置"}))
+                .unwrap();
+        assert!(page["content"].as_str().unwrap().contains("报错位置"));
+        assert_eq!(state.user_instruction, request.user_instruction);
+        let disabled = BTreeSet::new();
+        decision::build(&mut state, &workspace, &disabled).unwrap();
+        compact_history(&mut state, &disabled).unwrap();
+        let rebuilt = decision::build(&mut state, &workspace, &disabled).unwrap();
+        let context = rebuilt.replay.messages.last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        for text in [
+            "只处理对白",
+            "出现什么错误？",
+            "开头",
+            "结尾",
+            "blockerReply",
+        ] {
+            assert!(context.contains(text), "{text}");
+        }
+        assert!(!context.contains("报错位置"));
+        request.user_instruction = "仅修复字体".into();
+        recover(&mut state, &request, "model", None).unwrap();
+        assert!(!state.extra.contains_key("blockerReplies"));
+        assert!(!state.extra.contains_key("blockerReplyText"));
+    }
+
+    #[tokio::test]
     async fn repair_reply_keeps_the_test_conditions_in_the_next_model_request() {
         let root = tempfile::tempdir().unwrap();
         let (service, mut request, workspace, mut state) = fixture(root.path());
@@ -3157,12 +3216,12 @@ mod tests {
         state.user_instruction.clone_from(&request.user_instruction);
         request.resume_session = true;
         let mut resumed = state.clone();
-        recover(&mut resumed, &request, "one");
+        recover(&mut resumed, &request, "one", None).unwrap();
         assert!(!resumed.extra.contains_key("repairReplies"));
         assert!(!resumed.extra.contains_key("blocker"));
         assert_eq!(resumed.last_status, AdaptationStatus::Incomplete);
         request.resume_session = false;
-        recover(&mut state, &request, "two");
+        recover(&mut state, &request, "two", None).unwrap();
         let (provider, server) = model(vec![input_required_response("clarify")]);
         run(
             &service,
@@ -3190,7 +3249,7 @@ mod tests {
         state.last_status = AdaptationStatus::WaitingForUser;
         request.resume_session = true;
         request.inputs.repair_patch = Some(json!({"patchId":"another-trial"}));
-        recover(&mut state, &request, "two");
+        recover(&mut state, &request, "two", None).unwrap();
         assert!(!state.extra.contains_key("repairReplies"));
     }
 
@@ -3987,7 +4046,7 @@ mod tests {
         let original_bytes: usize = state.messages.iter().map(visible_json_bytes).sum();
         request.objective = "Repair".into();
         request.user_instruction = "只修复字体；保留译文和文本 ID。".into();
-        recover(&mut state, &request, "fixture");
+        recover(&mut state, &request, "fixture", None).unwrap();
         let inventory = Inventory::scan(&request.game_directory).unwrap();
         let context = continuation(&state, Some(&inventory), 0).unwrap();
         let (provider, server) = model(vec![
@@ -4047,10 +4106,10 @@ mod tests {
         let base = session_store::base(&state);
         assert!(base > 0);
         request.objective = "Repair".into();
-        recover(&mut state, &request, "fixture");
+        recover(&mut state, &request, "fixture", None).unwrap();
         assert!(!state.extra.contains_key("contextBoundary"));
         request.user_instruction = "继续修正字体映射。".into();
-        recover(&mut state, &request, "fixture");
+        recover(&mut state, &request, "fixture", None).unwrap();
         assert!(!state.extra.contains_key("contextBoundary"));
         assert_eq!(session_store::base(&state), base);
         let previous = decision::build(&mut state, &workspace, &BTreeSet::new())
@@ -4058,7 +4117,7 @@ mod tests {
             .replay
             .messages;
         request.user_instruction.clear();
-        recover(&mut state, &request, "fixture");
+        recover(&mut state, &request, "fixture", None).unwrap();
         let current = decision::build(&mut state, &workspace, &BTreeSet::new()).unwrap();
         assert_eq!(current.replay.messages[..previous.len()], previous);
         assert!(
@@ -4452,7 +4511,7 @@ mod tests {
         })
         .collect();
         state.running_tool_id = Some("0".into());
-        recover(&mut state, &request, "fixture");
+        recover(&mut state, &request, "fixture", None).unwrap();
         assert!(state.pending_calls.is_empty());
         assert_eq!(state.messages.len(), 3);
         assert!(
@@ -4509,15 +4568,15 @@ mod tests {
             ..Default::default()
         });
         state.extra.insert("modelIdentity".into(), json!("model"));
-        recover(&mut state, &request, "model");
+        recover(&mut state, &request, "model", None).unwrap();
         assert_eq!(state.pending_calls.len(), 1);
         assert_eq!(state.pending_calls[0].id, "b");
         state.pending_calls[0].name = "write_file".into();
         state.running_tool_id = Some("unknown".into());
-        recover(&mut state, &request, "model");
+        recover(&mut state, &request, "model", None).unwrap();
         assert!(state.pending_calls.is_empty());
         state.user_instruction = "只提取对话".into();
-        recover(&mut state, &request, "model");
+        recover(&mut state, &request, "model", None).unwrap();
         let root = tempfile::tempdir().unwrap();
         let inventory = Inventory::scan(root.path()).unwrap();
         let context = continuation(&state, Some(&inventory), 0).unwrap();

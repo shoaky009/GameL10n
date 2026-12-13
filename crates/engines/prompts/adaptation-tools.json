@@ -360,13 +360,13 @@
       "type": "function",
       "function": {
         "name": "read_session_history",
-        "description": "Read session text. For archived messages (default), messageIndex selects the original zero-based position and query finds the next match. For source=userInstruction, read or search the current user's complete feedback. offset/length page through text in UTF-16 code units. Provider encrypted reasoning is excluded.",
+        "description": "Read session text. For messages (default), messageIndex is the original zero-based position and query finds the next match. Read full task instructions with source=userInstruction or the latest long answer with source=blockerReply when indicated. offset/length page through UTF-16 code units. Excludes encrypted reasoning.",
         "parameters": {
           "type": "object",
           "properties": {
             "source": {
               "type": "string",
-              "enum": ["messages", "userInstruction"]
+              "enum": ["messages", "userInstruction", "blockerReply"]
             },
             "messageIndex": {
               "type": "integer",

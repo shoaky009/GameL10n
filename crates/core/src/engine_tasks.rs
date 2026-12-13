@@ -197,15 +197,20 @@ enum PackageRegistration<'a> {
     Trial(Option<&'a AdapterVersion>),
 }
 
+#[derive(Default)]
+struct AdaptationResume {
+    repair_patch: Option<Value>,
+    blocker_reply: Option<String>,
+}
+
 struct AdaptationStart {
     glyph_feedback: FontGlyphFeedback,
-    resume_patch: Option<Value>,
+    resume: Option<AdaptationResume>,
     repair_issue: Option<RepairIssue>,
     launch_choice: crate::launch::RepairLaunchChoice,
     objective: AdaptationObjective,
     inventory: Option<Inventory>,
     require_model_analysis: bool,
-    resume_session: bool,
     previous_build_failure: Option<String>,
 }
 
@@ -681,8 +686,7 @@ impl Application {
                         objective,
                         inventory: None,
                         require_model_analysis: encoding_warning.is_some(),
-                        resume_session: false,
-                        resume_patch: None,
+                        resume: None,
                         previous_build_failure: cancellation.previous_build_failure.clone(),
                     },
                     &cancellation,
@@ -701,8 +705,7 @@ impl Application {
                         objective: AdaptationObjective::Develop,
                         inventory: None,
                         require_model_analysis: true,
-                        resume_session: false,
-                        resume_patch: None,
+                        resume: None,
                         previous_build_failure: None,
                     },
                     &cancellation,
@@ -750,8 +753,7 @@ impl Application {
                         objective,
                         inventory: Some(recognized.inventory),
                         require_model_analysis: recognized.extracted.is_some(),
-                        resume_session: false,
-                        resume_patch: None,
+                        resume: None,
                         previous_build_failure: cancellation.previous_build_failure.clone(),
                     },
                     &cancellation,
@@ -1334,8 +1336,7 @@ impl Application {
                 objective,
                 inventory: None,
                 require_model_analysis: false,
-                resume_session: false,
-                resume_patch: None,
+                resume: None,
                 repair_issue,
                 launch_choice,
                 previous_build_failure: None,
@@ -1348,12 +1349,11 @@ impl Application {
         self.resume_adaptation_with_instruction(id, None).await
     }
 
-    /// Resume a saved adaptation session, optionally replacing its last instruction
-    /// with the user's answer to a model-reported blocker.
+    /// Resume the saved task. A nonblank answer applies only to its pending question.
     pub async fn resume_adaptation_with_instruction(
         &self,
         id: &str,
-        instruction: Option<String>,
+        blocker_reply: Option<String>,
     ) -> Result<AdaptationResult, CoreError> {
         let project = self.open_project(id).await?;
         let directory = self.project_directory(id)?;
@@ -1367,21 +1367,22 @@ impl Application {
             None => saved_adaptation_objective(&project, &self.project_directory(id)?)?
                 .unwrap_or(AdaptationObjective::Develop),
         };
-        let instruction = instruction.filter(|value| !value.trim().is_empty());
-        if instruction.is_some() && !saved.waiting_for_user() {
+        let blocker_reply = blocker_reply.filter(|value| !value.trim().is_empty());
+        if blocker_reply.is_some() && !saved.waiting_for_user() {
             return Err(CoreError::InvalidData("当前会话没有待回答的问题。".into()));
         }
-        let instruction = instruction.unwrap_or(saved.user_instruction);
         self.start_adaptation(
             id,
-            instruction,
+            saved.user_instruction,
             AdaptationStart {
                 glyph_feedback: FontGlyphFeedback::default(),
                 objective,
                 inventory: None,
                 require_model_analysis: true,
-                resume_session: true,
-                resume_patch: saved.repair_patch,
+                resume: Some(AdaptationResume {
+                    repair_patch: saved.repair_patch,
+                    blocker_reply,
+                }),
                 repair_issue: saved.repair_issue,
                 launch_choice: crate::launch::RepairLaunchChoice::Unspecified,
                 previous_build_failure: None,
@@ -1536,7 +1537,7 @@ impl Application {
         instruction: String,
         mut start: AdaptationStart,
     ) -> Result<AdaptationResult, CoreError> {
-        let message = if start.resume_session {
+        let message = if start.resume.is_some() {
             "正在恢复智能识别会话。"
         } else {
             "正在智能适配：准备分析环境和已有进度。"
@@ -1597,7 +1598,9 @@ impl Application {
         )
         .await;
         let improve_existing = improving_existing(&project);
-        let instruction = if !start.resume_session
+        let resume_session = start.resume.is_some();
+        let resume = start.resume.unwrap_or_default();
+        let instruction = if !resume_session
             && objective == AdaptationObjective::Repair
             && instruction.trim().is_empty()
         {
@@ -1638,14 +1641,14 @@ impl Application {
             })
             .await?;
         let previous = if objective == AdaptationObjective::Repair {
-            inputs.repair_issue = if start.resume_session {
+            inputs.repair_issue = if resume_session {
                 start.repair_issue
             } else {
                 start.repair_issue.or_else(|| {
                     serde_json::from_value(project.extra.get("repairIssue")?.clone()).ok()
                 })
             };
-            if let Some(saved) = start.resume_patch
+            if let Some(saved) = resume.repair_patch
                 && let Some(patch_id) = saved["patchId"].as_str()
             {
                 inputs.repair_translations = self
@@ -1678,7 +1681,7 @@ impl Application {
                     patch["comparison"] = comparison;
                 }
             }
-            if !start.resume_session {
+            if !resume_session {
                 self.save_repair_launch_choice(id, start.launch_choice)
                     .await;
             }
@@ -1696,7 +1699,7 @@ impl Application {
                 .repair_patch
                 .as_ref()
                 .is_none_or(|patch| patch.get("launch").is_none());
-            if !start.resume_session || needs_launch {
+            if !resume_session || needs_launch {
                 let launch = self
                     .repair_launch_evidence(
                         &project,
@@ -1834,7 +1837,7 @@ impl Application {
             objective: objective.as_str().into(),
             improve_existing,
             require_model_analysis,
-            resume_session: start.resume_session,
+            resume_session,
             reuse_failures,
             builtin_probes,
             discovery_inventory: start.inventory,
@@ -1852,7 +1855,13 @@ impl Application {
             .engine_service()?
             .with_disabled_families(catalog.disabled_family_ids()?);
         // Keep the engine future out of the recognition future's stack frame.
-        let mut future = Box::pin(service.adapt(&request, &provider, cancellation, Some(&report)));
+        let mut future = Box::pin(service.adapt_with_reply(
+            &request,
+            resume.blocker_reply.as_deref(),
+            &provider,
+            cancellation,
+            Some(&report),
+        ));
         let result = loop {
             tokio::select! {
                 biased;
@@ -5850,8 +5859,7 @@ mod tests {
                     objective: AdaptationObjective::ExpandCoverage,
                     inventory: None,
                     require_model_analysis: false,
-                    resume_session: false,
-                    resume_patch: None,
+                    resume: None,
                     previous_build_failure: None,
                 },
                 &token,
@@ -6291,36 +6299,82 @@ mod tests {
             }),
         )
         .unwrap();
-        let (endpoint, server) = local_analysis_responses(vec![
-            analysis_tool("report_blocker", blocker.clone()),
-            analysis_tool("report_blocker", blocker),
-        ])
-        .await;
+        let (endpoint, server) =
+            local_analysis_responses(vec![analysis_tool("report_blocker", blocker); 5]).await;
         use_local_analysis(&app, endpoint).await;
 
         app.resume_adaptation(&id).await.unwrap();
-        let saved: Value = read_json(&session).unwrap();
+        let mut saved: Value = read_json(&session).unwrap();
         assert_eq!(saved["userInstruction"], "对白没有变化");
         assert!(saved.get("repairReplies").is_none());
+        saved["decision"]["currentProblem"] =
+            json!({"id":"t","layer":"workflow","question":"存档影响？"});
+        saved["decision"]["hypotheses"] =
+            json!([{"statement":"存档还原了原文","status":"open","evidence":[]}]);
+        saved["verifiedPackage"] = json!({"id":"fixture"});
+        saved["verifiedFingerprint"] = json!("verified");
+        saved["contextVerificationPhases"] = json!(["verified"]);
+        write_json(&session, &saved).unwrap();
 
         let reply = "第二句仍是原文。";
-        app.resume_adaptation_with_instruction(&id, Some(reply.into()))
-            .await
-            .unwrap();
-        let requests = server.await;
-        assert_eq!(requests.len(), 2);
-        let pair = json!({"request":question,"reply":reply});
-        let saved: Value = read_json(&session).unwrap();
-        assert_eq!(saved["repairReplies"], json!([pair]));
-        let pair = pair.to_string();
-        assert!(
-            requests[1]["messages"]
+        for response in ["对白没有变化", reply, reply] {
+            let result = app
+                .resume_adaptation_with_instruction(&id, Some(response.into()))
+                .await
+                .unwrap();
+            assert_eq!(result.status, AdaptationStatus::WaitingForUser);
+        }
+        let mut answered: Value = read_json(&session).unwrap();
+        for field in [
+            "userInstruction",
+            "verifiedPackage",
+            "verifiedFingerprint",
+            "contextVerificationPhases",
+        ] {
+            assert_eq!(answered[field], saved[field], "{field}");
+        }
+        for field in ["currentProblem", "hypotheses"] {
+            assert_eq!(
+                answered["decision"][field], saved["decision"][field],
+                "{field}"
+            );
+        }
+        assert_eq!(
+            answered["repairReplies"]
                 .as_array()
                 .unwrap()
-                .iter()
-                .filter_map(|message| message["content"].as_str())
-                .any(|content| content.contains(&pair))
+                .last()
+                .unwrap(),
+            &json!({"request":question,"reply":reply})
         );
+
+        answered["modelIdentity"] = json!("previous-model");
+        write_json(&session, &answered).unwrap();
+        app.resume_adaptation(&id).await.unwrap();
+        let requests = server.await;
+        assert_eq!(requests.len(), 5);
+        for (request, response) in requests[1..4].iter().zip(["对白没有变化", reply, reply]) {
+            let messages = request["messages"].as_array().unwrap();
+            let last_tool = messages.iter().rposition(|m| m["role"] == "tool").unwrap();
+            let pair = json!({"request":question,"reply":response}).to_string();
+            assert!(
+                messages[last_tool + 1..]
+                    .iter()
+                    .filter_map(|message| message["content"].as_str())
+                    .any(|content| content.contains(&pair)),
+                "{response}"
+            );
+        }
+        let rebuilt = requests[4]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .collect::<String>();
+        assert!(rebuilt.contains(r#""userInstruction":"对白没有变化""#));
+        assert!(rebuilt.contains(reply));
+        let resumed: Value = read_json(&session).unwrap();
+        assert_eq!(resumed["repairReplies"], answered["repairReplies"]);
     }
 
     #[tokio::test]

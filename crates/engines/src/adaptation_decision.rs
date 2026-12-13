@@ -163,6 +163,56 @@ pub(super) fn reset_context(state: &mut Session) {
     state.decision.sent_context = SentContext::default();
 }
 
+pub(super) fn record_reply(
+    state: &mut Session,
+    question: String,
+    reply: &str,
+    repair: bool,
+) -> Result<(), EngineError> {
+    let key = if repair {
+        "repairReplies"
+    } else {
+        "blockerReplies"
+    };
+    let pair = if let Some((preview, readback)) = long_feedback(reply, "blockerReply") {
+        state
+            .extra
+            .insert("blockerReplyText".into(), Value::from(reply));
+        json!({"request":question, "reply":preview, "readback":readback})
+    } else {
+        state.extra.remove("blockerReplyText");
+        json!({"request":question, "reply":reply})
+    };
+    let replies = state
+        .extra
+        .entry(key.to_owned())
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| EngineError::Protocol("会话问答记录格式无效。".into()))?;
+    replies.retain(|prior| *prior != pair);
+    // Keep older exchanges short. Only the latest reply has a live readback source.
+    if let Some(prior) = replies.last_mut().and_then(Value::as_object_mut) {
+        prior.remove("readback");
+        for key in ["request", "reply"] {
+            if let Some(Value::String(text)) = prior.get_mut(key)
+                && let Some((end, _)) = text.char_indices().nth(480)
+            {
+                text.truncate(end);
+                text.push('…');
+            }
+        }
+    }
+    replies.push(pair);
+    if replies.len() > 3 {
+        replies.remove(0);
+    }
+    // Resend only this field when a new submission repeats the entire pair.
+    if let Some(snapshot) = state.decision.sent_context.snapshot.as_object_mut() {
+        snapshot.remove(key);
+    }
+    Ok(())
+}
+
 fn changes(before: &Value, after: &Value) -> Option<Value> {
     if before == after {
         return None;
@@ -194,10 +244,8 @@ fn short(value: &str, limit: usize) -> String {
     value.chars().take(limit).collect()
 }
 
-fn instruction_context(full: &str) -> (String, Option<Value>) {
-    if full.chars().nth(6000).is_none() {
-        return (full.to_owned(), None);
-    }
+fn long_feedback(full: &str, source: &str) -> Option<(String, Value)> {
+    full.chars().nth(6000)?;
     let tail = full
         .char_indices()
         .rev()
@@ -205,10 +253,10 @@ fn instruction_context(full: &str) -> (String, Option<Value>) {
         .map_or("", |(i, _)| &full[i..]);
     let preview = format!("{}\n[…]\n{tail}", short(full, 1536));
     let readback = json!({
-        "tool":"read_session_history","arguments":{"source":"userInstruction"},
+        "tool":"read_session_history","arguments":{"source":source},
         "totalCharacters":full.encode_utf16().count(),"sha256":hash_text(full)
     });
-    (preview, Some(readback))
+    Some((preview, readback))
 }
 
 fn bounded(value: &Value, limit: usize) -> Value {
@@ -605,9 +653,14 @@ fn snapshot(
             "recentEvidence":state.extra.get("recoveryEvidenceIndex").map(|v| bounded(v,DECISION_LARGE_BLOCK_CHARS)),
             "nativeInspections":state.extra.get("compactedNativeInspections").map(|v| bounded(v,DECISION_STANDARD_BLOCK_CHARS))
     });
-    let (instruction, readback) = instruction_context(&state.user_instruction);
+    let long_instruction = long_feedback(&state.user_instruction, "userInstruction");
+    let (instruction, readback) = match &long_instruction {
+        Some((preview, readback)) => (preview, Some(readback)),
+        None => (&state.user_instruction, None),
+    };
     let mut result = json!({
         "objective":state.objective,"userInstruction":instruction,"userInstructionReadback":readback,
+        "blockerReplies":state.extra.get("blockerReplies"),
         "repairPatch":state.extra.get("repairPatch"),
         "failedBuildReplay":state.extra.get("failedBuildReplay"),
         "repairReplies":state.extra.get("repairReplies").map(|replies| json!({
@@ -880,8 +933,10 @@ mod tests {
     #[test]
     fn context_sizes_count_only_the_emitted_json_in_utf8_bytes() {
         let root = tempfile::tempdir().unwrap();
-        let mut state = Session::default();
-        state.user_instruction = "查看界面上的“保存”\n路径 D:\\game".into();
+        let mut state = Session::from(SessionRecord {
+            user_instruction: "查看界面上的“保存”\n路径 D:\\game".into(),
+            ..Default::default()
+        });
         experiment(&mut state, "probe", json!({"error":"未找到 \"台词\""}));
         state.history_start = state.messages.len();
         let first = build(&mut state, root.path(), &BTreeSet::new()).unwrap();
