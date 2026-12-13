@@ -117,10 +117,7 @@ impl PreparedPolicy {
         unit: &TranslationUnit,
         found: &mut BTreeMap<&'a str, &'a str>,
     ) {
-        for field in [&unit.source_text, &unit.context]
-            .into_iter()
-            .chain(&unit.speaker)
-        {
+        for field in unit.terminology_fields() {
             for (index, hit) in matcher.find_overlapping_iter(field).enumerate() {
                 if found.len() == self.settings.terminology.len() {
                     return;
@@ -128,7 +125,7 @@ impl PreparedPolicy {
                 // Repeated prefixes can produce many overlapping hits for a single term.
                 if index == self.settings.terminology.len() {
                     for (source, target) in &self.settings.terminology {
-                        if contains_term(unit, source) {
+                        if unit.contains_term(source) {
                             found.insert(source, target);
                         }
                     }
@@ -154,9 +151,7 @@ impl PreparedPolicy {
         } else {
             for (source, target) in &self.settings.terminology {
                 if !source.is_empty()
-                    && units
-                        .iter()
-                        .any(|unit| contains_term(unit.borrow(), source))
+                    && units.iter().any(|unit| unit.borrow().contains_term(source))
                 {
                     found.insert(source.as_str(), target.as_str());
                 }
@@ -164,15 +159,6 @@ impl PreparedPolicy {
         }
         found
     }
-}
-
-fn contains_term(unit: &TranslationUnit, term: &str) -> bool {
-    unit.source_text.contains(term)
-        || unit.context.contains(term)
-        || unit
-            .speaker
-            .as_deref()
-            .is_some_and(|speaker| speaker.contains(term))
 }
 
 fn protection_signature(unit: &TranslationUnit) -> String {
@@ -231,7 +217,7 @@ fn key_with_emphasis(unit: &TranslationUnit, policy: &TranslationPolicy, emphasi
     let terms = policy
         .terminology
         .iter()
-        .filter(|(term, _)| contains_term(unit, term))
+        .filter(|(term, _)| unit.contains_term(term))
         .map(|(source, target)| [source.as_str(), target.as_str()])
         .collect();
     key_with_terms(unit, policy, emphasis, terms)
@@ -682,6 +668,12 @@ mod tests {
         let mut first = unit("[[LOUD]]明日の朝、明日の朝", "駅");
         first.speaker = Some("美咲".into());
         first.protected_tokens = Some(vec!["[[LOUD]]".into()]);
+        for term in ["朝", "駅", "美咲", ""] {
+            assert!(first.contains_term(term));
+        }
+        for term in ["朝駅", "駅美", "story", "loud"] {
+            assert!(!first.contains_term(term));
+        }
         let units = [
             first,
             unit("ab 𐀀、\u{e000}", "明日"),

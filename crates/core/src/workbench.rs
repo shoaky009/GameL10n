@@ -1331,15 +1331,10 @@ impl Application {
             if row.text().is_none() {
                 continue;
             }
-            if terms.iter().any(|term| {
-                !term.is_empty()
-                    && (unit.source_text.contains(term.as_str())
-                        || unit.context.contains(term.as_str())
-                        || unit
-                            .speaker
-                            .as_deref()
-                            .is_some_and(|speaker| speaker.contains(term.as_str())))
-            }) {
+            if terms
+                .iter()
+                .any(|term| !term.is_empty() && unit.contains_term(term))
+            {
                 affected.push(unit.id.clone());
             }
         }

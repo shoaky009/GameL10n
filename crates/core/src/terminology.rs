@@ -231,20 +231,6 @@ pub(crate) fn build_extraction_inputs(
     (speakers, samples)
 }
 
-fn count_term_occurrences(units: &[TranslationUnit], term: &str) -> usize {
-    units
-        .iter()
-        .filter(|unit| {
-            unit.source_text.contains(term)
-                || unit.context.contains(term)
-                || unit
-                    .speaker
-                    .as_deref()
-                    .is_some_and(|speaker| speaker.contains(term))
-        })
-        .count()
-}
-
 impl Application {
     pub(crate) fn terminology_tasks(&self) -> MutexGuard<'_, HashMap<String, TerminologyTask>> {
         self.terminology_tasks
@@ -510,7 +496,10 @@ impl Application {
                 let mut candidates: Vec<TerminologyCandidate> = entries
                     .into_iter()
                     .map(|entry| {
-                        let count = count_term_occurrences(units, &entry.source);
+                        let count = units
+                            .iter()
+                            .filter(|unit| unit.contains_term(&entry.source))
+                            .count();
                         let existing_target = existing.get(&entry.source).cloned();
                         let selected = existing_target.is_none();
                         TerminologyCandidate {

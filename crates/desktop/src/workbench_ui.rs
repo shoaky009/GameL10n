@@ -450,15 +450,7 @@ async fn render_editor_from(
     );
     let terms: Vec<_> = terminology
         .into_iter()
-        .filter(|(source, _)| {
-            row.unit.source_text.contains(source)
-                || row.unit.context.contains(source)
-                || row
-                    .unit
-                    .speaker
-                    .as_ref()
-                    .is_some_and(|speaker| speaker.contains(source))
-        })
+        .filter(|(source, _)| row.unit.contains_term(source))
         .collect();
     let id = id.to_owned();
     let generation = ctx.edit_generation.clone();

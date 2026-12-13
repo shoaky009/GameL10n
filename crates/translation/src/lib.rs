@@ -36,6 +36,20 @@ pub struct TranslationUnit {
     pub shared_text_group: Option<String>,
 }
 
+impl TranslationUnit {
+    fn terminology_fields(&self) -> impl Iterator<Item = &str> {
+        [self.source_text.as_str(), self.context.as_str()]
+            .into_iter()
+            .chain(self.speaker.as_deref())
+    }
+
+    /// Match each field separately using the same literal search as translation memory.
+    /// Callers that exclude empty glossary keys must skip them before matching.
+    pub fn contains_term(&self, term: &str) -> bool {
+        self.terminology_fields().any(|field| field.contains(term))
+    }
+}
+
 fn dialogue() -> String {
     DEFAULT_UNIT_KIND.into()
 }
