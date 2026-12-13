@@ -620,19 +620,25 @@ fn persist_index(
     }
 }
 
+/// Windows directory comparisons include the final separator so "game" cannot match "game2".
+pub(crate) struct WindowsDirectoryKey(String);
+
+impl WindowsDirectoryKey {
+    pub(crate) fn new(path: &Path) -> Self {
+        let mut key = path.to_string_lossy().replace('/', "\\");
+        key.truncate(key.trim_end_matches('\\').len());
+        key.push('\\');
+        Self(key.to_uppercase())
+    }
+
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        self.0.starts_with(&other.0) || other.0.starts_with(&self.0)
+    }
+}
+
 pub(crate) fn paths_overlap(left: &Path, right: &Path) -> bool {
     if cfg!(windows) {
-        let normalize = |path: &Path| {
-            path.to_string_lossy()
-                .replace('/', "\\")
-                .trim_end_matches('\\')
-                .to_uppercase()
-        };
-        let left = normalize(left);
-        let right = normalize(right);
-        left == right
-            || left.starts_with(&(right.clone() + "\\"))
-            || right.starts_with(&(left + "\\"))
+        WindowsDirectoryKey::new(left).overlaps(&WindowsDirectoryKey::new(right))
     } else {
         left.starts_with(right) || right.starts_with(left)
     }
@@ -721,6 +727,24 @@ pub fn default_data_directory() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_directory_overlap_respects_whole_components_and_unicode_case() {
+        let key = |path: &str| WindowsDirectoryKey::new(Path::new(path));
+        let game = key(r"C:\Spiele\Straße\\");
+        for path in [
+            r"c:/spiele/STRASSE",
+            r"C:\Spiele",
+            r"c:\",
+            r"C:\Spiele\straße/data",
+        ] {
+            assert!(game.overlaps(&key(path)), "{path}");
+            assert!(key(path).overlaps(&game), "{path}");
+        }
+        assert!(!game.overlaps(&key(r"C:/spiele/Straße2")));
+        assert!(!game.overlaps(&key(r"D:\Spiele\Straße")));
+        assert!(!game.overlaps(&key(r"C:/Spie")));
+    }
 
     #[tokio::test]
     async fn rebuilding_an_index_skips_directories_without_project_metadata() {

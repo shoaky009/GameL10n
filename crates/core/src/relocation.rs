@@ -4,7 +4,10 @@ use crate::{
     application::NATIVE_EXTRACTION_FILE,
     engine_tasks::{LATEST_PATCH_RESULT_FILE, PATCH_RESULT_SUFFIX},
     patching::RUNTIME_TEST_FILENAME,
-    projects::{APP_LOCK_FILENAME, ENV_DATA_DIR, LOCATION_FILENAME, application_directory},
+    projects::{
+        APP_LOCK_FILENAME, ENV_DATA_DIR, LOCATION_FILENAME, WindowsDirectoryKey,
+        application_directory,
+    },
 };
 use gamel10n_translation::files::{hash_file, read_json, write_json};
 use serde_json::{Value, json};
@@ -38,28 +41,15 @@ impl Application {
         let destination = std::path::absolute(destination)?;
         crate::patching::check_path(&source)?;
         crate::patching::check_path(&destination)?;
-        let normalized = |p: &Path| {
-            p.to_string_lossy()
-                .replace('/', "\\")
-                .trim_end_matches('\\')
-                .to_uppercase()
-        };
-        let left = normalized(&source);
-        let right = normalized(&destination);
-        if left == right
-            || left.starts_with(&(right.clone() + "\\"))
-            || right.starts_with(&(left + "\\"))
-        {
+        // Keep the transfer's Windows-compatible overlap rules on every host.
+        let target = WindowsDirectoryKey::new(&destination);
+        if target.overlaps(&WindowsDirectoryKey::new(&source)) {
             return Err(CoreError::InvalidData(
                 "保存位置不能相同或互相包含。".into(),
             ));
         }
         for project in self.list_projects("").await {
-            let game = normalized(&project.game_directory);
-            if right == game
-                || right.starts_with(&(game.clone() + "\\"))
-                || game.starts_with(&(right.clone() + "\\"))
-            {
+            if target.overlaps(&WindowsDirectoryKey::new(&project.game_directory)) {
                 return Err(CoreError::InvalidData(
                     "保存位置不能与游戏目录重叠。".into(),
                 ));
