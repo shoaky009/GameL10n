@@ -651,48 +651,49 @@ impl Application {
         let _lifecycle = self.project_lifecycle.lock().await;
         self.ensure_writable().await?;
         let mut project = self.store.get(id).await?;
-        let previous_settings = project.settings.clone();
-        if !project.settings.is_object() {
-            project.settings = json!({});
-        }
-        let Some(map) = updates.as_object() else {
+        let Value::Object(updates) = updates else {
             return Err(CoreError::InvalidData("项目设置无效。".into()));
         };
-        if let Some(ids) = map.get(project_settings_keys::TRANSLATION_PROFILE_IDS)
-            && previous_settings.get(project_settings_keys::TRANSLATION_PROFILE_IDS) != Some(ids)
-            && !map.contains_key(project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT)
-            && let Some(settings) = project.settings.as_object_mut()
+        let mut settings = project.settings.as_object().cloned().unwrap_or_default();
+        let primary_count_supplied =
+            updates.contains_key(project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT);
+        let repair_supplied = updates.contains_key(project_settings_keys::REPAIR_PROFILE_ID);
+        if !primary_count_supplied
+            && let Some(ids) = updates.get(project_settings_keys::TRANSLATION_PROFILE_IDS)
+            && settings.get(project_settings_keys::TRANSLATION_PROFILE_IDS) != Some(ids)
         {
             // A legacy writer supplies a new ordered chain without a primary boundary.
             settings.remove(project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT);
         }
-        for (key, value) in map {
+        for (key, value) in updates {
             if value.is_null() {
-                project.settings.as_object_mut().map(|m| m.remove(key));
+                settings.remove(&key);
             } else {
-                project.settings[key] = value.clone();
+                settings.insert(key, value);
             }
         }
-        let s = &project.settings;
-        if map.contains_key(project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT)
-            && let Some(count) = s.get(project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT)
+        if primary_count_supplied
+            && let Some(count) =
+                settings.get(project_settings_keys::TRANSLATION_PRIMARY_PROFILE_COUNT)
         {
             let count = count
                 .as_u64()
                 .and_then(|n| usize::try_from(n).ok())
                 .ok_or_else(|| CoreError::InvalidData("主力翻译 API 数量无效。".into()))?;
-            let ids = s[project_settings_keys::TRANSLATION_PROFILE_IDS]
-                .as_array()
+            let ids = settings
+                .get(project_settings_keys::TRANSLATION_PROFILE_IDS)
+                .and_then(Value::as_array)
                 .ok_or_else(|| CoreError::InvalidData("请同时设置项目的翻译 API 列表。".into()))?;
             validate_primary_count(ids.len(), count)?;
         }
-        if s.get(project_settings_keys::TARGET_LANGUAGE)
+        if settings
+            .get(project_settings_keys::TARGET_LANGUAGE)
             .and_then(Value::as_str)
             .is_some_and(|v| v.trim().is_empty())
         {
             return Err(CoreError::InvalidData("目标语言不能为空。".into()));
         }
-        if let Some(batch) = s
+        if let Some(batch) = settings
             .get(project_settings_keys::BATCH_SIZE)
             .and_then(Value::as_u64)
             && !(1..=TranslationOptions::MAX_BATCH_SIZE as u64).contains(&batch)
@@ -703,8 +704,8 @@ impl Application {
             )));
         }
         let defaults = self.settings().await?;
-        if let Some(repair) = map.get(project_settings_keys::REPAIR_PROFILE_ID)
-            && !repair.is_null()
+        if repair_supplied
+            && let Some(repair) = settings.get(project_settings_keys::REPAIR_PROFILE_ID)
         {
             let profile_id = repair
                 .as_str()
@@ -712,15 +713,18 @@ impl Application {
             validate_repair_profile(&defaults.api_configuration, Some(profile_id))?;
         }
         validate_token_budget(
-            s.get(project_settings_keys::ADAPTATION_TOKEN_BUDGET)
+            settings
+                .get(project_settings_keys::ADAPTATION_TOKEN_BUDGET)
                 .and_then(Value::as_u64)
                 .unwrap_or(defaults.adaptation_token_budget),
         )?;
-        if project.settings == previous_settings {
+        let settings = Value::Object(settings);
+        if settings == project.settings {
             return Ok(());
         }
-        let policy_changed = crate::workbench::policy(&previous_settings)
-            != crate::workbench::policy(&project.settings);
+        let policy_changed =
+            crate::workbench::policy(&project.settings) != crate::workbench::policy(&settings);
+        project.settings = settings;
         project.mark_updated();
         self.store.save(&project).await?;
         drop(_lifecycle);
@@ -877,6 +881,61 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(old.project_translation_groups(&Value::Null).1, 1);
+    }
+
+    #[tokio::test]
+    async fn project_settings_preserve_unknown_fields_and_only_validate_supplied_overrides() {
+        let root = tempfile::tempdir().unwrap();
+        let app = Application::open(root.path().join("data"), &crate::ToolPaths::new("missing"))
+            .await
+            .unwrap();
+        let game = root.path().join("game");
+        fs::create_dir(&game).unwrap();
+        let mut project = app.add_project(&game).await.unwrap();
+        project.settings = json!({
+            "custom": {"array": [true, null, "旧配置"]},
+            "repairProfileId": "removed",
+            "translationProfileIds": ["first", "second"],
+            "translationPrimaryProfileCount": 2
+        });
+        app.store.save(&project).await.unwrap();
+        let id = &project.id;
+        app.save_project_settings(
+            id,
+            json!({
+                "style": "自然",
+                "translationProfileIds": ["first", "second"]
+            }),
+        )
+        .await
+        .unwrap();
+        let saved = app.open_project(id).await.unwrap().settings;
+        assert_eq!(saved["custom"], project.settings["custom"]);
+        assert_eq!(saved["repairProfileId"], "removed");
+        assert_eq!(saved["translationPrimaryProfileCount"], 2);
+        assert!(
+            app.save_project_settings(id, json!({"repairProfileId": "removed"}))
+                .await
+                .is_err()
+        );
+        assert!(
+            app.save_project_settings(
+                id,
+                json!({"translationProfileIds":null, "translationPrimaryProfileCount":1})
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(app.open_project(id).await.unwrap().settings, saved);
+        app.save_project_settings(
+            id,
+            json!({"repairProfileId": null, "translationPrimaryProfileCount":null}),
+        )
+        .await
+        .unwrap();
+        let saved = app.open_project(id).await.unwrap().settings;
+        assert!(saved.get("repairProfileId").is_none());
+        assert!(saved.get("translationPrimaryProfileCount").is_none());
     }
 
     #[tokio::test]
