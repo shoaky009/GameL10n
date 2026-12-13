@@ -1,5 +1,11 @@
 use super::*;
-use gamel10n_translation::files::hash_text;
+use super::{adaptation::resolve_adaptation_objective, sources::adaptation_inputs};
+use crate::{
+    application::CachedAnalysis,
+    patching::{PATCHES_DIR, PAYLOAD_DIRECTORY, PatchInstaller, build_manifest},
+};
+use gamel10n_engines::protocol::{AdapterRequest, OP_BUILD, OP_VALIDATE};
+use gamel10n_translation::files::{hash_file, hash_json, hash_text, write_json};
 
 #[test]
 fn patch_fingerprint_preserves_v4_json_with_and_without_optional_fields() {
