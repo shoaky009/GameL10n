@@ -376,13 +376,12 @@ fn deterministic(diagnostic: &Value) -> bool {
 
 pub(super) async fn trial_response(
     service: &EngineService,
-    request: &AdapterRequest,
+    mut request: AdapterRequest,
     format: &str,
     result: &mut Value,
     cancellation: &CancellationToken,
 ) -> Result<crate::protocol::AdapterResponse, EngineError> {
     let temporary = tempfile::tempdir()?;
-    let mut request = request.clone();
     request.format = Some(format.into());
     request.extra.insert(
         RESPONSE_FILE_KEY.into(),
@@ -517,8 +516,9 @@ pub(super) async fn check_translation(
     let mut build = AdapterRequest::new(OP_BUILD, source);
     build.resource_files = Some(files.to_vec());
     build.output_directory = Some(output.path().into());
-    build.translations = Some(translations.clone().into());
-    let built = trial_response(service, &build, format, result, cancellation)
+    let translations = Arc::new(translations);
+    build.translations = Some(Arc::clone(&translations));
+    let built = trial_response(service, build, format, result, cancellation)
         .await?
         .build
         .ok_or_else(|| reject("内置解析器未返回小样中文回填结果。"))?;
@@ -546,7 +546,7 @@ pub(super) async fn check_translation(
     result["stage"] = json!("translation-readback");
     let mut extract = AdapterRequest::new(OP_EXTRACT, output.path());
     extract.resource_files = Some(files.to_vec());
-    let extracted = trial_response(service, &extract, format, result, cancellation)
+    let extracted = trial_response(service, extract, format, result, cancellation)
         .await?
         .extraction
         .ok_or_else(|| reject("内置解析器未返回小样中文复提结果。"))?;
@@ -567,20 +567,15 @@ pub(super) async fn check_translation(
         let expected = translations
             .get(&original.id)
             .unwrap_or(&original.source_text);
+        let actual = after.get(original.id.as_str()).copied();
         let mut issue = crate::VerificationIssue::new(
             crate::VerificationIssueCode::TextMismatch,
             "translation-readback",
         )
         .at(&original.resource_path, Some(&original.id))
-        .unit_difference(
-            original,
-            after.get(original.id.as_str()).copied(),
-            expected,
-            false,
-            true,
-        );
-        if !after.contains_key(original.id.as_str()) || !issue.field_differences.is_empty() {
-            issue.code = if !after.contains_key(original.id.as_str()) {
+        .unit_difference(original, actual, expected, false, true);
+        if actual.is_none() || !issue.field_differences.is_empty() {
+            issue.code = if actual.is_none() {
                 crate::VerificationIssueCode::MissingUnit
             } else if issue
                 .field_differences
@@ -3730,7 +3725,7 @@ for name in select_script_samples({key: tree.keys() for key, tree in trees.items
         let mut response = json!({});
         let mut request = AdapterRequest::new("extract", &source);
         request.resource_files = Some(vec!["scene.ks".into()]);
-        let mut units = trial_response(&service, &request, "KirikiriKs", &mut response, &token)
+        let mut units = trial_response(&service, request, "KirikiriKs", &mut response, &token)
             .await
             .unwrap()
             .extraction

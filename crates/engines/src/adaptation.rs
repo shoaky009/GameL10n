@@ -1692,7 +1692,7 @@ impl EngineService {
             let mut extract = AdapterRequest::new(OP_EXTRACT, source);
             extract.resource_files = Some(files.clone());
             let extraction =
-                automatic::trial_response(self, &extract, format, &mut result, cancellation)
+                automatic::trial_response(self, extract, format, &mut result, cancellation)
                     .await?
                     .extraction
                     .ok_or_else(|| EngineError::Protocol("内置解析器未返回提取结果。".into()))?;
@@ -1707,7 +1707,7 @@ impl EngineService {
                 build.output_directory = Some(temporary.path().into());
                 build.translations = Some(BTreeMap::new().into());
                 let build =
-                    automatic::trial_response(self, &build, format, &mut result, cancellation)
+                    automatic::trial_response(self, build, format, &mut result, cancellation)
                         .await?
                         .build
                         .ok_or_else(|| {
