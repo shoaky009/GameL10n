@@ -77,6 +77,8 @@ cargo test --workspace --locked
 
 从仓库运行 `cargo test`、`cargo run` 和 `cargo bench` 时，程序和子进程的临时文件位于 `target/tmp/`。直接运行 Python 测试或调试工具时，使用同一个开发入口 `scripts/run-dev.cmd`（Unix 下为 `scripts/run-dev.sh`）。项目数据仍使用指定的保存位置。
 
+开发脚本在子进程的 `NO_PROXY` 列表中追加 `localhost`、`127.0.0.1` 和 `::1`，让本地模拟服务和桌面进程间通信直连。已有的代理例外会保留。
+
 Windows 上的适配输入测试会检查 AppContainer 内 Python 子进程的只读资源访问。在交互式桌面会话运行时，同一测试还验证 VNTextPatch 子进程的提取、回填和校验。
 
 独立原生工具使用对应的 Cargo 清单。[PR 检查](../.github/workflows/ci.yml)
