@@ -114,6 +114,7 @@ async fn keyword_search_matches_all_terms_within_one_field_on_disk_and_live_work
     units[0].source_text = "魔法使いの少女 Alice".into();
     units[1].source_text = "少女".into();
     units[1].resource_path = "魔法 Alice".into();
+    units[2].speaker = Some("İpek — 女主".into());
     units.push(TranslationUnit {
         id: "4".into(),
         locator: "4".into(),
@@ -121,7 +122,7 @@ async fn keyword_search_matches_all_terms_within_one_field_on_disk_and_live_work
         ..units[0].clone()
     });
     write_json(&path, &analysis).unwrap();
-    app.save_translation_edit(&id, "3", "琥珀は海の中".into(), false)
+    app.save_translation_edit(&id, "3", "琥珀は海の中 Amber".into(), false)
         .await
         .unwrap();
 
@@ -136,6 +137,40 @@ async fn keyword_search_matches_all_terms_within_one_field_on_disk_and_live_work
             None
         };
         assert_eq!(app.live_workbench(&id).await, live);
+        let combined = WorkbenchFilter {
+            query: "İPEK 女主".into(),
+            source_query: "OPT".into(),
+            translation_query: "AMBER".into(),
+            resource_path: Some("menu".into()),
+            selected_ids: Some(vec!["1".into(), "3".into(), "3".into()]),
+            kind: "choice".into(),
+            status: "edited".into(),
+        };
+        assert_eq!(app.matching_text_ids(&id, &combined).await.unwrap(), ["3"]);
+        let page = app.workbench_page(&id, &combined, 0, 100).await.unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.rows[0].unit.id, "3");
+        assert_eq!(
+            app.adjacent_text(&id, &combined, "1", 1).await.unwrap(),
+            Some(("3".into(), 0))
+        );
+        for (query, translation_query, expected) in [
+            ("OPTION", "Amber", true),
+            ("AMBER", "Amber", true),
+            ("OPTION", "不存在", false),
+            ("OPTION Amber", "Amber", false),
+        ] {
+            let filter = WorkbenchFilter {
+                query: query.into(),
+                translation_query: translation_query.into(),
+                ..combined.clone()
+            };
+            assert_eq!(
+                app.matching_text_ids(&id, &filter).await.unwrap().len(),
+                usize::from(expected),
+                "query {query:?}, live={live}"
+            );
+        }
         for (query, expected) in [
             (" 少女\u{3000}ALICE\t魔法 ", &["1", "4"][..]),
             ("\"魔法 少女\" Alice", &["4"][..]),

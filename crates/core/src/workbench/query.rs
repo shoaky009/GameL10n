@@ -1,4 +1,7 @@
-use super::{RowState, TranslationOrigin, WorkbenchFilter, WorkbenchSummary, page_file::Record};
+use super::{
+    RowState, TranslationOrigin, TranslationUnit, WorkbenchFilter, WorkbenchSummary,
+    page_file::Record,
+};
 use memchr::memmem::Finder;
 use std::collections::HashSet;
 
@@ -37,7 +40,7 @@ impl Status {
             origin: r.origin(),
         }
     }
-    pub(super) fn matches(self, filter: &str) -> bool {
+    fn matches(self, filter: &str) -> bool {
         match filter {
             "missing" => !self.translated,
             "translated" => self.translated,
@@ -70,10 +73,10 @@ pub(super) struct Overlay {
     pub(super) text: Option<String>,
 }
 
-pub(super) struct Keywords(Vec<Finder<'static>>);
+struct Keywords(Vec<Finder<'static>>);
 
 impl Keywords {
-    pub(super) fn new(mut input: &str) -> Self {
+    fn new(mut input: &str) -> Self {
         let mut terms = Vec::new();
         loop {
             input = input.trim_start();
@@ -95,11 +98,11 @@ impl Keywords {
         Self(terms)
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    pub(super) fn matches(&self, lower: &[u8]) -> bool {
+    fn matches(&self, lower: &[u8]) -> bool {
         self.0.iter().all(|f| f.find(lower).is_some())
     }
 }
@@ -137,17 +140,57 @@ impl<'a> Query<'a> {
                         .as_ref()
                         .is_none_or(|f| f.find(block).is_some()))
     }
+    fn matches_unit(&self, id: &str, path: &str, kind: &str) -> bool {
+        self.filter
+            .resource_path
+            .as_deref()
+            .is_none_or(|p| p == path)
+            && self.filter.matches_kind(kind)
+            && self.selected.as_ref().is_none_or(|ids| ids.contains(id))
+    }
+
+    pub(super) fn matches_live(&self, unit: &TranslationUnit, row: &RowState) -> bool {
+        if !self.matches_unit(&unit.id, &unit.resource_path, &unit.kind)
+            || !Status::effective(row).matches(&self.filter.status)
+        {
+            return false;
+        }
+
+        if self.source.is_none() && self.translation.is_none() && self.query.is_empty() {
+            return true;
+        }
+
+        // A field-specific filter is required even when another field matches all keywords.
+        let mut found = self.query.is_empty();
+        for (text, required) in [
+            (unit.source_text.as_str(), &self.source),
+            (row.text().unwrap_or_default(), &self.translation),
+        ] {
+            if found && required.is_none() {
+                continue;
+            }
+            let lower = text.to_lowercase();
+            if required
+                .as_ref()
+                .is_some_and(|f| f.find(lower.as_bytes()).is_none())
+            {
+                return false;
+            }
+            found = found || self.query.matches(lower.as_bytes());
+        }
+        let contains = |text: &str| self.query.matches(text.to_lowercase().as_bytes());
+        found
+            || contains(&unit.resource_path)
+            || contains(&unit.locator)
+            || unit.speaker.as_deref().is_some_and(contains)
+    }
+
     pub(super) fn matches(&self, r: &Record, edit: Option<&Overlay>) -> bool {
         let status = edit.map_or_else(|| Status::base(r), |e| e.status);
         let translated = edit
             .and_then(|e| e.text.as_deref())
             .unwrap_or(r.model.lower);
-        self.filter
-            .resource_path
-            .as_deref()
-            .is_none_or(|p| p == r.path.raw)
-            && self.filter.matches_kind(r.kind)
-            && self.selected.as_ref().is_none_or(|ids| ids.contains(r.id))
+        self.matches_unit(r.id, r.path.raw, r.kind)
             && status.matches(&self.filter.status)
             && self
                 .source

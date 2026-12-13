@@ -495,13 +495,7 @@ impl Workbench {
         limit: usize,
         current: &dyn Fn() -> bool,
     ) -> Result<WorkbenchPage, CoreError> {
-        let query = query::Keywords::new(&filter.query);
-        let source = filter.source_query.to_lowercase();
-        let translation = filter.translation_query.to_lowercase();
-        let selected: Option<HashSet<_>> = filter
-            .selected_ids
-            .as_ref()
-            .map(|ids| ids.iter().map(String::as_str).collect());
+        let query = query::Query::new(filter);
         let mut total = 0;
         let mut rows = Vec::new();
         let mut summary = WorkbenchSummary::default();
@@ -517,15 +511,7 @@ impl Workbench {
             summary.invalid += usize::from(!row.issues.is_empty());
             summary.failed += usize::from(row.failure().is_some());
             summary.edited += usize::from(row.edited());
-            if !matches_filter(
-                unit,
-                row,
-                filter,
-                &query,
-                &source,
-                &translation,
-                selected.as_ref(),
-            ) {
+            if !query.matches_live(unit, row) {
                 continue;
             }
             if total >= offset && rows.len() < limit {
@@ -638,41 +624,6 @@ fn context_text(
             format!("\n\n提取上下文：{}", unit.context)
         }
     )
-}
-fn matches_filter(
-    unit: &TranslationUnit,
-    row: &RowState,
-    filter: &WorkbenchFilter,
-    query: &query::Keywords,
-    source: &str,
-    translation: &str,
-    selected: Option<&HashSet<&str>>,
-) -> bool {
-    if filter
-        .resource_path
-        .as_ref()
-        .is_some_and(|path| *path != unit.resource_path)
-        || !filter.matches_kind(&unit.kind)
-        || selected.is_some_and(|ids| !ids.contains(unit.id.as_str()))
-    {
-        return false;
-    }
-    if !query::Status::effective(row).matches(&filter.status)
-        || !source.is_empty() && !unit.source_text.to_lowercase().contains(source)
-        || !translation.is_empty()
-            && row
-                .text()
-                .is_none_or(|text| !text.to_lowercase().contains(translation))
-    {
-        return false;
-    }
-    let contains = |text: &str| query.matches(text.to_lowercase().as_bytes());
-    query.is_empty()
-        || contains(&unit.source_text)
-        || row.text().is_some_and(contains)
-        || contains(&unit.resource_path)
-        || contains(&unit.locator)
-        || unit.speaker.as_deref().is_some_and(contains)
 }
 
 pub(crate) fn policy(settings: &Value) -> TranslationPolicy {
@@ -915,29 +866,13 @@ impl Application {
         let filter = filter.clone();
         tokio::task::spawn_blocking(move || {
             let workbench = workbench.blocking_lock();
-            let selected = filter
-                .selected_ids
-                .as_ref()
-                .map(|ids| ids.iter().map(String::as_str).collect());
-            let query = query::Keywords::new(&filter.query);
-            let source = filter.source_query.to_lowercase();
-            let translation = filter.translation_query.to_lowercase();
+            let query = query::Query::new(&filter);
             analysis
                 .extraction()
                 .units
                 .iter()
                 .enumerate()
-                .filter(|(index, unit)| {
-                    matches_filter(
-                        unit,
-                        workbench.state(*index),
-                        &filter,
-                        &query,
-                        &source,
-                        &translation,
-                        selected.as_ref(),
-                    )
-                })
+                .filter(|(index, unit)| query.matches_live(unit, workbench.state(*index)))
                 .map(|(_, unit)| unit.id.clone())
                 .collect()
         })
@@ -958,26 +893,13 @@ impl Application {
         let (analysis, workbench) = self.workbench(id).await?;
         let workbench = workbench.lock().await;
         let units = &analysis.extraction().units;
-        let selected = filter
-            .selected_ids
-            .as_ref()
-            .map(|ids| ids.iter().map(String::as_str).collect());
-        let query = query::Keywords::new(&filter.query);
-        let source = filter.source_query.to_lowercase();
-        let translation = filter.translation_query.to_lowercase();
+        let query = query::Query::new(filter);
         let current_index = workbench.index(units, current);
         let previous = direction < 0;
-        let matches = units.iter().enumerate().filter(|(index, unit)| {
-            matches_filter(
-                unit,
-                workbench.state(*index),
-                filter,
-                &query,
-                &source,
-                &translation,
-                selected.as_ref(),
-            )
-        });
+        let matches = units
+            .iter()
+            .enumerate()
+            .filter(|(index, unit)| query.matches_live(unit, workbench.state(*index)));
         let mut adjacent = None;
         for (rank, (index, unit)) in matches.enumerate() {
             if previous && current_index.is_none_or(|current| index >= current) {
