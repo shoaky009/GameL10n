@@ -548,15 +548,19 @@ impl Application {
         &self,
         id: &str,
         project: Arc<tokio::sync::OwnedMutexGuard<()>>,
-        keys: Vec<String>,
+        mut keys: Vec<String>,
         strict: bool,
     ) -> Result<Option<Vec<String>>, CoreError> {
         self.paged(id, project, move |s| {
             let mut positions = s.positions(&keys, strict)?;
+            // A failed lookup can be retried after rebuilding the index.
+            if positions.len() == keys.len() {
+                return Ok(std::mem::take(&mut keys));
+            }
             positions.sort_unstable_by_key(|(_, order)| *order);
             Ok(positions
                 .into_iter()
-                .map(|(_, order)| keys[order].clone())
+                .map(|(_, order)| std::mem::take(&mut keys[order]))
                 .collect())
         })
         .await

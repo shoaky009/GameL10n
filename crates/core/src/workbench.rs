@@ -1755,27 +1755,36 @@ mod tests {
         assert!(app.load_text_selection(&id).await.is_err());
     }
     #[tokio::test]
-    async fn legacy_selection_is_read_without_rewriting_and_invalid_ids_are_not_saved() {
+    async fn selection_keeps_input_order_and_rejects_invalid_saves_on_disk_and_in_memory() {
         let (_root, app, id, _) = fixture().await;
         let path = app
             .project_directory(&id)
             .unwrap()
             .join("trial-selection.json");
-        let bytes = b"[\"2\",\"missing\",\"2\"]";
-        std::fs::write(&path, bytes).unwrap();
-        assert_eq!(app.load_text_selection(&id).await.unwrap(), vec!["2"]);
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert!(
-            app.save_text_selection(&id, &["missing".into()])
-                .await
-                .is_err()
-        );
-        assert!(
-            app.save_text_selection(&id, &["2".into(), "2".into()])
-                .await
-                .is_err()
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        for live in [false, true] {
+            let _task = if live {
+                Some(
+                    app.begin(&id, crate::task_op::TRANSLATE, "翻译中")
+                        .await
+                        .unwrap(),
+                )
+            } else {
+                None
+            };
+            assert_eq!(app.live_workbench(&id).await, live);
+            let selection = vec!["3".into(), "1".into(), "2".into()];
+            app.save_text_selection(&id, &selection).await.unwrap();
+            assert_eq!(app.load_text_selection(&id).await.unwrap(), selection);
+
+            let bytes = br#"["3","missing","1","3","2"]"#;
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(app.load_text_selection(&id).await.unwrap(), selection);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            for invalid in [vec!["missing".into()], vec!["2".into(), "2".into()]] {
+                assert!(app.save_text_selection(&id, &invalid).await.is_err());
+                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            }
+        }
     }
     #[tokio::test]
     async fn translation_origin_is_independent_of_review_and_overwrite_protection() {
