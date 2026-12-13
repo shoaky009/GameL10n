@@ -16,7 +16,7 @@ struct Session {
     policy: TranslationPolicy,
     pages: Pages,
     edits: Arc<EditStore>,
-    revision: u64,
+    revision: Option<u64>,
     stamps: Stamps,
     overlay: BTreeMap<usize, Overlay>,
     summary: WorkbenchSummary,
@@ -68,67 +68,73 @@ impl Session {
             policy,
             pages,
             edits,
-            revision: 0,
+            revision: None,
             stamps,
             overlay: BTreeMap::new(),
             summary,
             matches: None,
         };
-        s.sync_edits(true)?;
+        s.sync_edits()?;
         Ok(s)
     }
-    fn sync_edits(&mut self, force: bool) -> Result<(), CoreError> {
+
+    fn sync_edits(&mut self) -> Result<(), CoreError> {
         let edits = Arc::clone(&self.edits);
-        edits.read(|saved| -> Result<(), CoreError> {
-            if !force && self.revision == saved.revision {
-                return Ok(());
-            }
-            self.revision = saved.revision;
-            self.overlay.clear();
-            self.matches = None;
-            self.summary = self.pages.directory.summary.clone();
-            if saved.entries.is_empty() && saved.candidates.is_empty() {
-                return Ok(());
-            }
-            if saved.entries.len() + saved.candidates.len() < self.pages.directory.blocks.len() {
-                let keys = saved.entries.keys().chain(saved.candidates.keys());
-                let keys: Vec<_> = keys.cloned().collect();
-                let mut block = Vec::new();
-                let mut loaded = None;
-                for (i, _) in self.positions(&keys, false)? {
-                    if loaded != Some(i / SIZE) {
-                        block = self.pages.rows(i / SIZE)?;
-                        loaded = Some(i / SIZE);
-                    }
-                    let (unit, state) = &mut block[i % SIZE];
-                    self.apply_edit(i, unit, state, saved);
-                }
-                return Ok(());
-            }
-            for p in 0..self.pages.directory.blocks.len() {
-                let block = self.pages.search_block(p)?;
-                let mut bytes = block.as_slice();
-                let mut positions = Vec::new();
-                let mut i = 0;
-                while !bytes.is_empty() {
-                    let r = Record::next(&mut bytes)?;
-                    if saved.entries.contains_key(r.id) || saved.candidates.contains_key(r.id) {
-                        positions.push(i);
-                    }
-                    i += 1;
-                }
-                if !positions.is_empty() {
-                    let mut rows = self.pages.rows(p)?;
-                    for i in positions {
-                        let (unit, state) = &mut rows[i];
-                        self.apply_edit(p * SIZE + i, unit, state, saved);
-                    }
-                }
+        edits.read(|saved| {
+            if self.revision != Some(saved.revision) {
+                self.revision = None;
+                self.rebuild_overlay(saved)?;
+                self.revision = Some(saved.revision);
             }
             Ok(())
-        })??;
+        })?
+    }
+
+    fn rebuild_overlay(&mut self, saved: &TranslationEdits) -> Result<(), CoreError> {
+        self.overlay.clear();
+        self.matches = None;
+        self.summary = self.pages.directory.summary.clone();
+        if saved.entries.is_empty() && saved.candidates.is_empty() {
+            return Ok(());
+        }
+        if saved.entries.len() + saved.candidates.len() < self.pages.directory.blocks.len() {
+            let keys = saved.entries.keys().chain(saved.candidates.keys());
+            let keys: Vec<_> = keys.cloned().collect();
+            let mut block = Vec::new();
+            let mut loaded = None;
+            for (i, _) in self.positions(&keys, false)? {
+                if loaded != Some(i / SIZE) {
+                    block = self.pages.rows(i / SIZE)?;
+                    loaded = Some(i / SIZE);
+                }
+                let (unit, state) = &mut block[i % SIZE];
+                self.apply_edit(i, unit, state, saved);
+            }
+            return Ok(());
+        }
+        for p in 0..self.pages.directory.blocks.len() {
+            let block = self.pages.search_block(p)?;
+            let mut bytes = block.as_slice();
+            let mut positions = Vec::new();
+            let mut i = 0;
+            while !bytes.is_empty() {
+                let r = Record::next(&mut bytes)?;
+                if saved.entries.contains_key(r.id) || saved.candidates.contains_key(r.id) {
+                    positions.push(i);
+                }
+                i += 1;
+            }
+            if !positions.is_empty() {
+                let mut rows = self.pages.rows(p)?;
+                for i in positions {
+                    let (unit, state) = &mut rows[i];
+                    self.apply_edit(p * SIZE + i, unit, state, saved);
+                }
+            }
+        }
         Ok(())
     }
+
     fn apply_edit(
         &mut self,
         i: usize,
@@ -490,7 +496,7 @@ impl Application {
                     };
                     let result = (|| {
                         session.pages.open_data()?;
-                        session.sync_edits(false)?;
+                        session.sync_edits()?;
                         read(session).map(Some)
                     })();
                     session.pages.close_data();
@@ -538,7 +544,7 @@ impl Application {
                     s.apply_edit(i, &unit, &mut state, saved);
                 }
                 s.matches = None;
-                s.revision = saved.revision;
+                s.revision = Some(saved.revision);
             })?;
             Ok((committed, s.summary.clone()))
         })
@@ -652,5 +658,43 @@ impl Application {
             s.adjacent(&f, &unit, direction)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workbench::tests::fixture;
+
+    #[tokio::test]
+    async fn failed_edit_sync_retries_the_same_revision_on_the_next_page_read() {
+        let (_root, app, id, units) = fixture().await;
+        let filter = WorkbenchFilter::default();
+        let first = app.workbench_page(&id, &filter, 0, 1).await.unwrap();
+        assert_eq!(first.rows[0].text.as_deref(), Some("你好[name]"));
+        {
+            let cache = app.paged_workbench.lock().unwrap();
+            let mut session = cache.as_ref().unwrap().session.lock().unwrap();
+            let session = session.as_mut().unwrap();
+            let edit = TranslationEdit::new(
+                &units[0],
+                &session.policy.target_language,
+                "早上好[name]".into(),
+                true,
+            );
+            session
+                .edits
+                .update::<_, CoreError>(|_| {
+                    let mut changes = EditChanges::default();
+                    changes.entries.insert(units[0].id.clone(), Some(edit));
+                    Ok(((), changes))
+                })
+                .unwrap();
+            // The idle session's closed data file forces a read error during the refresh.
+            assert!(session.sync_edits().is_err());
+        }
+        let refreshed = app.workbench_page(&id, &filter, 0, 1).await.unwrap();
+        assert_eq!(refreshed.rows[0].text.as_deref(), Some("早上好[name]"));
+        assert_eq!(refreshed.summary.reviewed, 1);
     }
 }
