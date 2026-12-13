@@ -1308,8 +1308,9 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
                 None,
             )));
         }
-        let mut messages = history::flatten(&decision_context.replay.messages);
-        messages.insert(0, json!({"role":"system","content":self.instructions}));
+        let mut messages = Vec::with_capacity(decision_context.replay.messages.len() + 1);
+        messages.push(json!({"role":"system","content":self.instructions}));
+        history::append_to_request(&mut messages, decision_context.replay.messages);
         decision_context.components["requestPrefix"] = request_prefix(
             state,
             &messages,
@@ -1335,6 +1336,7 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
                 self.cancellation,
             )
             .await;
+        drop(messages);
         state.record_api_requests(
             self.provider
                 .request_count()

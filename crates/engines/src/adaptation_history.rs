@@ -167,20 +167,15 @@ pub(super) fn for_request(history: &[Value]) -> Replay {
     result
 }
 
-pub(super) fn flatten(messages: &[Value]) -> Vec<Value> {
-    let mut result = Vec::new();
-    for message in messages {
-        if let Some(provider) = message.get("providerData").filter(|value| !value.is_null()) {
-            if let Some(items) = provider.as_array() {
-                result.extend(items.iter().cloned());
-            } else {
-                result.push(provider.clone());
-            }
-        } else {
-            result.push(message.clone());
+/// A stored assistant turn can contain one Chat message or several Responses items.
+pub(super) fn append_to_request(request: &mut Vec<Value>, messages: Vec<Value>) {
+    for mut message in messages {
+        match message.get_mut("providerData") {
+            None | Some(Value::Null) => request.push(message),
+            Some(Value::Array(items)) => request.append(items),
+            Some(provider) => request.push(provider.take()),
         }
     }
-    result
 }
 
 // Old Rust sessions stored Responses items separately. Treat contiguous reasoning/calls
@@ -270,6 +265,29 @@ pub(super) fn archive_index(history: &[Value], start: usize, base: usize) -> Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_keeps_raw_turns_and_expands_provider_messages_in_order() {
+        let system = json!({"role":"system","content":"规则"});
+        let raw = json!({"role":"user","content":"继续","providerData":null});
+        let chat = json!({"role":"assistant","content":"进度"});
+        let reasoning = json!({"type":"reasoning","encrypted_content":"opaque"});
+        let call = json!({"type":"function_call","call_id":"id","name":"read_file"});
+        let result = json!({"role":"tool","tool_call_id":"id","content":"{}"});
+        let mut request = vec![system.clone()];
+        append_to_request(
+            &mut request,
+            vec![
+                raw.clone(),
+                json!({"role":"assistant","providerData":chat}),
+                json!({"role":"assistant","providerData":[]}),
+                json!({"role":"assistant","providerData":[reasoning,call]}),
+                result.clone(),
+            ],
+        );
+        assert_eq!(request, [system, raw, chat, reasoning, call, result]);
+    }
+
     #[test]
     fn previews_preserve_failure_metadata_readback_and_originals() {
         let failure=json!({"success":false,"phase":"build","timedOut":true,"stdout":"a".repeat(20000),"stderr":"b".repeat(5000)}).to_string();

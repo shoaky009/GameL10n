@@ -3703,7 +3703,10 @@ pub(crate) fn page_text(content: &str, args: &Value) -> Value {
 }
 #[cfg(test)]
 fn replay(state: &Session) -> Vec<Value> {
-    history::flatten(&history::for_request(&state.messages[state.history_start..]).messages)
+    let replay = history::for_request(&state.messages[state.history_start..]);
+    let mut messages = Vec::new();
+    history::append_to_request(&mut messages, replay.messages);
+    messages
 }
 fn normalize_messages(messages: &mut Vec<Value>) {
     for message in messages {
