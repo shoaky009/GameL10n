@@ -60,25 +60,24 @@ pub(super) fn successful(value: &Value) -> bool {
     true
 }
 
-fn head(value: &str, length: usize) -> String {
-    value.chars().take(length).collect()
-}
-fn tail(value: &str, length: usize) -> String {
+fn head(value: &str, length: usize) -> &str {
     value
-        .chars()
-        .rev()
-        .take(length)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect()
+        .char_indices()
+        .nth(length)
+        .map_or(value, |(end, _)| &value[..end])
 }
 
-fn process_preview(value: &Value, original: &str, id: &str) -> String {
+fn tail(value: &str, length: usize) -> &str {
+    value
+        .char_indices()
+        .nth_back(length)
+        .map_or(value, |(offset, c)| &value[offset + c.len_utf8()..])
+}
+
+fn process_preview<'a>(mut value: Value, original: &'a str, id: &str) -> Cow<'a, str> {
     if !value.is_object() {
-        return original.into();
+        return Cow::Borrowed(original);
     }
-    let mut value = value.clone();
     let mut streams = Vec::new();
     for nested in [false, true] {
         let target = if nested {
@@ -108,15 +107,25 @@ fn process_preview(value: &Value, original: &str, id: &str) -> String {
                 count - limit,
                 tail(text, limit - start)
             );
-            streams.push(json!({"path":format!("{}{name}",if nested{"result."}else{""}),"originalCharacters":count,"omittedCharacters":count-limit}));
-            target[name] = json!(shortened);
+            streams.push(json!({
+                "path": if nested { format!("result.{name}") } else { name.into() },
+                "originalCharacters": count,
+                "omittedCharacters": count - limit,
+            }));
+            target[name] = Value::String(shortened);
         }
     }
     if streams.is_empty() {
-        return original.into();
+        return Cow::Borrowed(original);
     }
-    value["processOutputPreview"] = json!({"truncated":true,"toolCallId":id,"originalCharacters":original.chars().count(),"streams":streams,"readBack":"read_tool_result(toolCallId, offset, length) reads the retained original JSON, including omitted output; query can locate a diagnostic without rerunning the process."});
-    value.to_string()
+    value["processOutputPreview"] = json!({
+        "truncated": true,
+        "toolCallId": id,
+        "originalCharacters": original.chars().count(),
+        "streams": streams,
+        "readBack": "read_tool_result(toolCallId, offset, length) reads the retained original JSON, including omitted output; query can locate a diagnostic without rerunning the process.",
+    });
+    Cow::Owned(value.to_string())
 }
 
 pub(super) fn for_request(history: &[Value]) -> Replay {
@@ -151,16 +160,31 @@ pub(super) fn for_request(history: &[Value]) -> Replay {
         }
         let parsed = serde_json::from_str(original).unwrap_or(Value::Null);
         let success = successful(&parsed);
-        let preview = process_preview(&parsed, original, &id);
+        let reported = parsed["report"].is_object() || parsed["result"]["report"].is_object();
+        let preview = process_preview(parsed, original, &id);
         result.process_bytes_saved += original.len().saturating_sub(preview.len());
         let fingerprint = (original.len() > 2048).then(|| hash_text(original));
         let previous = fingerprint.as_ref().and_then(|key| seen.get(key));
-        let reported = parsed["report"].is_object() || parsed["result"]["report"].is_object();
         if (success && preview.len() > 8192 && !reported) || previous.is_some() {
-            message["content"] = json!(json!({"success":success,"previousResultOmitted":true,"toolCallId":id,"originalCharacters":original.chars().count(),"identicalTo":previous,"preview":head(&preview,1536),"tail":tail(&preview,512),"readBack":if previous.is_some(){"Exact repeat of the earlier identicalTo result; use that result or read_tool_result to retrieve the retained original without rerunning the operation."}else{"read_tool_result(toolCallId, offset, length, query) reads the retained original result. Omitted is not missing or failed."}}).to_string());
+            let read_back = if previous.is_some() {
+                "Exact repeat of the earlier identicalTo result; use that result or read_tool_result to retrieve the retained original without rerunning the operation."
+            } else {
+                "read_tool_result(toolCallId, offset, length, query) reads the retained original result. Omitted is not missing or failed."
+            };
+            let summary = json!({
+                "success": success,
+                "previousResultOmitted": true,
+                "toolCallId": id,
+                "originalCharacters": original.chars().count(),
+                "identicalTo": previous,
+                "preview": head(&preview, 1536),
+                "tail": tail(&preview, 512),
+                "readBack": read_back,
+            });
+            message["content"] = Value::String(summary.to_string());
             result.omitted += 1;
-        } else if preview != original {
-            message["content"] = json!(preview);
+        } else if let Cow::Owned(shortened) = preview {
+            message["content"] = Value::String(shortened);
             result.omitted += 1;
         }
         if let Some(key) = fingerprint {
@@ -245,7 +269,6 @@ pub(super) fn failures(history: &[Value], start: usize, base: usize) -> Vec<Valu
             let (tool, call_index) = calls.get(id)?;
             // Keep observed diagnostics and readback locations, without interpreting a
             // failed command as proof that the entire implementation route is invalid.
-            let preview = process_preview(&result, content, id);
             let diagnostics = [&result, &result["result"]]
                 .into_iter()
                 .flat_map(|value| {
@@ -255,6 +278,7 @@ pub(super) fn failures(history: &[Value], start: usize, base: usize) -> Vec<Valu
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
+            let preview = process_preview(result, content, id);
             Some(json!({"toolCallId":id,"tool":tool,"callMessageIndex":call_index,"messageIndex":base+index,"diagnostics":head(&diagnostics,2048),"preview":head(&preview,1024),"tail":tail(&preview,512)}))
         })
         .take(8)
@@ -299,6 +323,74 @@ mod tests {
             assert_eq!(replay.messages, messages);
             assert_eq!(replay.omitted, 0);
         }
+    }
+
+    #[test]
+    fn replay_truncates_by_characters_and_keeps_the_first_matching_tool_id() {
+        let output = json!({
+            "success": true,
+            "value": "前😀後".repeat(2000),
+        })
+        .to_string();
+        let messages = ["first", "again", "last"]
+            .map(|id| json!({"role":"tool", "tool_call_id":id, "content":output}));
+        let replay = for_request(&messages);
+        assert_eq!(replay.omitted, 3);
+        assert_eq!(replay.process_bytes_saved, 0);
+        for (index, message) in replay.messages.iter().enumerate() {
+            let summary: Value =
+                serde_json::from_str(message["content"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                summary["identicalTo"],
+                if index == 0 {
+                    Value::Null
+                } else {
+                    json!("first")
+                }
+            );
+            assert_eq!(summary["originalCharacters"], output.chars().count());
+            assert_eq!(
+                summary["preview"],
+                output.chars().take(1536).collect::<String>()
+            );
+            assert_eq!(
+                summary["tail"],
+                output
+                    .chars()
+                    .skip(output.chars().count() - 512)
+                    .collect::<String>()
+            );
+            assert_eq!(messages[index]["content"], output);
+        }
+    }
+
+    #[test]
+    fn failure_diagnostics_include_nested_fields_in_order_with_a_shared_character_limit() {
+        let error = "失敗😀".repeat(1000);
+        let content = json!({
+            "success": false,
+            "stage": "verify",
+            "result": {"error":error, "nextAction":"retry", "stderr":"出力".repeat(3000)},
+        })
+        .to_string();
+        let history = [
+            json!({"type":"function_call","call_id":"one","name":"run"}),
+            json!({"role":"tool","tool_call_id":"one","content":content}),
+        ];
+        let entries = failures(&history, 1, 40);
+        let expected = format!("stage: \"verify\"\nerror: \"{error}\"\nnextAction: \"retry\"");
+        assert_eq!(
+            entries[0]["diagnostics"],
+            expected.chars().take(2048).collect::<String>()
+        );
+        assert_eq!(entries[0]["callMessageIndex"], 40);
+        assert_eq!(entries[0]["messageIndex"], 41);
+        assert!(
+            entries[0]["tail"]
+                .as_str()
+                .unwrap()
+                .contains("result.stderr")
+        );
     }
 
     #[test]
