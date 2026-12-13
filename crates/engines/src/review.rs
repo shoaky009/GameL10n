@@ -11,6 +11,7 @@ use std::{
 
 use gamel10n_translation::{
     TokenUsage,
+    compatibility::legacy_json,
     files::{compact_json_len, hash_file, hash_text, read_json, write_json},
     provider::{ESTIMATED_BYTES_PER_TOKEN, OpenAiProvider},
 };
@@ -755,14 +756,22 @@ fn validate_knowledge_attachments(entry: &Value) -> Result<(), EngineError> {
 // Origins, enabled state and stored revision do not change the content fingerprint.
 fn knowledge_revision(entry: &Value) -> String {
     let family = &entry["family"];
-    let mut aliases = entry["aliases"].as_array().cloned().unwrap_or_default();
+    let mut aliases = entry["aliases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
     aliases.sort_by(|a, b| {
         a.as_str()
             .unwrap_or("")
             .encode_utf16()
             .cmp(b.as_str().unwrap_or("").encode_utf16())
     });
-    let mut tools = entry["tools"].as_array().cloned().unwrap_or_default();
+    let mut tools = entry["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
     tools.sort_by(|a, b| {
         a["name"]
             .as_str()
@@ -770,54 +779,37 @@ fn knowledge_revision(entry: &Value) -> String {
             .encode_utf16()
             .cmp(b["name"].as_str().unwrap_or("").encode_utf16())
     });
-    let tools:Vec<_>=tools.iter().map(|tool| {
-        let mut files:Vec<_>=tool["files"].as_object().into_iter().flatten().collect();
-        files.sort_by(|a,b|a.0.encode_utf16().cmp(b.0.encode_utf16()));
-        json!({"Name":tool["name"],"Description":tool["description"],"Usage":tool["usage"],"files":files.into_iter().map(|(path,source)|json!({"Key":path,"Value":source})).collect::<Vec<_>>()})
-    }).collect();
-    let content = json!({"Key":entry["key"],"Family":{"Kind":family["kind"],"Key":family["key"],"Name":family["name"],"AdapterId":format!("{}.{}",family["kind"].as_str().unwrap_or(""),family["key"].as_str().unwrap_or(""))},"aliases":aliases,"Conditions":entry["conditions"],"Summary":entry["summary"],"Guidance":entry["guidance"],"tools":tools});
-    hash_text(&csharp_json(&content))
+    let mut content = json!({
+        "Key":entry["key"],
+        "Family":{
+            "Kind":family["kind"], "Key":family["key"], "Name":family["name"],
+            "AdapterId":format!("{}.{}",family["kind"].as_str().unwrap_or(""),family["key"].as_str().unwrap_or("")),
+        },
+        "aliases":aliases, "Conditions":entry["conditions"],
+        "Summary":entry["summary"], "Guidance":entry["guidance"],
+    });
+    content["tools"] = Value::Array(
+        tools
+            .into_iter()
+            .map(|tool| {
+                let mut files: Vec<_> = tool["files"].as_object().into_iter().flatten().collect();
+                files.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+                let mut item = json!({
+                    "Name":tool["name"], "Description":tool["description"], "Usage":tool["usage"],
+                });
+                item["files"] = Value::Array(
+                    files
+                        .into_iter()
+                        .map(|(path, source)| json!({"Key":path,"Value":source}))
+                        .collect(),
+                );
+                item
+            })
+            .collect(),
+    );
+    hash_text(&legacy_json(&content))
 }
 
-fn csharp_json(value: &Value) -> String {
-    match value {
-        Value::String(value) => {
-            use std::fmt::Write;
-            let mut output = String::from("\"");
-            for unit in value.encode_utf16() {
-                match unit {
-                    8 => output.push_str("\\b"),
-                    9 => output.push_str("\\t"),
-                    10 => output.push_str("\\n"),
-                    12 => output.push_str("\\f"),
-                    13 => output.push_str("\\r"),
-                    92 => output.push_str("\\\\"),
-                    32..=126 if ![34, 38, 39, 43, 60, 62, 96].contains(&unit) => {
-                        output.push(char::from_u32(u32::from(unit)).unwrap())
-                    }
-                    _ => {
-                        write!(output, "\\u{unit:04X}").expect("writing to String");
-                    }
-                }
-            }
-            output.push('"');
-            output
-        }
-        Value::Array(values) => format!(
-            "[{}]",
-            values.iter().map(csharp_json).collect::<Vec<_>>().join(",")
-        ),
-        Value::Object(values) => format!(
-            "{{{}}}",
-            values
-                .iter()
-                .map(|(key, value)| format!("{}:{}", csharp_json(&json!(key)), csharp_json(value)))
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        _ => value.to_string(),
-    }
-}
 fn knowledge_id(value: &Value) -> Option<String> {
     Some(format!(
         "{}.{}.{}",
