@@ -262,31 +262,113 @@ pub(super) fn failures(history: &[Value], start: usize, base: usize) -> Vec<Valu
                 .as_str()
                 .or_else(|| message["output"].as_str())?;
             let mut result: Value = serde_json::from_str(content).ok()?;
-            result.as_object_mut()?.entry("success").or_insert(json!(true));
+            result
+                .as_object_mut()?
+                .entry("success")
+                .or_insert(Value::Bool(true));
             if successful(&result) {
                 return None;
             }
             let (tool, call_index) = calls.get(id)?;
             // Keep observed diagnostics and readback locations, without interpreting a
             // failed command as proof that the entire implementation route is invalid.
-            let diagnostics = [&result, &result["result"]]
-                .into_iter()
-                .flat_map(|value| {
-                    ["error", "diagnostics", "issues", "stage", "phase", "exitCode", "executionSucceeded", "reportError", "reportContract", "timedOut", "nextAction"]
-                        .into_iter()
-                        .filter_map(move |key| value.get(key).map(|value| format!("{key}: {}", head(&value.to_string(), 2048))))
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let diagnostics = failure_diagnostics(&result);
             let preview = process_preview(result, content, id);
-            Some(json!({"toolCallId":id,"tool":tool,"callMessageIndex":call_index,"messageIndex":base+index,"diagnostics":head(&diagnostics,2048),"preview":head(&preview,1024),"tail":tail(&preview,512)}))
+            Some(json!({
+                "toolCallId": id,
+                "tool": tool,
+                "callMessageIndex": call_index,
+                "messageIndex": base + index,
+                "diagnostics": diagnostics,
+                "preview": head(&preview, 1024),
+                "tail": tail(&preview, 512),
+            }))
         })
         .take(8)
         .collect()
 }
 
+/// Limits formatted JSON by Unicode characters without serializing the omitted suffix.
+struct Preview {
+    text: String,
+    remaining: usize,
+}
+
+impl Preview {
+    fn new(limit: usize) -> Self {
+        Self {
+            text: String::new(),
+            remaining: limit,
+        }
+    }
+}
+
+impl std::fmt::Write for Preview {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let kept = head(text, self.remaining);
+        self.text.push_str(kept);
+        self.remaining -= kept.chars().count();
+        if self.remaining == 0 {
+            // Stop the formatter even if the limit lands exactly on a field boundary.
+            return Err(std::fmt::Error);
+        }
+        Ok(())
+    }
+}
+
+fn failure_diagnostics(result: &Value) -> String {
+    use std::fmt::Write;
+
+    const FIELDS: &[&str] = &[
+        "error",
+        "diagnostics",
+        "issues",
+        "stage",
+        "phase",
+        "exitCode",
+        "executionSucceeded",
+        "reportError",
+        "reportContract",
+        "timedOut",
+        "nextAction",
+    ];
+    let mut output = Preview::new(2048);
+    for source in [result, &result["result"]] {
+        for &name in FIELDS {
+            let Some(field) = source.get(name) else {
+                continue;
+            };
+            let separator = if output.text.is_empty() { "" } else { "\n" };
+            if write!(output, "{separator}{name}: {field}").is_err() {
+                return output.text;
+            }
+        }
+    }
+    output.text
+}
+
 pub(super) fn archive_index(history: &[Value], start: usize, base: usize) -> Value {
-    json!(history.iter().enumerate().skip(start).filter(|(_,m)|m["role"]!="user").rev().take(16).map(|(index,message)|json!({"messageIndex":base+index,"role":message["role"],"toolCallId":message.get("tool_call_id").or_else(||message.get("call_id")),"preview":head(&visible_json(message).to_string(),512)})).collect::<Vec<_>>())
+    use std::fmt::Write;
+
+    let entries = history
+        .iter()
+        .enumerate()
+        .skip(start)
+        .filter(|(_, message)| message["role"] != "user")
+        .rev()
+        .take(16)
+        .map(|(index, message)| {
+            let mut preview = Preview::new(512);
+            let _ = write!(preview, "{}", visible_json(message));
+            json!({
+                "messageIndex": base + index,
+                "role": message["role"],
+                "toolCallId": message.get("tool_call_id").or_else(|| message.get("call_id")),
+                "preview": preview.text,
+            })
+        })
+        .collect();
+    Value::Array(entries)
 }
 
 #[cfg(test)]
@@ -391,6 +473,28 @@ mod tests {
                 .unwrap()
                 .contains("result.stderr")
         );
+    }
+
+    #[test]
+    fn archive_preserves_visible_json_prefix_and_reverse_order() {
+        let history = [
+            json!({"role":"user", "content":"private instruction"}),
+            json!({"role":"tool", "tool_call_id":"one", "content":"done"}),
+            json!({"type":"function_call", "call_id":"two", "details":[
+                {"encrypted_content":"private", "text":"界😀\"\n".repeat(200)}
+            ]}),
+        ];
+        let index = archive_index(&history, 0, 40);
+        let expected = visible_json(&history[2]).to_string();
+        assert_eq!(index.as_array().unwrap().len(), 2);
+        assert_eq!(index[0]["messageIndex"], 42);
+        assert_eq!(index[0]["toolCallId"], "two");
+        assert_eq!(
+            index[0]["preview"],
+            expected.chars().take(512).collect::<String>()
+        );
+        assert_eq!(index[1]["preview"], history[1].to_string());
+        assert!(!index.to_string().contains("private"));
     }
 
     #[test]
