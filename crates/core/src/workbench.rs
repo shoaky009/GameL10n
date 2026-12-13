@@ -240,9 +240,9 @@ impl RowState {
                 TranslationOrigin::Unknown
             })
     }
-    fn row(&self, unit: &TranslationUnit) -> WorkbenchRow {
+    fn to_row(&self, unit: TranslationUnit) -> WorkbenchRow {
         WorkbenchRow {
-            unit: unit.clone(),
+            unit,
             text: self.text().map(str::to_owned),
             model_text: self.model.clone(),
             candidate: self.candidate.clone(),
@@ -515,7 +515,7 @@ impl Workbench {
                 continue;
             }
             if total >= offset && rows.len() < limit {
-                rows.push(row.row(unit));
+                rows.push(row.to_row(unit.clone()));
             }
             total += 1;
         }
@@ -851,7 +851,7 @@ impl Application {
         let workbench = workbench.lock().await;
         let units = &analysis.extraction().units;
         let index = workbench.selected_index(units, unit_id)?;
-        Ok(workbench.state(index).row(&units[index]))
+        Ok(workbench.state(index).to_row(units[index].clone()))
     }
     pub async fn matching_text_ids(
         &self,

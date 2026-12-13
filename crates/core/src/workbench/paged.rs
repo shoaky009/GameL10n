@@ -240,7 +240,7 @@ impl Session {
                 )
             })?;
         }
-        Ok(state.row(&unit))
+        Ok(state.to_row(unit))
     }
     fn prepare(
         &mut self,
