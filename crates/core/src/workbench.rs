@@ -1564,6 +1564,26 @@ mod tests {
         assert!(row.issues.is_empty());
     }
     #[tokio::test]
+    async fn review_uses_saved_edits_and_skips_invalid_previously_reviewed_text() {
+        let (_root, app, id, units) = fixture().await;
+        let directory = app.project_directory(&id).unwrap();
+        let language = policy(&Value::Null).target_language;
+        let mut saved = TranslationEdits::default();
+        let invalid = TranslationEdit::new(&units[0], &language, "缺少占位符".into(), true);
+        saved.entries.insert(units[0].id.clone(), invalid.clone());
+        saved.save(&directory).unwrap();
+
+        let keys = ["1".to_owned(), "2".to_owned()];
+        assert_eq!(app.mark_reviewed(&id, &keys, true).await.unwrap(), 1);
+        assert_eq!(app.mark_reviewed(&id, &keys, false).await.unwrap(), 1);
+        let edits = TranslationEdits::load(&directory).unwrap();
+        assert_eq!(edits.entries["1"], invalid);
+        assert_eq!(edits.entries["2"].text, "再见");
+        assert!(!edits.entries["2"].reviewed);
+        assert_eq!(edits.entries["2"].origin(), TranslationOrigin::Automatic);
+    }
+
+    #[tokio::test]
     async fn failed_requests_keep_valid_translations_available_until_a_successful_request() {
         let (_root, app, id, units) = fixture().await;
         let failures: Vec<_> = units

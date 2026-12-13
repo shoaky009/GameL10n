@@ -22,14 +22,16 @@ impl Edit {
         store: &EditStore,
         language: &str,
         encoding: Option<FixedOutputEncoding>,
-        rows: impl IntoIterator<Item = (&'a TranslationUnit, &'a RowState)>,
+        rows: impl IntoIterator<Item = (&'a TranslationUnit, Option<&'a str>)>,
     ) -> Result<CommittedEdit, CoreError> {
         store.update(|saved| {
             let mut changes = EditChanges::default();
             let mut changed_text = None;
-            for (unit, base) in rows {
-                let mut row = base.clone();
-                row.read_edits(saved, unit, language, encoding);
+            for (unit, model) in rows {
+                // Read the latest edit under the store lock. A preview may still show an older one.
+                let previous = saved.find(unit, language);
+                let current = previous.map(|edit| edit.text.as_str()).or(model);
+                let origin = previous.map_or(TranslationOrigin::Automatic, TranslationEdit::origin);
                 let entry = match self {
                     Self::Save(text, reviewed) => {
                         if *reviewed && !validate_text(unit, text, encoding).is_empty() {
@@ -39,26 +41,26 @@ impl Edit {
                         }
                         let mut edit =
                             TranslationEdit::new(unit, language, text.clone(), *reviewed);
-                        if row.text() == Some(text) {
-                            edit.origin = row.origin();
+                        if current == Some(text) {
+                            edit.origin = origin;
                         }
-                        edit.retranslation_id = saved
-                            .find(unit, language)
-                            .and_then(|e| e.retranslation_id.clone());
+                        edit.retranslation_id = previous.and_then(|e| e.retranslation_id.clone());
                         Some(edit)
                     }
                     Self::Review(reviewed) => {
-                        let Some(text) = row.text() else { continue };
-                        if (*reviewed && !row.issues.is_empty())
-                            || (row.reviewed() == *reviewed && row.edit.is_some())
+                        let Some(text) = current else { continue };
+                        let valid = validate_text(unit, text, encoding).is_empty();
+                        let was_reviewed = valid && previous.is_some_and(|edit| edit.reviewed);
+                        if (*reviewed && !valid)
+                            || (previous.is_some() && was_reviewed == *reviewed)
                         {
                             continue;
                         }
-                        let mut edit = saved.find(unit, language).cloned().unwrap_or_else(|| {
+                        let mut edit = previous.cloned().unwrap_or_else(|| {
                             TranslationEdit::new(unit, language, text.into(), *reviewed)
                         });
                         edit.reviewed = *reviewed;
-                        edit.origin = row.origin();
+                        edit.origin = origin;
                         edit.is_generated = false;
                         edit.updated_at = gamel10n_translation::storage::now();
                         Some(edit)
@@ -70,9 +72,8 @@ impl Edit {
                             })?;
                         candidate.origin = TranslationOrigin::Automatic;
                         candidate.is_generated = false;
-                        candidate.retranslation_id = saved
-                            .find(unit, language)
-                            .and_then(|e| e.retranslation_id.clone());
+                        candidate.retranslation_id =
+                            previous.and_then(|e| e.retranslation_id.clone());
                         changes.candidates.insert(unit.id.clone(), None);
                         Some(candidate)
                     }
@@ -84,11 +85,8 @@ impl Edit {
                         None
                     }
                 };
-                let new_text = entry
-                    .as_ref()
-                    .map(|edit| edit.text.as_str())
-                    .or(row.model.as_deref());
-                if changed_text.is_none() && new_text != row.text() {
+                let new_text = entry.as_ref().map(|edit| edit.text.as_str()).or(model);
+                if changed_text.is_none() && new_text != current {
                     changed_text = Some(EditedText {
                         id: unit.id.clone(),
                         source: unit.source_text.clone(),
@@ -145,7 +143,9 @@ impl Application {
                     &wb.edits,
                     &wb.policy.target_language,
                     wb.fixed_output_encoding,
-                    indices.iter().map(|&i| (&units[i], wb.state(i))),
+                    indices
+                        .iter()
+                        .map(|&i| (&units[i], wb.state(i).model.as_deref())),
                 )?;
                 for i in indices {
                     wb.refresh_row(i, &units[i])?;

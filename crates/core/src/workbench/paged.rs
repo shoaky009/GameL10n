@@ -491,7 +491,8 @@ impl Application {
                 &store,
                 &s.policy.target_language,
                 s.pages.fixed_output_encoding,
-                rows.iter().map(|(_, unit, state)| (unit, state)),
+                rows.iter()
+                    .map(|(_, unit, state)| (unit, state.model.as_deref())),
             )?;
             store.read(|saved| {
                 for (i, unit, mut state) in rows {
