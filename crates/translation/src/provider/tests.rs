@@ -1,4 +1,10 @@
 use super::*;
+use super::{
+    protocol::{refusal_text, valid_tool_arguments},
+    translation::{build_json_batch_request, parse_extracted_terms},
+};
+use crate::text::ProtectedText;
+use std::borrow::Cow;
 
 pub(super) fn agent_tools() -> Vec<Value> {
     vec![
