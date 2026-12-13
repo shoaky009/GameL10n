@@ -2275,6 +2275,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_a_rate_limited_retry_keeps_the_batch_resumable() {
+        let server = mock_sequence(vec![
+            (429, json!({"error":"busy"})),
+            (200, chat_reply(r#"{"0":"你好"}"#)),
+        ]);
+        let providers = [local_provider(server.0)];
+        let directory = tempfile::tempdir().unwrap();
+        let engine = TranslationEngine::new(directory.path().into(), None);
+        let units = [unit("one", "hello")];
+        let policy = TranslationPolicy::default();
+        let options = TranslationOptions {
+            retry_uncertain_requests: false,
+            ..Default::default()
+        };
+        let task = TranslationTask {
+            id: Some(uuid::Uuid::new_v4()),
+            options: &options,
+        };
+        let cancel = CancellationToken::new();
+        let result = engine
+            .run_task(&units, &providers, &policy, task, &cancel, |progress| {
+                if progress.stage == "等待重试" {
+                    cancel.cancel();
+                }
+            })
+            .await;
+        assert!(matches!(result, Err(ExecutionError::Cancelled)));
+        assert_eq!(providers[0].request_count(), 1);
+        let resumed = engine
+            .run_task(
+                &units,
+                &providers,
+                &policy,
+                task,
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!((resumed.completed, resumed.failed), (1, 0));
+        assert_eq!(resumed.translations["one"], "你好");
+        assert_eq!(providers[0].request_count(), 2);
+        server.2.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn operational_failure_cancels_retry_delay_without_falling_back() {
         let server = mock_once(503, json!({"error":"unavailable"}));
         let providers = [

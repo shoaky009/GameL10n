@@ -371,6 +371,16 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
 
             match result {
                 None => {
+                    // The retry was cancelled before dispatch. Only a previous attempt
+                    // with an unknown outcome still needs a pending receipt.
+                    if !task.outcome_unknown {
+                        self.journal.pending.remove(&task.intent.request_key);
+                        if let Err(err) = self.save_journal() {
+                            stopping_error = Some(err);
+                            run_cancel.cancel();
+                            continue;
+                        }
+                    }
                     if self.cancellation.is_cancelled() {
                         stopping_error.get_or_insert(ExecutionError::Cancelled);
                     } else if !run_cancel.is_cancelled()
@@ -386,12 +396,6 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                                 run_cancel.cancel();
                             }
                         } else {
-                            self.journal.pending.remove(&task.intent.request_key);
-                            if let Err(err) = self.save_journal() {
-                                stopping_error = Some(err);
-                                run_cancel.cancel();
-                                continue;
-                            }
                             ready.push_front(ReadyBatch {
                                 providers: task.remaining_providers,
                                 groups: task.groups,
