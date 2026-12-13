@@ -99,9 +99,8 @@ impl Session {
         }
         if saved.entries.len() + saved.candidates.len() < self.pages.directory.blocks.len() {
             let keys = saved.entries.keys().chain(saved.candidates.keys());
-            let keys: Vec<_> = keys.cloned().collect();
             let mut cursor = RowCursor::default();
-            for (i, _) in self.positions(&keys, false)? {
+            for (i, _) in self.positions(keys, false)? {
                 let (unit, mut state) = cursor.take(&mut self.pages, i)?;
                 self.apply_edit(i, &unit, &mut state, saved);
             }
@@ -151,16 +150,18 @@ impl Session {
         }
         old.replace(status, &mut self.summary);
     }
-    fn positions(
+    fn positions<'a>(
         &mut self,
-        keys: &[String],
+        keys: impl Iterator<Item = &'a String>,
         strict: bool,
     ) -> Result<Vec<(usize, usize)>, CoreError> {
         // A sparse selection needs a few seeks. A dense selection is cheaper to resolve in a single pass.
         let mut result = Vec::new();
         let mut wanted = HashMap::new();
-        for (order, key) in keys.iter().enumerate() {
-            wanted.entry(key.as_str()).or_insert(order);
+        let mut requested = 0;
+        for key in keys {
+            wanted.entry(key.as_str()).or_insert(requested);
+            requested += 1;
         }
         if !wanted.is_empty() && wanted.len() >= self.pages.directory.blocks.len() {
             for p in 0..self.pages.directory.blocks.len() {
@@ -183,7 +184,7 @@ impl Session {
             }
             result.sort_unstable();
         }
-        if strict && result.len() != keys.len() {
+        if strict && result.len() != requested {
             return Err(CoreError::InvalidData(
                 "文本选区已失效，请重新选择。".into(),
             ));
@@ -480,7 +481,7 @@ impl Application {
     ) -> Result<Option<(editing::CommittedEdit, WorkbenchSummary)>, CoreError> {
         self.paged(id, project, move |s| {
             let mut rows = Vec::with_capacity(keys.len());
-            let positions = s.positions(&keys, true)?;
+            let positions = s.positions(keys.iter(), true)?;
             let mut cursor = RowCursor::default();
             for (i, _) in positions {
                 let (unit, state) = cursor.take(&mut s.pages, i)?;
@@ -513,7 +514,7 @@ impl Application {
         strict: bool,
     ) -> Result<Option<Vec<String>>, CoreError> {
         self.paged(id, project, move |s| {
-            let mut positions = s.positions(&keys, strict)?;
+            let mut positions = s.positions(keys.iter(), strict)?;
             // A failed lookup can be retried after rebuilding the index.
             if positions.len() == keys.len() {
                 return Ok(std::mem::take(&mut keys));
