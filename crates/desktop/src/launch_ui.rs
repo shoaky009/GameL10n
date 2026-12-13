@@ -27,64 +27,68 @@ pub fn method_at(index: i32) -> Result<LaunchMethod, CoreError> {
         .ok_or_else(|| CoreError::InvalidData("请选择启动方式。".into()))
 }
 
-pub async fn refresh(ctx: &Context, id: &str, edit: bool) -> Result<(), CoreError> {
-    let view = ctx
-        .app()
-        .await
-        .launch_view(id)
-        .await
-        .unwrap_or_else(|error| {
-            let mut view = LaunchView::default();
-            view.reason = error.to_string();
-            view
+pub async fn load(host: &gamel10n_core::Application, id: &str) -> LaunchView {
+    host.launch_view(id).await.unwrap_or_else(|error| {
+        let mut view = LaunchView::default();
+        view.reason = error.to_string();
+        view
+    })
+}
+
+pub fn apply(app: &App<'_>, view: LaunchView, edit: bool) {
+    let summary = view
+        .configuration
+        .as_ref()
+        .map(|configuration| {
+            format!(
+                "{} · {} · {}",
+                view.source,
+                configuration.executable,
+                view.method.label()
+            )
+        })
+        .unwrap_or_else(|| "尚未设置启动程序".into());
+    app.set_launch_summary(summary.into());
+    app.set_has_launch_path(
+        view.configuration
+            .as_ref()
+            .is_some_and(|configuration| !configuration.executable.trim().is_empty()),
+    );
+    app.set_launch_can_run(view.can_launch);
+    app.set_project_launch_method(view.project_method.map_or(0, |m| 1 + method_index(m)));
+    if edit || app.get_modal() != modal::LAUNCH {
+        app.set_launch_revision(view.revision.into());
+        app.set_launch_conflict_revision("".into());
+        app.set_launch_conflict_action("".into());
+        let configuration = view.configuration.unwrap_or_default();
+        app.set_launch_executable(configuration.executable.into());
+        app.set_launch_arguments(configuration.arguments.into());
+        app.set_launch_directory(if configuration.working_directory == GAME_ROOT_DIR {
+            "".into()
+        } else {
+            configuration.working_directory.into()
         });
+        app.set_launch_reason(view.reason.into());
+        app.set_launch_candidates(ModelRc::new(VecModel::from(
+            view.candidates
+                .into_iter()
+                .map(Into::into)
+                .collect::<Vec<_>>(),
+        )));
+        app.set_launch_candidate_index(NO_SELECTION);
+    }
+}
+
+pub async fn refresh(ctx: &Context, id: &str, edit: bool) -> Result<(), CoreError> {
+    let host = ctx.app().await;
+    let view = load(&host, id).await;
     let id = id.to_owned();
     ctx.update(move |ui| {
         let app = ui.global::<App>();
         if app.get_project_id().as_str() != id {
             return;
         }
-        let summary = view
-            .configuration
-            .as_ref()
-            .map(|configuration| {
-                format!(
-                    "{} · {} · {}",
-                    view.source,
-                    configuration.executable,
-                    view.method.label()
-                )
-            })
-            .unwrap_or_else(|| "尚未设置启动程序".into());
-        app.set_launch_summary(summary.into());
-        app.set_has_launch_path(
-            view.configuration
-                .as_ref()
-                .is_some_and(|configuration| !configuration.executable.trim().is_empty()),
-        );
-        app.set_launch_can_run(view.can_launch);
-        app.set_project_launch_method(view.project_method.map_or(0, |m| 1 + method_index(m)));
-        if edit || app.get_modal() != modal::LAUNCH {
-            app.set_launch_revision(view.revision.into());
-            app.set_launch_conflict_revision("".into());
-            app.set_launch_conflict_action("".into());
-            let configuration = view.configuration.unwrap_or_default();
-            app.set_launch_executable(configuration.executable.into());
-            app.set_launch_arguments(configuration.arguments.into());
-            app.set_launch_directory(if configuration.working_directory == GAME_ROOT_DIR {
-                "".into()
-            } else {
-                configuration.working_directory.into()
-            });
-            app.set_launch_reason(view.reason.into());
-            app.set_launch_candidates(ModelRc::new(VecModel::from(
-                view.candidates
-                    .into_iter()
-                    .map(Into::into)
-                    .collect::<Vec<_>>(),
-            )));
-            app.set_launch_candidate_index(NO_SELECTION);
-        }
+        apply(&app, view, edit);
     });
     Ok(())
 }

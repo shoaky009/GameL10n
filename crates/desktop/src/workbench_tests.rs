@@ -1485,6 +1485,218 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
             invoke_action(&ui, &ctx, "project", &other_project.id).await;
         }
 
+        // Switching between two recognized projects must swap atomically without flashing
+        // the loading activity banner, the primary recognition button state, empty workbench
+        // rows, or unready settings.
+        {
+            use gamel10n_core::GameProject;
+            use gamel10n_translation::files::read_json;
+
+            let host = ctx.app().await;
+            let ready_a_dir = root.path().join("ready-game-a");
+            let ready_b_dir = root.path().join("ready-game-b");
+            std::fs::create_dir(&ready_a_dir).unwrap();
+            std::fs::create_dir(&ready_b_dir).unwrap();
+            let ready_a = host.add_project(&ready_a_dir).await.unwrap();
+            let ready_b = host.add_project(&ready_b_dir).await.unwrap();
+            for (proj, dir, prefix) in [
+                (&ready_a, &ready_a_dir, "Alpha"),
+                (&ready_b, &ready_b_dir, "Beta"),
+            ] {
+                let proj_dir = host.project_directory(&proj.id).unwrap();
+                let mut meta: GameProject = read_json(&proj_dir.join("game.json")).unwrap();
+                meta.extra.insert(
+                    "analysis".into(),
+                    serde_json::json!({
+                        "unitCount": 2,
+                        "format": "test",
+                        "engineId": "fixture",
+                        "adapterId": "fixture",
+                        "adapterVersion": "1.0.0"
+                    }),
+                );
+                write_json(&proj_dir.join("game.json"), &meta).unwrap();
+                write_json(
+                    &proj_dir.join("extraction/native.json"),
+                    &StoredAnalysis {
+                        schema_version: 1,
+                        coverage_pending: false,
+                        format: "test".into(),
+                        source_directory: dir.clone(),
+                        resource_files: vec!["script.txt".into()],
+                        source_hashes: BTreeMap::new(),
+                        extraction: ExtractionResult {
+                            units: vec![
+                                TranslationUnit {
+                                    id: format!("{prefix}-1"),
+                                    resource_path: "script.txt".into(),
+                                    locator: "0".into(),
+                                    source_text: format!("{prefix} line 1"),
+                                    context: String::new(),
+                                    speaker: None,
+                                    kind: "dialogue".into(),
+                                    protected_tokens: None,
+                                    shared_text_group: None,
+                                },
+                                TranslationUnit {
+                                    id: format!("{prefix}-2"),
+                                    resource_path: "script.txt".into(),
+                                    locator: "1".into(),
+                                    source_text: format!("{prefix} line 2"),
+                                    context: String::new(),
+                                    speaker: None,
+                                    kind: "dialogue".into(),
+                                    protected_tokens: None,
+                                    shared_text_group: None,
+                                },
+                            ],
+                            warnings: Vec::new(),
+                        },
+                        adapter: None,
+                        probe: None,
+                        fixed_output_encoding: None,
+                    },
+                )
+                .unwrap();
+            }
+
+            async fn switch_and_sample(
+                ui: &MainWindow,
+                ctx: &Context,
+                target_id: &str,
+                check: impl Fn(&App<'_>),
+            ) {
+                let app = ui.global::<App>();
+                app.invoke_action("project".into(), target_id.into());
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        check(&app);
+                        if ctx.active_actions.load(Ordering::Acquire) == 0 {
+                            let (tx, rx) = oneshot::channel();
+                            slint::invoke_from_event_loop(move || {
+                                let _ = tx.send(());
+                            })
+                            .unwrap();
+                            rx.await.unwrap();
+                            check(&app);
+                            if ctx.active_actions.load(Ordering::Acquire) == 0 {
+                                break;
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                assert!(app.get_error().is_empty(), "switch failed: {}", app.get_error());
+            }
+
+            // 1. Recognition tab: never flashes loading banner, never drops recognition_ready
+            //    (so "重新识别…" never turns primary blue), and keeps name/path/id in sync.
+            invoke_action(&ui, &ctx, "tab", &project_tab::RECOGNITION.to_string()).await;
+            invoke_action(&ui, &ctx, "project", &ready_a.id).await;
+            assert!(app.get_recognition_ready());
+            assert!(app.get_activity().is_empty());
+            switch_and_sample(&ui, &ctx, &ready_b.id, |a| {
+                assert!(
+                    a.get_activity().is_empty(),
+                    "fast switch flashed activity: {:?}",
+                    a.get_activity()
+                );
+                assert!(
+                    a.get_recognition_ready(),
+                    "switching between recognized projects dropped recognition_ready"
+                );
+                assert!(!a.get_project_path().is_empty());
+                if a.get_project_id().as_str() == ready_a.id {
+                    assert_eq!(a.get_project_name().as_str(), ready_a.name);
+                } else {
+                    assert_eq!(a.get_project_id().as_str(), ready_b.id);
+                    assert_eq!(a.get_project_name().as_str(), ready_b.name);
+                }
+            })
+            .await;
+            assert_eq!(app.get_project_id().as_str(), ready_b.id);
+            assert!(app.get_recognition_ready());
+            assert!(app.get_settings_ready());
+
+            // 2. Workbench tab: preloads rows and editor atomically without flashing empty/loading.
+            invoke_action(&ui, &ctx, "tab", &project_tab::WORKBENCH.to_string()).await;
+            assert_eq!(app.get_texts().row_count(), 2);
+            switch_and_sample(&ui, &ctx, &ready_a.id, |a| {
+                assert!(a.get_activity().is_empty());
+                assert!(!a.get_loading(), "workbench switch flashed loading state");
+                assert!(
+                    a.get_texts().row_count() > 0,
+                    "workbench switch flashed empty text list"
+                );
+            })
+            .await;
+            assert_eq!(app.get_project_id().as_str(), ready_a.id);
+            assert_eq!(app.get_texts().row_count(), 2);
+            assert_eq!(app.get_editor_id().as_str(), "Alpha-1");
+
+            // 3. Settings tab: settings-ready never drops to false across project switch.
+            invoke_action(&ui, &ctx, "tab", &project_tab::SETTINGS.to_string()).await;
+            assert!(app.get_settings_ready());
+            switch_and_sample(&ui, &ctx, &ready_b.id, |a| {
+                assert!(a.get_activity().is_empty());
+                assert!(a.get_settings_ready(), "settings tab flashed unready");
+            })
+            .await;
+            assert_eq!(app.get_project_id().as_str(), ready_b.id);
+            assert!(app.get_settings_ready());
+
+            // 4. Delayed loading fallback: fast disarm never shows activity; slow load shows
+            //    activity without touching recognition_ready and clears it on abort/drop.
+            let view_rev = ctx.generation.load(Ordering::SeqCst);
+            let edit_rev = ctx.edit_generation.load(Ordering::SeqCst);
+            let fast_notice = crate::project_ui::DelayedProjectLoading::start_after(
+                &ctx,
+                &ready_b.id,
+                view_rev,
+                edit_rev,
+                Duration::from_millis(40),
+            );
+            fast_notice.disarm();
+            drop(fast_notice);
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let (tx, rx) = oneshot::channel();
+            slint::invoke_from_event_loop(move || {
+                let _ = tx.send(());
+            })
+            .unwrap();
+            rx.await.unwrap();
+            assert!(app.get_activity().is_empty());
+
+            let slow_notice = crate::project_ui::DelayedProjectLoading::start_after(
+                &ctx,
+                &ready_b.id,
+                view_rev,
+                edit_rev,
+                Duration::from_millis(15),
+            );
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while app.get_activity().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(app.get_activity().as_str(), "正在读取保存的项目状态…");
+            assert!(app.get_recognition_ready());
+            drop(slow_notice);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !app.get_activity().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+
+            invoke_action(&ui, &ctx, "project", &other_project.id).await;
+        }
+
         assert_eq!(app.get_project_id().as_str(), other_project.id);
         invoke_action(&ui, &ctx, "remove", "").await;
         assert!(app.get_project_files_path().is_empty());

@@ -8,7 +8,9 @@ use crate::{
 use gamel10n_core::{
     Application, CoreError, DEFAULT_PAGE_SIZE as PAGE_SIZE,
     settings::project_settings_keys,
-    workbench::{FILTER_ALL, WorkbenchFilter, WorkbenchRow, WorkbenchKind, parse_terminology},
+    workbench::{
+        FILTER_ALL, WorkbenchFilter, WorkbenchKind, WorkbenchPage, WorkbenchRow, parse_terminology,
+    },
 };
 use gamel10n_translation::{
     execution::{RETRANSLATION_ID_HEX_LEN, TranslationOptions},
@@ -416,20 +418,17 @@ fn validation_message(row: &WorkbenchRow) -> String {
     message
 }
 
-async fn render_editor(ctx: &Context, input: &UiInput, editor_id: &str) -> Result<(), CoreError> {
-    render_editor_from(ctx, input, &input.editor_id, editor_id).await
+struct EditorSnapshot {
+    row: WorkbenchRow,
+    context: String,
+    terms: Vec<(String, String)>,
 }
 
-async fn render_editor_from(
-    ctx: &Context,
-    input: &UiInput,
-    previous_editor: &str,
+async fn load_editor_snapshot(
+    app: &Application,
+    id: &str,
     editor_id: &str,
-) -> Result<(), CoreError> {
-    let id = &input.project_id;
-    let revision = input.editor_revision;
-    let view_revision = input.view_revision;
-    let app = ctx.app().await;
+) -> Result<EditorSnapshot, CoreError> {
     let row = app.workbench_row(id, editor_id).await?;
     let mut context = app.workbench_context(id, editor_id).await?;
     let project = app.open_project(id).await?;
@@ -447,6 +446,252 @@ async fn render_editor_from(
         .into_iter()
         .filter(|(source, _)| row.unit.contains_term(source))
         .collect();
+    Ok(EditorSnapshot {
+        row,
+        context,
+        terms,
+    })
+}
+
+fn apply_editor_snapshot(
+    a: &App<'_>,
+    saved: &mut crate::UiSession,
+    id: &str,
+    snapshot: EditorSnapshot,
+) {
+    let row = snapshot.row;
+    let validation = validation_message(&row);
+    let has_issues = row.failure.is_some() || !row.issues.is_empty();
+    let status = if row.text.is_some() {
+        EDITOR_STATUS_SAVED
+    } else {
+        ""
+    };
+    a.set_editor_location(
+        format!(
+            "{}\n位置：{} · {}",
+            row.unit.resource_path, row.unit.locator, row.unit.kind
+        )
+        .into(),
+    );
+    let view = saved.workbench_views.entry(id.to_owned()).or_default();
+    let scroll = if view.active_text_id == row.unit.id {
+        view.editor_scroll_y
+    } else {
+        0.0
+    };
+    view.active_text_id = row.unit.id.clone();
+    view.editor_scroll_y = scroll;
+    a.set_editor_scroll_y(scroll);
+    a.set_editor_origin(origin_code(&row));
+    a.set_editor_invalid(!row.issues.is_empty());
+    a.set_editor_source(row.unit.source_text.into());
+    a.set_editor_speaker(row.unit.speaker.unwrap_or_default().into());
+    a.set_editor_context(snapshot.context.into());
+    a.set_editor_text(row.text.unwrap_or_default().into());
+    a.set_editor_draft(row.model_text.unwrap_or_default().into());
+    a.set_editor_status(status.into());
+    a.set_editor_validation(validation.into());
+    a.set_editor_has_issues(has_issues);
+    a.set_editor_reviewed(row.reviewed);
+    a.set_editor_dirty(false);
+    a.set_editor_id(row.unit.id.into());
+    a.set_candidate(row.candidate.unwrap_or_default().into());
+    a.set_terms(ModelRc::new(VecModel::from(
+        snapshot
+            .terms
+            .into_iter()
+            .map(|(source, target)| TermRow {
+                source: source.into(),
+                target: target.into(),
+            })
+            .collect::<Vec<_>>(),
+    )));
+}
+
+pub struct PreloadedWorkbench {
+    selection: Arc<Vec<String>>,
+    page: WorkbenchPage,
+    resource: String,
+    scroll_y: f32,
+    editor: Option<EditorSnapshot>,
+}
+
+pub async fn preload_for_project(
+    ctx: &Context,
+    id: &str,
+    view: &WorkbenchView,
+    view_revision: u64,
+    editor_revision: u64,
+) -> Result<Option<PreloadedWorkbench>, CoreError> {
+    let is_current = || {
+        ctx.generation.load(Ordering::SeqCst) == view_revision
+            && ctx.edit_generation.load(Ordering::SeqCst) == editor_revision
+            && ctx.is_requested_project(id)
+    };
+    if id.is_empty() || !is_current() {
+        return Ok(None);
+    }
+    let _read = TEXT_READS.lock().await;
+    if !is_current() {
+        return Ok(None);
+    }
+    let host = ctx.app().await;
+    let selection = Arc::new(host.load_text_selection(id).await?);
+    if !is_current() {
+        return Ok(None);
+    }
+    let options = WorkbenchFilter {
+        query: view.query.clone(),
+        status: if view.status.is_empty() {
+            FILTER_ALL.into()
+        } else {
+            view.status.clone()
+        },
+        kind: if view.kind.is_empty() {
+            FILTER_ALL.into()
+        } else {
+            view.kind.clone()
+        },
+        resource_path: (!view.resource.is_empty()).then(|| view.resource.clone()),
+        selected_ids: view.only_selected.then(|| selection.to_vec()),
+        ..Default::default()
+    };
+    let generation = ctx.generation.clone();
+    let view_current = move || generation.load(Ordering::SeqCst) == view_revision;
+    let mut page = host
+        .workbench_page_while(id, &options, view.offset, PAGE_SIZE, view_current.clone())
+        .await?;
+    if !is_current() {
+        return Ok(None);
+    }
+    if page.rows.is_empty() && page.total > 0 && view.offset > 0 {
+        page = host
+            .workbench_page_while(
+                id,
+                &options,
+                (page.total - 1) / PAGE_SIZE * PAGE_SIZE,
+                PAGE_SIZE,
+                view_current,
+            )
+            .await?;
+        if !is_current() {
+            return Ok(None);
+        }
+    }
+    let first = page
+        .rows
+        .iter()
+        .find(|row| row.unit.id == view.active_text_id)
+        .or_else(|| page.rows.first())
+        .map(|row| row.unit.id.clone());
+    let editor = if let Some(editor_id) = first {
+        let snapshot = load_editor_snapshot(&host, id, &editor_id).await?;
+        if !is_current() {
+            return Ok(None);
+        }
+        Some(snapshot)
+    } else {
+        None
+    };
+    let scroll_y = if view.offset != page.offset {
+        0.0
+    } else {
+        view.text_scroll_y
+    };
+    Ok(Some(PreloadedWorkbench {
+        selection,
+        page,
+        resource: view.resource.clone(),
+        scroll_y,
+        editor,
+    }))
+}
+
+pub fn apply_preloaded(
+    a: &App<'_>,
+    saved: &mut crate::UiSession,
+    id: &str,
+    preloaded: PreloadedWorkbench,
+) {
+    saved
+        .text_selection
+        .insert(id.to_owned(), preloaded.selection.clone());
+    let selected: HashSet<&str> = preloaded.selection.iter().map(String::as_str).collect();
+    let page = preloaded.page;
+    let rows = page
+        .rows
+        .into_iter()
+        .map(|row| {
+            let metadata = row_metadata(&row);
+            TextRow {
+                origin: origin_code(&row),
+                reviewed: row.reviewed,
+                invalid: !row.issues.is_empty(),
+                failed: row.failure.is_some(),
+                candidate: row.candidate.is_some(),
+                id: row.unit.id.as_str().into(),
+                location: format!("{} · {}", row.unit.resource_path, row.unit.locator).into(),
+                source: row.unit.source_text.into(),
+                translation: row.text.unwrap_or_default().into(),
+                metadata,
+                selected: selected.contains(row.unit.id.as_str()),
+            }
+        })
+        .collect::<Vec<_>>();
+    let row_count = rows.len();
+    a.set_shown(row_count as i32);
+    a.set_text_total(page.total.min(i32::MAX as usize) as i32);
+    a.set_offset(page.offset.min(i32::MAX as usize) as i32);
+    a.set_selected_texts(selected.len() as i32);
+    a.set_texts(ModelRc::new(VecModel::from(rows)));
+    let resource_index = page
+        .resources
+        .iter()
+        .position(|path| *path == preloaded.resource)
+        .map_or(0, |index| index + 1);
+    let mut resources = vec![ALL_RESOURCES_LABEL.into()];
+    resources.extend(page.resources.into_iter().map(Into::into));
+    a.set_resources(ModelRc::new(VecModel::from(resources)));
+    a.set_resource_filter(resource_index as i32);
+    a.set_text_scroll_y(preloaded.scroll_y);
+    let view = saved.workbench_views.entry(id.to_owned()).or_default();
+    view.offset = page.offset;
+    view.text_scroll_y = preloaded.scroll_y;
+    a.set_counts(
+        format!(
+            "{} 条 · 已译 {} · 已校对 {} · 格式问题 {} · 翻译失败 {}",
+            page.summary.total,
+            page.summary.translated,
+            page.summary.reviewed,
+            page.summary.invalid,
+            page.summary.failed
+        )
+        .into(),
+    );
+    if let Some(editor) = preloaded.editor {
+        apply_editor_snapshot(a, saved, id, editor);
+    } else {
+        clear_editor(a);
+    }
+    a.set_loading(false);
+}
+
+async fn render_editor(ctx: &Context, input: &UiInput, editor_id: &str) -> Result<(), CoreError> {
+    render_editor_from(ctx, input, &input.editor_id, editor_id).await
+}
+
+async fn render_editor_from(
+    ctx: &Context,
+    input: &UiInput,
+    previous_editor: &str,
+    editor_id: &str,
+) -> Result<(), CoreError> {
+    let id = &input.project_id;
+    let revision = input.editor_revision;
+    let view_revision = input.view_revision;
+    let app = ctx.app().await;
+    let snapshot = load_editor_snapshot(&app, id, editor_id).await?;
     let id = id.to_owned();
     let generation = ctx.edit_generation.clone();
     let view_generation = ctx.generation.clone();
@@ -460,59 +705,13 @@ async fn render_editor_from(
             || a.get_page() != page::PROJECT
             || a.get_tab() != project_tab::WORKBENCH
             || a.get_editor_id().as_str() != previous_editor
-                && a.get_editor_id().as_str() != row.unit.id
+                && a.get_editor_id().as_str() != snapshot.row.unit.id
             || a.get_editor_dirty()
         {
             return;
         }
-        let validation = validation_message(&row);
-        let has_issues = row.failure.is_some() || !row.issues.is_empty();
-        let status = if row.text.is_some() {
-            EDITOR_STATUS_SAVED
-        } else {
-            ""
-        };
-        a.set_editor_location(
-            format!(
-                "{}\n位置：{} · {}",
-                row.unit.resource_path, row.unit.locator, row.unit.kind
-            )
-            .into(),
-        );
         let mut saved = session.lock().unwrap_or_else(|error| error.into_inner());
-        let view = saved.workbench_views.entry(id.clone()).or_default();
-        let scroll = if view.active_text_id == row.unit.id {
-            view.editor_scroll_y
-        } else {
-            0.0
-        };
-        view.active_text_id = row.unit.id.clone();
-        view.editor_scroll_y = scroll;
-        a.set_editor_scroll_y(scroll);
-        drop(saved);
-        a.set_editor_origin(origin_code(&row));
-        a.set_editor_invalid(!row.issues.is_empty());
-        a.set_editor_source(row.unit.source_text.into());
-        a.set_editor_speaker(row.unit.speaker.unwrap_or_default().into());
-        a.set_editor_context(context.into());
-        a.set_editor_text(row.text.unwrap_or_default().into());
-        a.set_editor_draft(row.model_text.unwrap_or_default().into());
-        a.set_editor_status(status.into());
-        a.set_editor_validation(validation.into());
-        a.set_editor_has_issues(has_issues);
-        a.set_editor_reviewed(row.reviewed);
-        a.set_editor_dirty(false);
-        a.set_editor_id(row.unit.id.into());
-        a.set_candidate(row.candidate.unwrap_or_default().into());
-        a.set_terms(ModelRc::new(VecModel::from(
-            terms
-                .into_iter()
-                .map(|(source, target)| TermRow {
-                    source: source.into(),
-                    target: target.into(),
-                })
-                .collect::<Vec<_>>(),
-        )));
+        apply_editor_snapshot(&a, &mut saved, &id, snapshot);
     });
     Ok(())
 }

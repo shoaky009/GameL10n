@@ -174,28 +174,49 @@ fn draft_matches(ui: &crate::view::MainWindow, input: &UiInput) -> bool {
         && app.get_api_concurrency() == input.api_concurrency
 }
 
-pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), CoreError> {
-    let root_generation = ctx.root_generation.clone();
-    let epoch = root_generation.load(std::sync::atomic::Ordering::Relaxed);
-    let host = ctx.app().await;
-    let settings = host.settings().await?;
-    let project = if let Some(id) = project_id {
-        Some(host.open_project(id).await?)
-    } else {
-        None
-    };
-    let api_summary = if let Some(id) = project_id {
-        Some(host.task_api_summary(id).await?)
-    } else {
-        None
-    };
-    let ps = project.map(|p| p.settings).unwrap_or_default();
+pub struct SettingsSnapshot {
+    epoch: u64,
+    project_id: Option<String>,
+    apis: Vec<NamedRow>,
+    names: Vec<slint::SharedString>,
+    repair_names: Vec<slint::SharedString>,
+    chain: Vec<NamedRow>,
+    primary_count: usize,
+    primary_concurrency: usize,
+    inherited: bool,
+    available_apis: Vec<NamedRow>,
+    available_names: Vec<slint::SharedString>,
+    analysis_index: i32,
+    repair_index: i32,
+    api_summary: Option<String>,
+    budget: String,
+    concurrency: i32,
+    isolate_llm_execution: bool,
+    default_launch_method: i32,
+    locale_emulator_path: String,
+    language: String,
+    style: String,
+    terminology: Value,
+    terminology_count: usize,
+    has_json_batch_api: bool,
+    batch_size: i32,
+}
+
+pub fn build_snapshot(
+    epoch: u64,
+    settings: &GlobalSettings,
+    project_id: Option<&str>,
+    project_settings: Option<&Value>,
+    api_summary: Option<String>,
+) -> SettingsSnapshot {
+    let default_ps = Value::Null;
+    let ps = project_settings.unwrap_or(&default_ps);
     let config = &settings.api_configuration;
     let analysis = ps
         .get(project_settings_keys::ANALYSIS_PROFILE_ID)
         .and_then(Value::as_str)
         .or(config.analysis_profile_id.as_deref());
-    let index = config
+    let analysis_index = config
         .profiles
         .iter()
         .position(|p| Some(p.id.as_str()) == analysis)
@@ -213,7 +234,7 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
         .position(|p| Some(p.id.as_str()) == repair)
         .map(|i| i as i32 + 1)
         .unwrap_or(0);
-    let (ids, primary_count) = config.project_translation_groups(&ps);
+    let (ids, primary_count) = config.project_translation_groups(ps);
     let inherited = project_id.is_some()
         && !ps[project_settings_keys::TRANSLATION_PROFILE_IDS].is_array()
         && !ps[project_settings_keys::TRANSLATION_PROFILE_ID].is_string();
@@ -224,7 +245,7 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
             .find(|profile| profile.id == *profile_id)
             .is_some_and(|profile| profile.translation_format != FORMAT_PLAIN_TEXT)
     });
-    let chain = chain_rows(&settings, &ids);
+    let chain = chain_rows(settings, &ids);
     let primary_concurrency: usize = ids[..primary_count]
         .iter()
         .filter_map(|id| config.profiles.iter().find(|profile| profile.id == *id))
@@ -275,103 +296,152 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
         .cloned()
         .collect();
     let available_names: Vec<_> = available_apis.iter().map(|row| row.name.clone()).collect();
-    let project_id = project_id.map(str::to_owned);
+    let terminology = ps[project_settings_keys::TERMINOLOGY].clone();
+    let terminology_count = gamel10n_core::workbench::parse_terminology(&terminology).len();
+    SettingsSnapshot {
+        epoch,
+        project_id: project_id.map(str::to_owned),
+        apis,
+        names,
+        repair_names,
+        chain,
+        primary_count,
+        primary_concurrency,
+        inherited,
+        available_apis,
+        available_names,
+        analysis_index,
+        repair_index,
+        api_summary,
+        budget: ps
+            .get(project_settings_keys::ADAPTATION_TOKEN_BUDGET)
+            .and_then(Value::as_u64)
+            .unwrap_or(settings.adaptation_token_budget)
+            .to_string(),
+        concurrency: settings.maximum_translations as i32,
+        isolate_llm_execution: cfg!(windows) && settings.isolate_llm_execution,
+        default_launch_method: crate::launch_ui::method_index(settings.game_launch.default_method),
+        locale_emulator_path: settings
+            .game_launch
+            .locale_emulator_path
+            .display()
+            .to_string(),
+        language: ps
+            .get(project_settings_keys::TARGET_LANGUAGE)
+            .and_then(Value::as_str)
+            .unwrap_or(DEFAULT_TARGET_LANGUAGE)
+            .to_owned(),
+        style: ps
+            .get(project_settings_keys::STYLE)
+            .and_then(Value::as_str)
+            .unwrap_or(DEFAULT_TRANSLATION_STYLE)
+            .to_owned(),
+        terminology,
+        terminology_count,
+        has_json_batch_api,
+        batch_size: ps
+            .get(project_settings_keys::BATCH_SIZE)
+            .and_then(Value::as_i64)
+            .unwrap_or(TranslationOptions::DEFAULT_BATCH_SIZE as i64) as i32,
+    }
+}
+
+pub fn apply(ctx: &Context, a: &App<'_>, snapshot: SettingsSnapshot) {
+    if ctx
+        .root_generation
+        .load(std::sync::atomic::Ordering::Relaxed)
+        != snapshot.epoch
+        || a.get_settings_project_id().as_str() != snapshot.project_id.as_deref().unwrap_or("")
+    {
+        return;
+    }
+    a.set_loaded_settings_project_id(a.get_settings_project_id());
+    a.set_settings_loaded(true);
+    a.set_apis(ModelRc::new(VecModel::from(snapshot.apis)));
+    a.set_api_names(ModelRc::new(VecModel::from(snapshot.names)));
+    a.set_repair_api_names(ModelRc::new(VecModel::from(snapshot.repair_names)));
+    let previous_index = a.get_chain_index().max(0) as usize;
+    let previous_primary = a.get_primary_chain();
+    let previous_fallback = a.get_fallback_chain();
+    let selected_api = if previous_index < previous_primary.row_count() {
+        previous_primary.row_data(previous_index)
+    } else {
+        previous_fallback.row_data(previous_index - previous_primary.row_count())
+    };
+    let chain_index = selected_api
+        .and_then(|api| snapshot.chain.iter().position(|row| row.id == api.id))
+        .unwrap_or(previous_index);
+    a.set_chain_index((chain_index as i32).min(snapshot.chain.len() as i32 - 1));
+    let mut primary = snapshot.chain;
+    let fallback = primary.split_off(snapshot.primary_count);
+    a.set_primary_chain(ModelRc::new(VecModel::from(primary)));
+    a.set_fallback_chain(ModelRc::new(VecModel::from(fallback)));
+    a.set_primary_concurrency(snapshot.primary_concurrency as i32);
+    a.set_translation_api_inherited(snapshot.inherited);
+    a.set_available_translation_apis(ModelRc::new(VecModel::from(snapshot.available_apis)));
+    a.set_available_translation_api_names(ModelRc::new(VecModel::from(snapshot.available_names)));
+    a.set_analysis_index(snapshot.analysis_index);
+    a.set_loaded_analysis_index(snapshot.analysis_index);
+    a.set_repair_index(snapshot.repair_index);
+    a.set_loaded_repair_index(snapshot.repair_index);
+    if !a.get_busy()
+        && let Some(api_summary) = snapshot.api_summary
+    {
+        a.set_task_api_summary(api_summary.into());
+    }
+    a.set_candidate_api_index(if a.get_available_translation_apis().row_count() == 0 {
+        NO_SELECTION
+    } else {
+        0
+    });
+    a.set_budget(snapshot.budget.into());
+    a.set_loaded_budget(a.get_budget());
+    a.set_concurrency(snapshot.concurrency);
+    a.set_isolation_supported(cfg!(windows));
+    a.set_isolate_llm_execution(snapshot.isolate_llm_execution);
+    let mut methods: Vec<slint::SharedString> = crate::launch_ui::METHODS
+        .iter()
+        .map(|m| m.label().into())
+        .collect();
+    a.set_launch_methods(ModelRc::new(VecModel::from(methods.clone())));
+    methods.insert(0, "跟随全局设置".into());
+    a.set_project_launch_methods(ModelRc::new(VecModel::from(methods)));
+    a.set_default_launch_method(snapshot.default_launch_method);
+    a.set_locale_emulator_path(snapshot.locale_emulator_path.into());
+    a.set_language(snapshot.language.into());
+    a.set_style(snapshot.style.into());
+    crate::terminology_ui::load_terminology(a, &snapshot.terminology, snapshot.terminology_count);
+    a.set_has_json_batch_api(snapshot.has_json_batch_api);
+    a.set_batch_size(snapshot.batch_size);
+}
+
+pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), CoreError> {
+    let epoch = ctx
+        .root_generation
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let host = ctx.app().await;
+    let settings = host.settings().await?;
+    let project = if let Some(id) = project_id {
+        Some(host.open_project(id).await?)
+    } else {
+        None
+    };
+    let api_summary = if let Some(id) = project_id {
+        Some(host.task_api_summary(id).await?)
+    } else {
+        None
+    };
+    let snapshot = build_snapshot(
+        epoch,
+        &settings,
+        project_id,
+        project.as_ref().map(|p| &p.settings),
+        api_summary,
+    );
+    let ctx_apply = ctx.clone();
     ctx.update(move |ui| {
         let a = ui.global::<App>();
-        if root_generation.load(std::sync::atomic::Ordering::Relaxed) != epoch
-            || a.get_settings_project_id().as_str() != project_id.as_deref().unwrap_or("")
-        {
-            return;
-        }
-        a.set_loaded_settings_project_id(a.get_settings_project_id());
-        a.set_settings_loaded(true);
-        a.set_apis(ModelRc::new(VecModel::from(apis)));
-        a.set_api_names(ModelRc::new(VecModel::from(names)));
-        a.set_repair_api_names(ModelRc::new(VecModel::from(repair_names)));
-        let previous_index = a.get_chain_index().max(0) as usize;
-        let previous_primary = a.get_primary_chain();
-        let previous_fallback = a.get_fallback_chain();
-        let selected_api = if previous_index < previous_primary.row_count() {
-            previous_primary.row_data(previous_index)
-        } else {
-            previous_fallback.row_data(previous_index - previous_primary.row_count())
-        };
-        let chain_index = selected_api
-            .and_then(|api| chain.iter().position(|row| row.id == api.id))
-            .unwrap_or(previous_index);
-        a.set_chain_index((chain_index as i32).min(chain.len() as i32 - 1));
-        let mut primary = chain;
-        let fallback = primary.split_off(primary_count);
-        a.set_primary_chain(ModelRc::new(VecModel::from(primary)));
-        a.set_fallback_chain(ModelRc::new(VecModel::from(fallback)));
-        a.set_primary_concurrency(primary_concurrency as i32);
-        a.set_translation_api_inherited(inherited);
-        a.set_available_translation_apis(ModelRc::new(VecModel::from(available_apis)));
-        a.set_available_translation_api_names(ModelRc::new(VecModel::from(available_names)));
-        a.set_analysis_index(index);
-        a.set_loaded_analysis_index(index);
-        a.set_repair_index(repair_index);
-        a.set_loaded_repair_index(repair_index);
-        if !a.get_busy()
-            && let Some(api_summary) = api_summary
-        {
-            a.set_task_api_summary(api_summary.into());
-        }
-        a.set_candidate_api_index(if a.get_available_translation_apis().row_count() == 0 {
-            NO_SELECTION
-        } else {
-            0
-        });
-        a.set_budget(
-            ps.get(project_settings_keys::ADAPTATION_TOKEN_BUDGET)
-                .and_then(Value::as_u64)
-                .unwrap_or(settings.adaptation_token_budget)
-                .to_string()
-                .into(),
-        );
-        a.set_loaded_budget(a.get_budget());
-        a.set_concurrency(settings.maximum_translations as i32);
-        a.set_isolation_supported(cfg!(windows));
-        a.set_isolate_llm_execution(cfg!(windows) && settings.isolate_llm_execution);
-        let mut methods: Vec<slint::SharedString> = crate::launch_ui::METHODS
-            .iter()
-            .map(|m| m.label().into())
-            .collect();
-        a.set_launch_methods(ModelRc::new(VecModel::from(methods.clone())));
-        methods.insert(0, "跟随全局设置".into());
-        a.set_project_launch_methods(ModelRc::new(VecModel::from(methods)));
-        a.set_default_launch_method(crate::launch_ui::method_index(
-            settings.game_launch.default_method,
-        ));
-        a.set_locale_emulator_path(
-            settings
-                .game_launch
-                .locale_emulator_path
-                .display()
-                .to_string()
-                .into(),
-        );
-        a.set_language(
-            ps.get(project_settings_keys::TARGET_LANGUAGE)
-                .and_then(Value::as_str)
-                .unwrap_or(DEFAULT_TARGET_LANGUAGE)
-                .into(),
-        );
-        a.set_style(
-            ps.get(project_settings_keys::STYLE)
-                .and_then(Value::as_str)
-                .unwrap_or(DEFAULT_TRANSLATION_STYLE)
-                .into(),
-        );
-        let terminology = &ps[project_settings_keys::TERMINOLOGY];
-        let count = gamel10n_core::workbench::parse_terminology(terminology).len();
-        crate::terminology_ui::load_terminology(&a, terminology, count);
-        a.set_has_json_batch_api(has_json_batch_api);
-        a.set_batch_size(
-            ps.get(project_settings_keys::BATCH_SIZE)
-                .and_then(Value::as_i64)
-                .unwrap_or(TranslationOptions::DEFAULT_BATCH_SIZE as i64) as i32,
-        );
+        apply(&ctx_apply, &a, snapshot);
     });
     Ok(())
 }

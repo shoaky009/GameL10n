@@ -11,6 +11,8 @@ use navigation::{
     browse_game, follow_project_reference, navigate, open_project_link, open_project_target,
     remove_projects, select_project, select_projects, switch_directory, switch_project_tab,
 };
+#[cfg(test)]
+pub(crate) use navigation::DelayedProjectLoading;
 pub use refresh::{refresh_patch, refresh_project};
 
 use crate::{

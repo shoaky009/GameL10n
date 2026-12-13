@@ -1,16 +1,121 @@
 //! Handles project selection, navigation and changes to the application data directory.
 
-use super::{confirm_game_directory, refresh_patch, refresh_project};
+use super::{
+    confirm_game_directory,
+    refresh::{LOADING_PROJECT_ACTIVITY, open_project},
+    refresh_patch,
+};
 use crate::{
     Context, OPEN_COMMAND, REPOSITORY_URL, TASK_STOP_POLL_INTERVAL, TASK_STOP_TIMEOUT, UiInput,
     refresh_projects, settings_ui,
-    ui_contract::{modal, page, page_arg, patch_install, project_filter, project_tab},
+    ui_contract::{page, page_arg, project_filter, project_tab},
     view::App,
 };
 use gamel10n_core::{CoreError, ProjectLibraryState, logs::LOGS_DIR, patching::PAYLOAD_DIRECTORY};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc};
-use std::{path::PathBuf, sync::atomic::Ordering};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+const PROJECT_LOADING_NOTICE_DELAY: Duration = Duration::from_millis(150);
+
+pub(crate) struct DelayedProjectLoading {
+    ctx: Context,
+    shown: Arc<AtomicBool>,
+    timer: tokio::task::JoinHandle<()>,
+}
+
+impl DelayedProjectLoading {
+    fn start(ctx: &Context, requested_project: &str, view_revision: u64, editor_revision: u64) -> Self {
+        Self::start_after(
+            ctx,
+            requested_project,
+            view_revision,
+            editor_revision,
+            PROJECT_LOADING_NOTICE_DELAY,
+        )
+    }
+
+    pub(crate) fn start_after(
+        ctx: &Context,
+        requested_project: &str,
+        view_revision: u64,
+        editor_revision: u64,
+        delay: Duration,
+    ) -> Self {
+        let shown = Arc::new(AtomicBool::new(false));
+        let timer_ctx = ctx.clone();
+        let timer_shown = shown.clone();
+        let requested = requested_project.to_owned();
+        let timer = ctx.runtime.spawn(async move {
+            tokio::time::sleep(delay).await;
+            if !timer_ctx.is_requested_project(&requested)
+                || timer_ctx.generation.load(Ordering::SeqCst) != view_revision
+                || timer_ctx.edit_generation.load(Ordering::SeqCst) != editor_revision
+            {
+                return;
+            }
+            timer_shown.store(true, Ordering::Release);
+            let check_ctx = timer_ctx.clone();
+            let check_shown = timer_shown.clone();
+            timer_ctx.update(move |ui| {
+                if !check_shown.load(Ordering::Acquire)
+                    || !check_ctx.is_requested_project(&requested)
+                    || check_ctx.generation.load(Ordering::SeqCst) != view_revision
+                    || check_ctx.edit_generation.load(Ordering::SeqCst) != editor_revision
+                {
+                    return;
+                }
+                let a = ui.global::<App>();
+                if a.get_activity().is_empty() {
+                    a.set_activity(LOADING_PROJECT_ACTIVITY.into());
+                }
+            });
+        });
+        Self {
+            ctx: ctx.clone(),
+            shown,
+            timer,
+        }
+    }
+
+    /// Cancels the pending timer right before the atomic project commit clears `activity`.
+    pub(crate) fn disarm(&self) {
+        self.timer.abort();
+        self.shown.store(false, Ordering::Release);
+    }
+}
+
+impl Drop for DelayedProjectLoading {
+    fn drop(&mut self) {
+        self.timer.abort();
+        if self.shown.swap(false, Ordering::AcqRel) {
+            self.ctx.update(|ui| {
+                let a = ui.global::<App>();
+                if a.get_activity().as_str() == LOADING_PROJECT_ACTIVITY {
+                    a.set_activity("".into());
+                }
+            });
+        }
+    }
+}
+
+fn restore_requested_project(ctx: &Context, requested: &str) {
+    let requested = requested.to_owned();
+    let session = ctx.session.clone();
+    ctx.update(move |ui| {
+        let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
+        if session.requested_project == requested {
+            session.requested_project = ui.global::<App>().get_project_id().into();
+        }
+    });
+}
 
 pub(super) fn open_project_link(input: &UiInput) -> Result<(), CoreError> {
     let path = match input.argument.as_str() {
@@ -111,104 +216,39 @@ pub(super) async fn browse_game(ctx: &Context, app_bundle: bool) -> Result<(), C
 
 pub(super) async fn select_project(ctx: &Context, input: &UiInput) -> Result<(), CoreError> {
     crate::workbench_ui::capture_view(ctx, input);
-    let current = crate::workbench_ui::flush_editor(ctx, input).await?;
     let id = input.argument.clone();
-    let workbench_view = crate::workbench_ui::saved_view(ctx, &id);
-    let requested = id.clone();
-    if ctx
-        .session
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .requested_project
-        != id
-    {
+    if !ctx.is_requested_project(&id) {
         return Ok(());
     }
-    let session = ctx.session.clone();
-    let generation = ctx.edit_generation.clone();
-    let revision = input.editor_revision;
-    ctx.update(move |ui| {
-        let a = ui.global::<App>();
-        let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
-        if session.requested_project != requested {
-            return;
+    let loading_notice =
+        DelayedProjectLoading::start(ctx, &id, input.view_revision, input.editor_revision);
+    let current = match crate::workbench_ui::flush_editor(ctx, input).await {
+        Ok(current) => current,
+        Err(error) => {
+            restore_requested_project(ctx, &id);
+            return Err(error);
         }
-        if generation.load(Ordering::SeqCst) != revision || a.get_editor_dirty() {
-            session.requested_project = a.get_project_id().into();
-            return;
-        }
-        drop(session);
-        a.set_project_path("".into());
-        a.set_project_files_path("".into());
-        a.set_project_pinned(false);
-        a.set_project_archived(false);
-        a.set_project_completed(false);
-        a.set_patch_path("".into());
-        a.set_only_patch_failure(false);
-        a.set_patch_failure_unit_ids(Default::default());
-        a.set_patch_install_state(patch_install::NOT_INSTALLED);
-        a.set_patch_install_summary("".into());
-        a.set_patch_latest_not_installed(false);
-        a.set_patch_adapter_rebuild_needed(false);
-        a.set_patch_installed_adapter_outdated(false);
-        a.set_patch_pending_changes(0);
-        a.set_patch_diff_against_installed(false);
-        a.set_patch_diff_summary("".into());
-        a.set_patch_diff_invalid(0);
-        if a.get_project_id().as_str() != requested {
-            a.set_instruction("".into());
-            a.set_counts("".into());
-        }
-        if matches!(
-            a.get_modal().as_str(),
-            modal::INSTALL
-                | modal::LAUNCH_OLD_PATCH
-                | modal::ADAPT
-                | modal::PATCH_REPAIR
-                | modal::PROJECT_ADAPTER
-                | modal::TERMINOLOGY_EXTRACT
-                | modal::ADD_TERM
-        ) {
-            a.set_modal("".into());
-        }
-        a.set_project_id(requested.into());
-        a.set_page(page::PROJECT);
-        a.set_error("".into());
-        a.set_log_text("".into());
-        a.set_progress(0.0);
-        a.set_task_message("".into());
-        a.set_task_operation("".into());
-        a.set_task_rate("".into());
-        a.set_task_api_summary("".into());
-        a.set_task_provider_progress("".into());
-        a.set_task_usage(Default::default());
-        a.set_source_materials_cleared(false);
-        a.set_has_review_evidence(false);
-        a.set_translation_preview(false);
-        a.set_preview_translation_running(false);
-        a.set_preview_translation_rate("".into());
-        a.set_preview_provider_progress("".into());
-        a.set_preview_translation_resumable(false);
-        a.set_has_preview_translated(false);
-        a.set_auto_install_after_adapt(false);
-        crate::recognition_ui::clear(&a);
-        crate::terminology_ui::apply_state(&a, None);
-        crate::workbench_ui::restore_view(&a, &workbench_view);
-        a.set_texts(ModelRc::default());
-        a.set_selected_texts(0);
-        a.set_activity("正在读取保存的项目状态…".into());
-    });
+    };
     if !current {
+        restore_requested_project(ctx, &id);
         return Ok(());
     }
-    refresh_project(ctx, &id, true).await?;
-    if ctx
-        .session
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .requested_project
-        == id
-    {
+    if !ctx.is_requested_project(&id) {
+        return Ok(());
+    }
+    let workbench_view = crate::workbench_ui::saved_view(ctx, &id);
+    let opened = match open_project(ctx, input, workbench_view, || loading_notice.disarm()).await {
+        Ok(opened) => opened,
+        Err(error) => {
+            restore_requested_project(ctx, &id);
+            return Err(error);
+        }
+    };
+    if !opened {
+        restore_requested_project(ctx, &id);
+        return Ok(());
+    }
+    if ctx.is_requested_project(&id) {
         ctx.app().await.remember_project(&id).await?;
     }
 
@@ -351,6 +391,7 @@ pub(super) async fn remove_projects(ctx: &Context, input: &UiInput) -> Result<()
             return;
         }
         crate::workbench_ui::clear_editor(&a);
+        crate::recognition_ui::clear(&a);
         crate::terminology_ui::apply_state(&a, None);
         a.set_project_id("".into());
         a.set_project_name("".into());
@@ -419,6 +460,7 @@ pub(super) async fn switch_directory(ctx: &Context, input: &UiInput) -> Result<(
         a.set_project_name("".into());
         a.set_project_files_path("".into());
         a.set_log_text("".into());
+        crate::recognition_ui::clear(&a);
         crate::terminology_ui::apply_state(&a, None);
         a.invoke_action("projects".into(), "".into());
     });

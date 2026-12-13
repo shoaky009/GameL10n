@@ -63,6 +63,52 @@ fn find_match(text: &str, matcher: &Regex, requested: i32) -> LogMatch {
     }
 }
 
+pub struct LogSnapshot {
+    epoch: u64,
+    revision: u64,
+    text: String,
+}
+
+pub async fn load_immediate(ctx: &Context, id: &str) -> Result<Option<LogSnapshot>, CoreError> {
+    let epoch = ctx.root_generation.load(Ordering::Acquire);
+    let revision = {
+        let session = ctx
+            .session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if session.requested_project != id {
+            return Ok(None);
+        }
+        ctx.log_generation.fetch_add(1, Ordering::AcqRel) + 1
+    };
+    let text = ctx.app().await.log_tail(id).await?;
+    if ctx.log_generation.load(Ordering::Acquire) != revision
+        || ctx.root_generation.load(Ordering::Acquire) != epoch
+    {
+        return Ok(None);
+    }
+    Ok(Some(LogSnapshot {
+        epoch,
+        revision,
+        text,
+    }))
+}
+
+pub fn apply(ctx: &Context, app: &App<'_>, snapshot: Option<LogSnapshot>, project_changed: bool) {
+    match snapshot {
+        Some(snapshot)
+            if ctx.log_generation.load(Ordering::Acquire) == snapshot.revision
+                && ctx.root_generation.load(Ordering::Acquire) == snapshot.epoch =>
+        {
+            app.set_log_text(snapshot.text.into());
+        }
+        _ if project_changed => {
+            app.set_log_text("".into());
+        }
+        _ => {}
+    }
+}
+
 pub async fn refresh(ctx: &Context, id: &str) -> Result<(), CoreError> {
     let epoch = ctx.root_generation.load(Ordering::Acquire);
     let revision = {
