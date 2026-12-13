@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     sync::{Arc, MutexGuard, atomic::Ordering},
 };
 
@@ -88,18 +88,19 @@ pub fn changed_terminology_keys(
     before: &BTreeMap<String, String>,
     after: &BTreeMap<String, String>,
 ) -> Vec<String> {
-    let mut keys = BTreeSet::new();
+    let mut keys = Vec::new();
     for (source, target) in before {
         if after.get(source) != Some(target) {
-            keys.insert(source.clone());
+            keys.push(source.clone());
         }
     }
-    for (source, target) in after {
-        if before.get(source) != Some(target) {
-            keys.insert(source.clone());
+    for source in after.keys() {
+        if !before.contains_key(source) {
+            keys.push(source.clone());
         }
     }
-    keys.into_iter().collect()
+    keys.sort_unstable();
+    keys
 }
 
 pub fn validate_term_entry(source: &str, target: &str) -> Result<(String, String), CoreError> {
@@ -617,18 +618,21 @@ impl Application {
         updates: Value,
         guard: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<TerminologySaveResult, CoreError> {
-        let terminology = updates[project_settings_keys::TERMINOLOGY].clone();
-        let before = parse_terminology(&settings[project_settings_keys::TERMINOLOGY]);
-        let after = parse_terminology(&terminology);
-        let changed_terms = changed_terminology_keys(&before, &after);
+        let terminology = &updates[project_settings_keys::TERMINOLOGY];
+        let (term_count, changed_terms) = {
+            let before = parse_terminology(&settings[project_settings_keys::TERMINOLOGY]);
+            let after = parse_terminology(terminology);
+            (after.len(), changed_terminology_keys(&before, &after))
+        };
         let affected_unit_ids = self
             .translated_unit_ids_matching_terms(id, &changed_terms)
             .await?;
+        let terminology = terminology.clone();
         self.save_project_settings_locked(id, updates, guard)
             .await?;
         Ok(TerminologySaveResult {
             terminology,
-            term_count: after.len(),
+            term_count,
             changed_terms,
             affected_unit_ids,
         })
@@ -774,6 +778,14 @@ mod tests {
         );
         assert_eq!(samples[0], "[张三] 甲 乙😃");
         assert_eq!(samples[2], format!("[张三] {}…", "文".repeat(120)));
+    }
+
+    #[test]
+    fn terminology_changes_report_edits_additions_and_deletions_once_in_key_order() {
+        let before = parse_terminology(&json!({"B": "原文", "C": "保留", "D": "删除"}));
+        let after = parse_terminology(&json!({"C": "保留", "B": "改动", "A": "新增"}));
+        assert_eq!(changed_terminology_keys(&before, &after), ["A", "B", "D"]);
+        assert!(changed_terminology_keys(&before, &before).is_empty());
     }
 
     #[test]
