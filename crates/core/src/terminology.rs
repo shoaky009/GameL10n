@@ -221,7 +221,7 @@ pub(crate) fn build_extraction_inputs(
                 continue;
             }
             let line = match unit.speaker.as_deref().map(str::trim) {
-                Some(speaker) if !speaker.is_empty() => format!("[{speaker}] {snippet}"),
+                Some(speaker) if !speaker.is_empty() => ["[", speaker, "] ", &snippet].concat(),
                 _ => snippet,
             };
             total_chars += line.chars().count();
