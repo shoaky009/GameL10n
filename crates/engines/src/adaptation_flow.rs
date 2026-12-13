@@ -874,7 +874,7 @@ pub(super) async fn run(
     trace_run: &impl Fn(Value) -> Result<(), EngineError>,
 ) -> Result<(AdaptationStatus, String, Option<AdapterHandle>), EngineError> {
     decision::bootstrap(state);
-    let initial_usage = tokens(&state.usage);
+    let initial_usage = state.usage.total_tokens();
     // Keep the full registry in order across turns and resumes for a stable request prefix.
     let all = tool_definitions()?;
     let known_tools: Vec<String> = all
@@ -1309,7 +1309,7 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
             .request
             .limits
             .maximum_tokens
-            .saturating_sub(tokens(&state.usage).saturating_sub(self.initial_usage));
+            .saturating_sub(state.usage.total_tokens().saturating_sub(self.initial_usage));
         if remaining < estimated + 256 {
             save_session(self.path, state).await?;
             return Ok(Some((
@@ -1373,7 +1373,7 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
         let response = match response {
             Ok(response) => response,
             Err(error) => {
-                add_usage(&mut state.usage, &error.usage);
+                state.usage.accumulate(&error.usage);
                 trace_model(
                     json!({"operation":"model","status":"failed","turn":state.total_turns+1,"elapsedMs":started.elapsed().as_millis(),"error":error.to_string(),"diagnostic":error.diagnostic,"failureCode":error.diagnostic.code,"httpStatus":error.status_code,"outcomeUnknown":error.outcome_unknown,"usage":error.usage,"maximumOutputTokens":requested,"visibleHistoryBytes":visible,"retainedHistoryBytes":retained,"contextComponents":decision_context.components,"instructionBytes":self.instructions.len(),"instructionFingerprint":self.instruction_fingerprint,"toolDefinitionBytes":self.tools_bytes,"toolDefinitionFingerprint":self.tool_fingerprint,"verificationConfigured":state.workflow.verification_args.is_some()}),
                 )?;
@@ -1391,7 +1391,7 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
                 if error.diagnostic.code == diagnostic_codes::OUTPUT_TOKEN_LIMIT
                     && !self.recovering_output
                     && requested == output_limit
-                    && remaining.saturating_sub(tokens(&error.usage))
+                    && remaining.saturating_sub(error.usage.total_tokens())
                         > estimated + u64::from(output_limit)
                 {
                     self.recovering_output = true;
@@ -1413,12 +1413,12 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
         self.turn_retries = 0;
         state.total_turns += 1;
         let usage = completion_usage(&response, estimated)?;
-        add_usage(&mut state.usage, &usage);
+        state.usage.accumulate(&usage);
         trace_model(
             json!({"operation":"model","status":"completed","turn":state.total_turns,"elapsedMs":started.elapsed().as_millis(),"usage":usage,"requestId":response.request_id,"tools":response.tool_calls.iter().map(|c|&c.name).collect::<Vec<_>>(),"visibleHistoryBytes":visible,"retainedHistoryBytes":retained,"omittedToolResults":decision_context.replay.omitted,"decisionHistoryStart":decision_context.selected_start,"decisionEvidenceCount":decision_context.evidence_count,"problemId":state.decision.current_problem.as_ref().map(|p|&p.id),"toolDefinitionBytes":self.tools_bytes,"toolDefinitionFingerprint":self.tool_fingerprint,"instructionBytes":self.instructions.len(),"instructionFingerprint":self.instruction_fingerprint,"availableToolCount":self.tools.len(),"maximumOutputTokens":requested,"contextComponents":decision_context.components,"verificationConfigured":state.workflow.verification_args.is_some()}),
         )?;
         self.store_response(state, response).await?;
-        if tokens(&state.usage).saturating_sub(self.initial_usage)
+        if state.usage.total_tokens().saturating_sub(self.initial_usage)
             > self.request.limits.maximum_tokens
         {
             return Ok(Some((
@@ -2091,7 +2091,7 @@ mod tests {
         let restored = load_session(&path).unwrap();
         assert_eq!(restored.total_turns, 1);
         assert_eq!(restored.api_requests(), 3);
-        assert_eq!(tokens(&restored.usage), request.limits.maximum_tokens);
+        assert_eq!(restored.usage.total_tokens(), request.limits.maximum_tokens);
         let events = events.into_inner().unwrap();
         assert_eq!(
             events

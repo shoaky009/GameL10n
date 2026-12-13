@@ -204,17 +204,6 @@ struct ExecutionJournal {
     legacy_receipts: BTreeSet<String>,
 }
 
-fn add_usage(total: &mut TokenUsage, usage: &TokenUsage) {
-    total.input_tokens += usage.input_tokens;
-    total.output_tokens += usage.output_tokens;
-    total.estimated |= usage.estimated;
-    total.cached_tokens = match (total.cached_tokens, usage.cached_tokens) {
-        (Some(a), Some(b)) => Some(a + b),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        _ => None,
-    };
-}
 fn cancelled(cancellation: &CancellationToken) -> Result<(), ExecutionError> {
     if cancellation.is_cancelled() {
         Err(ExecutionError::Cancelled)

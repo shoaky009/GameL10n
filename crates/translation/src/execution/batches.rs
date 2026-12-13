@@ -979,8 +979,8 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
     }
 
     fn add_usage(&mut self, usage: &TokenUsage) {
-        add_usage(&mut self.usage, usage);
-        add_usage(&mut self.journal.usage, usage);
+        self.usage.accumulate(usage);
+        self.journal.usage.accumulate(usage);
     }
 
     fn previously_refused_batch(&self, key: &str) -> bool {

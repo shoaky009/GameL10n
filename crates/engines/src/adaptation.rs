@@ -705,23 +705,6 @@ pub(crate) fn completion_usage(
     Ok(usage)
 }
 
-pub(crate) fn add_usage(total: &mut TokenUsage, usage: &TokenUsage) {
-    total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
-    total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
-    total.estimated |= usage.estimated;
-    if usage.cached_tokens.is_some() {
-        total.cached_tokens = Some(
-            total
-                .cached_tokens
-                .unwrap_or(0)
-                .saturating_add(usage.cached_tokens.unwrap_or(0)),
-        );
-    }
-}
-pub(crate) fn tokens(usage: &TokenUsage) -> u64 {
-    usage.input_tokens.saturating_add(usage.output_tokens)
-}
-
 fn adaptation_inventory<'a>(
     request: &'a AdaptationRequest<'_>,
 ) -> Result<Cow<'a, Inventory>, EngineError> {

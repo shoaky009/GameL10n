@@ -66,6 +66,22 @@ pub struct TokenUsage {
     pub cached_tokens: Option<u64>,
 }
 
+impl TokenUsage {
+    /// Keep an unreported cache count distinct from an explicit zero.
+    pub fn accumulate(&mut self, usage: &Self) {
+        self.input_tokens = self.input_tokens.saturating_add(usage.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(usage.output_tokens);
+        self.estimated |= usage.estimated;
+        if let Some(cached) = usage.cached_tokens {
+            self.cached_tokens = Some(self.cached_tokens.unwrap_or(0).saturating_add(cached));
+        }
+    }
+
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ValidationIssue {
@@ -266,6 +282,39 @@ pub fn validate_units(units: &[TranslationUnit]) -> Result<(), TextError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_usage_preserves_missing_cache_counts_and_saturates_provider_totals() {
+        let mut total = TokenUsage::default();
+        total.accumulate(&TokenUsage {
+            input_tokens: 3,
+            estimated: true,
+            ..Default::default()
+        });
+        assert_eq!(total.cached_tokens, None);
+        total.accumulate(&TokenUsage {
+            input_tokens: 7,
+            output_tokens: 2,
+            cached_tokens: Some(0),
+            estimated: false,
+        });
+        total.accumulate(&TokenUsage::default());
+        assert_eq!(total.cached_tokens, Some(0));
+        assert_eq!(total.total_tokens(), 12);
+        assert!(total.estimated);
+        let maximum = TokenUsage {
+            input_tokens: u64::MAX,
+            output_tokens: u64::MAX,
+            cached_tokens: Some(u64::MAX),
+            estimated: false,
+        };
+        total.accumulate(&maximum);
+        total.accumulate(&maximum);
+        assert_eq!(total.input_tokens, u64::MAX);
+        assert_eq!(total.output_tokens, u64::MAX);
+        assert_eq!(total.cached_tokens, Some(u64::MAX));
+        assert_eq!(total.total_tokens(), u64::MAX);
+    }
 
     #[test]
     fn validation_issue_summary_bounds_individual_messages() {

@@ -20,9 +20,7 @@ use serde_json::{Value, json};
 use crate::{
     AdaptationLimits, CancellationToken, EngineError, EngineProgress, EngineService,
     ProgressCallback,
-    adaptation::{
-        Session, add_usage, completion_usage, definition, file_error, page_text, text, tokens,
-    },
+    adaptation::{Session, completion_usage, definition, file_error, page_text, text},
     discovery::{Inventory, InventoryFile, resolve_relative},
 };
 
@@ -314,7 +312,7 @@ impl EngineService {
                 + serde_json::to_vec(&tools)?.len()) as u64
                 / ESTIMATED_BYTES_PER_TOKEN
                 + 1;
-            let remaining = limits.maximum_tokens.saturating_sub(tokens(&usage));
+            let remaining = limits.maximum_tokens.saturating_sub(usage.total_tokens());
             if remaining < estimated + 128 {
                 break None;
             }
@@ -363,8 +361,8 @@ impl EngineService {
                 Err(error) if error.is_cancelled() => return Err(EngineError::Cancelled),
                 Err(error) => return Err(EngineError::Api(Box::new(error))),
             };
-            add_usage(&mut usage, &completion_usage(&completion, estimated)?);
-            if tokens(&usage) > limits.maximum_tokens {
+            usage.accumulate(&completion_usage(&completion, estimated)?);
+            if usage.total_tokens() > limits.maximum_tokens {
                 break None;
             }
             latest_exchange = messages.len();
