@@ -1733,6 +1733,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_write_keeps_partial_replies_and_other_completed_batches_for_resume() {
+        let (release, gate) = std::sync::mpsc::channel();
+        let (endpoint, requests, server) = mock_sequence_with_gate(
+            vec![
+                (200, chat_reply(r#"{"0":"甲","1":"乙"}"#)),
+                (200, chat_reply(r#"{"0":"丙","1":null}"#)),
+                (200, chat_reply(r#"{"0":"丁","1":null}"#)),
+            ],
+            Some(gate),
+        );
+        let providers = [local_provider_with_concurrency(
+            endpoint,
+            TranslationFormat::JsonBatch,
+            Some(3),
+        )];
+        let units: Vec<_> = (0..6)
+            .map(|index| unit(&index.to_string(), &format!("source {index}")))
+            .collect();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("translation-execution.json");
+        let engine = TranslationEngine::new(directory.path().into(), None);
+        let cancel = CancellationToken::new();
+        let mut blocked = None;
+        let failed = run_ready_batches(
+            &engine,
+            &units,
+            &providers,
+            2,
+            Some(release),
+            &cancel,
+            |progress| {
+                if blocked.is_none() && progress.message.contains("已返回") {
+                    let journal: ExecutionJournal = read_json(&path).unwrap();
+                    let first = journal
+                        .pending
+                        .values()
+                        .find(|r| r.response.is_some())
+                        .unwrap();
+                    let key = &first.request.units[0].memory_key;
+                    let shard = directory
+                        .path()
+                        .join(MEMORY_DIR)
+                        .join(format!("{}.json", &key[..2]));
+                    fs::create_dir_all(&shard).unwrap();
+                    blocked = Some(shard);
+                }
+            },
+        )
+        .await;
+        server.join().unwrap();
+        assert!(matches!(failed, Err(ExecutionError::Storage(_))));
+        assert_eq!(requests.try_iter().count(), 3);
+        let journal: ExecutionJournal = read_json(&path).unwrap();
+        assert_eq!(journal.pending.len(), 3);
+        assert!(journal.pending.values().all(|r| r.response.is_some()));
+        assert_eq!(
+            (journal.usage.input_tokens, journal.usage.output_tokens),
+            (30, 6)
+        );
+
+        fs::remove_dir(blocked.unwrap()).unwrap();
+        let reopened = TranslationEngine::new(directory.path().into(), None);
+        let options = TranslationOptions {
+            retry_uncertain_requests: false,
+            ..Default::default()
+        };
+        let result = reopened
+            .run_task(
+                &units,
+                &providers,
+                &TranslationPolicy::default(),
+                TranslationTask {
+                    id: journal.refusal_task_id,
+                    options: &options,
+                },
+                &cancel,
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!((result.completed, result.failed), (4, 2));
+        assert_eq!(providers[0].request_count(), 3);
+        let issues = load_issues(directory.path());
+        assert_eq!(issues.len(), 2);
+        assert!(
+            issues
+                .iter()
+                .all(|issue| issue.code == ISSUE_PROVIDER_REFUSAL)
+        );
+        let journal: ExecutionJournal = read_json(&path).unwrap();
+        assert!(journal.pending.is_empty());
+        assert_eq!(
+            (journal.usage.input_tokens, journal.usage.output_tokens),
+            (30, 6)
+        );
+    }
+
+    #[tokio::test]
     async fn explicit_api_refusal_uses_next_provider_and_accounts_cached_tokens() {
         let first = mock_once(
             200,

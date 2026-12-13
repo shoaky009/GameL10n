@@ -35,6 +35,8 @@ impl<'a> ProviderBatch<'a> {
     }
 }
 
+type BatchCompletion = (u64, Option<Result<TranslationResponse, ProviderError>>);
+
 struct InFlightBatch<'a> {
     groups: Batch<'a>,
     batch: ProviderBatch<'a>,
@@ -132,9 +134,12 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             .map(|_| CancellationToken::new())
             .collect();
 
-        loop {
+        let failure = 'schedule: loop {
             // A queued result can disable a provider or stop the run before the next request.
-            while next_completion.is_none() && stopping_error.is_none() && !run_cancel.is_cancelled() {
+            while next_completion.is_none()
+                && stopping_error.is_none()
+                && !run_cancel.is_cancelled()
+            {
                 if self.options.candidate_only && !in_flight.is_empty() {
                     break;
                 }
@@ -263,14 +268,10 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         remaining_providers,
                         key,
                     };
-                    match self.commit_batches(vec![batch], &mut ready, state).await {
-                        Ok(next_state) => state = next_state,
-                        Err(err) => {
-                            run_cancel.cancel();
-                            while join_set.join_next().await.is_some() {}
-                            return Err(err);
-                        }
-                    }
+                    state = match self.commit_batches(vec![batch], &mut ready, state).await {
+                        Ok(next_state) => next_state,
+                        Err(err) => break 'schedule err,
+                    };
                     continue;
                 }
 
@@ -356,11 +357,13 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     return Err(err);
                 }
                 cancelled(self.cancellation)?;
-                break;
+                return Ok(state);
             };
 
-            let (task_id, result) =
-                joined.map_err(|err| ExecutionError::Invalid(err.to_string()))?;
+            let (task_id, result) = match joined {
+                Ok(completion) => completion,
+                Err(err) => break ExecutionError::Invalid(err.to_string()),
+            };
             let mut task = in_flight.remove(&task_id).expect("in-flight batch exists");
             self.provider_states[task.provider_index].in_flight -= 1;
             let provider = &self.providers[task.provider_index];
@@ -422,33 +425,37 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         }
                     };
                     self.emit(STAGE_TRANSLATING, message);
+                    // A refusal or uncertain retry is settled separately. Its receipt must
+                    // already be durable if committing the preceding group fails.
+                    if !share_write && !paid.is_empty() {
+                        state = match self
+                            .commit_batches(std::mem::take(&mut paid), &mut ready, state)
+                            .await
+                        {
+                            Ok(next_state) => next_state,
+                            Err(err) => break err,
+                        };
+                    }
                     paid.push(PaidBatch {
                         key,
                         groups: task.groups,
                         provider_index: Some(task.provider_index),
                         remaining_providers: task.remaining_providers,
                     });
-                    // Only drain completions already available. Each paid response is durable
-                    // before taking the next one, and storage never waits for another API call.
+                    // Record any success already available before starting a memory write.
                     if share_write && paid.len() < OpenAiProvider::MAX_CONCURRENCY {
                         next_completion = join_set.try_join_next();
-                        if let Some(Ok((id, Some(Ok(response))))) = &next_completion
-                            && in_flight[id].can_share_memory_write(response)
-                        {
+                        if matches!(next_completion, Some(Ok((_, Some(Ok(_)))))) {
                             continue;
                         }
                     }
-                    match self
+                    state = match self
                         .commit_batches(std::mem::take(&mut paid), &mut ready, state)
                         .await
                     {
-                        Ok(next_state) => state = next_state,
-                        Err(err) => {
-                            run_cancel.cancel();
-                            while join_set.join_next().await.is_some() {}
-                            return Err(err);
-                        }
-                    }
+                        Ok(next_state) => next_state,
+                        Err(err) => break err,
+                    };
                 }
                 Some(Err(error)) if error.is_cancelled() => {
                     if self.cancellation.is_cancelled() {
@@ -653,8 +660,47 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     }
                 }
             }
+        };
+
+        run_cancel.cancel();
+        self.save_remaining_responses(&mut join_set, &mut in_flight, &refusal_scopes)
+            .await
+            .map_err(|err| {
+                ExecutionError::Invalid(format!("{failure}。保存其他已返回的翻译回执失败：{err}"))
+            })?;
+        Err(failure)
+    }
+
+    async fn save_remaining_responses(
+        &mut self,
+        tasks: &mut tokio::task::JoinSet<BatchCompletion>,
+        in_flight: &mut HashMap<u64, InFlightBatch<'_>>,
+        refusal_scopes: &[String],
+    ) -> Result<(), ExecutionError> {
+        // commit_batches moves receipts out of memory before writing the shards. Start
+        // from the last durable journal so saving late replies cannot erase those receipts.
+        let mut reloaded = false;
+        let mut last_save = Ok(());
+        while let Some(joined) = tasks.join_next().await {
+            let Ok((id, Some(Ok(response)))) = joined else {
+                continue;
+            };
+            if !reloaded {
+                self.journal = read_json(&self.journal_path)?;
+                reloaded = true;
+            }
+            let task = in_flight.remove(&id).expect("in-flight batch exists");
+            // Each save includes every response collected so far, even if a prior save failed.
+            last_save = self
+                .record_response(
+                    &refusal_scopes[task.provider_index],
+                    task.intent,
+                    response,
+                    task.outcome_unknown,
+                )
+                .map(|_| ());
         }
-        Ok(state)
+        last_save
     }
 
     fn apply_manual_edits(
