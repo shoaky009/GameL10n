@@ -388,8 +388,9 @@ impl Pages {
             return Err(invalid());
         }
         ids.sort_unstable();
-        let mut index = Vec::new();
         let meta = encode(&directory)?;
+        let mut index =
+            Vec::with_capacity(size_of::<u32>() + meta.len() + ids.len() * INDEX_ENTRY_LEN);
         put_number(&mut index, meta.len())?;
         index.extend(meta);
         for (hash, ordinal) in &ids {
