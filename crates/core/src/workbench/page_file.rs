@@ -4,6 +4,7 @@ use crate::{CoreError, application::CachedAnalysis};
 use gamel10n_translation::{TranslationUnit, ValidationIssue};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
@@ -109,7 +110,12 @@ impl<'a> Record<'a> {
             speaker: Field::read(b)?,
         })
     }
-    fn write(b: &mut Vec<u8>, unit: &TranslationUnit, state: &RowState) -> Result<(), CoreError> {
+    fn write(
+        b: &mut Vec<u8>,
+        unit: &TranslationUnit,
+        state: &RowState,
+        model_invalid: bool,
+    ) -> Result<(), CoreError> {
         let mut flags = 0;
         if state.model.is_some() {
             flags |= FLAG_HAS_MODEL;
@@ -117,7 +123,7 @@ impl<'a> Record<'a> {
         if unit.speaker.is_some() {
             flags |= FLAG_HAS_SPEAKER;
         }
-        if !state.issues.is_empty() {
+        if model_invalid {
             flags |= FLAG_INVALID;
         }
         if state.failure.is_some() {
@@ -160,14 +166,15 @@ impl<'a> Record<'a> {
     }
 }
 
+// The writer borrows the current page. Readers own the data after the input buffer is released.
 #[derive(Serialize, Deserialize)]
-struct Detail {
-    context: String,
-    tokens: Option<Vec<String>>,
+struct Detail<Text = String, Tokens = Vec<String>, Issues = Vec<ValidationIssue>> {
+    context: Text,
+    tokens: Option<Tokens>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    shared_text_group: Option<String>,
-    issues: Vec<ValidationIssue>,
-    failure: Option<String>,
+    shared_text_group: Option<Text>,
+    issues: Issues,
+    failure: Option<Text>,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct Block {
@@ -300,28 +307,25 @@ impl Pages {
             let mut details = Vec::with_capacity(chunk.len());
             for (i, unit) in chunk.iter().enumerate() {
                 let state = workbench.state(page * SIZE + i);
-                // Edits and candidates use the existing durable edit store, including after an undo.
-                let base = RowState {
-                    model: state.model.clone(),
-                    failure: state.failure.clone(),
-                    issues: if state.edit.is_some() {
+                // Page data must still describe the model translation after an edit is undone.
+                let issues = if state.edit.is_some() {
+                    Cow::Owned(
                         state
                             .model
-                            .as_ref()
-                            .map(|s| validate_text(unit, s, workbench.fixed_output_encoding))
-                            .unwrap_or_default()
-                    } else {
-                        state.issues.clone()
-                    },
-                    ..Default::default()
+                            .as_deref()
+                            .map(|text| validate_text(unit, text, workbench.fixed_output_encoding))
+                            .unwrap_or_default(),
+                    )
+                } else {
+                    Cow::Borrowed(state.issues.as_slice())
                 };
-                Record::write(&mut search, unit, &base)?;
+                Record::write(&mut search, unit, state, !issues.is_empty())?;
                 details.push(Detail {
-                    context: unit.context.clone(),
-                    tokens: unit.protected_tokens.clone(),
-                    shared_text_group: unit.shared_text_group.clone(),
-                    issues: base.issues,
-                    failure: base.failure,
+                    context: unit.context.as_str(),
+                    tokens: unit.protected_tokens.as_deref(),
+                    shared_text_group: unit.shared_text_group.as_deref(),
+                    issues,
+                    failure: state.failure.as_deref(),
                 });
             }
             write_section(file, &search)?;
@@ -501,5 +505,45 @@ impl Pages {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_details_keep_the_page_format_and_read_back_as_owned_values() {
+        let tokens = ["{name}".to_owned(), "[x]".to_owned()];
+        let issues = [ValidationIssue {
+            code: "test".into(),
+            message: "缺少标记".into(),
+            unit_id: Some("42".into()),
+        }];
+        let encoded = encode(&[
+            Detail {
+                context: "上下文\n第二行",
+                tokens: Some(tokens.as_slice()),
+                shared_text_group: Some("line"),
+                issues: Cow::Borrowed(issues.as_slice()),
+                failure: Some("失败"),
+            },
+            Detail {
+                context: "",
+                tokens: None,
+                shared_text_group: None,
+                issues: Cow::Owned(Vec::new()),
+                failure: None,
+            },
+        ])
+        .unwrap();
+        let expected = concat!(
+            r#"[{"context":"上下文\n第二行","tokens":["{name}","[x]"],"shared_text_group":"line","#,
+            r#""issues":[{"code":"test","message":"缺少标记","unitId":"42"}],"failure":"失败"},"#,
+            r#"{"context":"","tokens":null,"issues":[],"failure":null}]"#
+        );
+        assert_eq!(encoded, expected.as_bytes());
+        let decoded: Vec<Detail> = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(encode(&decoded).unwrap(), encoded);
     }
 }
