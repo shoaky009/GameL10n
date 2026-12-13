@@ -25,7 +25,7 @@ pub use gamel10n_engines::adaptation::{
     AdaptationObjective, FontGlyphFeedback, GlyphSymptom, RepairIssue,
 };
 use gamel10n_engines::{
-    AdapterHandle, EngineProgress, EngineService, PackageManifest, ReadOnlySource,
+    AdaptationStatus, AdapterHandle, EngineProgress, EngineService, PackageManifest, ReadOnlySource,
     VerificationResult, VerifiedExtraction,
     adaptation::{
         ADAPTATION_SESSION_PATH, AdaptationInputs, AdaptationLimits, AdaptationRequest,
@@ -146,6 +146,38 @@ pub enum RecognitionResult {
     Adapted(Box<AdaptationResult>),
 }
 
+enum RecognitionOutcome<'a> {
+    Extracted(usize),
+    Adapted(&'a AdaptationResult),
+    Error(&'a CoreError),
+}
+
+enum AutoInstallAction {
+    RunIfArmed,
+    Keep,
+    Clear,
+}
+
+impl RecognitionOutcome<'_> {
+    fn auto_install(&self, cancellation: &CancellationToken) -> AutoInstallAction {
+        match self {
+            Self::Extracted(_) => AutoInstallAction::RunIfArmed,
+            Self::Adapted(result) => match result.status {
+                AdaptationStatus::Activated | AdaptationStatus::Reused => AutoInstallAction::RunIfArmed,
+                AdaptationStatus::Failed
+                | AdaptationStatus::Unavailable
+                | AdaptationStatus::Unsupported => AutoInstallAction::Clear,
+                AdaptationStatus::Incomplete
+                | AdaptationStatus::WaitingForUser
+                | AdaptationStatus::BudgetExhausted
+                | AdaptationStatus::Cancelled => AutoInstallAction::Keep,
+            },
+            Self::Error(_) if cancellation.is_cancelled() => AutoInstallAction::Keep,
+            Self::Error(_) => AutoInstallAction::Clear,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RecognitionMode {
     #[default]
@@ -202,15 +234,6 @@ fn catalog_adapter(project: &crate::GameProject) -> Option<AdapterVersion> {
     crate::adapter_feedback::current_adapter(&project.extra).filter(|adapter| {
         adapter.adapter_id.starts_with("engine.") || adapter.adapter_id.starts_with("template.")
     })
-}
-
-impl RecognitionResult {
-    fn task_outcome(&self) -> Result<String, String> {
-        match self {
-            Self::Extracted(count) => Ok(format!("识别完成，已提取 {count} 条文本。")),
-            Self::Adapted(result) => adaptation_task_outcome(result),
-        }
-    }
 }
 
 fn improving_existing(project: &crate::GameProject) -> bool {
@@ -338,25 +361,18 @@ fn resolve_adaptation_objective(
 }
 
 fn adaptation_task_outcome(result: &AdaptationResult) -> Result<String, String> {
-    if matches!(
+    if !matches!(
         result.status,
-        gamel10n_engines::AdaptationStatus::Failed
-            | gamel10n_engines::AdaptationStatus::Unavailable
+        AdaptationStatus::Failed | AdaptationStatus::Unavailable
     ) {
-        let reason = result
-            .failure
-            .as_ref()
-            .map(|failure| failure.message.clone())
-            .unwrap_or_else(|| {
-                if result.diagnostics.is_empty() {
-                    result.summary.clone()
-                } else {
-                    result.diagnostics.join("\n")
-                }
-            });
-        return Err(format!("{reason}\n{}", result.next_action));
+        return Ok(format!("{}\n{}", result.summary, result.next_action));
     }
-    Ok(format!("{}\n{}", result.summary, result.next_action))
+    let reason = match &result.failure {
+        Some(failure) => &failure.message,
+        None if result.diagnostics.is_empty() => &result.summary,
+        None => &result.diagnostics.join("\n"),
+    };
+    Err(format!("{reason}\n{}", result.next_action))
 }
 
 impl Application {
@@ -753,54 +769,13 @@ impl Application {
             }
             other => other,
         };
-        let recognition_succeeded = result.as_ref().is_ok_and(|result| match result {
-            RecognitionResult::Extracted(_) => true,
-            RecognitionResult::Adapted(adapted) => matches!(
-                adapted.status,
-                gamel10n_engines::AdaptationStatus::Activated
-                    | gamel10n_engines::AdaptationStatus::Reused
-            ),
-        });
-        if recognition_succeeded && self.is_auto_install_armed(id).await {
-            let (final_op, outcome) = self
-                .run_auto_install_after_adaptation(id, operation, &cancellation)
-                .await;
-            self.finish_with_log_source(
-                id,
-                final_op,
-                outcome.as_ref().cloned().map_err(ToString::to_string),
-                LogSource::Application,
-            )
-            .await?;
-            outcome?;
-            return result;
-        }
-        let hard_failure = match &result {
-            Ok(RecognitionResult::Adapted(adapted)) => matches!(
-                adapted.status,
-                gamel10n_engines::AdaptationStatus::Failed
-                    | gamel10n_engines::AdaptationStatus::Unavailable
-                    | gamel10n_engines::AdaptationStatus::Unsupported
-            ),
-            Err(_) => !cancellation.is_cancelled(),
-            _ => false,
+        let outcome = match &result {
+            Ok(RecognitionResult::Extracted(count)) => RecognitionOutcome::Extracted(*count),
+            Ok(RecognitionResult::Adapted(adapted)) => RecognitionOutcome::Adapted(adapted),
+            Err(error) => RecognitionOutcome::Error(error),
         };
-        if recognition_succeeded || hard_failure {
-            self.clear_auto_install_state(id).await;
-        }
-        let source = LogSource::from_model(result.as_ref().is_ok_and(|result| {
-            matches!(result, RecognitionResult::Adapted(result) if result.next_action_from_model)
-        }));
-        self.finish_with_log_source(
-            id,
-            operation,
-            result
-                .as_ref()
-                .map_err(ToString::to_string)
-                .and_then(RecognitionResult::task_outcome),
-            source,
-        )
-        .await?;
+        self.finish_recognition(id, operation, &cancellation, outcome)
+            .await?;
         result
     }
 
@@ -1413,6 +1388,46 @@ impl Application {
         .await
     }
 
+    async fn finish_recognition(
+        &self,
+        id: &str,
+        operation: &'static str,
+        cancellation: &CancellationToken,
+        outcome: RecognitionOutcome<'_>,
+    ) -> Result<(), CoreError> {
+        match outcome.auto_install(cancellation) {
+            AutoInstallAction::RunIfArmed if self.is_auto_install_armed(id).await => {
+                let (final_op, result) = self
+                    .run_auto_install_after_adaptation(id, operation, cancellation)
+                    .await;
+                return match result {
+                    Ok(message) => self.finish(id, final_op, Ok(message)).await,
+                    Err(error) => {
+                        self.finish(id, final_op, Err(error.to_string())).await?;
+                        Err(error)
+                    }
+                };
+            }
+            AutoInstallAction::RunIfArmed | AutoInstallAction::Clear => {
+                self.clear_auto_install_state(id).await;
+            }
+            AutoInstallAction::Keep => {}
+        }
+        let (message, source) = match outcome {
+            RecognitionOutcome::Extracted(count) => (
+                Ok(format!("识别完成，已提取 {count} 条文本。")),
+                LogSource::Application,
+            ),
+            RecognitionOutcome::Adapted(result) => (
+                adaptation_task_outcome(result),
+                LogSource::from_model(result.next_action_from_model),
+            ),
+            RecognitionOutcome::Error(error) => (Err(error.to_string()), LogSource::Application),
+        };
+        self.finish_with_log_source(id, operation, message, source)
+            .await
+    }
+
     async fn run_auto_install_after_adaptation(
         &self,
         id: &str,
@@ -1531,54 +1546,12 @@ impl Application {
         let result = self
             .run_adaptation(id, instruction, start, &cancellation)
             .await;
-        let adaptation_succeeded = result.as_ref().is_ok_and(|adapted| {
-            matches!(
-                adapted.status,
-                gamel10n_engines::AdaptationStatus::Activated
-                    | gamel10n_engines::AdaptationStatus::Reused
-            )
-        });
-        if adaptation_succeeded && self.is_auto_install_armed(id).await {
-            let (final_op, outcome) = self
-                .run_auto_install_after_adaptation(id, task_op::ADAPT, &cancellation)
-                .await;
-            self.finish_with_log_source(
-                id,
-                final_op,
-                outcome.as_ref().cloned().map_err(ToString::to_string),
-                LogSource::Application,
-            )
-            .await?;
-            outcome?;
-            return result;
-        }
-        let hard_failure = match &result {
-            Ok(adapted) => matches!(
-                adapted.status,
-                gamel10n_engines::AdaptationStatus::Failed
-                    | gamel10n_engines::AdaptationStatus::Unavailable
-                    | gamel10n_engines::AdaptationStatus::Unsupported
-            ),
-            Err(_) => !cancellation.is_cancelled(),
+        let outcome = match &result {
+            Ok(adapted) => RecognitionOutcome::Adapted(adapted),
+            Err(error) => RecognitionOutcome::Error(error),
         };
-        if adaptation_succeeded || hard_failure {
-            self.clear_auto_install_state(id).await;
-        }
-        let source = LogSource::from_model(
-            result
-                .as_ref()
-                .is_ok_and(|result| result.next_action_from_model),
-        );
-        self.finish_with_log_source(
-            id,
-            task_op::ADAPT,
-            result
-                .as_ref()
-                .map_err(ToString::to_string)
-                .and_then(adaptation_task_outcome),
-            source,
-        )
-        .await?;
+        self.finish_recognition(id, task_op::ADAPT, &cancellation, outcome)
+            .await?;
         result
     }
 
@@ -1894,7 +1867,7 @@ impl Application {
                 .probe_adapter(adapter, &project.game_directory, &request.inputs, cancellation)
                 .await?
                 .ok_or_else(|| CoreError::InvalidData("已发布适配器未匹配当前游戏。".into()))?;
-            let trial = result.status == gamel10n_engines::AdaptationStatus::Activated;
+            let trial = result.status == AdaptationStatus::Activated;
             let coverage = if trial
                 && !(request.objective.eq_ignore_ascii_case(task_op::REPAIR)
                     && crate::projects::extraction_coverage_pending(&project.extra))
@@ -1923,25 +1896,23 @@ impl Application {
                 self.remember_adapter_replacement(id, previous).await?;
             }
             if !trial && count < SMALL_EXTRACTION_THRESHOLD {
-                result.status = gamel10n_engines::AdaptationStatus::Incomplete;
+                result.status = AdaptationStatus::Incomplete;
                 result.summary = format!("已保留 {count} 条文本，主要文本覆盖待确认。");
                 result.next_action = "继续适配，核对主要脚本和文本来源。".into();
                 result.adapter = None;
             }
         }
         let status = match result.status {
-            gamel10n_engines::AdaptationStatus::Activated
-            | gamel10n_engines::AdaptationStatus::Reused => STATUS_COMPLETED,
-            gamel10n_engines::AdaptationStatus::Failed
-            | gamel10n_engines::AdaptationStatus::Unavailable => STATUS_FAILED,
-            gamel10n_engines::AdaptationStatus::Unsupported => STATUS_UNSUPPORTED,
+            AdaptationStatus::Activated | AdaptationStatus::Reused => STATUS_COMPLETED,
+            AdaptationStatus::Failed | AdaptationStatus::Unavailable => STATUS_FAILED,
+            AdaptationStatus::Unsupported => STATUS_UNSUPPORTED,
             _ => STATUS_PAUSED,
         };
         self.metrics_details(
             id,
             task_op::ADAPT,
             None,
-            (result.status == gamel10n_engines::AdaptationStatus::Reused).then_some(MODE_REUSED),
+            (result.status == AdaptationStatus::Reused).then_some(MODE_REUSED),
             Some(status),
         )
         .await;
@@ -6396,39 +6367,159 @@ mod tests {
         assert!(snapshot.get("statusOnly").is_none());
     }
 
-    #[tokio::test]
-    async fn failed_adaptation_is_saved_as_a_failed_task() {
+    async fn recognition_project() -> (tempfile::TempDir, Application, String) {
         let root = tempfile::tempdir().unwrap();
         let game = root.path().join("game");
         fs::create_dir(&game).unwrap();
         let app = Application::open(root.path().join("data"), &crate::ToolPaths::new("missing"))
             .await
             .unwrap();
-        let project = app.add_project(&game).await.unwrap();
-        let result: AdaptationResult = serde_json::from_value(json!({
+        let id = app.add_project(&game).await.unwrap().id;
+        (root, app, id)
+    }
+
+    async fn arm_auto_install(app: &Application, id: &str) {
+        let (_preview, _) = app
+            .begin_preview_translation(id, true, Some(&["line".into()]))
+            .await
+            .unwrap()
+            .unwrap();
+        app.finish_preview_translation(id, Ok("已翻译".into()))
+            .await
+            .unwrap();
+        app.set_auto_install_after_adaptation(id, true)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn recognition_keeps_auto_install_only_for_resumable_results() {
+        let (_root, app, id) = recognition_project().await;
+        let mut result: AdaptationResult = serde_json::from_value(json!({
+            "status":"WaitingForUser", "usage":{"inputTokens":0,"outputTokens":0,"estimated":false},
+            "summary":"需要验证。", "nextAction":"请检查补丁。",
+            "diagnostics":[], "pendingCoverage":[], "pendingRuntimeChecks":[]
+        }))
+        .unwrap();
+        result.next_action_from_model = true;
+        let task = app.begin(&id, task_op::ADAPT, "正在分析").await.unwrap();
+        arm_auto_install(&app, &id).await;
+        app.finish_recognition(
+            &id,
+            task_op::ADAPT,
+            &task,
+            RecognitionOutcome::Adapted(&result),
+        )
+        .await
+        .unwrap();
+        assert!(app.is_auto_install_armed(&id).await);
+        assert!(app.log_tail(&id).await.unwrap().ends_with("请检查补丁。"));
+
+        let task = app
+            .begin(&id, task_op::RECOGNIZE, "继续识别")
+            .await
+            .unwrap();
+        task.cancel();
+        let error = CoreError::Engine(gamel10n_engines::EngineError::Cancelled);
+        app.finish_recognition(
+            &id,
+            task_op::RECOGNIZE,
+            &task,
+            RecognitionOutcome::Error(&error),
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.task_state(&id).await.unwrap().succeeded, None);
+        assert!(app.is_auto_install_armed(&id).await);
+
+        let task = app.begin(&id, task_op::ADAPT, "继续分析").await.unwrap();
+        result.status = AdaptationStatus::Unsupported;
+        app.finish_recognition(
+            &id,
+            task_op::ADAPT,
+            &task,
+            RecognitionOutcome::Adapted(&result),
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.task_state(&id).await.unwrap().succeeded, Some(true));
+        assert!(!app.is_auto_install_armed(&id).await);
+    }
+
+    #[tokio::test]
+    async fn automatic_build_failure_is_returned_and_saved_as_a_build_task() {
+        let (_root, app, id) = recognition_project().await;
+        let task = app
+            .begin(&id, task_op::RECOGNIZE, "正在识别")
+            .await
+            .unwrap();
+        arm_auto_install(&app, &id).await;
+        let error = app
+            .finish_recognition(
+                &id,
+                task_op::RECOGNIZE,
+                &task,
+                RecognitionOutcome::Extracted(1),
+            )
+            .await
+            .unwrap_err();
+        let state = app.task_state(&id).await.unwrap();
+        assert_eq!(state.operation, task_op::BUILD);
+        assert_eq!(state.succeeded, Some(false));
+        assert_eq!(state.message, error.to_string());
+        assert!(state.message.contains("找不到已提取的游戏文本"));
+        assert!(!app.is_auto_install_armed(&id).await);
+    }
+
+    fn failed_adaptation() -> AdaptationResult {
+        serde_json::from_value(json!({
             "status":"Failed", "adapter":null,
             "usage":{"inputTokens":0,"outputTokens":0,"estimated":false},
             "summary":"适配未完成", "nextAction":"服务恢复后继续适配",
-            "diagnostics":[], "pendingCoverage":[], "pendingRuntimeChecks":[],
+            "diagnostics":["诊断一","诊断二"], "pendingCoverage":[], "pendingRuntimeChecks":[],
             "failure":{"category":"api","code":"http-error","httpStatus":502,
                 "message":"服务商异常（HTTP 502）", "nextAction":"服务恢复后继续适配"}
         }))
-        .unwrap();
-        let _task = app.begin(&project.id, "adapt", "正在分析").await.unwrap();
-        app.finish(&project.id, "adapt", adaptation_task_outcome(&result))
-            .await
-            .unwrap();
-        let state: crate::TaskState = read_json(
-            &app.project_directory(&project.id)
-                .unwrap()
-                .join("rust-task.json"),
-        )
-        .unwrap();
-        assert_eq!(state.succeeded, Some(false));
-        assert!(state.message.contains("HTTP 502"));
-        assert!(state.message.contains("继续适配"));
+        .unwrap()
+    }
+
+    #[test]
+    fn unavailable_adaptation_falls_back_to_diagnostics_then_summary() {
+        let mut result = failed_adaptation();
+        result.status = AdaptationStatus::Unavailable;
+        result.failure = None;
         assert_eq!(
-            app.store.get(&project.id).await.unwrap().extra["taskSummary"]["succeeded"],
+            adaptation_task_outcome(&result).unwrap_err(),
+            "诊断一\n诊断二\n服务恢复后继续适配"
+        );
+        result.diagnostics.clear();
+        assert_eq!(
+            adaptation_task_outcome(&result).unwrap_err(),
+            "适配未完成\n服务恢复后继续适配"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_adaptation_is_saved_as_a_failed_task() {
+        let (_root, app, id) = recognition_project().await;
+        let result = failed_adaptation();
+        let task = app.begin(&id, task_op::ADAPT, "正在分析").await.unwrap();
+        arm_auto_install(&app, &id).await;
+        app.finish_recognition(
+            &id,
+            task_op::ADAPT,
+            &task,
+            RecognitionOutcome::Adapted(&result),
+        )
+        .await
+        .unwrap();
+        assert!(!app.is_auto_install_armed(&id).await);
+        let state: crate::TaskState =
+            read_json(&app.project_directory(&id).unwrap().join("rust-task.json")).unwrap();
+        assert_eq!(state.succeeded, Some(false));
+        assert_eq!(state.message, "服务商异常（HTTP 502）\n服务恢复后继续适配");
+        assert_eq!(
+            app.store.get(&id).await.unwrap().extra["taskSummary"]["succeeded"],
             false
         );
     }
