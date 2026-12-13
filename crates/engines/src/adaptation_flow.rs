@@ -1259,48 +1259,30 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
         Ok(())
     }
 
-    fn decision_context(
-        &self,
-        state: &mut Session,
-    ) -> Result<(decision::Context, usize, usize), EngineError> {
-        let mut decision_context =
-            decision::build(state, self.workspace, &self.service.disabled_families)?;
-        let mut retained = state.messages[state.history_start..]
-            .iter()
-            .map(visible_json_bytes)
-            .sum::<usize>();
-        let mut visible = decision_context
-            .replay
-            .messages
-            .iter()
-            .map(visible_json_bytes)
-            .sum::<usize>();
-        let process_bytes_saved = decision_context.replay.process_bytes_saved;
+    fn decision_context(&self, state: &mut Session) -> Result<decision::Context, EngineError> {
+        let disabled = &self.service.disabled_families;
+        let context = decision::build(state, self.workspace, disabled)?;
+        let visible = context.visible_bytes;
+        let retained = context.retained_bytes;
         // Full process output remains in the archive. Its omitted bytes need no extra compaction.
-        let checkpoint_bytes = retained.saturating_sub(process_bytes_saved);
-        if visible > 192 * 1024 || checkpoint_bytes > 768 * 1024 {
-            compact_history(state, &self.service.disabled_families)?;
-            (self.trace)(
-                json!({"operation":"history-compacted","turn":state.total_turns,"reason":"history-size","visibleHistoryBytes":visible,"retainedHistoryBytes":retained,"checkpointHistoryBytes":checkpoint_bytes,"historyStart":state.history_start}),
-            )?;
-            decision_context =
-                decision::build(state, self.workspace, &self.service.disabled_families)?;
-            visible = decision_context
-                .replay
-                .messages
-                .iter()
-                .map(visible_json_bytes)
-                .sum();
-            retained = state.messages[state.history_start..]
-                .iter()
-                .map(visible_json_bytes)
-                .sum();
+        let checkpoint_bytes = retained.saturating_sub(context.replay.process_bytes_saved);
+        if visible <= 192 * 1024 && checkpoint_bytes <= 768 * 1024 {
+            return Ok(context);
         }
-        Ok((decision_context, visible, retained))
+
+        // Release the oversized replay before compacting and rebuilding it.
+        drop(context);
+        compact_history(state, disabled)?;
+        (self.trace)(
+            json!({"operation":"history-compacted","turn":state.total_turns,"reason":"history-size","visibleHistoryBytes":visible,"retainedHistoryBytes":retained,"checkpointHistoryBytes":checkpoint_bytes,"historyStart":state.history_start}),
+        )?;
+        decision::build(state, self.workspace, disabled)
     }
 
     async fn model_turn(&mut self, state: &mut Session) -> Result<Option<RunOutcome>, EngineError> {
-        let (mut decision_context, visible, retained) = self.decision_context(state)?;
+        let mut decision_context = self.decision_context(state)?;
+        let visible = decision_context.visible_bytes;
+        let retained = decision_context.retained_bytes;
         let output_limit = self.request.limits.maximum_output_tokens;
         let estimated = (visible + self.instructions.len() + self.tools_bytes) as u64
             / ESTIMATED_BYTES_PER_TOKEN

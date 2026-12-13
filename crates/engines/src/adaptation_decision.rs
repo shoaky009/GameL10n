@@ -154,6 +154,8 @@ pub(crate) struct EvidenceRef {
 
 pub(super) struct Context {
     pub replay: history::Replay,
+    pub visible_bytes: usize,
+    pub retained_bytes: usize,
     pub selected_start: usize,
     pub evidence_count: usize,
     pub components: Value,
@@ -842,18 +844,24 @@ pub(super) fn build(
         state.push_user_message(content);
     }
     state.decision.sent_context.snapshot = snapshot;
-    let replay = history::for_request(&state.messages[state.history_start..]);
+    let retained = &state.messages[state.history_start..];
+    let replay = history::for_request(retained);
+    let (recent, decision) = replay.messages.split_at(original_count);
+    let recent_bytes: usize = recent.iter().map(visible_json_bytes).sum();
+    let decision_bytes: usize = decision.iter().map(visible_json_bytes).sum();
     let components = json!({
         "snapshotBytes":snapshot_bytes,
         "evidenceBytes":evidence_bytes,
         "injectedProtocolBytes":injected_protocol_bytes,
-        "recentHistoryBytes":replay.messages[..original_count].iter().map(visible_json_bytes).sum::<usize>(),
-        "decisionMessageBytes":replay.messages[original_count..].iter().map(visible_json_bytes).sum::<usize>(),
+        "recentHistoryBytes":recent_bytes,
+        "decisionMessageBytes":decision_bytes,
         "retrievalOriginalBytes":original_retrieval_bytes,
         "retrievalSentBytes":replay.messages.iter().filter(|message|message_id(message).is_some_and(|id|retrieval_ids.contains(id))).map(visible_json_bytes).sum::<usize>()
     });
     Ok(Context {
         replay,
+        visible_bytes: recent_bytes + decision_bytes,
+        retained_bytes: retained.iter().map(visible_json_bytes).sum(),
         selected_start,
         evidence_count,
         components,
@@ -1178,6 +1186,19 @@ mod tests {
         let saved = state.messages.clone();
         let context = build(&mut state, root.path(), &BTreeSet::new()).unwrap();
         let sizes = &context.components;
+        assert_eq!(
+            context.visible_bytes,
+            context
+                .replay
+                .messages
+                .iter()
+                .map(visible_json_bytes)
+                .sum::<usize>()
+        );
+        assert_eq!(
+            context.retained_bytes,
+            state.messages.iter().map(visible_json_bytes).sum::<usize>()
+        );
         assert_eq!(
             sizes["injectedProtocolBytes"].as_u64().unwrap() as usize,
             crate::protocol::ADAPTER_PROTOCOL.len()
