@@ -1820,20 +1820,18 @@ pub(crate) fn relative_path_key(path: &str) -> String {
 }
 
 fn same_relative(left: &str, right: &str) -> bool {
-    left.replace('\\', "/")
-        .eq_ignore_ascii_case(&right.replace('\\', "/"))
+    left.len() == right.len()
+        && left.bytes().zip(right.bytes()).all(|(a, b)| {
+            a.eq_ignore_ascii_case(&b) || matches!((a, b), (b'/', b'\\') | (b'\\', b'/'))
+        })
 }
+
 fn same_path(left: &Path, right: &Path) -> bool {
     if cfg!(windows) {
-        left.to_string_lossy()
-            .replace('\\', "/")
-            .trim_end_matches(['/', '\\'])
-            .eq_ignore_ascii_case(
-                right
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .trim_end_matches(['/', '\\']),
-            )
+        same_relative(
+            left.to_string_lossy().trim_end_matches(['/', '\\']),
+            right.to_string_lossy().trim_end_matches(['/', '\\']),
+        )
     } else {
         left == right
     }
@@ -3466,6 +3464,28 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fs::read(outside.join("file")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn relative_path_comparison_matches_the_manifest_key() {
+        let paths = [
+            "Data/台词.rpy",
+            r"DATA\台词.RPY",
+            "data/台词.rpy/",
+            "data//台词.rpy",
+            "data/台词.rpy2",
+            "data/Ä",
+            "data/ä",
+        ];
+        for left in paths {
+            for right in paths {
+                assert_eq!(
+                    same_relative(left, right),
+                    relative_path_key(left) == relative_path_key(right),
+                    "{left:?} vs {right:?}"
+                );
+            }
+        }
     }
 
     #[test]
