@@ -3,7 +3,7 @@ use super::*;
 #[cfg(windows)]
 #[tokio::test]
 async fn python_execution_does_not_depend_on_cached_host_scripts() {
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::{ffi::OsString, os::windows::fs::OpenOptionsExt};
 
     let root = tempfile::tempdir().unwrap();
     let shared = root.path().join("shared");
