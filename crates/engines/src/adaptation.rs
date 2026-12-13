@@ -1631,69 +1631,118 @@ impl EngineService {
         let mut source_input = None;
         let check_roundtrip = boolean(args, "checkRoundtrip", true)?;
         let check_translation = boolean(args, "checkTranslation", true)?;
-        let mut result = json!({"format":format,"status":"rejected","stage":"inputs","parseStatus":"not-run","roundtripStatus":if check_roundtrip{"not-run"}else{"skipped"},"translationStatus":if check_translation{"not-run"}else{"skipped"},"unitCount":0,"samples":[],"warnings":[],"sourceHashes":{},"error":null,"diagnostic":null,"runtimeStatus":"not-tested"});
+        let mut result = json!({
+            "format": format,
+            "status": "rejected",
+            "stage": "inputs",
+            "parseStatus": "not-run",
+            "roundtripStatus": if check_roundtrip { "not-run" } else { "skipped" },
+            "translationStatus": if check_translation { "not-run" } else { "skipped" },
+            "unitCount": 0, "samples": [], "warnings": [], "sourceHashes": {},
+            "error": null, "diagnostic": null, "runtimeStatus": "not-tested",
+        });
         let mut source_hashes = BTreeMap::new();
         let sample_started = Instant::now();
         let mut sample_bytes = 0_u64;
-        let outcome=async {
-            if files.is_empty() { return Err(EngineError::Rejected("请明确选择要试提取的样本文件。".into())); }
-            if files.len() > MAX_TRIAL_FILES { result["status"]=json!("limit-exceeded"); return Err(EngineError::Rejected(format!("单次试提取最多 {MAX_TRIAL_FILES} 个完整资源；这不是引擎不受支持的结论。"))); }
-            let selected:BTreeSet<_>=files.iter().map(|file|file.to_lowercase()).collect();
-            if selected.len()!=files.len() { return Err(EngineError::Rejected("样本文件列表包含重复路径。".into())); }
+        let outcome = async {
+            if files.is_empty() {
+                return Err(EngineError::Rejected(
+                    "请明确选择要试提取的样本文件。".into(),
+                ));
+            }
+            if files.len() > MAX_TRIAL_FILES {
+                result["status"] = json!("limit-exceeded");
+                return Err(EngineError::Rejected(format!(
+                    "单次试提取最多 {MAX_TRIAL_FILES} 个完整资源；这不是引擎不受支持的结论。"
+                )));
+            }
+            let selected: BTreeSet<_> = files.iter().map(|file| file.to_lowercase()).collect();
+            if selected.len() != files.len() {
+                return Err(EngineError::Rejected("样本文件列表包含重复路径。".into()));
+            }
             for file in &files {
-                if cancellation.is_cancelled(){return Err(EngineError::Cancelled);}
-                let path=resources::file(workspace,state,&format!("{directory}/{file}"))?;
-                sample_bytes=sample_bytes.saturating_add(path.metadata()?.len());
-                if sample_bytes > MAX_TRIAL_SAMPLE_BYTES { result["status"]=json!("limit-exceeded"); return Err(EngineError::Rejected(format!("所选样本合计超过单次 {} MiB；这不是引擎不受支持的结论。", MAX_TRIAL_SAMPLE_BYTES / (1024 * 1024)))); }
-            }
-            let source = source_input.insert(resources::source(workspace,state,&directory,&files,cancellation)?).directory();
-            require_builtin_companions(format,source,&files)?;
-            source_hashes = hashes(source,&files)?;
-            result["sourceHashes"]=json!(source_hashes);
-            result["status"]=json!("failed");
-            result["stage"]=json!("parse");
-            result["parseStatus"]=json!("failed");
-            let mut extract=AdapterRequest::new(OP_EXTRACT,source);
-            extract.resource_files=Some(files.clone());
-            let extraction=automatic::trial_response(self,&extract,format,&mut result,cancellation).await?.extraction
-                .ok_or_else(||EngineError::Protocol("内置解析器未返回提取结果。".into()))?;
-            let mut ids=BTreeSet::new();
-            for unit in &extraction.units {
-                if unit.id.trim().is_empty() || !ids.insert(&unit.id) || !selected.contains(&unit.resource_path.replace('\\',"/").to_lowercase()) {
-                    return Err(EngineError::Protocol("内置解析器返回重复文本 ID 或样本范围之外的文本。".into()));
+                if cancellation.is_cancelled() {
+                    return Err(EngineError::Cancelled);
+                }
+                let path = resources::file(workspace, state, &format!("{directory}/{file}"))?;
+                sample_bytes = sample_bytes.saturating_add(path.metadata()?.len());
+                if sample_bytes > MAX_TRIAL_SAMPLE_BYTES {
+                    result["status"] = json!("limit-exceeded");
+                    return Err(EngineError::Rejected(format!(
+                        "所选样本合计超过单次 {} MiB；这不是引擎不受支持的结论。",
+                        MAX_TRIAL_SAMPLE_BYTES / (1024 * 1024)
+                    )));
                 }
             }
-            result["parseStatus"]=json!("passed");
-            result["unitCount"]=json!(extraction.units.len());
-            result["samples"]=json!(extraction.units.iter().take(5).map(|unit|json!({"resourcePath":unit.resource_path,"locator":unit.locator,"text":unit.source_text.chars().take(300).collect::<String>(),"kind":unit.kind})).collect::<Vec<_>>());
-            let mut warnings=extraction.warnings;
-            warnings.push("本次仅检查所选样本；各阶段独立记录，仍须完整资源验收与游戏运行验证。".into());
-            result["warnings"]=json!(warnings.into_iter().take(12).map(|warning|warning.chars().take(500).collect::<String>()).collect::<Vec<_>>());
+            let source = source_input
+                .insert(resources::source(
+                    workspace,
+                    state,
+                    &directory,
+                    &files,
+                    cancellation,
+                )?)
+                .directory();
+            require_builtin_companions(format, source, &files)?;
+            source_hashes = hashes(source, &files)?;
+            result["sourceHashes"] = json!(source_hashes);
+            result["status"] = json!("failed");
+            result["stage"] = json!("parse");
+            result["parseStatus"] = json!("failed");
+            let mut extract = AdapterRequest::new(OP_EXTRACT, source);
+            extract.resource_files = Some(files.clone());
+            let extraction =
+                automatic::trial_response(self, &extract, format, &mut result, cancellation)
+                    .await?
+                    .extraction
+                    .ok_or_else(|| EngineError::Protocol("内置解析器未返回提取结果。".into()))?;
+            let units = automatic::record_trial_extraction(extraction, &selected, &mut result)?;
+
             if check_roundtrip {
-                result["stage"]=json!("original-roundtrip");
-                result["roundtripStatus"]=json!("failed");
-                let temporary=tempfile::tempdir()?;
-                let mut build=AdapterRequest::new(OP_BUILD,source);
-                build.resource_files=Some(files.clone());
-                build.output_directory=Some(temporary.path().into());
-                build.translations=Some(BTreeMap::new().into());
-                let build=automatic::trial_response(self,&build,format,&mut result,cancellation).await?.build.ok_or_else(||EngineError::Protocol("内置解析器未返回原文回填结果。".into()))?;
-                let inventory=Inventory::scan(temporary.path())?;
-                let actual:BTreeSet<_>=inventory.files.iter().map(|file|file.path.to_lowercase()).collect();
-                let reported:BTreeSet<_>=build.files.iter().map(|file|file.replace('\\',"/").to_lowercase()).collect();
-                if !inventory.complete || actual!=selected || reported!=selected || build.files.len()!=selected.len() || build.launch_executable.is_some() || build.launch.is_some() {
-                    return Err(EngineError::Rejected("原文回填产生的完整文件集合与所选样本不一致。".into()));
-                }
-                if hashes(temporary.path(),&files)?!=source_hashes { return Err(EngineError::Rejected("原文回填改变了样本字节。".into())); }
-                result["roundtripStatus"]=json!("passed");
+                result["stage"] = json!("original-roundtrip");
+                result["roundtripStatus"] = json!("failed");
+                let temporary = tempfile::tempdir()?;
+                let mut build = AdapterRequest::new(OP_BUILD, source);
+                build.resource_files = Some(files.clone());
+                build.output_directory = Some(temporary.path().into());
+                build.translations = Some(BTreeMap::new().into());
+                let build =
+                    automatic::trial_response(self, &build, format, &mut result, cancellation)
+                        .await?
+                        .build
+                        .ok_or_else(|| {
+                            EngineError::Protocol("内置解析器未返回原文回填结果。".into())
+                        })?;
+                automatic::verify_original_sample(
+                    temporary.path(),
+                    &build,
+                    &selected,
+                    &files,
+                    &source_hashes,
+                )?;
+                result["roundtripStatus"] = json!("passed");
             }
-            if check_translation && !extraction.units.is_empty() {
-                automatic::check_translation(self,source,format,&files,&extraction.units,&mut result,cancellation).await?;
+            if check_translation && !units.is_empty() {
+                automatic::check_translation(
+                    self,
+                    source,
+                    format,
+                    &files,
+                    &units,
+                    &mut result,
+                    cancellation,
+                )
+                .await?;
             }
-            result["status"]=json!(if extraction.units.is_empty(){"no-text"}else{"passed"});
-            result["stage"]=json!("complete");
-            Ok::<_,EngineError>(())
-        }.await;
+            result["status"] = json!(if units.is_empty() {
+                "no-text"
+            } else {
+                "passed"
+            });
+            result["stage"] = json!("complete");
+            Ok::<_, EngineError>(())
+        }
+        .await;
         if matches!(outcome, Err(EngineError::Cancelled)) {
             state
                 .sample_checks
@@ -1705,13 +1754,7 @@ impl EngineService {
         }
         if let Some(source) = &source_input
             && !source_hashes.is_empty()
-            && hashes(
-                source.directory(),
-                &source_hashes.keys().cloned().collect::<Vec<_>>(),
-            )
-            .ok()
-            .as_ref()
-                != Some(&source_hashes)
+            && hashes(source.directory(), &files).ok().as_ref() != Some(&source_hashes)
         {
             result["status"] = json!("failed");
             result["stage"] = json!("input-integrity");

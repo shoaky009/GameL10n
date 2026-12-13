@@ -399,6 +399,88 @@ pub(super) async fn trial_response(
     serde_json::from_value::<crate::protocol::AdapterResponse>(response)?.checked()
 }
 
+pub(super) fn record_trial_extraction(
+    extraction: crate::protocol::ExtractionResult,
+    selected: &BTreeSet<String>,
+    result: &mut Value,
+) -> Result<Vec<TranslationUnit>, EngineError> {
+    let mut ids = BTreeSet::new();
+    for unit in &extraction.units {
+        if unit.id.trim().is_empty()
+            || !ids.insert(&unit.id)
+            || !selected.contains(&unit.resource_path.replace('\\', "/").to_lowercase())
+        {
+            return Err(EngineError::Protocol(
+                "内置解析器返回重复文本 ID 或样本范围之外的文本。".into(),
+            ));
+        }
+    }
+    result["parseStatus"] = json!("passed");
+    result["unitCount"] = json!(extraction.units.len());
+    result["samples"] = Value::Array(
+        extraction
+            .units
+            .iter()
+            .take(5)
+            .map(|unit| {
+                json!({
+                    "resourcePath":unit.resource_path, "locator":unit.locator,
+                    "text":first_chars(&unit.source_text, 300), "kind":unit.kind
+                })
+            })
+            .collect(),
+    );
+    let warnings = extraction
+        .warnings
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(
+            "本次仅检查所选样本；各阶段独立记录，仍须完整资源验收与游戏运行验证。",
+        ));
+    result["warnings"] = Value::Array(
+        warnings
+            .take(12)
+            .map(|warning| json!(first_chars(warning, 500)))
+            .collect(),
+    );
+    Ok(extraction.units)
+}
+
+pub(super) fn verify_original_sample(
+    output: &Path,
+    build: &crate::protocol::BuildResult,
+    selected: &BTreeSet<String>,
+    files: &[String],
+    source_hashes: &BTreeMap<String, String>,
+) -> Result<(), EngineError> {
+    let inventory = Inventory::scan(output)?;
+    let actual: BTreeSet<_> = inventory
+        .files
+        .iter()
+        .map(|file| file.path.to_lowercase())
+        .collect();
+    let reported: BTreeSet<_> = build
+        .files
+        .iter()
+        .map(|file| file.replace('\\', "/").to_lowercase())
+        .collect();
+    if !inventory.complete
+        || &actual != selected
+        || &reported != selected
+        || build.files.len() != selected.len()
+        || build.launch_executable.is_some()
+        || build.launch.is_some()
+    {
+        return Err(EngineError::Rejected(
+            "原文回填产生的完整文件集合与所选样本不一致。".into(),
+        ));
+    }
+    if &hashes(output, files)? != source_hashes {
+        return Err(EngineError::Rejected("原文回填改变了样本字节。".into()));
+    }
+    Ok(())
+}
+
 pub(super) async fn check_translation(
     service: &EngineService,
     source: &Path,
@@ -3095,6 +3177,104 @@ mod tests {
             .unwrap(),
             ["work/unpacked/scene.ks"]
         );
+    }
+
+    #[test]
+    fn builtin_trial_preserves_warning_order_and_limits_previews() {
+        let warnings: Vec<_> = (0..14)
+            .map(|i| format!("{i}{}", "警告😀".repeat(200)))
+            .collect();
+        let extraction = crate::protocol::ExtractionResult {
+            units: Vec::new(),
+            warnings: warnings.clone(),
+        };
+        let mut result = json!({});
+        record_trial_extraction(extraction, &BTreeSet::new(), &mut result).unwrap();
+        let expected: Vec<_> = warnings
+            .iter()
+            .take(12)
+            .map(|warning| warning.chars().take(500).collect::<String>())
+            .collect();
+        assert_eq!(result["warnings"], json!(expected));
+    }
+
+    #[tokio::test]
+    async fn builtin_trial_rejects_duplicate_inputs_and_does_not_record_cancelled_results() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, _, workspace, mut state) = fixture(root.path(), "KirikiriKs", "scene.ks");
+        let mut args = json!({
+            "format":"KirikiriKs","directory":"work","files":["scene.ks","SCENE.ks"],
+            "checkRoundtrip":false,
+        });
+        let token = CancellationToken::new();
+        let rejected = service
+            .try_builtin_sample(&workspace, &mut state, &args, &token)
+            .await
+            .unwrap();
+        assert_eq!(rejected["status"], "rejected");
+        assert_eq!(rejected["stage"], "inputs");
+        assert_eq!(rejected["parseStatus"], "not-run");
+        assert_eq!(rejected["roundtripStatus"], "skipped");
+        assert_eq!(rejected["translationStatus"], "not-run");
+        assert!(rejected["error"].as_str().unwrap().contains("重复路径"));
+
+        let saved = state.extra["builtinTrials"].clone();
+        token.cancel();
+        args["files"] = json!(["scene.ks"]);
+        assert!(matches!(
+            service
+                .try_builtin_sample(&workspace, &mut state, &args, &token)
+                .await,
+            Err(EngineError::Cancelled)
+        ));
+        assert_eq!(state.extra["builtinTrials"], saved);
+        assert_eq!(state.sample_checks.checks, 2);
+    }
+
+    #[tokio::test]
+    async fn builtin_trial_can_preview_extracted_text_without_running_builds() {
+        let root = tempfile::tempdir().unwrap();
+        let (service, _, workspace, mut state) = fixture(root.path(), "KirikiriKs", "scene.ks");
+        if !service.tools.vntextpatch().is_file() {
+            return;
+        }
+        let text = "試験".repeat(200);
+        fs::write(
+            workspace.join("work/scene.ks"),
+            format!("\u{feff}[cm]\n{text}[p]\n"),
+        )
+        .unwrap();
+        let args = json!({
+            "format":"KirikiriKs","directory":"work","files":["scene.ks"],
+            "checkRoundtrip":false,"checkTranslation":false,
+        });
+        let result = service
+            .try_builtin_sample(&workspace, &mut state, &args, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result["status"], "passed", "{result}");
+        assert_eq!(result["stage"], "complete");
+        assert_eq!(result["parseStatus"], "passed");
+        assert_eq!(result["roundtripStatus"], "skipped");
+        assert_eq!(result["translationStatus"], "skipped");
+        assert_eq!(
+            result["samples"][0]["text"],
+            text.chars().take(300).collect::<String>()
+        );
+        let warnings = result["warnings"].as_array().unwrap();
+        assert!(
+            warnings
+                .last()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains("仅检查所选样本")
+        );
+        assert_eq!(
+            state.extra["builtinTrials"][0]["samples"],
+            result["samples"]
+        );
+        assert_eq!(state.api_requests(), 0);
     }
 
     #[tokio::test]
