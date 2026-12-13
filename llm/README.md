@@ -2,7 +2,7 @@
 
 本目录保存面向智能体的任务指引、工具调用步骤和上下文参考。供人阅读的用户说明、协议和维护文档位于 [docs](../docs/README.md)。
 
-- [代码质量审查备忘（临时）](code-quality-follow-up.md) 汇总待确认的取舍和未系统审查的范围。
+- [代码质量审查备忘（临时）](code-quality-follow-up.md) 汇总仍需核对的流程和未系统审查的范围。
 - [智能适配工具使用指引](adapter-development.md)：按任务选择内置能力、调查资源、验收与发布。
 - [识别速度与模型用量](recognition-efficiency.md)：减少模型往返与本地探测工作量的方向、样例和衡量方法。
 - [基于真实游戏的识别优化自动化方案](adaptation-optimization-workflow.md) 约定从游戏目录运行基线、筛选高收益改动、验证家族复用和生成对照报告的流程。

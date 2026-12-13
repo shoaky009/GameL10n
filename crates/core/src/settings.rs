@@ -638,7 +638,7 @@ impl Application {
     pub async fn save_project_settings(&self, id: &str, updates: Value) -> Result<(), CoreError> {
         // Keep the metadata read/modify/write atomic with task-summary recovery and removal.
         let project_guard = self.lock_project(id).await?;
-        self.save_project_settings_locked(id, updates, project_guard)
+        self.save_project_settings_locked(id, updates, std::sync::Arc::new(project_guard))
             .await
     }
 
@@ -646,7 +646,7 @@ impl Application {
         &self,
         id: &str,
         updates: Value,
-        project_guard: tokio::sync::OwnedMutexGuard<()>,
+        project_guard: std::sync::Arc<tokio::sync::OwnedMutexGuard<()>>,
     ) -> Result<(), CoreError> {
         let _lifecycle = self.project_lifecycle.lock().await;
         self.ensure_writable().await?;
@@ -728,17 +728,20 @@ impl Application {
         project.mark_updated();
         self.store.save(&project).await?;
         drop(_lifecycle);
-        if policy_changed
-            && let Err(error) = self
+        if policy_changed {
+            // The summary can rebuild every row under the new policy. Release the old rows first.
+            self.workbenches.lock().await.remove(id);
+            if let Err(error) = self
                 .refresh_library(
                     id,
-                    std::sync::Arc::new(project_guard),
+                    project_guard,
                     None,
                     crate::library::LibraryRefresh::Workbench,
                 )
                 .await
-        {
-            self.report_task_warning(id, &format!("设置已保存，项目列表摘要暂未刷新：{error}"));
+            {
+                self.report_task_warning(id, &format!("设置已保存，项目列表摘要暂未刷新：{error}"));
+            }
         }
         let _ = self.events.send(AppEvent::ProjectsChanged);
         Ok(())

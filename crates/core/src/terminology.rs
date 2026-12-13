@@ -568,7 +568,7 @@ impl Application {
         };
         self.save_with_terminology(
             id,
-            &project.settings,
+            project,
             json!({project_settings_keys::TERMINOLOGY: merged}),
             guard,
         )
@@ -586,7 +586,7 @@ impl Application {
         let project = self.store.get(id).await?;
         self.save_with_terminology(
             id,
-            &project.settings,
+            project,
             json!({project_settings_keys::TERMINOLOGY: terminology}),
             guard,
         )
@@ -606,7 +606,7 @@ impl Application {
         let guard = self.lock_project(id).await?;
         self.ensure_writable().await?;
         let project = self.store.get(id).await?;
-        self.save_with_terminology(id, &project.settings, updates, guard)
+        self.save_with_terminology(id, project, updates, guard)
             .await
             .map(Some)
     }
@@ -614,18 +614,19 @@ impl Application {
     async fn save_with_terminology(
         &self,
         id: &str,
-        settings: &Value,
+        project: crate::GameProject,
         updates: Value,
         guard: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<TerminologySaveResult, CoreError> {
         let terminology = &updates[project_settings_keys::TERMINOLOGY];
         let (term_count, changed_terms) = {
-            let before = parse_terminology(&settings[project_settings_keys::TERMINOLOGY]);
+            let before = parse_terminology(&project.settings[project_settings_keys::TERMINOLOGY]);
             let after = parse_terminology(terminology);
             (after.len(), changed_terminology_keys(&before, &after))
         };
+        let guard = Arc::new(guard);
         let affected_unit_ids = self
-            .translated_unit_ids_matching_terms(id, &changed_terms)
+            .translated_unit_ids_matching_terms(project, &changed_terms, Arc::clone(&guard))
             .await?;
         let terminology = terminology.clone();
         self.save_project_settings_locked(id, updates, guard)

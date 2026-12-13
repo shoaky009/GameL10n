@@ -51,12 +51,18 @@ pub(super) fn list(
     }
     Ok(())
 }
+
+pub(super) struct Inputs {
+    pub key: String,
+    native: Stamp,
+}
+
 pub(super) fn inputs(
     dir: &Path,
     legacy: &Path,
     project: &GameProject,
     policy: &TranslationPolicy,
-) -> Result<String, CoreError> {
+) -> Result<Inputs, CoreError> {
     let mut files = BTreeMap::new();
     let native = stamp(&dir.join(NATIVE_EXTRACTION_FILE))?;
     if native.is_some() {
@@ -83,7 +89,27 @@ pub(super) fn inputs(
     }
     let bytes = serde_json::to_vec(&(files, &project.id, project.extra.get("analysis"), policy))
         .map_err(|e| CoreError::InvalidData(e.to_string()))?;
-    Ok(hash_bytes(&bytes))
+    Ok(Inputs {
+        key: hash_bytes(&bytes),
+        native,
+    })
+}
+
+fn extraction_stamp(analysis: &CachedAnalysis) -> Stamp {
+    let CachedAnalysis::Native { data, stamp, .. } = analysis else {
+        return None;
+    };
+    // Older extractions can derive the output encoding from the installed package.
+    if matches!(
+        data.adapter,
+        Some(crate::ExtractionAdapter::Package {
+            manifest_sha256: None,
+            ..
+        })
+    ) {
+        return None;
+    }
+    *stamp
 }
 
 /// Capture the inputs before loading translations. A later page build verifies the
@@ -95,15 +121,9 @@ pub(crate) fn workbench_key(
     policy: &TranslationPolicy,
     analysis: &CachedAnalysis,
 ) -> Option<String> {
-    let CachedAnalysis::Native {
-        stamp: Some(source),
-        ..
-    } = analysis
-    else {
-        return None;
-    };
-    let key = inputs(dir, legacy, project, policy).ok()?;
-    (stamp(&dir.join(NATIVE_EXTRACTION_FILE)).ok()? == Some(*source)).then_some(key)
+    let source = extraction_stamp(analysis)?;
+    let files = inputs(dir, legacy, project, policy).ok()?;
+    (files.native == Some(source)).then_some(files.key)
 }
 
 pub(super) fn ensure(
@@ -113,9 +133,9 @@ pub(super) fn ensure(
     policy: &TranslationPolicy,
     root: &Path,
     repair: bool,
-    cached: Option<&tokio::sync::Mutex<Workbench>>,
+    cached: &super::PageSources,
 ) -> Result<Option<Pages>, CoreError> {
-    let mut key = inputs(dir, legacy, project, policy)?;
+    let Inputs { mut key, native } = inputs(dir, legacy, project, policy)?;
     if !repair
         && let Some(pages) = super::recoverable(Pages::open(root, &key, &project.game_directory))?
     {
@@ -125,7 +145,7 @@ pub(super) fn ensure(
         return Ok(Some(pages));
     }
     if !repair
-        && let Some(state) = cached.and_then(|cached| cached.try_lock().ok())
+        && let Some(state) = cached.workbench.as_ref().and_then(|wb| wb.try_lock().ok())
         && let Some(analysis) = state.page_source(&key)
         && let Some(pages) = super::recoverable(Pages::build(
             root,
@@ -137,16 +157,31 @@ pub(super) fn ensure(
     {
         return Ok(Some(pages));
     }
+    // A policy change invalidates the translations, but the extraction may still be current.
+    let mut source = cached
+        .analysis
+        .as_ref()
+        .filter(|analysis| !repair && native.is_some() && extraction_stamp(analysis) == native);
     // Source files can be replaced by a translation or extraction in another process.
     // Publish only pages built from a stable set of committed inputs.
     loop {
-        let Some(analysis) = load_analysis(dir, project)?.map(Arc::new) else {
+        let reused = source.take();
+        let analysis = if let Some(cached) = reused {
+            Arc::clone(cached)
+        } else if let Some(loaded) = load_analysis(dir, project)? {
+            Arc::new(loaded)
+        } else {
             return Ok(None);
         };
         let state = Workbench::load(dir.into(), legacy.into(), &analysis, policy.clone(), None)?;
-        let latest = inputs(dir, legacy, project, policy)?;
+        let latest = inputs(dir, legacy, project, policy)?.key;
         if latest == key {
-            return Pages::build(root, &key, &project.game_directory, &analysis, &state).map(Some);
+            let result = Pages::build(root, &key, &project.game_directory, &analysis, &state);
+            // The game's resource markers can change independently of the extraction file.
+            if reused.is_some() && matches!(result, Err(CoreError::DamagedWorkbench(_))) {
+                continue;
+            }
+            return result.map(Some);
         }
         key = latest;
     }

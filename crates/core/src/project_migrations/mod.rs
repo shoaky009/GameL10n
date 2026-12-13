@@ -2,7 +2,7 @@
 mod workbench_v1;
 use crate::{
     CoreError, GameProject,
-    application::{EXTRACTION_DIR, NATIVE_EXTRACTION_FILE},
+    application::{CachedAnalysis, EXTRACTION_DIR, NATIVE_EXTRACTION_FILE},
     workbench::{Workbench, page_file::Pages},
 };
 use gamel10n_translation::{
@@ -11,7 +11,7 @@ use gamel10n_translation::{
     storage::TranslationPolicy,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{collections::BTreeMap, fs, io, path::Path, sync::Arc};
 
 #[derive(Deserialize, Serialize)]
 struct Versions {
@@ -69,26 +69,47 @@ pub(crate) fn stamps(dir: &Path, legacy: &Path) -> io::Result<Stamps> {
     workbench_v1::list(&dir.join(MEMORY_DIR), &mut shards, MEMORY_DIR, false)?;
     Ok(Stamps { files, shards })
 }
+
+pub(crate) struct PageSources {
+    pub workbench: Option<Arc<tokio::sync::Mutex<Workbench>>>,
+    pub analysis: Option<Arc<CachedAnalysis>>,
+}
+
+/// Reads only an already published generation. A caller about to change the policy
+/// has no use for rebuilding pages under the previous policy.
+pub(crate) fn open_existing(
+    directory: &Path,
+    legacy: &Path,
+    project: &GameProject,
+    policy: &TranslationPolicy,
+) -> Result<Option<Pages>, CoreError> {
+    if version(&directory.join(RECORD))? != CURRENT_VERSION {
+        return Ok(None);
+    }
+    let inputs = workbench_v1::inputs(directory, legacy, project, policy)?;
+    recoverable(Pages::open(
+        &directory.join(FOLDER),
+        &inputs.key,
+        &project.game_directory,
+    ))
+}
+
 pub(crate) fn open(
     directory: &Path,
     legacy: &Path,
     project: &GameProject,
     policy: &TranslationPolicy,
     repair: bool,
-    cached: Option<&tokio::sync::Mutex<Workbench>>,
+    cached: &PageSources,
 ) -> Result<Option<Pages>, CoreError> {
-    let root = directory.join(FOLDER);
-    let inputs = workbench_v1::inputs(directory, legacy, project, policy)?;
-    let record = directory.join(RECORD);
-    if version(&record)? == CURRENT_VERSION
-        && !repair
-        && let Some(pages) = recoverable(Pages::open(&root, &inputs, &project.game_directory))?
-    {
+    if !repair && let Some(pages) = open_existing(directory, legacy, project, policy)? {
         return Ok(Some(pages));
     }
     if !directory.join(EXTRACTION_DIR).is_dir() {
         return Ok(None);
     }
+    let root = directory.join(FOLDER);
+    let record = directory.join(RECORD);
     fs::create_dir_all(&root)?;
     let lock = fs::OpenOptions::new()
         .write(true)

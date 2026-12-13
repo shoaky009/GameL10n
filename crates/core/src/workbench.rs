@@ -4,6 +4,7 @@ mod editing;
 pub(crate) mod page_file;
 pub(crate) mod paged;
 mod query;
+mod term_impact;
 
 use crate::{
     Application, CoreError, MAX_PAGE_SIZE,
@@ -438,6 +439,7 @@ impl Workbench {
         static EMPTY: LazyLock<RowState> = LazyLock::new(RowState::default);
         self.rows.get(&index).unwrap_or_else(|| &EMPTY)
     }
+
     fn retained_bytes(&self) -> usize {
         let edit_bytes = |edit: &TranslationEdit| {
             edit.text.len()
@@ -718,6 +720,22 @@ impl Application {
         self.load_workbench(id, analysis, None).await
     }
 
+    async fn cached_workbench(
+        &self,
+        id: &str,
+        analysis: &Arc<CachedAnalysis>,
+        policy: &TranslationPolicy,
+    ) -> Option<Arc<Mutex<Workbench>>> {
+        let workbench = self.workbenches.lock().await.get(id).cloned()?;
+        let mut state = workbench.lock().await;
+        if !state.matches_input(analysis, policy) {
+            return None;
+        }
+        state.last_access = std::time::Instant::now();
+        drop(state);
+        Some(workbench)
+    }
+
     async fn load_workbench(
         &self,
         id: &str,
@@ -728,14 +746,8 @@ impl Application {
             analysis.ok_or_else(|| CoreError::InvalidData("请先识别并提取游戏文本。".into()))?;
         let project = self.store.get(id).await?;
         let policy = validated_policy(&project.settings)?;
-        let analysis_key = Arc::downgrade(&analysis);
-        if let Some(workbench) = self.workbenches.lock().await.get(id).cloned() {
-            let mut current = workbench.lock().await;
-            if current.matches_input(&analysis, &policy) {
-                current.last_access = std::time::Instant::now();
-                drop(current);
-                return Ok((analysis, workbench));
-            }
+        if let Some(workbench) = self.cached_workbench(id, &analysis, &policy).await {
+            return Ok((analysis, workbench));
         }
         let directory = self.store.directory(id)?;
         let legacy = self.data_directory().join(MEMORY_DIR).join(id);
@@ -768,9 +780,7 @@ impl Application {
         let mut cache = self.workbenches.lock().await;
         if let Some(current) = cache.get(id).cloned() {
             let mut current_data = current.lock().await;
-            if current_data.policy == workbench.policy
-                && current_data.analysis.ptr_eq(&analysis_key)
-            {
+            if current_data.matches_input(&analysis, &workbench.policy) {
                 current_data.last_access = std::time::Instant::now();
                 drop(current_data);
                 return Ok((analysis, current));
@@ -1236,37 +1246,6 @@ impl Application {
             ));
         }
         Ok((workbench.policy.target_language.clone(), result))
-    }
-
-    pub(crate) async fn translated_unit_ids_matching_terms(
-        &self,
-        id: &str,
-        terms: &[String],
-    ) -> Result<Vec<String>, CoreError> {
-        if terms.is_empty() {
-            return Ok(Vec::new());
-        }
-        let Some(analysis) = self.workbench_analysis(id).await? else {
-            return Ok(Vec::new());
-        };
-        let (analysis, workbench) = self.workbench_for(id, Some(analysis)).await?;
-        let workbench = workbench.lock().await;
-        let mut affected = Vec::new();
-        for (index, unit) in analysis.extraction().units.iter().enumerate() {
-            let Some(row) = workbench.rows.get(&index) else {
-                continue;
-            };
-            if row.text().is_none() {
-                continue;
-            }
-            if terms
-                .iter()
-                .any(|term| !term.is_empty() && unit.contains_term(term))
-            {
-                affected.push(unit.id.clone());
-            }
-        }
-        Ok(affected)
     }
 }
 

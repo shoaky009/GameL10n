@@ -5,7 +5,8 @@ use super::{
     MAX_CACHE_BYTES, MAX_CACHED_PROJECTS, NATIVE_EXTRACTION_FILE, StoredAnalysis, TextPage,
 };
 use crate::{
-    CancellationToken, CoreError, GameProject, MAX_PAGE_SIZE, patching::PATCHES_DIR, task_op,
+    CancellationToken, CoreError, GameProject, MAX_PAGE_SIZE, patching::PATCHES_DIR,
+    project_migrations::PageSources, task_op,
 };
 use gamel10n_engines::{
     AdapterHandle,
@@ -206,12 +207,28 @@ impl AnalysisCache {
 }
 
 impl Application {
+    pub(crate) fn page_sources(&self) -> impl Fn(&str) -> PageSources + use<> {
+        let analyses = Arc::clone(&self.analysis);
+        let workbenches = Arc::clone(&self.workbenches);
+        move |id| PageSources {
+            workbench: workbenches
+                .try_lock()
+                .ok()
+                .and_then(|cache| cache.get(id).cloned()),
+            analysis: analyses.try_lock().ok().and_then(|mut cache| cache.get(id)),
+        }
+    }
+
+    pub(crate) async fn resident_analysis(&self, id: &str) -> Option<Arc<CachedAnalysis>> {
+        self.analysis.lock().await.get(id)
+    }
+
     pub(crate) async fn cached_analysis(
         &self,
         id: &str,
     ) -> Result<Option<Arc<CachedAnalysis>>, CoreError> {
         let revision = self.workbench_revision.load(Ordering::Relaxed);
-        if let Some(cached) = self.analysis.lock().await.get(id) {
+        if let Some(cached) = self.resident_analysis(id).await {
             return Ok(Some(cached));
         }
         let directory = self.store.directory(id)?;

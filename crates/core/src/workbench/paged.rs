@@ -3,7 +3,7 @@ use super::{
     page_file::{Pages, Record, RowCursor, SIZE},
     *,
 };
-use crate::project_migrations::{self, Stamps, stamps};
+use crate::project_migrations::{self, PageSources, Stamps, stamps};
 use gamel10n_translation::edits::EditStore;
 use std::{io, path::Path};
 
@@ -30,7 +30,7 @@ impl Session {
         policy: &TranslationPolicy,
         mut observed: Stamps,
         mut repair: bool,
-        cached: Option<&Mutex<Workbench>>,
+        cached: &PageSources,
     ) -> Result<Option<Self>, CoreError> {
         loop {
             let pages = match project_migrations::open(dir, legacy, project, policy, repair, cached)
@@ -422,7 +422,7 @@ impl Application {
             }
             Arc::clone(&slot.as_ref().expect("selected project").session)
         };
-        let workbenches = Arc::clone(&self.workbenches);
+        let sources = self.page_sources();
         tokio::task::spawn_blocking(move || {
             let _project = project_guard;
             let mut slot = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -437,10 +437,6 @@ impl Application {
                 }
                 let result = (|| {
                     if slot.is_none() {
-                        let cached = workbenches
-                            .try_lock()
-                            .ok()
-                            .and_then(|cache| cache.get(&project.id).cloned());
                         *slot = Session::open(
                             &dir,
                             &legacy,
@@ -448,7 +444,7 @@ impl Application {
                             &policy,
                             observed,
                             repair,
-                            cached.as_deref(),
+                            &sources(&project.id),
                         )?;
                     }
                     let Some(session) = slot.as_mut() else {

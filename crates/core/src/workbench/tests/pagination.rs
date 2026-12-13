@@ -225,7 +225,8 @@ async fn keyword_search_matches_all_terms_within_one_field_on_disk_and_live_work
     }
 }
 
-async fn paginated_story() -> (tempfile::TempDir, Application, String, Vec<TranslationUnit>) {
+pub(super) async fn paginated_story()
+-> (tempfile::TempDir, Application, String, Vec<TranslationUnit>) {
     use crate::workbench::page_file::SIZE;
     use gamel10n_translation::files::{read_json, write_json};
 
