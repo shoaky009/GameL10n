@@ -212,6 +212,7 @@ pub(super) fn visit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adaptation::readback::read_session_history;
 
     #[test]
     fn session_summary_restores_legacy_metadata_without_loading_history() {

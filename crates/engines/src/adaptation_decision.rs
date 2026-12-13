@@ -866,6 +866,7 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adaptation::readback::read_session_history;
 
     fn experiment(state: &mut Session, id: &str, content: Value) {
         let call = ToolCall {

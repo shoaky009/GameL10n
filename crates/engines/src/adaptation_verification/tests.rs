@@ -1,4 +1,5 @@
 use super::*;
+use crate::adaptation::workspace::register_python;
 
 fn fixture(root: &Path) -> (EngineService, AdaptationRequest<'static>, PathBuf, Session) {
     let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");

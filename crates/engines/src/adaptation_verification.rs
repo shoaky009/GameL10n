@@ -1,5 +1,9 @@
 //! Packaging and verification shared by model-driven adapter tools.
 use super::*;
+use super::{
+    publication::{apply_coverage, small_extraction_needs_review},
+    workspace::verification_context,
+};
 use crate::launch_companions;
 use crate::protocol::{BuildMode, ProbeResult};
 

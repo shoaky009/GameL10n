@@ -1,4 +1,6 @@
 use super::*;
+use crate::adaptation::{readback::read_session_history, workspace::register_python};
+use crate::native_tools;
 use gamel10n_translation::provider::{ApiProtocol, ProviderSettings, TranslationFormat};
 use std::io::{Read, Write};
 

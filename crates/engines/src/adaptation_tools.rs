@@ -1,5 +1,10 @@
 //! Handlers for the adaptation tool registry.
 use super::*;
+use super::{
+    catalog::{copy_knowledge_sources, knowledge_candidates, report_knowledge},
+    dispatch::{filter_tools, tool_definitions},
+    workspace::{tool_file, tool_root},
+};
 
 pub(super) fn load_tool_groups(state: &mut Session, args: &Value) -> Result<Value, EngineError> {
     if args

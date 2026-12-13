@@ -1,4 +1,43 @@
 use super::*;
+use super::{
+    builtins::describe_engine_components,
+    catalog::copy_knowledge_sources,
+    dispatch::{filter_tools, tool_definitions, validate_batch, validate_tool_arguments},
+    publication::apply_coverage,
+    readback::{read_session_history, readable_message, safe_call_id},
+    workspace::register_python,
+};
+use crate::service::ENGINE_REFERENCE_PIN;
+
+fn preview(content: &str, maximum: usize, success: bool) -> String {
+    if content.chars().count() <= maximum {
+        content.into()
+    } else {
+        let tail: String = content
+            .chars()
+            .rev()
+            .take(512)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        json!({
+            "success":success,
+            "truncated":true,
+            "originalCharacters":content.chars().count(),
+            "preview":content.chars().take(maximum.saturating_sub(1536)).collect::<String>(),
+            "tail":tail,
+            "readBack":"read_tool_result(toolCallId,offset,length,query) retrieves the retained original without rerunning the operation."
+        }).to_string()
+    }
+}
+
+fn replay(state: &Session) -> Vec<Value> {
+    let replay = history::for_request(&state.messages[state.history_start..]);
+    let mut messages = Vec::new();
+    history::append_to_request(&mut messages, replay.messages);
+    messages
+}
 
 fn historical_reference(kind: Option<&str>) -> Value {
     let mut pin = json!({"revision":"0".repeat(40),"librarySha256":"1".repeat(64)});

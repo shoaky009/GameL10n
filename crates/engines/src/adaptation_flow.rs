@@ -1,5 +1,5 @@
 //! Persisted model/tool orchestration, independent of desktop UI and adapter runtime.
-use super::history;
+use super::dispatch::{tool_definitions, tool_group_context, validate_batch};
 use super::*;
 use gamel10n_translation::provider::{
     AnalysisStreamTiming, ESTIMATED_BYTES_PER_TOKEN, HTTP_REQUEST_TIMEOUT, ProviderError,

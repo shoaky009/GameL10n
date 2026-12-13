@@ -1,7 +1,7 @@
 //! Bounded source inspection and selective reference copies of published adapters.
 use super::{
-    AdaptationRequest, Session, capability, number, optional_text, preflight_unmodified,
-    readback_page, strings, text,
+    AdaptationRequest, Session, capability, number, optional_text, readback_page, strings, text,
+    workspace::preflight_unmodified,
 };
 use crate::{
     CancellationToken, EngineError, PackageManifest,
