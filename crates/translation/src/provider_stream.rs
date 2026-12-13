@@ -6,6 +6,27 @@ const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IGNORED_EVENT_TYPES: usize = 16;
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 
+/// Measure compact JSON including escaping, without allocating a second response buffer.
+fn encoded_len(value: &Value) -> Result<usize, ProviderError> {
+    struct ByteCount(usize);
+
+    impl std::io::Write for ByteCount {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut size = ByteCount(0);
+    serde_json::to_writer(&mut size, value)
+        .map_err(|_| invalid("Cannot encode the completed response."))?;
+    Ok(size.0)
+}
+
 fn invalid(detail: &str) -> ProviderError {
     let mut error = ProviderError::new(
         diagnostic_codes::STREAM_FORMAT,
@@ -205,7 +226,7 @@ fn append(target: &mut Value, value: &Value, bytes: &mut usize) -> Result<(), Pr
         Value::Null => {}
         _ => {
             if target.is_null() {
-                *bytes = bytes.saturating_add(value.to_string().len());
+                *bytes = bytes.saturating_add(encoded_len(value)?);
                 *target = value.clone();
             } else if target != value {
                 return Err(invalid("Unsupported changes to a streamed field."));
@@ -216,12 +237,12 @@ fn append(target: &mut Value, value: &Value, bytes: &mut usize) -> Result<(), Pr
 }
 
 impl Chat {
-    fn event(&mut self, value: Value) -> Result<(), ProviderError> {
+    fn event(&mut self, mut value: Value) -> Result<(), ProviderError> {
         if let Some(id) = value.get("id") {
             identity(&mut self.root["id"], id)?;
         }
-        if let Some(usage) = value.get("usage").filter(|u| !u.is_null()) {
-            self.root["usage"] = usage.clone();
+        if let Some(usage) = value.get_mut("usage").filter(|u| !u.is_null()) {
+            self.root["usage"] = usage.take();
         }
         let choices = value["choices"]
             .as_array()
@@ -255,7 +276,7 @@ impl Chat {
                         .as_u64()
                         .filter(|i| *i < MAX_TOOL_CALLS as u64)
                         .ok_or_else(|| invalid("Invalid streamed tool-call index."))?;
-                    let output = self.calls.entry(index).or_insert(json!({}));
+                    let output = self.calls.entry(index).or_insert_with(|| json!({}));
                     let fields = call
                         .as_object()
                         .ok_or_else(|| invalid("Invalid streamed tool call."))?;
@@ -301,11 +322,8 @@ impl Chat {
             if self.calls.keys().copied().ne(0..self.calls.len() as u64) {
                 return Err(invalid("Streamed tool-call indexes contain a gap."));
             }
-            self.root["choices"][0]["message"]["tool_calls"] = json!(
-                std::mem::take(&mut self.calls)
-                    .into_values()
-                    .collect::<Vec<_>>()
-            );
+            self.root["choices"][0]["message"]["tool_calls"] =
+                Value::Array(std::mem::take(&mut self.calls).into_values().collect());
         }
         Ok(())
     }
@@ -353,7 +371,7 @@ impl Assembly {
         if self.done {
             return Err(invalid("Data arrived after the terminal event."));
         }
-        let value: Value = serde_json::from_slice(&event.data)
+        let mut value: Value = serde_json::from_slice(&event.data)
             .map_err(|error| invalid(&format!("Invalid SSE JSON: {error}")))?;
         if !value.is_object() {
             return Err(invalid("SSE data must be an object."));
@@ -388,9 +406,11 @@ impl Assembly {
             | "response.failed"
             | "response.cancelled" => {
                 let status = kind.strip_prefix("response.").unwrap_or_default();
-                let response = &value["response"];
-                self.response = response.clone();
-                if !response.is_object() || response["status"] != status {
+                let matches_status = value["response"]["status"] == status;
+                // Keep terminal usage and request ID available even on malformed events.
+                self.response = value["response"].take();
+                let response = &self.response;
+                if !response.is_object() || !matches_status {
                     return Err(invalid(
                         "Responses terminal event and response status disagree.",
                     ));
@@ -649,9 +669,7 @@ impl OpenAiProvider {
                 })?;
                 if assembly.done {
                     let root = assembly.root();
-                    let output_len = serde_json::to_vec(root)
-                        .map_err(|_| invalid("Cannot encode the completed response."))?
-                        .len();
+                    let output_len = encoded_len(root)?;
                     if output_len > MAX_RESPONSE_BYTES {
                         return Err(ProviderError::new(
                             diagnostic_codes::RESPONSE_SIZE_LIMIT,
@@ -749,6 +767,27 @@ mod tests {
             assembly.event(event)?;
             Ok(!assembly.done)
         })
+    }
+
+    #[test]
+    fn assembled_size_counts_escaped_json_and_utf8_bytes() {
+        let root = json!({"output":[{"text":"你好\n\"\\\u{0001}"}],"usage":null,"n":1.25});
+        assert_eq!(
+            encoded_len(&root).unwrap(),
+            serde_json::to_vec(&root).unwrap().len()
+        );
+    }
+
+    #[test]
+    fn mismatched_terminal_status_keeps_response_metadata() {
+        let response = response_done();
+        let event = data(json!({"type":"response.failed","response":response}));
+        let mut assembly = Assembly::new(ApiProtocol::Responses);
+        let error = decode(&mut assembly, &mut Decoder::default(), event.as_bytes()).unwrap_err();
+        assert_eq!(error.diagnostic.code, diagnostic_codes::STREAM_FORMAT);
+        assert!(!assembly.done);
+        assert_eq!(assembly.root()["id"], response["id"]);
+        assert_eq!(assembly.root()["usage"], response["usage"]);
     }
 
     #[test]
