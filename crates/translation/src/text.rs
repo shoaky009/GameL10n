@@ -209,8 +209,8 @@ fn prose(group: &str) -> bool {
             || doubled && !content.is_empty() && content.chars().all(char::is_alphabetic))
 }
 
-fn common_markers(text: &str) -> Vec<(usize, usize)> {
-    MARKERS
+fn marker_spans(text: &str, tokens: Option<&[String]>) -> Vec<(usize, usize)> {
+    let mut spans: Vec<_> = MARKERS
         .find_iter(text)
         .filter(|value| {
             !(value.as_str().starts_with("% ")
@@ -224,45 +224,41 @@ fn common_markers(text: &str) -> Vec<(usize, usize)> {
                         .is_some_and(|c| c.is_ascii_alphabetic())))
         })
         .map(|value| (value.start(), value.end()))
-        .collect()
-}
-
-fn declared_spans(text: &str, tokens: Option<&[String]>) -> Vec<(usize, usize)> {
-    let mut result = Vec::new();
+        .collect();
+    let tokens = tokens.unwrap_or_default();
+    if tokens.is_empty() {
+        return spans;
+    }
     let mut distinct = std::collections::HashSet::new();
-    for token in tokens
-        .into_iter()
-        .flatten()
-        .filter(|token| !token.is_empty())
-    {
-        if !distinct.insert(token) {
+    for token in tokens {
+        if token.is_empty() || tokens.len() > 1 && !distinct.insert(token) {
             continue;
         }
-        result.extend(
+        spans.extend(
             text.match_indices(token)
                 .map(|(start, _)| (start, start + token.len())),
         );
     }
-    result
+    spans
 }
 
 fn merge_spans(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
-    spans.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
-    let mut result = Vec::new();
+    // Prefer the longest marker at each start, then skip any overlapping matches.
+    spans.sort_unstable_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
     let mut end = 0;
-    for span in spans {
-        if span.0 >= end {
-            end = span.1;
-            result.push(span);
+    spans.retain(|&(start, next_end)| {
+        if start < end {
+            return false;
         }
-    }
-    result
+        end = next_end;
+        true
+    });
+    spans
 }
 
 fn protected_spans(unit: &TranslationUnit) -> Vec<(usize, usize)> {
     let source = &unit.source_text;
-    let mut spans = common_markers(source);
-    spans.extend(declared_spans(source, unit.protected_tokens.as_deref()));
+    let mut spans = marker_spans(source, unit.protected_tokens.as_deref());
     for group in GROUPS.find_iter(source) {
         if !prose(group.as_str()) {
             spans.push((group.start(), group.end()));
@@ -364,8 +360,7 @@ pub fn validate(unit: &TranslationUnit, translated: &str) -> Vec<ValidationIssue
     let has_prose = groups.len() != protected.len();
     let count = |text: &str, is_source: bool| {
         let mut counts = BTreeMap::<String, usize>::new();
-        let mut spans = common_markers(text);
-        spans.extend(declared_spans(text, unit.protected_tokens.as_deref()));
+        let spans = marker_spans(text, unit.protected_tokens.as_deref());
         for (start, end) in merge_spans(spans) {
             *counts.entry(text[start..end].into()).or_default() += 1;
         }
@@ -500,6 +495,22 @@ mod tests {
         let source = unit("[wait]{player}<br>");
         assert_eq!(verification_text(&source, 0, false), source.source_text);
     }
+    #[test]
+    fn overlapping_markers_keep_the_longest_then_the_next_disjoint_span() {
+        let mut source = unit("甲{x}Y{z}乙{x}Y");
+        source.protected_tokens = Some(["", "{x}Y", "Y{z}", "{x}Y"].map(str::to_owned).to_vec());
+        let protected = ProtectedText::new(&source, "{v", 7);
+        assert_eq!(protected.text, "甲{v7_0}{v7_1}乙{v7_0}");
+        assert_eq!(protected.counts["{v7_0}"], 2);
+        assert_eq!(protected.counts["{v7_1}"], 1);
+        assert_eq!(protected.restore(&protected.text), source.source_text);
+        assert!(validate(&source, "{z}{x}Y译文{x}Y").is_empty());
+        assert_eq!(
+            validate(&source, "{z}{x}译文{x}Y")[0].code,
+            ISSUE_PLACEHOLDER_MISMATCH
+        );
+    }
+
     #[test]
     fn validate_deduplicates_declared_tokens_overlapping_common_markers() {
         let mut source = unit(r"前段\r中段\r后段");
