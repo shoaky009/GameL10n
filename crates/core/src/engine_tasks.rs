@@ -229,6 +229,27 @@ impl ExistingRecognition {
                 && (self.known_game || count >= SMALL_EXTRACTION_THRESHOLD)
         })
     }
+
+    fn adaptation(&self, instruction: String) -> (String, String, AdaptationObjective) {
+        if let Some(warning) = &self.encoding_warning {
+            let count = self.extracted.unwrap_or_default();
+            let message = format!("已提取 {count} 条文本。{warning} 正在转入智能适配。");
+            let instruction = encoding_repair_instruction(warning, &instruction);
+            (message, instruction, AdaptationObjective::Repair)
+        } else if let Some(count) = self.extracted {
+            let message = format!(
+                "常规适配仅提取 {count} 条文本，已保留结果；正在智能检查文字覆盖，确认是否遗漏主要脚本。"
+            );
+            let instruction = small_extraction_instruction(count, &instruction);
+            (message, instruction, AdaptationObjective::ExpandCoverage)
+        } else {
+            (
+                "常规适配未找到可用适配器，正在转入智能适配。".into(),
+                instruction,
+                AdaptationObjective::Develop,
+            )
+        }
+    }
 }
 
 fn encoding_repair_instruction(warning: &str, instruction: &str) -> String {
@@ -622,12 +643,13 @@ impl Application {
         } else {
             false
         };
-        let mut operation = if forced || (continuing && !recover_missing) {
-            task_op::ADAPT
-        } else {
+        let try_existing = recover_missing || (!forced && !continuing);
+        let mut operation = if try_existing {
             task_op::RECOGNIZE
+        } else {
+            task_op::ADAPT
         };
-        let cancellation = self
+        let mut cancellation = self
             .begin(
                 id,
                 operation,
@@ -651,113 +673,76 @@ impl Application {
         )
         .await;
         let result = async {
-            if recover_missing {
-                let recovered = self.recognize_existing(id, &cancellation, true).await?;
-                if let Some(count) = recovered.accepted_extraction() {
-                    self.metrics_details(id, operation, None, Some(MODE_REUSED), None)
-                        .await;
+            // Each extra await site for recognition or adaptation reserves more stack
+            // in debug builds. Keep one of each so nested adapter probes still fit.
+            let mut start = AdaptationStart {
+                glyph_feedback: FontGlyphFeedback::default(),
+                repair_issue: None,
+                launch_choice: crate::launch::RepairLaunchChoice::Unspecified,
+                objective: AdaptationObjective::Develop,
+                inventory: None,
+                require_model_analysis: forced,
+                resume: None,
+                previous_build_failure: None,
+            };
+            let mut instruction = instruction;
+            if try_existing {
+                let recognized = self
+                    .recognize_existing(id, &cancellation, recover_missing)
+                    .await?;
+                if !recover_missing && cancellation.is_cancelled() {
+                    return Err(gamel10n_engines::EngineError::Cancelled.into());
+                }
+                if let Some(count) = recognized.accepted_extraction() {
+                    if recover_missing || recognized.known_game {
+                        self.metrics_details(id, operation, None, Some(MODE_REUSED), None)
+                            .await;
+                    }
                     return Ok(RecognitionResult::Extracted(count));
                 }
                 operation = task_op::ADAPT;
-                let message = if recovered.encoding_warning.is_some() {
-                    "已恢复原文，发现目标语言编码仍受限制，正在续接智能适配。"
+                if recover_missing {
+                    let message = if recognized.encoding_warning.is_some() {
+                        "已恢复原文，发现目标语言编码仍受限制，正在续接智能适配。"
+                    } else {
+                        "本地复用未恢复足够的文本，正在续接上次智能适配。"
+                    };
+                    self.progress(id, operation, message).await;
                 } else {
-                    "本地复用未恢复足够的文本，正在续接上次智能适配。"
-                };
-                self.progress(id, operation, message)
-                    .await;
+                    let (message, next_instruction, objective) = recognized.adaptation(instruction);
+                    self.progress(id, operation, &message).await;
+                    start.inventory = Some(recognized.inventory);
+                    start.require_model_analysis = recognized.extracted.is_some();
+                    start.objective = objective;
+                    instruction = next_instruction;
+                }
             }
             if continuing {
-                let encoding_warning = self.saved_output_encoding_warning(id).await?;
-                let (instruction, objective) = if let Some(warning) = &encoding_warning {
-                    self.progress(id, task_op::ADAPT, &format!("{warning} 正在智能适配，复用已有文本和解析器。"))
-                        .await;
-                    (encoding_repair_instruction(warning, &instruction), AdaptationObjective::Repair)
+                if let Some(warning) = self.saved_output_encoding_warning(id).await? {
+                    self.progress(
+                        id,
+                        operation,
+                        &format!("{warning} 正在智能适配，复用已有文本和解析器。"),
+                    )
+                    .await;
+                    start.objective = AdaptationObjective::Repair;
+                    start.require_model_analysis = true;
+                    instruction = encoding_repair_instruction(&warning, &instruction);
                 } else {
-                    (instruction, self.recognition_objective(id).await?)
-                };
-                let result = self.run_adaptation(
-                    id,
-                    instruction,
-                    AdaptationStart {
-                        glyph_feedback: FontGlyphFeedback::default(),
-                        repair_issue: None,
-                        launch_choice: crate::launch::RepairLaunchChoice::Unspecified,
-                        objective,
-                        inventory: None,
-                        require_model_analysis: encoding_warning.is_some(),
-                        resume: None,
-                        previous_build_failure: cancellation.previous_build_failure.clone(),
-                    },
-                    &cancellation,
-                ).await?;
-                return Ok(RecognitionResult::Adapted(Box::new(result)));
-            }
-            if forced {
-                let instruction = format!("本次选择强制智能识别。请核对实际游戏的引擎和主要文本来源；已有常规匹配、源码和经验仅作参考，不要仅因解析器能提取部分文本就认定已完成。复用仍有效的调查与实现，避免重复工作。\n\n{instruction}");
-                let result = self.run_adaptation(
-                    id,
-                    instruction,
-                    AdaptationStart {
-                        glyph_feedback: FontGlyphFeedback::default(),
-                        repair_issue: None,
-                        launch_choice: crate::launch::RepairLaunchChoice::Unspecified,
-                        objective: AdaptationObjective::Develop,
-                        inventory: None,
-                        require_model_analysis: true,
-                        resume: None,
-                        previous_build_failure: None,
-                    },
-                    &cancellation,
-                ).await?;
-                return Ok(RecognitionResult::Adapted(Box::new(result)));
-            }
-            let recognized = self.recognize_existing(id, &cancellation, false).await?;
-            if cancellation.is_cancelled() {
-                return Err(gamel10n_engines::EngineError::Cancelled.into());
-            }
-            if let Some(count) = recognized.accepted_extraction() {
-                if recognized.known_game {
-                    self.metrics_details(id, operation, None, Some(MODE_REUSED), None)
-                        .await;
+                    start.objective = self.recognition_objective(id).await?;
                 }
-                return Ok(RecognitionResult::Extracted(count));
+            } else if forced {
+                instruction = format!(
+                    "本次选择强制智能识别。请核对实际游戏的引擎和主要文本来源；\
+                     已有常规匹配、源码和经验仅作参考，不要仅因解析器能提取部分文本就认定已完成。\
+                     复用仍有效的调查与实现，避免重复工作。\n\n{instruction}"
+                );
             }
-            operation = task_op::ADAPT;
-            let (message, instruction, objective) = if let Some(warning) = &recognized.encoding_warning {
-                let count = recognized.extracted.unwrap_or_default();
-                let message = format!("已提取 {count} 条文本。{warning} 正在转入智能适配。");
-                let instruction = encoding_repair_instruction(warning, &instruction);
-                (message, instruction, AdaptationObjective::Repair)
-            } else if let Some(count) = recognized.extracted {
-                let message = format!("常规适配仅提取 {count} 条文本，已保留结果；正在智能检查文字覆盖，确认是否遗漏主要脚本。");
-                let instruction = small_extraction_instruction(count, &instruction);
-                (message, instruction, AdaptationObjective::ExpandCoverage)
-            } else {
-                ("常规适配未找到可用适配器，正在转入智能适配。".into(), instruction, AdaptationObjective::Develop)
-            };
-            self.progress(
-                id,
-                operation,
-                &message,
-            )
-            .await;
+            if !forced {
+                start.previous_build_failure = cancellation.previous_build_failure.take();
+            }
             let result = self
-                .run_adaptation(
-                    id,
-                    instruction,
-                    AdaptationStart {
-                        glyph_feedback: FontGlyphFeedback::default(),
-                        repair_issue: None,
-                        launch_choice: crate::launch::RepairLaunchChoice::Unspecified,
-                        objective,
-                        inventory: Some(recognized.inventory),
-                        require_model_analysis: recognized.extracted.is_some(),
-                        resume: None,
-                        previous_build_failure: cancellation.previous_build_failure.clone(),
-                    },
-                    &cancellation,
-                )
+                .run_adaptation(id, instruction, start, &cancellation)
                 .await?;
             Ok(RecognitionResult::Adapted(Box::new(result)))
         }
