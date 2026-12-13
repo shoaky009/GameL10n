@@ -8,22 +8,28 @@ pub fn legacy_json(value: &Value) -> String {
     output
 }
 
+pub(crate) fn append_legacy_strings(output: &mut String, values: &[impl AsRef<str>]) {
+    write_array(values, output, |text, out| write_string(text.as_ref(), out));
+}
+
+fn write_array<T>(values: &[T], output: &mut String, write: impl Fn(&T, &mut String)) {
+    output.push('[');
+    for (index, value) in values.iter().enumerate() {
+        if index > 0 {
+            output.push(',');
+        }
+        write(value, output);
+    }
+    output.push(']');
+}
+
 fn write_value(value: &Value, output: &mut String) {
     match value {
         Value::Null => output.push_str("null"),
         Value::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
         Value::Number(value) => output.push_str(&value.to_string()),
         Value::String(value) => write_string(value, output),
-        Value::Array(values) => {
-            output.push('[');
-            for (index, value) in values.iter().enumerate() {
-                if index > 0 {
-                    output.push(',');
-                }
-                write_value(value, output);
-            }
-            output.push(']');
-        }
+        Value::Array(values) => write_array(values, output, write_value),
         Value::Object(values) => {
             output.push('{');
             for (index, (key, value)) in values.iter().enumerate() {

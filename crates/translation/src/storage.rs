@@ -2,7 +2,7 @@
 
 use crate::{
     TranslationUnit,
-    compatibility::legacy_json,
+    compatibility::{append_legacy_strings, legacy_json},
     files::{self, hash_text, read_json, write_json, write_json_compact},
     text::{DOUBLE_BRACKET_CLOSE, DOUBLE_BRACKET_OPEN},
 };
@@ -161,29 +161,22 @@ impl PreparedPolicy {
     }
 }
 
-fn protection_signature(unit: &TranslationUnit) -> String {
-    let mut tokens: Vec<_> = unit
-        .protected_tokens
-        .iter()
-        .flatten()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    tokens.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
-    if tokens.is_empty() {
-        String::new()
-    } else {
-        format!("\nprotected:{}", legacy_json(&json!(tokens)))
+fn hash_with_protected_tokens(unit: &TranslationUnit, mut payload: String) -> String {
+    if let Some(tokens) = unit.protected_tokens.as_ref().filter(|v| !v.is_empty()) {
+        let mut tokens: Vec<_> = tokens.iter().collect::<BTreeSet<_>>().into_iter().collect();
+        tokens.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+        payload.push_str("\nprotected:");
+        append_legacy_strings(&mut payload, &tokens);
     }
+    hash_text(&payload)
 }
 
 pub fn source_signature(unit: &TranslationUnit) -> String {
-    hash_text(
-        &(legacy_json(
-            &json!({ "SourceText":unit.source_text, "Context":unit.context,
-        "Speaker":unit.speaker, "Kind":unit.kind }),
-        ) + &protection_signature(unit)),
-    )
+    let payload = legacy_json(&json!({
+        "SourceText":unit.source_text, "Context":unit.context,
+        "Speaker":unit.speaker, "Kind":unit.kind,
+    }));
+    hash_with_protected_tokens(unit, payload)
 }
 
 fn emphasis_groups(mut source: &str) -> impl Iterator<Item = &str> {
@@ -225,17 +218,13 @@ fn key_with_terms(
     mut terms: Vec<[&str; 2]>,
 ) -> String {
     terms.sort_by(|left, right| left[0].encode_utf16().cmp(right[0].encode_utf16()));
-    let version = format!(
-        "{}{}",
-        policy.version,
-        if emphasis { "\nbracket-emphasis-1" } else { "" }
-    );
-    hash_text(
-        &(legacy_json(
-            &json!({ "SourceText":unit.source_text,"Context":unit.context,"Speaker":unit.speaker,
-        "Kind":unit.kind,"TargetLanguage":policy.target_language,"Style":policy.style,"Version":version,"Terms":terms }),
-        ) + &protection_signature(unit)),
-    )
+    let emphasis_version = emphasis.then(|| format!("{}\nbracket-emphasis-1", policy.version));
+    let payload = legacy_json(&json!({
+        "SourceText":unit.source_text, "Context":unit.context, "Speaker":unit.speaker,
+        "Kind":unit.kind, "TargetLanguage":policy.target_language, "Style":policy.style,
+        "Version":emphasis_version.as_ref().unwrap_or(&policy.version), "Terms":terms,
+    }));
+    hash_with_protected_tokens(unit, payload)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -692,6 +681,35 @@ mod tests {
         assert_eq!(
             empty_term.memory_key(&units[0]),
             memory_key(&units[0], &policy)
+        );
+    }
+
+    #[test]
+    fn identity_hashes_append_distinct_tokens_in_legacy_utf16_order() {
+        let mut row = unit("[[LOUD]] hello", "scene");
+        let policy = TranslationPolicy::default();
+        let source = source_signature(&row);
+        let key = memory_key(&row, &policy);
+        row.protected_tokens = Some(vec![]);
+        assert_eq!(source_signature(&row), source);
+        assert_eq!(memory_key(&row, &policy), key);
+
+        row.protected_tokens = Some(["\u{e000}", "𐀀", "\"\\\n", "𐀀"].map(str::to_owned).to_vec());
+        let suffix = r#""\u0022\\\n","\uD800\uDC00","\uE000""#;
+        let protected =
+            |value: Value| hash_text(&format!("{}\nprotected:[{suffix}]", legacy_json(&value)));
+        assert_eq!(
+            source_signature(&row),
+            protected(
+                json!({"SourceText":"[[LOUD]] hello","Context":"scene","Speaker":null,"Kind":"dialogue"})
+            )
+        );
+        assert_eq!(
+            memory_key(&row, &policy),
+            protected(json!({
+                "SourceText":"[[LOUD]] hello","Context":"scene","Speaker":null,"Kind":"dialogue",
+                "TargetLanguage":policy.target_language,"Style":"","Version":"1\nbracket-emphasis-1","Terms":[],
+            }))
         );
     }
 
