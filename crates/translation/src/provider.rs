@@ -1524,7 +1524,7 @@ impl OpenAiProvider {
         if plain {
             translations.insert(
                 units[0].borrow().id.clone(),
-                protected[0].restore(&completion.text),
+                protected[0].restore_owned(completion.text),
             );
         } else {
             let text = unwrap_json(&completion.text);
@@ -1572,7 +1572,7 @@ impl OpenAiProvider {
                     Value::String(text) => {
                         translations.insert(
                             units[index].borrow().id.clone(),
-                            protected[index].restore(&text),
+                            protected[index].restore_owned(text),
                         );
                     }
                     Value::Null => {

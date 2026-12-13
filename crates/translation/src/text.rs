@@ -284,29 +284,44 @@ pub struct ProtectedText {
 }
 impl ProtectedText {
     pub fn new(unit: &TranslationUnit, prefix: &str, index: usize) -> Self {
-        let mut result = Self {
-            text: String::new(),
-            counts: BTreeMap::new(),
-            originals: HashMap::new(),
-            prefix: prefix.into(),
-        };
-        let mut names = HashMap::<&str, String>::new();
+        let mut text = String::new();
+        let mut names = HashMap::new();
         let mut offset = 0;
         for (start, end) in protected_spans(unit) {
-            result.text.push_str(&unit.source_text[offset..start]);
+            text.push_str(&unit.source_text[offset..start]);
             let original = &unit.source_text[start..end];
             let next = names.len();
-            let token = names
+            let (token, count) = names
                 .entry(original)
-                .or_insert_with(|| format!("{prefix}{index}_{next}}}"));
-            result.originals.insert(token.clone(), original.into());
-            *result.counts.entry(token.clone()).or_default() += 1;
-            result.text.push_str(token);
+                .or_insert_with(|| (format!("{prefix}{index}_{next}}}"), 0));
+            *count += 1;
+            text.push_str(token);
             offset = end;
         }
-        result.text.push_str(&unit.source_text[offset..]);
-        result
+        text.push_str(&unit.source_text[offset..]);
+
+        let mut counts = BTreeMap::new();
+        let mut originals = HashMap::with_capacity(names.len());
+        for (original, (token, count)) in names {
+            originals.insert(token.clone(), original.to_owned());
+            counts.insert(token, count);
+        }
+        Self {
+            text,
+            counts,
+            originals,
+            prefix: prefix.to_owned(),
+        }
     }
+
+    pub(crate) fn restore_owned(&self, translated: String) -> String {
+        if self.originals.is_empty() {
+            translated
+        } else {
+            self.restore(&translated)
+        }
+    }
+
     pub fn restore(&self, translated: &str) -> String {
         // Match in the wire text only; restored tokens may themselves resemble placeholders.
         let mut output = String::with_capacity(translated.len());
@@ -446,6 +461,21 @@ mod tests {
             shared_text_group: None,
         }
     }
+    #[test]
+    fn repeated_markers_share_a_name_and_only_wire_tokens_are_restored() {
+        let source = unit("{v0_1} {name} {name} {v0_1}");
+        let protected = ProtectedText::new(&source, "{v", 0);
+        assert_eq!(protected.text, "{v0_0} {v0_1} {v0_1} {v0_0}");
+        assert_eq!(protected.counts["{v0_0}"], 2);
+        assert_eq!(protected.counts["{v0_1}"], 2);
+        assert_eq!(
+            protected.restore_owned("{v0_1} {v0_0} {v0_99} {v0_".into()),
+            "{name} {v0_1} {v0_99} {v0_"
+        );
+        let plain = ProtectedText::new(&unit("Hello"), "{v", 1);
+        assert_eq!(plain.restore_owned("你好 {v1_0}".into()), "你好 {v1_0}");
+    }
+
     #[test]
     fn restores_markers_without_freezing_visible_emphasis() {
         let source = unit("Hi [name] [[also]] 25% increased <b>damage</b> {count}");
