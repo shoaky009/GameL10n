@@ -399,6 +399,16 @@ pub struct TerminologyExtractionResult {
     pub usage: TokenUsage,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminologyPayload<'a> {
+    target_language: &'a str,
+    style: &'a str,
+    existing_terminology: &'a BTreeMap<String, String>,
+    speakers: &'a [SpeakerSample],
+    samples: &'a [&'a str],
+}
+
 // JSON encodes integer map keys as strings. Keep numeric batch order even past "9".
 struct OrderedObject<'a, V>(&'a [(usize, V)]);
 
@@ -1637,14 +1647,14 @@ impl OpenAiProvider {
         let mut usage = TokenUsage::default();
         let mut retried = false;
         let completion = loop {
-            let payload = json!({
-                "targetLanguage": target_language,
-                "style": style,
-                "existingTerminology": existing,
-                "speakers": speakers,
-                "samples": active_samples,
+            let payload = serde_json::to_string(&TerminologyPayload {
+                target_language,
+                style,
+                existing_terminology: existing,
+                speakers,
+                samples: &active_samples,
             })
-            .to_string();
+            .expect("serializing TerminologyPayload cannot fail");
             match self
                 .complete_with_known_tools(
                     &[
@@ -3734,8 +3744,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn extract_terminology_omits_output_limit_and_retries_with_fewer_samples_on_truncation()
-     {
+    async fn extract_terminology_omits_output_limit_and_retries_with_fewer_samples_on_truncation() {
         use std::io::Write;
         use std::net::TcpListener;
 
@@ -3788,13 +3797,19 @@ mod tests {
         })
         .unwrap();
         provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let samples: Vec<String> = (0..40).map(|index| format!("sample-{index}")).collect();
+        let samples: Vec<String> = (0..41).map(|index| format!("sample-{index}")).collect();
+        let existing = BTreeMap::from([("Alice".into(), "爱丽丝".into())]);
+        let speakers = [SpeakerSample {
+            name: "マイヤ".into(),
+            count: 2,
+            samples: vec!["日記\n一".into()],
+        }];
         let result = provider
             .extract_terminology(
                 "简体中文",
                 "自然",
-                &BTreeMap::new(),
-                &[],
+                &existing,
+                &speakers,
                 &samples,
                 &CancellationToken::new(),
             )
@@ -3805,12 +3820,16 @@ mod tests {
         assert_eq!(requests.len(), 2);
         assert!(requests[0].get("max_output_tokens").is_none());
         assert!(requests[1].get("max_output_tokens").is_none());
-        let first_payload: Value =
-            serde_json::from_str(requests[0]["input"][1]["content"].as_str().unwrap()).unwrap();
-        let second_payload: Value =
-            serde_json::from_str(requests[1]["input"][1]["content"].as_str().unwrap()).unwrap();
-        assert_eq!(first_payload["samples"].as_array().unwrap().len(), 40);
-        assert_eq!(second_payload["samples"].as_array().unwrap().len(), 20);
+        for (request, step) in requests.iter().zip([1, 2]) {
+            let expected = json!({
+                "targetLanguage": "简体中文",
+                "style": "自然",
+                "existingTerminology": existing,
+                "speakers": speakers,
+                "samples": samples.iter().step_by(step).collect::<Vec<_>>(),
+            });
+            assert_eq!(request["input"][1]["content"], expected.to_string());
+        }
         assert_eq!(result.entries.len(), 1);
         assert_eq!(result.entries[0].source, "マイヤ");
         assert_eq!(result.usage.input_tokens, 760);
