@@ -128,43 +128,75 @@ fn process_preview<'a>(mut value: Value, original: &'a str, id: &str) -> Cow<'a,
     Cow::Owned(value.to_string())
 }
 
+/// Copy the history only if a preview is needed. Preserve message fields in wire order
+/// without copying the original, potentially large, content that the preview replaces.
+pub(crate) fn preview_messages<'a>(
+    messages: &'a [Value],
+    end: usize,
+    mut preview: impl FnMut(&'a Value) -> Option<String>,
+) -> Cow<'a, [Value]> {
+    let mut request = Vec::new();
+    let mut start = 0;
+    for (index, message) in messages[..end].iter().enumerate() {
+        let Some(content) = preview(message) else {
+            continue;
+        };
+        let Some(fields) = message.as_object() else {
+            continue;
+        };
+        if start == 0 {
+            request.reserve_exact(messages.len());
+        }
+        request.extend_from_slice(&messages[start..index]);
+        let mut replacement = Value::String(content);
+        let mut copy = serde_json::Map::with_capacity(fields.len());
+        for (key, value) in fields {
+            let field = if key == "content" {
+                replacement.take()
+            } else {
+                value.clone()
+            };
+            copy.insert(key.clone(), field);
+        }
+        request.push(Value::Object(copy));
+        start = index + 1;
+    }
+    if start == 0 {
+        return Cow::Borrowed(messages);
+    }
+    request.extend_from_slice(&messages[start..]);
+    Cow::Owned(request)
+}
+
 pub(super) fn for_request(history: &[Value]) -> Replay {
     let mut retrieved = BTreeSet::new();
-    let mut result = Replay {
-        messages: history.to_vec(),
-        omitted: 0,
-        process_bytes_saved: 0,
-    };
     let mut seen = BTreeMap::new();
-    for (source, message) in history.iter().zip(&mut result.messages) {
-        for (id, name) in calls(source) {
+    let mut omitted = 0;
+    let mut process_bytes_saved = 0;
+    let messages = preview_messages(history, history.len(), |message| {
+        for (id, name) in calls(message) {
             if name == "read_tool_result" {
                 retrieved.insert(id);
             }
         }
-        if source["role"] != "tool" {
-            continue;
+        if message["role"] != "tool" {
+            return None;
         }
-        let Some(id) = source["tool_call_id"]
+        let id = message["tool_call_id"]
             .as_str()
-            .or_else(|| source["toolCallId"].as_str())
-        else {
-            continue;
-        };
-        let Some(original) = source["content"].as_str() else {
-            continue;
-        };
+            .or_else(|| message["toolCallId"].as_str())?;
+        let original = message["content"].as_str()?;
         if retrieved.contains(id) {
-            continue;
+            return None;
         }
         let parsed = serde_json::from_str(original).unwrap_or(Value::Null);
         let success = successful(&parsed);
         let reported = parsed["report"].is_object() || parsed["result"]["report"].is_object();
         let preview = process_preview(parsed, original, id);
-        result.process_bytes_saved += original.len().saturating_sub(preview.len());
+        process_bytes_saved += original.len().saturating_sub(preview.len());
         let fingerprint = (original.len() > 2048).then(|| hash_text(original));
         let previous = fingerprint.as_ref().and_then(|key| seen.get(key));
-        if (success && preview.len() > 8192 && !reported) || previous.is_some() {
+        let preview = if (success && preview.len() > 8192 && !reported) || previous.is_some() {
             let read_back = if previous.is_some() {
                 "Exact repeat of the earlier identicalTo result; use that result or read_tool_result to retrieve the retained original without rerunning the operation."
             } else {
@@ -180,17 +212,26 @@ pub(super) fn for_request(history: &[Value]) -> Replay {
                 "tail": tail(&preview, 512),
                 "readBack": read_back,
             });
-            message["content"] = Value::String(summary.to_string());
-            result.omitted += 1;
-        } else if let Cow::Owned(shortened) = preview {
-            message["content"] = Value::String(shortened);
-            result.omitted += 1;
-        }
+            Cow::Owned(summary.to_string())
+        } else {
+            preview
+        };
         if let Some(key) = fingerprint {
             seen.entry(key).or_insert(id);
         }
+        match preview {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(content) => {
+                omitted += 1;
+                Some(content)
+            }
+        }
+    });
+    Replay {
+        messages: messages.into_owned(),
+        omitted,
+        process_bytes_saved,
     }
-    result
 }
 
 /// A stored assistant turn can contain one Chat message or several Responses items.

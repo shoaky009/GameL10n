@@ -56,6 +56,7 @@ mod workflow;
 
 pub use decision::visit_repair_reports;
 pub use failure::{AdaptationFailure, AdaptationFailureCategory};
+pub(crate) use history::preview_messages;
 pub use resources::{AdaptationInputs, FontGlyphFeedback, GlyphSymptom};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

@@ -4,7 +4,9 @@ use serde_json::{Value, json};
 
 use crate::{
     EngineError,
-    adaptation::{Session, read_tool_result, readback_page, text, workspace_file},
+    adaptation::{
+        Session, preview_messages, read_tool_result, readback_page, text, workspace_file,
+    },
     discovery::InventoryFile,
 };
 
@@ -66,17 +68,13 @@ pub(super) fn overview(state: &Session, files: &[InventoryFile]) -> Value {
 }
 
 pub(super) fn request_messages(messages: &[Value], latest_exchange: usize) -> Cow<'_, [Value]> {
-    let mut request = Cow::Borrowed(messages);
-    for (index, message) in messages[..latest_exchange].iter().enumerate() {
+    preview_messages(messages, latest_exchange, |message| {
         if message["role"] != "tool" {
-            continue;
+            return None;
         }
-        let Some(content) = message["content"]
+        let content = message["content"]
             .as_str()
-            .filter(|text| text.len() > INLINE_HISTORY_BYTES)
-        else {
-            continue;
-        };
+            .filter(|text| text.len() > INLINE_HISTORY_BYTES)?;
         let result: Value = serde_json::from_str(content).unwrap_or(Value::Null);
         let mut preview = json!({
             "truncated":true,"toolCallId":message["tool_call_id"],
@@ -87,9 +85,8 @@ pub(super) fn request_messages(messages: &[Value], latest_exchange: usize) -> Co
                 preview[key] = value.clone();
             }
         }
-        request.to_mut()[index]["content"] = json!(preview.to_string());
-    }
-    request
+        Some(preview.to_string())
+    })
 }
 
 pub(super) fn tool_result(
@@ -136,4 +133,38 @@ fn read_review_result(
         page["evidencePath"] = path.clone();
     }
     Ok(Some(page))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_previews_preserve_message_order_metadata_and_latest_exchange() {
+        let original = "文".repeat(INLINE_HISTORY_BYTES);
+        let content =
+            json!({"content":original,"evidencePath":"work/test","more":true}).to_string();
+        let messages = vec![
+            json!({"role":"system","content":"review"}),
+            json!({"content":content,"role":"tool","tool_call_id":"a","meta":{"extra":true}}),
+            json!({"role":"tool","content":content,"tool_call_id":"b"}),
+            json!({"role":"assistant","content":"latest"}),
+            json!({"role":"tool","tool_call_id":"c","content":content}),
+        ];
+        assert!(matches!(request_messages(&messages, 1), Cow::Borrowed(_)));
+        let request = request_messages(&messages, 3);
+        let mut expected = messages.clone();
+        for (index, id) in [(1, "a"), (2, "b")] {
+            let preview = json!({
+                "truncated":true,"toolCallId":id,"preview":excerpt(&original),
+                "evidencePath":"work/test","more":true,
+            });
+            expected[index]["content"] = Value::String(preview.to_string());
+            assert_eq!(messages[index]["content"], content);
+        }
+        assert_eq!(
+            serde_json::to_vec(&request).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+    }
 }
