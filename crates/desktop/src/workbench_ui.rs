@@ -231,11 +231,12 @@ async fn save_selection(ctx: &Context, id: &str, selection: Vec<String>) -> Resu
 
 async fn change_selection(ctx: &Context, action: &str, input: &UiInput) -> Result<(), CoreError> {
     let _gate = SELECTION_WRITES.lock().await;
-    let mut selected: BTreeSet<_> = ensure_selection(ctx, &input.project_id)
-        .await?
-        .iter()
-        .cloned()
-        .collect();
+    let current = ensure_selection(ctx, &input.project_id).await?;
+    if action == "select-clear" {
+        return save_selection(ctx, &input.project_id, Vec::new()).await;
+    }
+    let mut selected: BTreeSet<_> = current.iter().cloned().collect();
+    drop(current);
     match action {
         "select-text" => {
             selected.insert(input.argument.clone());
@@ -243,7 +244,6 @@ async fn change_selection(ctx: &Context, action: &str, input: &UiInput) -> Resul
         "deselect-text" => {
             selected.remove(&input.argument);
         }
-        "select-clear" => selected.clear(),
         "select-page" => selected.extend(input.visible_text_ids.iter().cloned()),
         _ => selected.extend(
             ctx.app()
@@ -803,7 +803,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             });
         }
         "texts" => texts(ctx, input).await?,
-        "select-text" | "deselect-text" | "select-page" | "select-matching" | "select-clear" => {
+        action if selection_action(action) => {
             let result = change_selection(ctx, action, input).await;
             refresh_selection(ctx, &input.project_id);
             result?;
