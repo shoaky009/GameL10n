@@ -243,7 +243,7 @@ mod tests {
         let path = root.path().join("session.json");
         let mut state = Session::default();
         let first = json!({"role":"user","content":"旧记录\n一"});
-        state.messages.push(first.clone());
+        state.push_user_message("旧记录\n一");
         save(&path, &mut state).await.unwrap();
         let digest = hash_text(&format!("{first}\n"));
         assert_eq!(state.history_storage.as_ref().unwrap().digest, digest);
@@ -252,9 +252,14 @@ mod tests {
         save(&path, &mut state).await.unwrap();
         let mut resumed = load_session(&path).unwrap();
         assert_eq!(resumed.history_storage.as_ref().unwrap().digest, digest);
-        let second = json!({"role":"user","content":"新记录"});
-        let third = json!({"role":"assistant","content":"收到"});
-        resumed.messages.extend([second.clone(), third.clone()]);
+        let second = json!({
+            "role": "assistant",
+            "tool_calls": [{"id":"read","function":{"name":"read_file","arguments":"{}"}}]
+        });
+        let content = json!({"success":true,"content":"新记录\n一"}).to_string();
+        let third = json!({"role":"tool","tool_call_id":"read","content":content});
+        resumed.messages.push(second.clone());
+        resumed.push_tool_result("read", content);
         save(&path, &mut resumed).await.unwrap();
         let storage = resumed.history_storage.as_ref().unwrap();
         assert_eq!(

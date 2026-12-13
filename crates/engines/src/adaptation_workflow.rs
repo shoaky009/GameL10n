@@ -182,7 +182,9 @@ pub(super) fn recover(state: &mut Session) {
     if let Some(interrupted) = state.workflow.running.take() {
         state.workflow.last_attempt = Some(interrupted);
         state.workflow.needs_verification = false;
-        state.messages.push(json!({"role":"user","content":"宿主自动验收被中断，结果未知，未取得通过资格。请检查已保存证据后决定是否重新验收。"}));
+        state.push_user_message(
+            "宿主自动验收被中断，结果未知，未取得通过资格。请检查已保存证据后决定是否重新验收。",
+        );
         repair::patched(state);
         state.verified_package = None;
         state.verified_fingerprint = None;

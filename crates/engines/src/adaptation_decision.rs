@@ -764,7 +764,10 @@ pub(super) fn build(
     if state.extra.get("protocolRead") == Some(&json!(true))
         && !state.decision.sent_context.protocol_sent
     {
-        state.messages.push(json!({"role":"user","content":format!("已读取的适配器协议：\n{}",crate::protocol::ADAPTER_PROTOCOL)}));
+        state.push_user_message(format!(
+            "已读取的适配器协议：\n{}",
+            crate::protocol::ADAPTER_PROTOCOL
+        ));
         state.decision.sent_context.protocol_sent = true;
         injected_protocol_bytes = crate::protocol::ADAPTER_PROTOCOL.len();
     }
@@ -783,9 +786,7 @@ pub(super) fn build(
         append_context_json(&mut content, "\n相关证据：", &Value::Array(new_evidence))
     };
     if !content.is_empty() {
-        state
-            .messages
-            .push(json!({"role":"user","content":content}));
+        state.push_user_message(content);
     }
     state.decision.sent_context.snapshot = snapshot;
     let replay = history::for_request(&state.messages[state.history_start..]);

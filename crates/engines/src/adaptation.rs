@@ -456,6 +456,25 @@ impl std::ops::DerefMut for Session {
 }
 
 impl Session {
+    // Keep the formatted text without retaining spare buffer capacity across turns.
+    fn push_user_message(&mut self, content: impl Into<String>) {
+        let mut content = content.into();
+        content.shrink_to_fit();
+        self.messages.push(Value::from_iter([
+            ("role", "user".to_owned()),
+            ("content", content),
+        ]));
+    }
+
+    fn push_tool_result(&mut self, call_id: &str, mut content: String) {
+        content.shrink_to_fit();
+        self.messages.push(Value::from_iter([
+            ("role", "tool".to_owned()),
+            ("tool_call_id", call_id.to_owned()),
+            ("content", content),
+        ]));
+    }
+
     fn api_requests(&self) -> u64 {
         self.extra
             .get("apiRequests")

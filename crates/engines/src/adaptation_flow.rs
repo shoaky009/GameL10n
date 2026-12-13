@@ -79,9 +79,11 @@ fn sequential(calls: &[ToolCall]) -> bool {
             )
         })
 }
+
 fn append_failure(state: &mut Session, call: &ToolCall, reason: &str) {
     decision::record(state, call, &Value::Null);
-    state.messages.push(json!({"role":"tool","tool_call_id":call.id,"content":json!({"success":false,"error":reason}).to_string()}));
+    let failure = json!({"success": false, "error": reason});
+    state.push_tool_result(&call.id, failure.to_string());
 }
 
 fn retain_repair_reply(state: &mut Session, request: &AdaptationRequest<'_>, reply: Option<&str>) {
@@ -243,9 +245,7 @@ fn dependency_changed(state: &mut Session, message: &str) {
     for call in std::mem::take(&mut state.pending_calls) {
         append_failure(state, &call, message);
     }
-    state
-        .messages
-        .push(json!({"role":"user","content":message}));
+    state.push_user_message(message);
     resources::invalidate(state);
     state.workflow.needs_verification = state.workflow.verification_args.is_some();
     state.workflow.last_attempt = None;
@@ -343,9 +343,7 @@ fn compact_history(state: &mut Session, disabled: &BTreeSet<String>) -> Result<(
     let recent = history::recent(&state.messages[state.history_start..]);
     let context = compact_context(state, disabled)?;
     state.history_start = state.messages.len();
-    state
-        .messages
-        .push(json!({"role":"user","content":context}));
+    state.push_user_message(context);
     state.messages.extend(recent);
     decision::reset_context(state);
     Ok(())
@@ -1127,9 +1125,7 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
         (self.trace)(
             json!({"operation":"tool-end","turn":state.total_turns,"call":metadata,"elapsedMs":started.elapsed().as_millis(),"success":success,"outputBytes":content.len(),"resultFingerprint":hash_text(&content),"result":trace_result,"sampleChecks":state.sample_checks.since(&sample_checks_before)}),
         )?;
-        state
-            .messages
-            .push(json!({"role":"tool","tool_call_id":call.id,"content":content}));
+        state.push_tool_result(&call.id, content);
         state.pending_calls.remove(0);
         state.running_tool_id = None;
         if sequential && !success && call.name != "report_progress" {
@@ -1208,7 +1204,9 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
             if let Some(object) = value.as_object_mut() {
                 object.remove("repairTickets");
             }
-            state.messages.push(json!({"role":"user","content":format!("宿主已按现有参数自动执行 test_adapter，原始验收标准未变。结果：{}",value)}));
+            state.push_user_message(format!(
+                "宿主已按现有参数自动执行 test_adapter，原始验收标准未变。结果：{value}"
+            ));
             save_session(self.path, state).await?;
         }
         Ok(())
@@ -1220,9 +1218,7 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
         continuation: Option<String>,
     ) -> Result<(), EngineError> {
         if let Some(continuation) = continuation {
-            state
-                .messages
-                .push(json!({"role":"user","content":continuation}));
+            state.push_user_message(continuation);
             state.extra.remove("instructionCleared");
         }
         if !state.checkpoint.is_empty() {
@@ -1244,7 +1240,7 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
             if verification_review || is_pre_extraction_investigation(state) {
                 set_number(state, "lastVerificationReviewTurn", state.total_turns);
             }
-            state.messages.push(json!({"role":"user","content":review}));
+            state.push_user_message(review);
             (self.trace)(
                 json!({"operation":"implementation-review","turn":state.total_turns,"lastImplementationTurn":number(state,"lastImplementationTurn"),"lastVerificationProgressTurn":number(state,"lastVerificationProgressTurn"),"highestVerificationMilestone":number(state,"highestVerificationMilestone")}),
             )?;
@@ -1387,7 +1383,12 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
                         > estimated + u64::from(output_limit)
                 {
                     self.recovering_output = true;
-                    state.messages.push(json!({"role":"user","content":"上一次分析响应达到单次输出上限，整次响应未接受，其中的任何工具调用均未执行。已保存的源码和已完成工具结果仍有效，不要重新调查或读取整个工程。请缩小本轮操作：一次实现一个小文件，已有代码用 replace_text 局部修改，不要一次生成完整适配器。沿用已确认结论继续下一项具体操作。"}));
+                    state.push_user_message(
+                        "上一次分析响应达到单次输出上限，整次响应未接受，其中的任何工具调用均未执行。\
+                         已保存的源码和已完成工具结果仍有效，不要重新调查或读取整个工程。\
+                         请缩小本轮操作：一次实现一个小文件，已有代码用 replace_text 局部修改，不要一次生成完整适配器。\
+                         沿用已确认结论继续下一项具体操作。",
+                    );
                     (self.trace)(
                         json!({"operation":"output-limit-recovery","previousLimit":requested,"maximumOutputTokens":output_limit}),
                     )?;
@@ -1415,7 +1416,18 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
             )));
         }
         if state.pending_calls.is_empty() {
-            state.messages.push(json!({"role":"user","content":format!("{}\n全部工具定义均已提供，请直接选择下一项操作。{}如果确实需要用户提供资料或操作，或调查后已确认无法支持，请单独调用 report_blocker，说明已尝试的方案、具体卡点和可执行的下一步。",objective_context(&state.objective),if state.verified_package.is_some(){"完整资源验收已通过。若当前目标已完成，请直接 finish；在 summary 披露已知覆盖遗漏和仍需用户验证的运行效果。不要因未进游戏验证而重新开始研究或扩展其他类别。"}else{"适配尚未发布。请执行下一项工具操作，继续解决真实验证失败，包括中文编码和字体支持；不要仅返回阶段总结。"})}));
+            let objective = objective_context(&state.objective);
+            let guidance = if state.verified_package.is_some() {
+                "完整资源验收已通过。若当前目标已完成，请直接 finish；在 summary 披露已知覆盖遗漏和仍需用户验证的运行效果。\
+                 不要因未进游戏验证而重新开始研究或扩展其他类别。"
+            } else {
+                "适配尚未发布。请执行下一项工具操作，继续解决真实验证失败，包括中文编码和字体支持；不要仅返回阶段总结。"
+            };
+            state.push_user_message(format!(
+                "{objective}\n全部工具定义均已提供，请直接选择下一项操作。{guidance}\
+                 如果确实需要用户提供资料或操作，或调查后已确认无法支持，请单独调用 report_blocker，\
+                 说明已尝试的方案、具体卡点和可执行的下一步。"
+            ));
         }
         Ok(None)
     }
