@@ -1014,6 +1014,26 @@ mod tests {
         .unwrap()
     }
 
+    fn save_draft(
+        store: &EditStore,
+        policy: &TranslationPolicy,
+        unit: &TranslationUnit,
+        text: &str,
+    ) {
+        let draft = TranslationEdit::new(unit, &policy.target_language, text.into(), false);
+        store
+            .update::<_, StorageError>(|_| {
+                Ok((
+                    (),
+                    EditChanges {
+                        entries: BTreeMap::from([(unit.id.clone(), Some(draft))]),
+                        ..Default::default()
+                    },
+                ))
+            })
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn invalid_drafts_block_cache_hits_and_requests_until_corrected() {
         let directory = tempfile::tempdir().unwrap();
@@ -1023,27 +1043,7 @@ mod tests {
         ];
         let policy = TranslationPolicy::default();
         let store = EditStore::open(directory.path()).unwrap();
-        let save = |unit: &TranslationUnit, text: &str| {
-            store
-                .update::<_, StorageError>(|_| {
-                    Ok((
-                        (),
-                        EditChanges {
-                            entries: BTreeMap::from([(
-                                unit.id.clone(),
-                                Some(TranslationEdit::new(
-                                    unit,
-                                    &policy.target_language,
-                                    text.into(),
-                                    false,
-                                )),
-                            )]),
-                            ..Default::default()
-                        },
-                    ))
-                })
-                .unwrap();
-        };
+        let save = |unit: &TranslationUnit, text: &str| save_draft(&store, &policy, unit, text);
         save(&units[0], "您好");
         let provider = provider();
         let engine = TranslationEngine::new(directory.path().into(), None);
@@ -1102,6 +1102,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn draft_saved_before_dispatch_only_removes_its_own_id_from_a_shared_group() {
+        let directory = tempfile::tempdir().unwrap();
+        let units = [
+            unit("first", "Hello"),
+            unit("second", "Hello"),
+            unit("third", "Hello"),
+        ];
+        let policy = TranslationPolicy::default();
+        let store = EditStore::open(directory.path()).unwrap();
+        let server = mock_once(
+            200,
+            json!({"choices":[{"finish_reason":"stop","message":{"content":"{\"0\":\"你好\"}"}}]}),
+        );
+        let result = TranslationEngine::new(directory.path().into(), None)
+            .run(
+                &units,
+                &[local_provider(server.0)],
+                &policy,
+                &Default::default(),
+                &CancellationToken::new(),
+                |progress| {
+                    if progress.stage == STAGE_CACHE_LOOKUP
+                        && progress.message.starts_with("已加载")
+                    {
+                        save_draft(&store, &policy, &units[0], "您好");
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        server.2.join().unwrap();
+        assert_eq!(
+            (result.completed, result.failed, result.cache_hits),
+            (3, 0, 2)
+        );
+        assert_eq!(result.translations["first"], "您好");
+        assert_eq!(result.translations["second"], "你好");
+        assert_eq!(result.translations["third"], "你好");
+    }
+
+    #[tokio::test]
     async fn draft_saved_during_a_request_keeps_the_paid_model_result_in_memory() {
         let directory = tempfile::tempdir().unwrap();
         let units = [unit("line", "Hello")];
@@ -1122,23 +1163,7 @@ mod tests {
                     if progress.stage == STAGE_TRANSLATING
                         && progress.message.starts_with("正在使用")
                     {
-                        let draft = TranslationEdit::new(
-                            &units[0],
-                            &policy.target_language,
-                            String::new(),
-                            false,
-                        );
-                        store
-                            .update::<_, StorageError>(|_| {
-                                Ok((
-                                    (),
-                                    EditChanges {
-                                        entries: BTreeMap::from([("line".into(), Some(draft))]),
-                                        ..Default::default()
-                                    },
-                                ))
-                            })
-                            .unwrap();
+                        save_draft(&store, &policy, &units[0], "");
                     }
                 },
             )

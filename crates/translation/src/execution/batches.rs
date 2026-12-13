@@ -707,19 +707,24 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         let mut edited_ids = HashSet::new();
         let mut draft_issues = Vec::new();
         edit_store.read(|edits| -> Result<(), ExecutionError> {
+            if edits.entries.is_empty() {
+                return Ok(());
+            }
             for group in &mut *batch {
-                let mut remaining = Vec::new();
-                for &unit in group.iter() {
+                let mut kept = 0;
+                for index in 0..group.len() {
+                    let unit = group[index];
                     if let Some(edit) = edits.find(unit, &self.policy.settings.target_language) {
                         if !issues.is_empty() {
                             edited_ids.insert(unit.id.as_str());
                         }
                         self.reuse_saved_edit(unit, edit, &mut draft_issues)?;
                     } else {
-                        remaining.push(unit);
+                        group[kept] = unit;
+                        kept += 1;
                     }
                 }
-                *group = remaining;
+                group.truncate(kept);
             }
             Ok(())
         })??;
