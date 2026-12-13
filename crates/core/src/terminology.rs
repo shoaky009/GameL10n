@@ -1,6 +1,7 @@
 //! Project terminology extraction, merging, and translated-unit impact lookup.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, MutexGuard, atomic::Ordering},
 };
@@ -156,12 +157,14 @@ pub fn merge_terminology_text(
 }
 
 fn clean_snippet(unit: &TranslationUnit, limit: usize) -> String {
-    let mut text = unit.source_text.clone();
+    let mut text = Cow::Borrowed(unit.source_text.as_str());
     for token in unit.protected_tokens.iter().flatten() {
-        text = text.replace(token, "");
+        text = Cow::Owned(text.replace(token, ""));
     }
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = collapsed.chars();
+    let mut chars = text
+        .split_whitespace()
+        .enumerate()
+        .flat_map(|(i, word)| (i > 0).then_some(' ').into_iter().chain(word.chars()));
     let mut short: String = chars.by_ref().take(limit).collect();
     if chars.next().is_some() {
         short.push('…');
@@ -172,7 +175,7 @@ fn clean_snippet(unit: &TranslationUnit, limit: usize) -> String {
 pub(crate) fn build_extraction_inputs(
     units: &[TranslationUnit],
 ) -> (Vec<SpeakerSample>, Vec<String>) {
-    let mut speaker_map: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
+    let mut speaker_map: BTreeMap<&str, (usize, Vec<String>)> = BTreeMap::new();
     for unit in units {
         let Some(speaker) = unit.speaker.as_deref().map(str::trim) else {
             continue;
@@ -184,7 +187,7 @@ pub(crate) fn build_extraction_inputs(
         {
             continue;
         }
-        let entry = speaker_map.entry(speaker.to_owned()).or_default();
+        let entry = speaker_map.entry(speaker).or_default();
         entry.0 += 1;
         if entry.1.len() < MAX_SPEAKER_SAMPLES {
             let snippet = clean_snippet(unit, 80);
@@ -193,21 +196,17 @@ pub(crate) fn build_extraction_inputs(
             }
         }
     }
-    let mut speakers: Vec<SpeakerSample> = speaker_map
+    let mut ranked: Vec<_> = speaker_map.into_iter().collect();
+    ranked.sort_unstable_by_key(|&(name, (count, _))| (std::cmp::Reverse(count), name));
+    let speakers = ranked
         .into_iter()
+        .take(MAX_SPEAKERS)
         .map(|(name, (count, samples))| SpeakerSample {
-            name,
+            name: name.to_owned(),
             count,
             samples,
         })
         .collect();
-    speakers.sort_by(|left, right| {
-        right
-            .count
-            .cmp(&left.count)
-            .then_with(|| left.name.cmp(&right.name))
-    });
-    speakers.truncate(MAX_SPEAKERS);
 
     let mut samples = Vec::new();
     let mut total_chars = 0;
@@ -739,6 +738,49 @@ mod tests {
         )
         .unwrap();
         (root, app, id)
+    }
+
+    #[test]
+    fn terminology_samples_preserve_whitespace_token_and_unicode_boundaries() {
+        let mut unit = TranslationUnit {
+            id: "line".into(),
+            resource_path: "story".into(),
+            locator: "1".into(),
+            source_text: " \t甲[br]\n\u{3000}乙😃 \r\n".into(),
+            context: String::new(),
+            speaker: Some(" 张三 ".into()),
+            kind: "dialogue".into(),
+            protected_tokens: Some(vec!["[br]".into()]),
+            shared_text_group: None,
+        };
+        assert_eq!(clean_snippet(&unit, 4), "甲 乙😃");
+        assert_eq!(clean_snippet(&unit, 3), "甲 乙…");
+        assert_eq!(clean_snippet(&unit, 2), "甲 …");
+        assert_eq!(clean_snippet(&unit, 0), "…");
+        let first = unit.clone();
+        unit.protected_tokens = None;
+        unit.source_text = " \n\t".into();
+        assert!(clean_snippet(&unit, 0).is_empty());
+        unit.source_text = "文".repeat(121);
+        let mut units = vec![first.clone(), first, unit];
+        for speaker in ["Bob", "Alice"] {
+            units.push(TranslationUnit {
+                speaker: Some(speaker.into()),
+                ..units[0].clone()
+            });
+        }
+        let (speakers, samples) = build_extraction_inputs(&units);
+        assert_eq!(speakers.len(), 3);
+        assert_eq!(speakers[1].name, "Alice");
+        assert_eq!(speakers[2].name, "Bob");
+        assert_eq!(speakers[0].name, "张三");
+        assert_eq!(speakers[0].count, 3);
+        assert_eq!(
+            speakers[0].samples,
+            ["甲 乙😃".to_owned(), format!("{}…", "文".repeat(80))]
+        );
+        assert_eq!(samples[0], "[张三] 甲 乙😃");
+        assert_eq!(samples[2], format!("[张三] {}…", "文".repeat(120)));
     }
 
     #[test]
