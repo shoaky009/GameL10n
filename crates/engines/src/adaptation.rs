@@ -16,7 +16,7 @@ use gamel10n_translation::{
     files::{compact_json_len, hash_file, hash_text, read_json, write_json},
     provider::{Completion, ESTIMATED_BYTES_PER_TOKEN, OpenAiProvider, ToolCall},
 };
-use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 

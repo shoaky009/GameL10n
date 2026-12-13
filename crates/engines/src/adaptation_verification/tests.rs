@@ -1,3 +1,4 @@
+use super::inputs::{discover_inputs, file_identities, fingerprint};
 use super::*;
 use crate::adaptation::workspace::register_python;
 
