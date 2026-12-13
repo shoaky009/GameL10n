@@ -106,7 +106,7 @@ impl PreparedPolicy {
         key_with_terms(
             unit,
             &self.settings,
-            !emphasis_groups(&unit.source_text).is_empty(),
+            emphasis_groups(&unit.source_text).next().is_some(),
             terms,
         )
     }
@@ -186,31 +186,26 @@ pub fn source_signature(unit: &TranslationUnit) -> String {
     )
 }
 
-fn emphasis_groups(source: &str) -> Vec<&str> {
-    let open_len = DOUBLE_BRACKET_OPEN.len();
-    let close_len = DOUBLE_BRACKET_CLOSE.len();
-    let mut groups = Vec::new();
-    let mut offset = 0;
-    while let Some(start) = source[offset..].find(DOUBLE_BRACKET_OPEN) {
-        let start = offset + start;
-        let Some(end) = source[start + open_len..].find(DOUBLE_BRACKET_CLOSE) else {
-            break;
-        };
-        let end = start + open_len + end;
-        if end > start + open_len
-            && source[start + open_len..end]
-                .bytes()
-                .all(|byte| byte.is_ascii_alphabetic())
-        {
-            groups.push(&source[start..end + close_len]);
+fn emphasis_groups(mut source: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        loop {
+            let group = &source[source.find(DOUBLE_BRACKET_OPEN)?..];
+            let (name, rest) =
+                group[DOUBLE_BRACKET_OPEN.len()..].split_once(DOUBLE_BRACKET_CLOSE)?;
+            source = rest;
+            if !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+                return Some(&group[..group.len() - rest.len()]);
+            }
         }
-        offset = end + close_len;
-    }
-    groups
+    })
 }
 
 pub fn memory_key(unit: &TranslationUnit, policy: &TranslationPolicy) -> String {
-    key_with_emphasis(unit, policy, !emphasis_groups(&unit.source_text).is_empty())
+    key_with_emphasis(
+        unit,
+        policy,
+        emphasis_groups(&unit.source_text).next().is_some(),
+    )
 }
 
 fn key_with_emphasis(unit: &TranslationUnit, policy: &TranslationPolicy, emphasis: bool) -> String {
@@ -384,10 +379,10 @@ impl TranslationMemory {
         if !valid_key(&key) {
             return Err(StorageError::Invalid("缓存键无效".into()));
         }
-        let emphasis = emphasis_groups(&unit.source_text);
+        let mut emphasis = emphasis_groups(&unit.source_text).peekable();
         let primary = self.shard(&key[..SHARD_PREFIX_LEN])?.contains_key(&key);
         if !primary {
-            if emphasis.is_empty() {
+            if emphasis.peek().is_none() {
                 return Ok(None);
             }
             key = key_with_emphasis(unit, policy, false);
@@ -398,11 +393,7 @@ impl TranslationMemory {
         if entry.source_text != unit.source_text || entry.context != unit.context {
             return Err(StorageError::Invalid("缓存原文与上下文不一致".into()));
         }
-        if !primary
-            && emphasis
-                .iter()
-                .any(|group| entry.translation.contains(group))
-        {
+        if !primary && emphasis.any(|group| entry.translation.contains(group)) {
             return Ok(None);
         }
         Ok(Some(&entry.translation))
@@ -794,11 +785,29 @@ mod tests {
     }
 
     #[test]
+    fn emphasis_keys_only_consider_complete_ascii_letter_groups() {
+        let policy = TranslationPolicy::default();
+        for (text, expected) in [
+            ("[LOUD] [通用] [[]] [[A1]] [[a b]] [[x", false),
+            ("[[outer[[INNER]]", false),
+            ("前[[A1]][[LOUD]]後", true),
+            ("[[a]][[B]][[c]]", true),
+        ] {
+            let row = unit(text, "scene");
+            assert_eq!(
+                memory_key(&row, &policy),
+                key_with_emphasis(&row, &policy, expected),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn lazy_lookup_preserves_emphasis_fallback_and_reports_requested_corruption() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("memory");
         let policy = TranslationPolicy::default();
-        let unit = unit("[[LOUD]] hello", "scene");
+        let unit = unit("[[LOUD]] hello [[there]]", "scene");
         let old_key = key_with_emphasis(&unit, &policy, false);
         let new_key = memory_key(&unit, &policy);
         let mut memory = TranslationMemory::load(directory.clone(), None).unwrap();
@@ -806,10 +815,12 @@ mod tests {
             .store_batch(vec![(old_key.clone(), memory_entry(&unit, "大声：你好"))])
             .unwrap();
         assert_eq!(memory.find(&unit, &policy).unwrap(), Some("大声：你好"));
-        memory
-            .store_batch(vec![(old_key, memory_entry(&unit, "[[LOUD]]你好"))])
-            .unwrap();
-        assert_eq!(memory.find(&unit, &policy).unwrap(), None);
+        for untranslated in ["[[LOUD]]你好", "大声：你好[[there]]"] {
+            memory
+                .store_batch(vec![(old_key.clone(), memory_entry(&unit, untranslated))])
+                .unwrap();
+            assert_eq!(memory.find(&unit, &policy).unwrap(), None);
+        }
         memory
             .store_batch(vec![(new_key.clone(), memory_entry(&unit, "新规则译文"))])
             .unwrap();
