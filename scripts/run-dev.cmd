@@ -17,5 +17,13 @@ if not exist "%TMP%\." mkdir "%TMP%" 2>nul
 if not exist "%TMP%\." exit /b 1
 set "TEMP=%TMP%"
 set "TMPDIR=%TMP%"
+rem Keep local test providers and desktop IPC on loopback, as in run-dev.sh.
+setlocal EnableDelayedExpansion
+if defined NO_PROXY (
+    set "NO_PROXY=!NO_PROXY!,localhost,127.0.0.1,::1"
+) else (
+    set "NO_PROXY=localhost,127.0.0.1,::1"
+)
+setlocal DisableDelayedExpansion
 %*
 exit /b %errorlevel%
