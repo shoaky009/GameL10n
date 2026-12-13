@@ -1516,7 +1516,7 @@ mod tests {
     }
 
     // Keep the scheduler parked while the local HTTP tasks complete on the test
-    // runtime. The gate lets a successful reply finish before a different outcome.
+    // runtime. The gate ensures that the first reply finishes before the second.
     async fn run_ready_batches(
         engine: &TranslationEngine,
         units: &[TranslationUnit],
@@ -1555,16 +1555,20 @@ mod tests {
         })
         .await;
         tokio::time::timeout(Duration::from_secs(5), async {
+            let finished = |provider: &OpenAiProvider| {
+                let metrics = provider.request_metrics();
+                metrics.usage_requests + metrics.failed_requests
+            };
             if let Some(gate) = after_first {
-                while providers[0].request_metrics().usage_requests == 0 {
+                while finished(&providers[0]) == 0 {
                     tokio::task::yield_now().await;
                 }
                 gate.send(()).unwrap();
             }
-            while providers.iter().any(|provider| {
-                let metrics = provider.request_metrics();
-                metrics.usage_requests + metrics.failed_requests < provider.max_concurrency() as u64
-            }) {
+            while providers
+                .iter()
+                .any(|provider| finished(provider) < provider.max_concurrency() as u64)
+            {
                 tokio::task::yield_now().await;
             }
         })
@@ -1694,6 +1698,111 @@ mod tests {
         );
     }
 
+    fn block_paid_shard(directory: &Path) -> PathBuf {
+        let journal: ExecutionJournal =
+            read_json(&directory.join("translation-execution.json")).unwrap();
+        let paid = journal
+            .pending
+            .values()
+            .find(|r| r.response.is_some())
+            .unwrap();
+        let key = &paid.request.units[0].memory_key;
+        let shard = directory
+            .join(MEMORY_DIR)
+            .join(format!("{}.json", &key[..2]));
+        fs::create_dir_all(&shard).unwrap();
+        shard
+    }
+
+    #[tokio::test]
+    async fn interrupted_batches_reuse_paid_reply_and_retry_only_rate_limited_text() {
+        // A 429 can be waiting in the completion queue or already scheduled for retry.
+        for (paid_first, fail_write) in [(true, true), (false, true), (true, false), (false, false)]
+        {
+            let directory = tempfile::tempdir().unwrap();
+            let engine = TranslationEngine::new(directory.path().into(), None);
+            let units = [unit("one", "one"), unit("two", "two")];
+            let (release, gate) = std::sync::mpsc::channel();
+            let mut responses = vec![
+                (200, chat_reply(r#"{"0":"已付费"}"#)),
+                (429, json!({"error":"busy"})),
+            ];
+            if !paid_first {
+                responses.reverse();
+            }
+            let (endpoint, requests, server) = mock_sequence_with_gate(responses, Some(gate));
+            let providers = [local_provider_with_concurrency(
+                endpoint,
+                TranslationFormat::JsonBatch,
+                Some(2),
+            )];
+            let cancel = CancellationToken::new();
+            let mut blocked = None;
+            let mut retry_scheduled = false;
+            let result = run_ready_batches(
+                &engine,
+                &units,
+                &providers,
+                1,
+                Some(release),
+                &cancel,
+                |progress| {
+                    retry_scheduled |= progress.stage == "等待重试";
+                    if progress.message.contains("已返回") {
+                        if fail_write {
+                            blocked = Some(block_paid_shard(directory.path()));
+                        } else {
+                            cancel.cancel();
+                        }
+                    }
+                },
+            )
+            .await;
+            server.join().unwrap();
+            assert_eq!(requests.try_iter().count(), 2);
+            assert_eq!(retry_scheduled, !paid_first);
+            let journal: ExecutionJournal =
+                read_json(&directory.path().join("translation-execution.json")).unwrap();
+            assert_eq!(journal.usage.input_tokens, 10);
+            if fail_write {
+                assert!(matches!(result, Err(ExecutionError::Storage(_))));
+                assert_eq!(journal.pending.len(), 1);
+                assert!(journal.pending.values().next().unwrap().response.is_some());
+                fs::remove_dir(blocked.unwrap()).unwrap();
+            } else {
+                assert!(matches!(result, Err(ExecutionError::Cancelled)));
+                assert!(journal.pending.is_empty());
+            }
+
+            let retry = mock_once(200, chat_reply(r#"{"0":"续接"}"#));
+            let providers = [local_provider(retry.0)];
+            let options = TranslationOptions {
+                batch_size: 1,
+                retry_uncertain_requests: false,
+                ..Default::default()
+            };
+            let result = TranslationEngine::new(directory.path().into(), None)
+                .run(
+                    &units,
+                    &providers,
+                    &TranslationPolicy::default(),
+                    &options,
+                    &CancellationToken::new(),
+                    |_| {},
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                (result.completed, result.failed, result.cache_hits),
+                (2, 0, 1)
+            );
+            assert_eq!(providers[0].request_count(), 1);
+            assert!(result.translations.values().any(|text| text == "已付费"));
+            assert!(result.translations.values().any(|text| text == "续接"));
+            retry.2.join().unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn failed_shared_write_recovers_both_paid_responses_after_restart() {
         let first = mock_once(200, chat_reply(r#"{"0":"甲"}"#));
@@ -1790,19 +1899,7 @@ mod tests {
             &cancel,
             |progress| {
                 if blocked.is_none() && progress.message.contains("已返回") {
-                    let journal: ExecutionJournal = read_json(&path).unwrap();
-                    let first = journal
-                        .pending
-                        .values()
-                        .find(|r| r.response.is_some())
-                        .unwrap();
-                    let key = &first.request.units[0].memory_key;
-                    let shard = directory
-                        .path()
-                        .join(MEMORY_DIR)
-                        .join(format!("{}.json", &key[..2]));
-                    fs::create_dir_all(&shard).unwrap();
-                    blocked = Some(shard);
+                    blocked = Some(block_paid_shard(directory.path()));
                 }
             },
         )

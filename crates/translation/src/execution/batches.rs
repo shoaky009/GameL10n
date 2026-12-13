@@ -33,7 +33,34 @@ fn validation_feedback(
     feedback
 }
 
-type BatchCompletion = (u64, Option<Result<TranslationResponse, ProviderError>>);
+enum BatchOutcome {
+    NotSent,
+    Response(TranslationResponse),
+    Failed(ProviderError),
+}
+
+impl From<Result<TranslationResponse, ProviderError>> for BatchOutcome {
+    fn from(result: Result<TranslationResponse, ProviderError>) -> Self {
+        match result {
+            Ok(response) => Self::Response(response),
+            Err(error) if error.is_cancelled() && !error.outcome_unknown => Self::NotSent,
+            Err(error) => Self::Failed(error),
+        }
+    }
+}
+
+type BatchCompletion = (u64, BatchOutcome);
+type JoinedBatch = Result<BatchCompletion, tokio::task::JoinError>;
+
+async fn next_batch(
+    queued: &mut Option<JoinedBatch>,
+    tasks: &mut tokio::task::JoinSet<BatchCompletion>,
+) -> Option<JoinedBatch> {
+    match queued.take() {
+        Some(joined) => Some(joined),
+        None => tasks.join_next().await,
+    }
+}
 
 struct InFlightBatch<'a> {
     groups: Batch<'a>,
@@ -48,6 +75,20 @@ struct InFlightBatch<'a> {
 }
 
 impl InFlightBatch<'_> {
+    fn can_clear_on_stop(&self, outcome: &BatchOutcome) -> bool {
+        // A cancelled retry or a 429 says nothing about an earlier attempt.
+        !self.previously_pending
+            && !self.outcome_unknown
+            && match outcome {
+                BatchOutcome::NotSent => true,
+                BatchOutcome::Failed(error) => {
+                    !error.outcome_unknown
+                        && error.status_code == Some(crate::provider::HTTP_TOO_MANY_REQUESTS)
+                }
+                BatchOutcome::Response(_) => false,
+            }
+    }
+
     fn can_share_memory_write(&self, response: &TranslationResponse) -> bool {
         !self.intent.candidate_only
             && self.intent.retranslation_id.is_none()
@@ -335,14 +376,10 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     let result = owned_provider
                         .translate_batch(&owned_units, &owned_policy, &owned_feedback, &cancel)
                         .await;
-                    (task_id, Some(result))
+                    (task_id, BatchOutcome::from(result))
                 });
             }
-            let joined = match next_completion.take() {
-                Some(joined) => Some(joined),
-                None => join_set.join_next().await,
-            };
-            let Some(joined) = joined else {
+            let Some(joined) = next_batch(&mut next_completion, &mut join_set).await else {
                 if let Some(err) = stopping_error {
                     return Err(err);
                 }
@@ -359,19 +396,14 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             let provider = &self.providers[task.provider_index];
             let scope = &refusal_scopes[task.provider_index];
 
-            let result = match result {
-                Some(Err(error)) if error.is_cancelled() && !error.outcome_unknown => None,
-                other => other,
-            };
+            let clear_on_stop = task.can_clear_on_stop(&result);
             match result {
-                None => {
-                    if !task.previously_pending && !task.outcome_unknown {
-                        self.journal.pending.remove(&task.intent.request_key);
-                        if let Err(err) = self.save_journal() {
-                            stopping_error = Some(err);
-                            run_cancel.cancel();
-                            continue;
-                        }
+                BatchOutcome::NotSent => {
+                    if clear_on_stop && let Err(err) = self.clear_receipt(&task.intent.request_key)
+                    {
+                        stopping_error = Some(err);
+                        run_cancel.cancel();
+                        continue;
                     }
                     if self.cancellation.is_cancelled() {
                         stopping_error.get_or_insert(ExecutionError::Cancelled);
@@ -396,7 +428,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         }
                     }
                 }
-                Some(Ok(response)) => {
+                BatchOutcome::Response(response) => {
                     let share_write = task.can_share_memory_write(&response);
                     let message = format!(
                         "{}（{}）已返回 {} 条译文，{} 条拒译。",
@@ -441,7 +473,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     // Record any success already available before starting a memory write.
                     if share_write && paid.len() < OpenAiProvider::MAX_CONCURRENCY {
                         next_completion = join_set.try_join_next();
-                        if matches!(next_completion, Some(Ok((_, Some(Ok(_)))))) {
+                        if matches!(next_completion, Some(Ok((_, BatchOutcome::Response(_))))) {
                             continue;
                         }
                     }
@@ -453,12 +485,12 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         Err(err) => break err,
                     };
                 }
-                Some(Err(error)) if error.is_cancelled() => {
+                BatchOutcome::Failed(error) if error.is_cancelled() => {
                     if self.cancellation.is_cancelled() {
                         stopping_error.get_or_insert(ExecutionError::Cancelled);
                     }
                 }
-                Some(Err(error)) => {
+                BatchOutcome::Failed(error) => {
                     task.outcome_unknown |= error.outcome_unknown;
                     self.add_usage(&error.usage);
                     if let Err(err) =
@@ -627,17 +659,13 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                             if let Some(delay) = retry_delay {
                                 tokio::select! {
                                     biased;
-                                    _ = cancel.cancelled() => {
-                                        return (new_task_id, None);
-                                    }
-                                    _ = disabled.cancelled() => {
-                                        return (new_task_id, None);
-                                    }
+                                    _ = cancel.cancelled() => return (new_task_id, BatchOutcome::NotSent),
+                                    _ = disabled.cancelled() => return (new_task_id, BatchOutcome::NotSent),
                                     _ = tokio::time::sleep(delay) => {}
                                 }
                             }
                             if disabled.is_cancelled() {
-                                return (new_task_id, None);
+                                return (new_task_id, BatchOutcome::NotSent);
                             }
                             let result = owned_provider
                                 .translate_batch(
@@ -647,24 +675,38 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                                     &cancel,
                                 )
                                 .await;
-                            (new_task_id, Some(result))
+                            (new_task_id, BatchOutcome::from(result))
                         });
+                    } else if clear_on_stop && let Err(err) = self.clear_receipt(key) {
+                        stopping_error = Some(err);
+                        run_cancel.cancel();
                     }
                 }
             }
         };
 
         run_cancel.cancel();
-        self.save_remaining_responses(&mut join_set, &mut in_flight, &refusal_scopes)
-            .await
-            .map_err(|err| {
-                ExecutionError::Invalid(format!("{failure}。保存其他已返回的翻译回执失败：{err}"))
-            })?;
+        self.settle_remaining_batches(
+            next_completion,
+            &mut join_set,
+            &mut in_flight,
+            &refusal_scopes,
+        )
+        .await
+        .map_err(|err| {
+            ExecutionError::Invalid(format!("{failure}。保存其他已返回的翻译回执失败：{err}"))
+        })?;
         Err(failure)
     }
 
-    async fn save_remaining_responses(
+    fn clear_receipt(&mut self, key: &str) -> Result<(), ExecutionError> {
+        self.journal.pending.remove(key);
+        self.save_journal()
+    }
+
+    async fn settle_remaining_batches(
         &mut self,
+        mut queued: Option<JoinedBatch>,
         tasks: &mut tokio::task::JoinSet<BatchCompletion>,
         in_flight: &mut HashMap<u64, InFlightBatch<'_>>,
         refusal_scopes: &[String],
@@ -673,24 +715,32 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         // from the last durable journal so saving late replies cannot erase those receipts.
         let mut reloaded = false;
         let mut last_save = Ok(());
-        while let Some(joined) = tasks.join_next().await {
-            let Ok((id, Some(Ok(response)))) = joined else {
+        while let Some(joined) = next_batch(&mut queued, tasks).await {
+            let Ok((id, result)) = joined else {
                 continue;
+            };
+            let task = in_flight.remove(&id).expect("in-flight batch exists");
+            let response = match result {
+                BatchOutcome::Response(response) => Some(response),
+                _ if task.can_clear_on_stop(&result) => None,
+                _ => continue,
             };
             if !reloaded {
                 self.journal = read_json(&self.journal_path)?;
                 reloaded = true;
             }
-            let task = in_flight.remove(&id).expect("in-flight batch exists");
-            // Each save includes every response collected so far, even if a prior save failed.
-            last_save = self
-                .record_response(
+            // Each save includes every change so far, even if a prior save failed.
+            last_save = if let Some(response) = response {
+                self.record_response(
                     &refusal_scopes[task.provider_index],
                     task.intent,
                     response,
                     task.outcome_unknown,
                 )
-                .map(|_| ());
+                .map(|_| ())
+            } else {
+                self.clear_receipt(&task.intent.request_key)
+            };
         }
         last_save
     }
