@@ -1,6 +1,6 @@
 import { ComboBox, LineEdit, TextEdit, ScrollView, CheckBox } from "std-widgets.slint";
 import { Icon } from "icons.slint";
-import { App, Theme, Card, StatusDot, Label, Caption, TokenCaption, TokenDisplay, Heading, SectionHeading, Divider, ReportText, Link, IconButton, ActionButton, HelpButton } from "state.slint";
+import { App, Theme, Card, StatusDot, Label, Caption, TokenCaption, TokenDisplay, Heading, SectionHeading, Divider, ReportText, Link, IconButton, ActionButton, HelpButton, QuestionType } from "state.slint";
 
 component RunningProgressBar inherits Rectangle {
     in property <float> progress: 0;
@@ -192,19 +192,23 @@ export component AdaptationReport inherits VerticalLayout {
             spacing: 8px;
             SectionHeading { text: "需要补充信息"; color: Theme.pending; }
             ReportText { text: App.adaptation-question; }
-            if App.adaptation-question-type == "single" || App.adaptation-question-type == "multiple": VerticalLayout {
+            if App.adaptation-question-type != QuestionType.text: VerticalLayout {
                 spacing: 4px;
-                Caption { text: App.adaptation-question-type == "single" ? "请选择一项" : "可选择多项"; }
-                for option in App.adaptation-question-options: CheckBox {
+                Caption { text: App.adaptation-question-type == QuestionType.single ? "请选择一项" : "可选择多项"; }
+                for option[index] in App.adaptation-question-options: CheckBox {
                     text: option.label;
                     checked <=> option.selected;
-                    toggled => { App.action("adaptation-option", option.id); }
+                    toggled => {
+                        if App.adaptation-question-type == QuestionType.single {
+                            App.select-adaptation-option(index);
+                        }
+                    }
                 }
             }
             TextEdit {
                 text <=> App.adaptation-answer;
                 height: 92px;
-                placeholder-text: App.adaptation-question-type == "text"
+                placeholder-text: App.adaptation-question-type == QuestionType.text
                     ? "填写模型需要的事实、现象或测试结果"
                     : "补充说明（可选）";
             }

@@ -1,8 +1,7 @@
-use crate::view::{AdaptationQuestionOption, App};
+use crate::{adaptation_question::Question, view::App};
 use gamel10n_core::{TaskState, engine_tasks::ADAPTATION_RESULT_FILE, task_op};
-use gamel10n_engines::{EngineProgress, adaptation::blocker_prompt};
+use gamel10n_engines::EngineProgress;
 use serde_json::Value;
-use slint::{ModelRc, VecModel};
 use std::collections::BTreeMap;
 
 pub(crate) const PREVIOUS_ADAPTATION_RESULT_TITLE: &str = "上次适配结果";
@@ -420,42 +419,6 @@ fn blocker(value: &Value) -> String {
     details.join("\n\n")
 }
 
-fn blocker_question(value: &Value) -> (String, String, bool, Vec<AdaptationQuestionOption>) {
-    let Some(prompt) = blocker_prompt(value) else {
-        return (String::new(), String::new(), true, Vec::new());
-    };
-    let Some(question) = value.get("question").and_then(Value::as_object) else {
-        return (prompt.into(), "text".into(), true, Vec::new());
-    };
-    let question_type = question
-        .get("type")
-        .and_then(Value::as_str)
-        .filter(|kind| matches!(*kind, "text" | "single" | "multiple"))
-        .unwrap_or("text")
-        .to_owned();
-    let required = question
-        .get("required")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let options = question
-        .get("options")
-        .and_then(Value::as_array)
-        .map(|options| {
-            options
-                .iter()
-                .filter_map(|option| {
-                    Some(AdaptationQuestionOption {
-                        id: option.get("id")?.as_str()?.into(),
-                        label: option.get("label")?.as_str()?.into(),
-                        selected: false,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    (prompt.into(), question_type, required, options)
-}
-
 pub fn progress_detail(progress: &EngineProgress) -> String {
     progress_text(
         &progress.stage,
@@ -494,10 +457,7 @@ pub struct RecognitionView {
     summary: String,
     next_action: String,
     blocker: String,
-    question: String,
-    question_type: String,
-    question_required: bool,
-    question_options: Vec<AdaptationQuestionOption>,
+    question: Option<Question>,
     coverage: String,
     validation: String,
     runtime_checks: String,
@@ -748,8 +708,6 @@ impl RecognitionView {
         } else {
             String::new()
         };
-        let (question, question_type, question_required, question_options) =
-            blocker_question(&result["blocker"]);
         Self {
             status,
             overview_details,
@@ -767,10 +725,7 @@ impl RecognitionView {
                 String::new()
             },
             blocker: blocker(&result["blocker"]),
-            question,
-            question_type,
-            question_required,
-            question_options,
+            question: Question::from_blocker(&result["blocker"]),
             coverage: coverage.join("\n"),
             validation: validation.join("\n"),
             runtime_checks: runtime_checks.join("\n"),
@@ -787,9 +742,6 @@ impl RecognitionView {
     }
 
     pub fn apply(self, app: &App) {
-        let question_changed = app.get_adaptation_question().as_str() != self.question
-            || app.get_adaptation_question_type().as_str() != self.question_type
-            || app.get_adaptation_question_required() != self.question_required;
         app.set_status(self.status.into());
         app.set_recognition(self.overview_details.into());
         app.set_has_saved_text(self.has_saved_text);
@@ -807,15 +759,7 @@ impl RecognitionView {
         app.set_adaptation_summary(self.summary.into());
         app.set_adaptation_next_action(self.next_action.into());
         app.set_adaptation_blocker(self.blocker.into());
-        app.set_adaptation_question_type(self.question_type.into());
-        app.set_adaptation_question_required(self.question_required);
-        app.set_adaptation_question_options(ModelRc::new(VecModel::from(self.question_options)));
-        app.set_adaptation_awaiting_input(!self.question.is_empty());
-        let question_is_empty = self.question.is_empty();
-        app.set_adaptation_question(self.question.into());
-        if question_changed || question_is_empty {
-            app.set_adaptation_answer("".into());
-        }
+        Question::apply(self.question, app);
         app.set_adaptation_pending_coverage(self.coverage.into());
         app.set_adaptation_validation(self.validation.into());
         app.set_adaptation_runtime_checks(self.runtime_checks.into());

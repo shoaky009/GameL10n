@@ -261,7 +261,7 @@ fn update_current_task(app: &App, state: TaskState) {
             recognition_ui::clear_failure(app);
             app.set_adaptation_progress("".into());
             app.set_adaptation_notes("".into());
-            app.set_adaptation_answer("".into());
+            crate::adaptation_question::clear_answer(app);
         }
     }
     if !state.running || !is_translation {

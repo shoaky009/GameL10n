@@ -77,76 +77,17 @@ pub fn handle<'a>(
     action: &'a str,
     input: &'a UiInput,
 ) -> Pin<Box<dyn Future<Output = Result<bool, CoreError>> + Send + 'a>> {
-    if action == "resume-adaptation" {
+    if matches!(action, "resume-adaptation" | "adaptation-answer") {
         Box::pin(async move {
-            ctx.app().await.resume_adaptation(&input.project_id).await?;
-            Ok(true)
-        })
-    } else if action == "adaptation-answer" {
-        Box::pin(async move {
-            let note = input.adaptation_answer.trim();
-            let mut answer = note.to_owned();
-            if input.adaptation_question_type == "single"
-                || input.adaptation_question_type == "multiple"
-            {
-                if input.adaptation_question_required
-                    && input.adaptation_question_options.is_empty()
-                {
-                    return Err(CoreError::InvalidData(
-                        if input.adaptation_question_type == "single" {
-                            "请选择一个选项后再继续。"
-                        } else {
-                            "至少选择一个选项后再继续。"
-                        }
-                        .into(),
-                    ));
-                }
-                let mut lines = vec![format!(
-                    "针对“{}”的回答：",
-                    input.adaptation_question_prompt.trim()
-                )];
-                if input.adaptation_question_options.is_empty() {
-                    lines.push("- 未选择任何选项".into());
-                } else {
-                    lines.extend(
-                        input
-                            .adaptation_question_options
-                            .iter()
-                            .map(|(_, label)| format!("- {label}")),
-                    );
-                }
-                if !note.is_empty() {
-                    lines.push(format!("补充说明：{note}"));
-                }
-                answer = lines.join("\n");
-            } else if answer.is_empty() && input.adaptation_question_required {
-                return Err(CoreError::InvalidData("请先填写补充信息。".into()));
-            } else if answer.is_empty() {
-                answer = "用户未补充其他信息。".into();
-            }
-            ctx.update(|ui| ui.global::<App>().set_adaptation_answer("".into()));
+            let answer = input
+                .adaptation_answer
+                .as_ref()
+                .map(|answer| answer.instruction())
+                .transpose()?;
             ctx.app()
                 .await
-                .resume_adaptation_with_instruction(&input.project_id, Some(answer))
+                .resume_adaptation_with_instruction(&input.project_id, answer)
                 .await?;
-            Ok(true)
-        })
-    } else if action == "adaptation-option" {
-        Box::pin(async move {
-            let id = input.argument.trim().to_owned();
-            if id.is_empty() {
-                return Ok(true);
-            }
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                let mut options: Vec<_> = app.get_adaptation_question_options().iter().collect();
-                if app.get_adaptation_question_type() == "single" {
-                    for option in &mut options {
-                        option.selected = option.id == id;
-                    }
-                }
-                app.set_adaptation_question_options(ModelRc::new(slint::VecModel::from(options)));
-            });
             Ok(true)
         })
     } else if action == "run-project-adapter" {

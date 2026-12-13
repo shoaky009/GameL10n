@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod adaptation_question;
 mod catalog_ui;
 mod events;
 mod font_feedback_ui;
@@ -202,6 +203,9 @@ impl Context {
             self.edit_generation.load(Ordering::SeqCst)
         };
         let app = ui.global::<App>();
+        if action == "adaptation-answer" {
+            input.adaptation_answer = Some(adaptation_question::Answer::capture(&app));
+        }
         if action == "confirm" && input.argument == modal::VERSION_DELETE {
             input.engine_id = app.get_engine_delete_target().into();
             input.version_id = app.get_version_delete_target().into();
@@ -311,11 +315,7 @@ pub struct UiInput {
     pub concurrency: i32,
     pub isolate_llm_execution: bool,
     pub instruction: String,
-    pub adaptation_answer: String,
-    pub adaptation_question_type: String,
-    pub adaptation_question_prompt: String,
-    pub adaptation_question_required: bool,
-    pub adaptation_question_options: Vec<(String, String)>,
+    pub adaptation_answer: Option<adaptation_question::Answer>,
     pub adaptation_objective: i32,
     pub repair_issue: i32,
     pub repair_launch_choice: i32,
@@ -457,16 +457,7 @@ impl UiInput {
             concurrency: a.get_concurrency(),
             isolate_llm_execution: a.get_isolate_llm_execution(),
             instruction: a.get_instruction().into(),
-            adaptation_answer: a.get_adaptation_answer().into(),
-            adaptation_question_type: a.get_adaptation_question_type().into(),
-            adaptation_question_prompt: a.get_adaptation_question().into(),
-            adaptation_question_required: a.get_adaptation_question_required(),
-            adaptation_question_options: a
-                .get_adaptation_question_options()
-                .iter()
-                .filter(|option| option.selected)
-                .map(|option| (option.id.to_string(), option.label.to_string()))
-                .collect(),
+            adaptation_answer: None,
             adaptation_objective: a.get_adaptation_objective(),
             repair_issue: a.get_repair_issue(),
             repair_launch_choice: a.get_repair_launch_choice(),
@@ -712,6 +703,7 @@ fn install_actions(ui: &MainWindow, context: &Context) {
         .set_can_add_app_bundle(cfg!(target_os = "macos"));
     font_feedback_ui::install_callbacks(ui, context);
     log_ui::install_callbacks(ui);
+    adaptation_question::install_callbacks(ui);
     let ctx = context.clone();
     ui.global::<App>().on_action(move |action, argument| {
         if ctx.switching.load(Ordering::Acquire) {
