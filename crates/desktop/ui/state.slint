@@ -692,10 +692,11 @@ export component ActionButton inherits Rectangle {
     in property <bool> checked;
     in property <bool> enabled: true;
     in property <bool> compact;
+    in property <length> slot-width: 0px;
     callback clicked;
     height: root.compact ? 28px : 32px;
-    preferred-width: content.preferred-width;
-    min-width: content.min-width;
+    preferred-width: max(root.slot-width, content.preferred-width);
+    min-width: max(root.slot-width, content.min-width);
     horizontal-stretch: 0;
     vertical-stretch: 0;
     border-radius: 5px;

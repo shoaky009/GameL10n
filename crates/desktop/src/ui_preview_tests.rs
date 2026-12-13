@@ -335,7 +335,7 @@ fn render_desktop_preview_fixtures() {
         for (width, height) in [(1120, 720), (1420, 900)] {
             capture(&format!("workbench-unselected{suffix}"), width, height);
             if width == 1120 {
-                click(550.0, 139.0);
+                click(565.0, 172.0);
                 assert_eq!(app.get_modal(), "install");
                 capture(&format!("workbench-install{suffix}"), width, height);
                 app.set_modal("".into());

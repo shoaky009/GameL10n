@@ -108,6 +108,7 @@ export component Workbench inherits FocusScope {
         ActionButton {
             text: App.preview-translation-resumable && !App.preview-translation-running ? "继续翻译…" : "全量翻译";
             icon: "languages";
+            slot-width: 118px;
             primary: App.selected-texts == 0;
             enabled: App.can-start-translation && (App.has-workbench-text || App.preview-translation-resumable);
             clicked => { App.action("translate", "all"); }
@@ -123,16 +124,6 @@ export component Workbench inherits FocusScope {
             enabled: App.can-install-patch;
             tooltip: "安装本项目最近生成的补丁。";
             clicked => { App.modal = "install"; }
-        }
-        if App.can-auto-install-after-adapt: ActionButton {
-            text: App.auto-install-after-adapt ? "已开启：适配后自动生成并安装" : "适配后自动生成并安装";
-            icon: App.auto-install-after-adapt ? "check" : "download";
-            checked: App.auto-install-after-adapt;
-            primary: !App.auto-install-after-adapt;
-            tooltip: App.auto-install-after-adapt
-                ? "点击取消。适配完成后将自动使用已译文本生成并安装补丁（安装前请关闭游戏）。"
-                : "适配成功后，自动使用当前已译文本生成并安装补丁（安装前请关闭游戏）。";
-            clicked => { App.action("toggle-auto-install", ""); }
         }
         ActionButton {
             text: App.terminology-extracting ? "提取术语中…"
@@ -154,6 +145,16 @@ export component Workbench inherits FocusScope {
                 }
             }
         }
+        if App.can-auto-install-after-adapt: ActionButton {
+            text: App.auto-install-after-adapt ? "已开启：适配后自动生成并安装" : "适配后自动生成并安装";
+            icon: App.auto-install-after-adapt ? "check" : "download";
+            checked: App.auto-install-after-adapt;
+            primary: !App.auto-install-after-adapt;
+            tooltip: App.auto-install-after-adapt
+                ? "点击取消。适配完成后将自动使用已译文本生成并安装补丁（安装前请关闭游戏）。"
+                : "适配成功后，自动使用当前已译文本生成并安装补丁（安装前请关闭游戏）。";
+            clicked => { App.action("toggle-auto-install", ""); }
+        }
         Caption {
             text: (App.translation-preview ? "识别中 · " : "") + App.counts;
             horizontal-stretch: 1; min-width: 0px; vertical-alignment: center; overflow: elide; wrap: no-wrap;
@@ -164,8 +165,9 @@ export component Workbench inherits FocusScope {
         ComboBox { model: App.resources; current-index <=> App.resource-filter; width: 150px; selected => { App.action("texts", "0"); } }
         ComboBox { model: App.kind-labels; current-index <=> App.kind-filter; width: 120px; selected => { App.action("texts", "0"); } }
         ComboBox { model: ["全部状态与来源", "未翻译", "待校对", "已校对", "已保护译文", "格式问题", "翻译失败", "有候选", "自动译文", "人工译文", "历史来源未记录"]; current-index <=> App.status-filter; width: 156px; selected => { App.action("texts", "0"); } }
-        if root.has-active-filters: IconButton {
+        IconButton {
             icon: "filter-x"; button-size: 30px; icon-size: 15px;
+            enabled: root.has-active-filters;
             tooltip: "清除全部搜索与筛选条件";
             clicked => {
                 App.text-query = ""; App.resource-filter = 0; App.kind-filter = 0; App.status-filter = 0; App.only-selected = false; App.only-patch-failure = false;
@@ -179,22 +181,25 @@ export component Workbench inherits FocusScope {
         toggled => { App.action("texts", "0"); }
     }
     Rectangle {
+        height: 36px;
         border-radius: 5px;
         background: App.selected-texts > 0 ? Theme.tint : transparent;
         HorizontalLayout {
             padding-top: 4px; padding-bottom: 4px;
-            padding-left: App.selected-texts > 0 ? 10px : 0px;
-            padding-right: App.selected-texts > 0 ? 8px : 0px;
+            padding-left: 8px;
+            padding-right: 8px;
             spacing: 8px;
             VerticalLayout { alignment: center; horizontal-stretch: 0;
-                HorizontalLayout { spacing: 12px;
-                    if App.selected-texts == 0: Link { text: "选本页"; enabled: root.selection-enabled && App.texts.length > 0; clicked => { App.action("select-page", ""); } }
-                    if App.selected-texts == 0: Link { text: "全选匹配"; enabled: root.selection-enabled && App.text-total > 0; clicked => { App.action("select-matching", ""); } }
-                }
+                CheckBox { text: "仅显示已选"; checked <=> App.only-selected; enabled: App.selected-texts > 0 || App.only-selected; toggled => { App.action("texts", "0"); } }
             }
-            if App.selected-texts > 0 || App.selection-busy: Caption {
-                text: App.selection-busy ? "更新中…" : "已选 " + App.selected-texts + " 条";
-                color: Theme.accent; font-weight: 600; vertical-alignment: center; wrap: no-wrap;
+            VerticalLayout { alignment: center; horizontal-stretch: 0;
+                Rectangle { width: 1px; height: 16px; background: Theme.line; }
+            }
+            if App.selected-texts == 0: VerticalLayout { alignment: center; horizontal-stretch: 0;
+                HorizontalLayout { spacing: 12px;
+                    Link { text: "选本页"; enabled: root.selection-enabled && App.texts.length > 0; clicked => { App.action("select-page", ""); } }
+                    Link { text: "全选匹配"; enabled: root.selection-enabled && App.text-total > 0; clicked => { App.action("select-matching", ""); } }
+                }
             }
             if App.selected-texts > 0: ActionButton {
                 text: "翻译所选"; icon: "languages"; primary: true; compact: true;
@@ -212,12 +217,15 @@ export component Workbench inherits FocusScope {
                 enabled: root.selection-enabled && App.editor-editable;
                 clicked => { App.action("bulk-review", ""); }
             }
-            CheckBox { text: "仅显示已选"; checked <=> App.only-selected; enabled: App.selected-texts > 0 || App.only-selected; toggled => { App.action("texts", "0"); } }
             if App.selected-texts > 0: ActionButton {
                 text: "取消选择"; icon: "close"; subtle: true; compact: true;
                 tooltip: "取消全部选择";
                 enabled: root.selection-enabled;
                 clicked => { App.action("select-clear", ""); }
+            }
+            if App.selected-texts > 0 || App.selection-busy: Caption {
+                text: App.selection-busy ? "更新中…" : "已选 " + App.selected-texts + " 条";
+                color: Theme.accent; font-weight: 600; vertical-alignment: center; wrap: no-wrap;
             }
             Rectangle { horizontal-stretch: 1; }
         }
@@ -362,7 +370,6 @@ export component Workbench inherits FocusScope {
             }
             if App.text-total > 0: text-paging := HorizontalLayout { spacing: 6px;
                 private property <bool> multiple-pages: App.offset > 0 || App.shown < App.text-total;
-                Caption { text: text-paging.multiple-pages ? (App.offset + 1) + "–" + (App.offset + App.shown) + " / " + App.text-total : "共 " + App.text-total + " 条"; horizontal-stretch: 0; vertical-alignment: center; wrap: no-wrap; }
                 if text-paging.multiple-pages: IconButton {
                     icon: "chevron-left"; button-size: 28px; icon-size: 16px;
                     tooltip: "上一页";
@@ -375,6 +382,7 @@ export component Workbench inherits FocusScope {
                     enabled: App.offset + App.shown < App.text-total && root.selection-enabled;
                     clicked => { App.action("texts", "next"); }
                 }
+                Caption { text: text-paging.multiple-pages ? (App.offset + 1) + "–" + (App.offset + App.shown) + " / " + App.text-total : "共 " + App.text-total + " 条"; horizontal-stretch: 0; vertical-alignment: center; wrap: no-wrap; }
                 Rectangle { horizontal-stretch: 1; }
             }
         }
@@ -403,12 +411,12 @@ export component Workbench inherits FocusScope {
                     VerticalLayout { alignment: center; horizontal-stretch: 0;
                         Link { text: root.editor-details ? "收起详情" : App.editor-has-issues || App.candidate != "" ? "查看问题与候选" : "展开详情"; font-size: 13px; clicked => { root.editor-details = !root.editor-details; } }
                     }
+                    Rectangle { horizontal-stretch: 1; }
                     if root.has-active-filters: ContextLocateButton {
                         tooltip: "清空搜索与筛选，跳到该条所在页查看相邻文本 (Alt+G)";
                         enabled: root.editor-ready;
                         clicked => { App.action("locate-context", App.editor-id); }
                     }
-                    Rectangle { horizontal-stretch: 1; }
                     CopyButton { label: "复制原文"; value: root.editor-ready ? App.editor-source : ""; copy(value) => { clipboard.copy-text(value); } }
                 }
                 ScrollView { vertical-stretch: root.editor-details ? 2 : 1; min-height: 88px; content-y <=> App.editor-scroll-y;

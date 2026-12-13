@@ -39,10 +39,10 @@ export component ApiTestControls inherits VerticalLayout {
     HorizontalLayout { spacing: 8px;
         ActionButton { text: "测试翻译"; icon: "languages"; compact: true; enabled: root.available; clicked => { App.action("api-test", "translation"); } }
         ActionButton { text: "测试分析"; icon: "sparkles"; compact: true; enabled: root.available; clicked => { App.action("api-test", "analysis"); } }
-        if App.api-testing: ActionButton { text: "取消测试"; icon: "stop"; danger: true; compact: true; clicked => { App.action("api-test-cancel", ""); } }
         VerticalLayout { alignment: center; horizontal-stretch: 0;
             HelpButton { topic: "接口测试"; description: "测试会发送一条简短请求，按接口规则计费；分析测试还会检查工具调用。"; }
         }
+        if App.api-testing: ActionButton { text: "取消测试"; icon: "stop"; danger: true; compact: true; clicked => { App.action("api-test-cancel", ""); } }
         Rectangle { horizontal-stretch: 1; }
     }
     if App.api-testing: VerticalLayout { spacing: 5px;

@@ -375,14 +375,10 @@ export component Recognition inherits VerticalLayout {
     spacing: 12px;
     HorizontalLayout { spacing: 12px;
         HorizontalLayout { spacing: 8px; horizontal-stretch: 0;
-            if App.can-resume-adaptation && !App.adaptation-awaiting-input: ActionButton {
-                text: "继续智能识别"; icon: "play"; primary: true;
-                enabled: App.resume-adaptation-enabled;
-                clicked => { App.action("resume-adaptation", ""); }
-            }
             ActionButton {
                 text: App.recognition-ready || App.can-resume-adaptation ? "重新识别…" : "识别与适配";
                 icon: App.recognition-ready || App.can-resume-adaptation ? "refresh" : "search";
+                slot-width: 118px;
                 primary: !App.recognition-ready && !App.can-resume-adaptation;
                 enabled: !App.busy;
                 clicked => { App.action("adapt-dialog", ""); }
@@ -390,6 +386,7 @@ export component Recognition inherits VerticalLayout {
             ActionButton {
                 text: App.translation-preview ? "查看已提取文本" : App.recognition-ready ? "查看文本并试译" : "查看保留文本";
                 icon: "languages";
+                slot-width: 146px;
                 primary: App.translation-preview || (App.recognition-ready && !App.can-resume-adaptation);
                 enabled: App.has-workbench-text;
                 clicked => { App.action("tab", "1"); }
@@ -414,10 +411,15 @@ export component Recognition inherits VerticalLayout {
                     : "从本次智能适配记录中总结可供同类引擎复用的经验";
                 clicked => { App.action("review", ""); }
             }
-            VerticalLayout { alignment: center; horizontal-stretch: 0;
+            if App.can-resume-adaptation && !App.adaptation-awaiting-input: ActionButton {
+                text: "继续智能识别"; icon: "play"; primary: true;
+                enabled: App.resume-adaptation-enabled;
+                clicked => { App.action("resume-adaptation", ""); }
+            }
+            if App.recognition-engine != "" || App.review-summary != "": VerticalLayout { alignment: center; horizontal-stretch: 0;
                 HorizontalLayout { spacing: 12px;
+                    Link { text: "同类引擎经验"; clicked => { App.action("open", "knowledge"); } }
                     if App.review-summary != "": Link { text: "查看总结"; clicked => { App.modal = "engine-review"; } }
-                    if App.recognition-engine != "" || App.review-summary != "": Link { text: "同类引擎经验"; clicked => { App.action("open", "knowledge"); } }
                 }
             }
         }

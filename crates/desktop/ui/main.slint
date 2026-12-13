@@ -245,7 +245,7 @@ component MainContent inherits FocusScope {
                 if App.project-id != "": VerticalLayout { spacing: 10px;
                     VerticalLayout { spacing: 4px;
                         HorizontalLayout { spacing: 8px;
-                            Heading { text: App.project-name; font-size: 22px; wrap: no-wrap; overflow: elide; min-width: 0px; max-width: max(80px, parent.width - project-actions.preferred-width - (App.project-archived ? 116px : 44px)); horizontal-stretch: 0; vertical-alignment: center; }
+                            Heading { text: App.project-name; font-size: 22px; wrap: no-wrap; overflow: elide; min-width: 0px; max-width: max(80px, parent.width - (App.project-archived ? 120px : 44px)); horizontal-stretch: 0; vertical-alignment: center; }
                             VerticalLayout { alignment: center; horizontal-stretch: 0;
                                 IconButton {
                                     icon: "edit"; button-size: 26px; icon-size: 14px;
@@ -256,52 +256,53 @@ component MainContent inherits FocusScope {
                             if App.project-archived: VerticalLayout { alignment: center; horizontal-stretch: 0;
                                 Badge { text: "已归档"; tone: 0; }
                             }
-                            project-actions := HorizontalLayout { spacing: 6px; horizontal-stretch: 0; alignment: center;
-                                if App.has-launch-path: ActionButton {
-                                    text: "启动游戏"; icon: "play";
-                                    primary: App.project-completed && !App.busy && !App.patch-installed-adapter-outdated;
-                                    compact: true;
-                                    enabled: !App.busy && App.launch-can-run;
-                                    tooltip: !App.launch-can-run ? App.launch-reason : App.patch-installed-adapter-outdated ? "当前装的是旧补丁" : App.launch-summary;
-                                    clicked => { App.action("launch-game", ""); }
+                            Rectangle { horizontal-stretch: 1; min-width: 0px; }
+                        }
+                        ReportText { text: App.project-path; color: Theme.muted; font-size: 12px; height: 18px; wrap: no-wrap; }
+                        project-actions := HorizontalLayout { spacing: 6px; padding-top: 2px;
+                            ActionButton {
+                                text: "启动游戏"; icon: "play";
+                                primary: App.has-launch-path && App.project-completed && !App.busy && !App.patch-installed-adapter-outdated;
+                                compact: true;
+                                enabled: App.has-launch-path && !App.busy && App.launch-can-run;
+                                tooltip: !App.has-launch-path ? "尚未设置启动程序" : !App.launch-can-run ? App.launch-reason : App.patch-installed-adapter-outdated ? "当前装的是旧补丁" : App.launch-summary;
+                                clicked => { App.action("launch-game", ""); }
+                            }
+                            ActionButton {
+                                text: "项目文件"; icon: "folder"; subtle: true; compact: true;
+                                tooltip: "打开项目数据目录";
+                                clicked => { App.action("open", "project"); }
+                            }
+                            VerticalLayout { alignment: center; horizontal-stretch: 0;
+                                CopyButton {
+                                    label: "复制项目文件路径";
+                                    value: App.ready ? App.project-files-path : "";
+                                    copy(value) => { clipboard.copy-text(value); }
                                 }
-                                ActionButton {
-                                    text: "项目文件"; icon: "folder"; subtle: true; compact: true;
-                                    tooltip: "打开项目数据目录";
-                                    clicked => { App.action("open", "project"); }
+                            }
+                            ActionButton {
+                                text: "游戏目录"; icon: "folder-open"; subtle: true; compact: true;
+                                tooltip: "打开游戏安装目录";
+                                clicked => { App.action("open", "game"); }
+                            }
+                            VerticalLayout { alignment: center; horizontal-stretch: 0;
+                                IconButton {
+                                    icon: "pin"; button-size: 28px; icon-size: 15px;
+                                    active: App.project-pinned;
+                                    tooltip: App.project-pinned ? "取消置顶" : "置顶到列表上方";
+                                    clicked => { App.action("project-pin", ""); }
                                 }
-                                VerticalLayout { alignment: center; horizontal-stretch: 0;
-                                    CopyButton {
-                                        label: "复制项目文件路径";
-                                        value: App.ready ? App.project-files-path : "";
-                                        copy(value) => { clipboard.copy-text(value); }
-                                    }
-                                }
-                                ActionButton {
-                                    text: "游戏目录"; icon: "folder-open"; subtle: true; compact: true;
-                                    tooltip: "打开游戏安装目录";
-                                    clicked => { App.action("open", "game"); }
-                                }
-                                VerticalLayout { alignment: center; horizontal-stretch: 0;
-                                    IconButton {
-                                        icon: "pin"; button-size: 28px; icon-size: 15px;
-                                        active: App.project-pinned;
-                                        tooltip: App.project-pinned ? "取消置顶" : "置顶到列表上方";
-                                        clicked => { App.action("project-pin", ""); }
-                                    }
-                                }
-                                VerticalLayout { alignment: center; horizontal-stretch: 0;
-                                    IconButton {
-                                        icon: "archive"; button-size: 28px; icon-size: 15px;
-                                        active: App.project-archived;
-                                        tooltip: App.project-archived ? "取消归档" : "归档此项目";
-                                        clicked => { App.action("project-archive", ""); }
-                                    }
+                            }
+                            VerticalLayout { alignment: center; horizontal-stretch: 0;
+                                IconButton {
+                                    icon: "archive"; button-size: 28px; icon-size: 15px;
+                                    active: App.project-archived;
+                                    tooltip: App.project-archived ? "取消归档" : "归档此项目";
+                                    clicked => { App.action("project-archive", ""); }
                                 }
                             }
                             Rectangle { horizontal-stretch: 1; }
                         }
-                        ReportText { text: App.project-path; color: Theme.muted; font-size: 12px; height: 18px; wrap: no-wrap; }
                     }
                     VerticalLayout { spacing: 0px;
                         HorizontalLayout { spacing: 4px;
