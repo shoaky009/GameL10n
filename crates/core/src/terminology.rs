@@ -103,6 +103,11 @@ pub fn changed_terminology_keys(
 }
 
 pub fn validate_term_entry(source: &str, target: &str) -> Result<(String, String), CoreError> {
+    let (source, target) = validated_term(source, target)?;
+    Ok((source.to_owned(), target.to_owned()))
+}
+
+fn validated_term<'a>(source: &'a str, target: &'a str) -> Result<(&'a str, &'a str), CoreError> {
     let source = source.trim();
     let target = target.trim();
     if source.is_empty() || target.is_empty() {
@@ -116,44 +121,43 @@ pub fn validate_term_entry(source: &str, target: &str) -> Result<(String, String
     if target.contains(['\r', '\n']) {
         return Err(CoreError::InvalidData("术语译文不能包含换行。".into()));
     }
-    Ok((source.to_owned(), target.to_owned()))
+    Ok((source, target))
 }
 
 pub fn merge_terminology_text(
     existing_raw: &str,
     entries: &[(String, String)],
 ) -> Result<String, CoreError> {
+    use std::fmt::Write as _;
+    // A repeated key keeps its first position but takes the last supplied value.
     let mut pending = BTreeMap::new();
     let mut order = Vec::new();
     for (source, target) in entries {
-        let (source, target) = validate_term_entry(source, target)?;
-        if !pending.contains_key(&source) {
-            order.push(source.clone());
+        let (source, target) = validated_term(source, target)?;
+        if pending.insert(source, (target, false)).is_none() {
+            order.push(source);
         }
-        pending.insert(source, target);
     }
-    let mut replaced = BTreeSet::new();
-    let mut lines: Vec<String> = existing_raw
-        .lines()
-        .map(|line| {
-            if let Some((left, _)) = line.split_once('=') {
-                let key = left.trim();
-                if let Some(target) = pending.get(key) {
-                    replaced.insert(key.to_owned());
-                    return format!("{key}={target}");
-                }
-            }
-            line.to_owned()
-        })
-        .collect();
-    for key in order {
-        if !replaced.contains(&key)
-            && let Some(target) = pending.get(&key)
+    let mut merged = String::with_capacity(existing_raw.len() + 1);
+    for line in existing_raw.lines() {
+        let key = line.split_once('=').map(|(left, _)| left.trim());
+        if let Some(key) = key
+            && let Some((target, replaced)) = pending.get_mut(key)
         {
-            lines.push(format!("{key}={target}"));
+            writeln!(merged, "{key}={target}").expect("writing terminology to String");
+            *replaced = true;
+        } else {
+            merged.push_str(line);
+            merged.push('\n');
         }
     }
-    Ok(lines.join("\n"))
+    for key in order {
+        if let Some((target, false)) = pending.get(key) {
+            writeln!(merged, "{key}={target}").expect("writing terminology to String");
+        }
+    }
+    merged.pop();
+    Ok(merged)
 }
 
 fn clean_snippet(unit: &TranslationUnit, limit: usize) -> String {
@@ -784,6 +788,26 @@ mod tests {
         .unwrap();
         assert_eq!(merged, "Alice=爱丽丝\nBob=鲍勃\nGuild=公会");
         assert!(merge_terminology_text("", &[("a=b".into(), "c".into())]).is_err());
+    }
+
+    #[test]
+    fn merge_terminology_preserves_lines_and_uses_the_last_value_in_first_seen_order() {
+        let entries = [
+            (" Z ".into(), " 最初 ".into()),
+            ("A".into(), "甲=乙".into()),
+            ("B".into(), "丙".into()),
+            ("Z".into(), "最后".into()),
+        ];
+        assert_eq!(
+            merge_terminology_text("\r\n A = 旧 \r\n保持原样\r\nA=早期\r\n\r\n", &entries).unwrap(),
+            "\nA=甲=乙\n保持原样\nA=甲=乙\n\nZ=最后\nB=丙"
+        );
+        assert_eq!(
+            merge_terminology_text("", &entries).unwrap(),
+            "Z=最后\nA=甲=乙\nB=丙"
+        );
+        assert_eq!(merge_terminology_text("\n\n", &[]).unwrap(), "\n");
+        assert_eq!(merge_terminology_text("", &[]).unwrap(), "");
     }
 
     #[tokio::test]
