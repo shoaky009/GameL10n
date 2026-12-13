@@ -46,7 +46,8 @@ fn write_value(value: &Value, output: &mut String) {
 }
 
 fn write_string(value: &str, output: &mut String) {
-    use std::fmt::Write;
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
     output.push('"');
     for character in value.chars() {
         match character {
@@ -60,8 +61,11 @@ fn write_string(value: &str, output: &mut String) {
                 output.push(character)
             }
             other => {
-                for code in other.encode_utf16(&mut [0_u16; 2]).iter() {
-                    let _ = write!(output, "\\u{code:04X}");
+                for &unit in other.encode_utf16(&mut [0_u16; 2]).iter() {
+                    output.push_str("\\u");
+                    for shift in [12, 8, 4, 0] {
+                        output.push(HEX[usize::from((unit >> shift) & 0xF)] as char);
+                    }
                 }
             }
         }
@@ -77,6 +81,15 @@ mod tests {
         assert_eq!(
             legacy_json(&Value::String("a\"b+c<d>&'` 汉字😀".into())),
             "\"a\\u0022b\\u002Bc\\u003Cd\\u003E\\u0026\\u0027\\u0060 \\u6C49\\u5B57\\uD83D\\uDE00\""
+        );
+    }
+
+    #[test]
+    fn unicode_escapes_use_four_uppercase_digits_for_each_utf16_unit() {
+        let text = "\0\u{1f}\u{7f}\u{a0}\u{fff}\u{abcd}\u{10000}\u{10ffff}";
+        assert_eq!(
+            legacy_json(&Value::String(text.into())),
+            r#""\u0000\u001F\u007F\u00A0\u0FFF\uABCD\uD800\uDC00\uDBFF\uDFFF""#
         );
     }
 }
