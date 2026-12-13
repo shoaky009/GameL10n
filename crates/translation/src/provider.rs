@@ -13,7 +13,7 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    borrow::Borrow,
+    borrow::{Borrow, Cow},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     fmt::Write as _,
@@ -1100,63 +1100,68 @@ impl OpenAiProvider {
         }
     }
 
-    async fn complete_once(
+    fn encode_request(
         &self,
         messages: &[Value],
         tools: Option<&[Value]>,
-        known_tool_names: Option<&HashSet<String>>,
         maximum_output_tokens: Option<u32>,
-        cancellation: &CancellationToken,
-        mode: CompletionMode<'_>,
-    ) -> Result<Completion, ProviderError> {
-        let mut body = match self.settings.protocol {
+        stream: bool,
+    ) -> Result<Vec<u8>, ProviderError> {
+        #[derive(Serialize)]
+        struct Request<'a> {
+            model: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            messages: Option<&'a [Value]>,
+            #[serde(flatten)]
+            options: Value,
+        }
+
+        let (messages, mut options) = match self.settings.protocol {
             ApiProtocol::ChatCompletions => {
-                json!({"model":self.settings.model,"messages":messages,"stream":false})
+                let mut options = json!({"stream":stream});
+                let plain_text = self.settings.translation_format == TranslationFormat::PlainText
+                    && tools.is_none();
+                if let Some(limit) = maximum_output_tokens {
+                    let field = if plain_text {
+                        "max_tokens"
+                    } else {
+                        "max_completion_tokens"
+                    };
+                    options[field] = json!(limit);
+                }
+                if plain_text {
+                    options["temperature"] = json!(0.2);
+                }
+                (Some(messages), options)
             }
             ApiProtocol::Responses => {
-                let mut body = json!({"model":self.settings.model,"store":false,"stream":false});
+                let mut options = json!({"store":false,"stream":stream});
                 if let Some(limit) = maximum_output_tokens {
-                    body["max_output_tokens"] = json!(limit);
+                    options["max_output_tokens"] = json!(limit);
                 }
-                if tools.is_some() {
+                let input = if tools.is_some() {
                     let (instructions, history): (Vec<_>, Vec<_>) = messages
                         .iter()
                         .partition(|message| message["role"] == "system");
                     if !instructions.is_empty() {
-                        body["instructions"] = json!(
+                        options["instructions"] = Value::String(
                             instructions
                                 .iter()
                                 .filter_map(|message| message["content"].as_str())
                                 .collect::<Vec<_>>()
-                                .join("\n\n")
+                                .join("\n\n"),
                         );
-                        body["input"] = json!(responses_messages(history));
-                    } else {
-                        body["input"] = json!(responses_messages(messages));
                     }
+                    responses_messages(history)
                 } else {
-                    body["input"] = json!(responses_messages(messages));
-                }
-                body
+                    responses_messages(messages)
+                };
+                options["input"] = Value::Array(input);
+                (None, options)
             }
         };
-        if self.settings.protocol == ApiProtocol::ChatCompletions {
-            if let Some(limit) = maximum_output_tokens {
-                let field = if self.settings.translation_format == TranslationFormat::PlainText
-                    && tools.is_none()
-                {
-                    "max_tokens"
-                } else {
-                    "max_completion_tokens"
-                };
-                body[field] = json!(limit);
-            }
-            if self.settings.translation_format == TranslationFormat::PlainText && tools.is_none() {
-                body["temperature"] = json!(0.2);
-            }
-        }
         if let Some(tools) = tools {
-            body["tools"] = Value::Array(
+            options["tools"] = Value::Array(
                 tools
                     .iter()
                     .map(|tool| {
@@ -1166,45 +1171,60 @@ impl OpenAiProvider {
                             function["type"] = json!("function");
                             function
                         } else {
-                            json!({"type":"function","function":function})
+                            let mut tool = json!({"type":"function"});
+                            tool["function"] = function;
+                            tool
                         }
                     })
                     .collect(),
             );
-            body["tool_choice"] = json!("auto");
-            body["parallel_tool_calls"] = json!(true);
+            options["tool_choice"] = json!("auto");
+            options["parallel_tool_calls"] = json!(true);
             if self.settings.protocol == ApiProtocol::Responses {
-                body["include"] = json!(["reasoning.encrypted_content"]);
+                options["include"] = json!(["reasoning.encrypted_content"]);
             }
             if let Some(effort) = &self.settings.analysis_reasoning_effort {
                 if self.settings.protocol == ApiProtocol::Responses {
-                    body["reasoning"] = json!({"effort":effort});
+                    options["reasoning"] = json!({"effort":effort});
                 } else {
-                    body["reasoning_effort"] = json!(effort);
+                    options["reasoning_effort"] = json!(effort);
                 }
             }
         }
-        if mode.streams() {
-            body["stream"] = json!(true);
-            if self.settings.protocol == ApiProtocol::ChatCompletions {
-                body["stream_options"] = json!({"include_usage":true});
-            }
+        if stream && self.settings.protocol == ApiProtocol::ChatCompletions {
+            options["stream_options"] = json!({"include_usage":true});
         }
-        let payload = serde_json::to_vec(&body)
-            .map_err(|_| ProviderError::new("request-json", "无法编码 API 请求。"))?;
-        let payload_len = payload.len();
-        if payload_len
-            > if tools.is_some() {
-                4 * 1024 * 1024
-            } else {
-                256 * 1024
-            }
-        {
+        let payload = serde_json::to_vec(&Request {
+            model: &self.settings.model,
+            messages,
+            options,
+        })
+        .map_err(|_| ProviderError::new("request-json", "无法编码 API 请求。"))?;
+        let limit = if tools.is_some() {
+            4 * 1024 * 1024
+        } else {
+            256 * 1024
+        };
+        if payload.len() > limit {
             return Err(ProviderError::new(
                 diagnostic_codes::REQUEST_SIZE_LIMIT,
                 "API 请求超过大小限制。",
             ));
         }
+        Ok(payload)
+    }
+
+    async fn complete_once(
+        &self,
+        messages: &[Value],
+        tools: Option<&[Value]>,
+        known_tool_names: Option<&HashSet<String>>,
+        maximum_output_tokens: Option<u32>,
+        cancellation: &CancellationToken,
+        mode: CompletionMode<'_>,
+    ) -> Result<Completion, ProviderError> {
+        let payload = self.encode_request(messages, tools, maximum_output_tokens, mode.streams())?;
+        let payload_len = payload.len();
         let mut request = self
             .client
             .post(self.endpoint.clone())
@@ -2262,7 +2282,14 @@ fn responses_messages<'a>(messages: impl IntoIterator<Item = &'a Value>) -> Vec<
 
 /// Replays a saved Responses turn after the host switches to Chat Completions.
 /// A turn's function calls share one assistant message and retain their original call IDs.
-fn chat_messages(messages: &[Value]) -> Vec<Value> {
+fn chat_messages(messages: &[Value]) -> Cow<'_, [Value]> {
+    if messages
+        .iter()
+        .all(|message| message.get("type").is_none() && !message["content"].is_array())
+    {
+        return Cow::Borrowed(messages);
+    }
+
     fn flush(pending: &mut Option<Value>, output: &mut Vec<Value>) {
         if let Some(message) = pending.take() {
             output.push(message);
@@ -2299,9 +2326,10 @@ fn chat_messages(messages: &[Value]) -> Vec<Value> {
                     pending.get_or_insert_with(|| json!({"role":"assistant","content":null}));
                 let text = content_text(&message["content"]);
                 if !text.is_empty() {
-                    let mut content = assistant["content"].as_str().unwrap_or_default().to_owned();
-                    content.push_str(&text);
-                    assistant["content"] = json!(content);
+                    match &mut assistant["content"] {
+                        Value::String(content) => content.push_str(&text),
+                        content => *content = Value::String(text),
+                    }
                 }
             }
             Some("function_call_output") => {
@@ -2312,29 +2340,21 @@ fn chat_messages(messages: &[Value]) -> Vec<Value> {
             _ => {
                 flush(&mut pending, &mut output);
                 let mut message = message.clone();
-                if let Some(parts) = message.get("content").and_then(Value::as_array) {
-                    message["content"] = json!(
-                        parts
-                            .iter()
-                            .map(|part| {
-                                if matches!(
-                                    part["type"].as_str(),
-                                    Some("input_text" | "output_text")
-                                ) {
-                                    json!({"type":"text","text":part["text"]})
-                                } else {
-                                    part.clone()
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                    );
+                if let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) {
+                    for part in parts {
+                        if matches!(part["type"].as_str(), Some("input_text" | "output_text")) {
+                            let mut text = json!({"type":"text"});
+                            text["text"] = part["text"].take();
+                            *part = text;
+                        }
+                    }
                 }
                 output.push(message);
             }
         }
     }
     flush(&mut pending, &mut output);
-    output
+    Cow::Owned(output)
 }
 
 pub fn read_usage(
@@ -3566,15 +3586,60 @@ mod tests {
         assert!(!refusal_text(r#"{"0":"I cannot help you."}"#));
     }
     #[test]
+    fn native_requests_keep_wire_format_for_both_protocols() {
+        let messages = agent_messages();
+        for (protocol, expected) in [
+            (
+                ApiProtocol::ChatCompletions,
+                json!({"model":"local-agent","messages":messages,"stream":false,"max_completion_tokens":128}),
+            ),
+            (
+                ApiProtocol::Responses,
+                json!({"model":"local-agent","store":false,"stream":false,"max_output_tokens":128,"input":messages}),
+            ),
+        ] {
+            let provider = local_agent("http://localhost".into(), protocol);
+            let payload = provider
+                .encode_request(&messages, None, Some(128), false)
+                .unwrap();
+            assert_eq!(payload, serde_json::to_vec(&expected).unwrap());
+        }
+    }
+
+    #[test]
+    fn chat_history_borrows_native_messages_and_converts_responses_parts() {
+        let messages = agent_messages();
+        assert!(matches!(chat_messages(&messages), Cow::Borrowed(_)));
+
+        let image = json!({"type":"image_url","image_url":{"url":"data:example"}});
+        let mixed = [
+            json!({"role":"user","content":[{"type":"input_text","text":"inspect"},image]}),
+            json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"first"}]}),
+            json!({"type":"message","role":"assistant","content":" second"}),
+        ];
+        let replay = chat_messages(&mixed);
+        assert_eq!(
+            replay[0]["content"],
+            json!([{"type":"text","text":"inspect"},image])
+        );
+        assert_eq!(
+            replay[1],
+            json!({"role":"assistant","content":"first second"})
+        );
+        assert_eq!(mixed[0]["content"][0]["type"], "input_text");
+    }
+
+    #[test]
     fn protocol_switch_keeps_parallel_tool_call_ids_and_drops_encrypted_reasoning() {
-        let replay = chat_messages(&[
+        let history = [
             json!({"role":"system","content":"system"}),
             json!({"type":"reasoning","encrypted_content":"opaque"}),
             json!({"type":"function_call","call_id":"a","name":"read","arguments":"{}"}),
             json!({"type":"function_call","call_id":"b","name":"scan","arguments":"{}"}),
             json!({"type":"function_call_output","call_id":"a","output":"one"}),
             json!({"type":"function_call_output","call_id":"b","output":"two"}),
-        ]);
+        ];
+        let replay = chat_messages(&history);
         assert_eq!(replay.len(), 4);
         assert_eq!(replay[1]["tool_calls"].as_array().unwrap().len(), 2);
         assert_eq!(replay[1]["tool_calls"][1]["id"], "b");
