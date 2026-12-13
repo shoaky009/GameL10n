@@ -10,7 +10,6 @@ pub(super) enum Edit {
     Adopt,
     Discard,
 }
-pub(super) type EditableRow = (usize, TranslationUnit, RowState);
 
 pub(super) struct CommittedEdit {
     entries: usize,
@@ -18,17 +17,17 @@ pub(super) struct CommittedEdit {
 }
 
 impl Edit {
-    pub(super) fn commit(
+    pub(super) fn commit<'a>(
         &self,
         store: &EditStore,
         language: &str,
         encoding: Option<FixedOutputEncoding>,
-        rows: &[EditableRow],
+        rows: impl IntoIterator<Item = (&'a TranslationUnit, &'a RowState)>,
     ) -> Result<CommittedEdit, CoreError> {
         store.update(|saved| {
             let mut changes = EditChanges::default();
             let mut changed_text = None;
-            for (_, unit, base) in rows {
+            for (unit, base) in rows {
                 let mut row = base.clone();
                 row.read_edits(saved, unit, language, encoding);
                 let entry = match self {
@@ -125,10 +124,10 @@ impl Application {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .cloned()
-            .collect::<Vec<_>>();
+            .collect::<Arc<[_]>>();
         let operation = Arc::new(operation);
         let (committed, summary) = if let Some(result) = self
-            .disk_edit(id, guard.clone(), keys.clone(), Arc::clone(&operation))
+            .disk_edit(id, guard.clone(), Arc::clone(&keys), Arc::clone(&operation))
             .await?
         {
             self.workbenches.lock().await.remove(id);
@@ -138,19 +137,18 @@ impl Application {
             tokio::task::spawn_blocking(move || {
                 let mut wb = workbench.blocking_lock();
                 let units = &analysis.extraction().units;
-                let mut rows = Vec::with_capacity(keys.len());
-                for id in keys {
-                    let i = wb.selected_index(units, &id)?;
-                    rows.push((i, units[i].clone(), wb.state(i).clone()));
-                }
+                let indices = keys
+                    .iter()
+                    .map(|id| wb.selected_index(units, id))
+                    .collect::<Result<Vec<_>, _>>()?;
                 let committed = operation.commit(
                     &wb.edits,
                     &wb.policy.target_language,
                     wb.fixed_output_encoding,
-                    &rows,
+                    indices.iter().map(|&i| (&units[i], wb.state(i))),
                 )?;
-                for (i, unit, _) in rows {
-                    wb.refresh_row(i, &unit)?;
+                for i in indices {
+                    wb.refresh_row(i, &units[i])?;
                 }
                 Ok::<_, CoreError>((committed, wb.summary(units.len())))
             })

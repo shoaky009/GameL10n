@@ -475,7 +475,7 @@ impl Application {
         &self,
         id: &str,
         project: Arc<tokio::sync::OwnedMutexGuard<()>>,
-        keys: Vec<String>,
+        keys: Arc<[String]>,
         edit: Arc<editing::Edit>,
     ) -> Result<Option<(editing::CommittedEdit, WorkbenchSummary)>, CoreError> {
         self.paged(id, project, move |s| {
@@ -491,7 +491,7 @@ impl Application {
                 &store,
                 &s.policy.target_language,
                 s.pages.fixed_output_encoding,
-                &rows,
+                rows.iter().map(|(_, unit, state)| (unit, state)),
             )?;
             store.read(|saved| {
                 for (i, unit, mut state) in rows {
