@@ -5,6 +5,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
+    fmt::Write as _,
     sync::LazyLock,
 };
 
@@ -327,6 +328,57 @@ impl ProtectedText {
     }
 }
 
+#[derive(Default)]
+struct MarkerCounts {
+    source: usize,
+    translation: usize,
+}
+
+fn marker_counts<'a>(
+    unit: &'a TranslationUnit,
+    translated: &'a str,
+) -> BTreeMap<&'a str, MarkerCounts> {
+    let mut counts = BTreeMap::<_, MarkerCounts>::new();
+    let mut has_prose = false;
+    for group in GROUPS.find_iter(&unit.source_text) {
+        if prose(group.as_str()) {
+            has_prose = true;
+        } else {
+            counts.entry(group.as_str()).or_default().source += 1;
+        }
+    }
+    // Visible bracketed prose can change. Only the source's fixed groups must
+    // match in that case, independently of tokens declared by the adapter.
+    for group in GROUPS.find_iter(translated) {
+        let group = group.as_str();
+        if !has_prose || counts.contains_key(group) {
+            counts.entry(group).or_default().translation += 1;
+        }
+    }
+
+    let tokens = unit.protected_tokens.as_deref();
+    let source = &unit.source_text;
+    for (start, end) in merge_spans(marker_spans(source, tokens)) {
+        counts.entry(&source[start..end]).or_default().source += 1;
+    }
+    for (start, end) in merge_spans(marker_spans(translated, tokens)) {
+        counts
+            .entry(&translated[start..end])
+            .or_default()
+            .translation += 1;
+    }
+    counts
+}
+
+fn bracket_runs(text: &str) -> Vec<&str> {
+    let mut runs: Vec<_> = DELIMITERS
+        .find_iter(text)
+        .map(|item| item.as_str())
+        .collect();
+    runs.sort_unstable();
+    runs
+}
+
 pub fn validate(unit: &TranslationUnit, translated: &str) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     let mut issue = |code: &str, message: String| {
@@ -348,70 +400,32 @@ pub fn validate(unit: &TranslationUnit, translated: &str) -> Vec<ValidationIssue
             "译文增加了脚本中不存在的换行。".into(),
         );
     }
-    let groups: Vec<_> = GROUPS
-        .find_iter(&unit.source_text)
-        .map(|group| group.as_str())
-        .collect();
-    let protected: Vec<_> = groups
-        .iter()
-        .copied()
-        .filter(|group| !prose(group))
-        .collect();
-    let has_prose = groups.len() != protected.len();
-    let count = |text: &str, is_source: bool| {
-        let mut counts = BTreeMap::<String, usize>::new();
-        let spans = marker_spans(text, unit.protected_tokens.as_deref());
-        for (start, end) in merge_spans(spans) {
-            *counts.entry(text[start..end].into()).or_default() += 1;
+    let mut message = String::new();
+    for (marker, counts) in marker_counts(unit, translated)
+        .into_iter()
+        .filter(|(_, counts)| counts.source != counts.translation)
+        .take(3)
+    {
+        if message.is_empty() {
+            message.push_str("占位符或控制标记与原文不一致：");
+        } else {
+            message.push('；');
         }
-        for group in GROUPS.find_iter(text) {
-            if if is_source {
-                !prose(group.as_str())
-            } else {
-                !has_prose || protected.contains(&group.as_str())
-            } {
-                *counts.entry(group.as_str().into()).or_default() += 1;
-            }
-        }
-        counts
-    };
-    let source = count(&unit.source_text, true);
-    let target = count(translated, false);
-    if source != target {
-        let differences: Vec<_> = source
-            .keys()
-            .chain(target.keys())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .filter(|key| source.get(*key) != target.get(*key))
-            .take(3)
-            .map(|key| {
-                format!(
-                    "“{key}”（原文 {} 次，译文 {} 次）",
-                    source.get(key).copied().unwrap_or(0),
-                    target.get(key).copied().unwrap_or(0)
-                )
-            })
-            .collect();
+        write!(
+            message,
+            "“{marker}”（原文 {} 次，译文 {} 次）",
+            counts.source, counts.translation
+        )
+        .expect("writing marker counts to String");
+    }
+    if !message.is_empty() {
+        message.push('。');
+        issue(ISSUE_PLACEHOLDER_MISMATCH, message);
+    } else if bracket_runs(&unit.source_text) != bracket_runs(translated) {
         issue(
             ISSUE_PLACEHOLDER_MISMATCH,
-            format!("占位符或控制标记与原文不一致：{}。", differences.join("；")),
+            "方括号结构与原文不一致，请保留每组括号的单双层数。".into(),
         );
-    } else {
-        let brackets = |text: &str| {
-            let mut values: Vec<_> = DELIMITERS
-                .find_iter(text)
-                .map(|item| item.as_str().to_owned())
-                .collect();
-            values.sort();
-            values
-        };
-        if brackets(&unit.source_text) != brackets(translated) {
-            issue(
-                ISSUE_PLACEHOLDER_MISMATCH,
-                "方括号结构与原文不一致，请保留每组括号的单双层数。".into(),
-            );
-        }
     }
     issues
 }
@@ -508,6 +522,27 @@ mod tests {
         assert_eq!(
             validate(&source, "{z}{x}译文{x}Y")[0].code,
             ISSUE_PLACEHOLDER_MISMATCH
+        );
+    }
+
+    #[test]
+    fn marker_validation_separates_visible_groups_from_declared_tokens() {
+        let mut source = unit("[name] [[LOUD]] {b} {a} {d} {c}");
+        let issue = &validate(&source, "[name] [[喊]]")[0];
+        assert_eq!(
+            issue.message,
+            "占位符或控制标记与原文不一致：“{a}”（原文 1 次，译文 0 次）；“{b}”（原文 1 次，译文 0 次）；“{c}”（原文 1 次，译文 0 次）。"
+        );
+        assert!(validate(&source, "[name] [[喊]] {d} {a} {b} {c}").is_empty());
+        let issues = validate(&source, "[name] [喊] {d} {a} {b} {c}");
+        assert!(issues[0].message.contains("方括号结构"));
+        source.protected_tokens = Some(vec!["[[LOUD]]".into()]);
+        assert!(validate(&source, &source.source_text).is_empty());
+        let issues = validate(&source, "[name] [[喊]] {d} {a} {b} {c}");
+        assert!(
+            issues[0]
+                .message
+                .contains("“[[LOUD]]”（原文 1 次，译文 0 次）")
         );
     }
 
