@@ -1106,7 +1106,7 @@ impl PatchInstaller {
         let mut conflicts = Vec::new();
         for position in (0..journal.entries.len()).rev() {
             self.check_cancelled()?;
-            let entry = journal.entries[position].clone();
+            let entry = &journal.entries[position];
             if entry.pending_sha256.is_none() && !entry.restoring {
                 continue;
             }
@@ -1132,10 +1132,10 @@ impl PatchInstaller {
                     if self.recover_missing_target(game, journal, position)? {
                         continue;
                     }
-                    conflicts.push(entry.relative_path.clone());
+                    conflicts.push(journal.entries[position].relative_path.clone());
                     continue;
                 } else if overwrite_modified
-                    && (!entry.original_existed || self.find_original_backup(game, &entry)?.is_some())
+                    && (!entry.original_existed || self.find_original_backup(game, entry)?.is_some())
                 {
                     journal.entries[position].restoring = false;
                 } else {
@@ -1145,16 +1145,16 @@ impl PatchInstaller {
             } else if same_hash(current.as_deref(), entry.pending_sha256.as_deref()) {
                 if entry.installed_sha256.is_none()
                     && same_hash(current.as_deref(), entry.original_sha256.as_deref())
-                    && self.find_original_backup(game, &entry)?.is_none()
+                    && self.find_original_backup(game, entry)?.is_none()
                 {
                     // A permissions-only install was interrupted before moving the original.
                     if !self.complete_restore(game, journal, position)? {
-                        conflicts.push(entry.relative_path.clone());
+                        conflicts.push(journal.entries[position].relative_path.clone());
                     }
                     continue;
                 }
-                journal.entries[position].installed_sha256 = entry.pending_sha256.clone();
-                journal.entries[position].pending_sha256 = None;
+                let entry = &mut journal.entries[position];
+                entry.installed_sha256 = entry.pending_sha256.take();
             } else if (entry.installed_sha256.is_some()
                 && same_hash(current.as_deref(), entry.installed_sha256.as_deref()))
                 || (entry.installed_sha256.is_none()
@@ -1174,10 +1174,10 @@ impl PatchInstaller {
                 if self.recover_missing_target(game, journal, position)? {
                     continue;
                 }
-                conflicts.push(entry.relative_path.clone());
+                conflicts.push(journal.entries[position].relative_path.clone());
                 continue;
             } else if overwrite_modified
-                && (!entry.original_existed || self.find_original_backup(game, &entry)?.is_some())
+                && (!entry.original_existed || self.find_original_backup(game, entry)?.is_some())
             {
                 if entry.installed_sha256.is_none() {
                     // Keep the only recorded payload until restore_selected finishes rollback.
