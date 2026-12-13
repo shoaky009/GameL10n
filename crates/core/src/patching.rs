@@ -123,6 +123,16 @@ pub struct InstalledPatch {
 }
 
 impl InstallationJournal {
+    fn reserved_paths(&self) -> HashSet<String> {
+        self.entries
+            .iter()
+            .flat_map(|entry| {
+                std::iter::once(&entry.relative_path).chain(&entry.backup_relative_path)
+            })
+            .map(|path| path.to_lowercase())
+            .collect()
+    }
+
     pub(crate) fn operation_pending(&self) -> bool {
         self.extra.get("launchPending") == Some(&Value::Bool(true))
             || self
@@ -579,15 +589,20 @@ impl PatchInstaller {
                 let backup = if current.is_none() {
                     None
                 } else if let Some(position) = existing
-                    && self
-                        .find_original_backup(&game, &journal.entries[position])?
-                        .is_some()
+                    && let Some(source) =
+                        self.find_original_backup(&game, &journal.entries[position])?
                 {
                     // Unix can retain the reinstalled file's inode, including its birth time.
                     refresh_existing_backup = cfg!(unix);
                     Some(
-                        self.ensure_original_backup(&game, &mut journal, position, &mut reserved)?
-                            .0,
+                        self.record_original_backup(
+                            &game,
+                            &mut journal,
+                            position,
+                            &mut reserved,
+                            &source,
+                        )?
+                        .0,
                     )
                 } else {
                     if let Some(position) = existing
@@ -802,18 +817,7 @@ impl PatchInstaller {
             removed_files: 0,
             conflicts: self.recover_inner_with_options(game, journal, overwrite_modified)?,
         };
-        let mut reserved: HashSet<_> = journal
-            .entries
-            .iter()
-            .flat_map(|entry| {
-                std::iter::once(entry.relative_path.to_lowercase()).chain(
-                    entry
-                        .backup_relative_path
-                        .as_ref()
-                        .map(|path| path.to_lowercase()),
-                )
-            })
-            .collect();
+        let mut reserved = journal.reserved_paths();
         for position in (0..journal.entries.len()).rev() {
             self.check_cancelled()?;
             let entry = &journal.entries[position];
@@ -845,9 +849,6 @@ impl PatchInstaller {
                 continue;
             }
             let backup = if entry.original_existed {
-                if self.find_original_backup(game, entry)?.is_none() {
-                    return Err(missing_original(entry));
-                }
                 Some(
                     self.ensure_original_backup(game, journal, position, &mut reserved)?
                         .0,
@@ -1198,27 +1199,12 @@ impl PatchInstaller {
         journal: &mut InstallationJournal,
         position: usize,
     ) -> Result<bool, CoreError> {
-        if self
-            .find_original_backup(game, &journal.entries[position])?
-            .is_none()
-        {
+        let Some(source) = self.find_original_backup(game, &journal.entries[position])? else {
             return Ok(false);
-        }
-        let mut reserved = journal
-            .entries
-            .iter()
-            .flat_map(|entry| {
-                std::iter::once(entry.relative_path.to_lowercase()).chain(
-                    entry
-                        .backup_relative_path
-                        .as_ref()
-                        .map(|path| path.to_lowercase()),
-                )
-            })
-            .collect();
-        let backup = self
-            .ensure_original_backup(game, journal, position, &mut reserved)?
-            .0;
+        };
+        let mut reserved = journal.reserved_paths();
+        let (backup, _) =
+            self.record_original_backup(game, journal, position, &mut reserved, &source)?;
         let entry = &journal.entries[position];
         self.restore_original(
             &safe_path(game, &backup)?,
@@ -1287,11 +1273,23 @@ impl PatchInstaller {
         let source = self
             .find_original_backup(game, entry)?
             .ok_or_else(|| missing_original(entry))?;
+        self.record_original_backup(game, journal, position, reserved, &source)
+    }
+
+    fn record_original_backup(
+        &self,
+        game: &Path,
+        journal: &mut InstallationJournal,
+        position: usize,
+        reserved: &mut HashSet<String>,
+        source: &Path,
+    ) -> Result<(String, bool), CoreError> {
+        let entry = &journal.entries[position];
         let recorded = entry
             .backup_relative_path
             .as_ref()
             .ok_or_else(|| invalid("原始文件缺少备份位置。"))?;
-        if same_path(&source, &safe_path(game, recorded)?) {
+        if same_path(source, &safe_path(game, recorded)?) {
             return Ok((recorded.clone(), false));
         }
         let relative = source
