@@ -701,32 +701,36 @@ fn parser_reuse(workspace: &Path, format: &str, result: &mut Value) {
     }
 }
 
-pub(super) fn remember_trial(
+pub(super) fn remember_trial<'a>(
     state: &mut Session,
     directory: &str,
-    files: &[String],
+    files: impl IntoIterator<Item = &'a String>,
     result: &Value,
 ) {
-    let mut trials = state
+    let mut observation = result.clone();
+    observation["directory"] = json!(directory);
+    observation["files"] = Value::Array(files.into_iter().cloned().map(Value::String).collect());
+    observation["observedAt"] = json!(chrono::Utc::now().to_rfc3339());
+
+    let Some(trials) = state
         .extra
-        .get("builtinTrials")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .get_mut("builtinTrials")
+        .and_then(Value::as_array_mut)
+    else {
+        state
+            .extra
+            .insert("builtinTrials".into(), Value::Array(vec![observation]));
+        return;
+    };
     trials.retain(|trial| {
         !(trial["format"] == result["format"]
             && trial["directory"] == directory
-            && trial["files"] == json!(files))
+            && trial["files"] == observation["files"])
     });
-    let mut observation = result.clone();
-    observation["directory"] = json!(directory);
-    observation["files"] = json!(files);
-    observation["observedAt"] = json!(chrono::Utc::now().to_rfc3339());
     trials.push(observation);
     if trials.len() > MAX_RETAINED_TRIALS {
         trials.remove(0);
     }
-    state.extra.insert("builtinTrials".into(), json!(trials));
 }
 
 struct ComponentSample<'a> {
@@ -908,7 +912,7 @@ async fn check_component_sample(
         if result["status"] == "passed" {
             components::recommend_for_sample(format, &mut result)?;
         }
-        remember_trial(state, directory, &inputs.keys().cloned().collect::<Vec<_>>(), &result);
+        remember_trial(state, directory, inputs.keys(), &result);
         Ok(result)
     }.await;
     state.sample_checks.record(
@@ -3172,6 +3176,30 @@ mod tests {
             .unwrap(),
             ["work/unpacked/scene.ks"]
         );
+    }
+
+    #[test]
+    fn trial_cache_refreshes_matching_samples_and_evicts_the_oldest_observation() {
+        let mut state = Session::default();
+        state.extra.insert("builtinTrials".into(), Value::Null);
+        let files = ["scene.ks".to_owned()];
+        let result = json!({"format":"KirikiriKs","status":"failed"});
+        for index in 0..MAX_RETAINED_TRIALS {
+            remember_trial(&mut state, &format!("work/{index}"), &files, &result);
+        }
+        let passed = json!({"format":"KirikiriKs","status":"passed"});
+        remember_trial(&mut state, "work/0", &files, &passed);
+        remember_trial(&mut state, "work/0", &["other.ks".into()], &result);
+
+        let trials = state.extra["builtinTrials"].as_array().unwrap();
+        assert_eq!(trials.len(), MAX_RETAINED_TRIALS);
+        assert_eq!(trials[0]["directory"], "work/2");
+        let updated = &trials[trials.len() - 2];
+        assert_eq!(updated["directory"], "work/0");
+        assert_eq!(updated["files"], json!(files));
+        assert_eq!(updated["status"], "passed");
+        assert_eq!(trials.last().unwrap()["files"], json!(["other.ks"]));
+        assert!(passed.get("observedAt").is_none());
     }
 
     #[test]
