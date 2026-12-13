@@ -225,6 +225,77 @@ async fn keyword_search_matches_all_terms_within_one_field_on_disk_and_live_work
     }
 }
 
+async fn paginated_story() -> (tempfile::TempDir, Application, String, Vec<TranslationUnit>) {
+    use crate::workbench::page_file::SIZE;
+    use gamel10n_translation::files::{read_json, write_json};
+
+    let (root, app, id, _) = fixture().await;
+    let path = app
+        .project_directory(&id)
+        .unwrap()
+        .join("extraction/native.json");
+    let mut analysis: crate::StoredAnalysis = read_json(&path).unwrap();
+    let template = &analysis.extraction.units[0];
+    analysis.extraction.units = (0..SIZE + 3)
+        .map(|i| TranslationUnit {
+            id: i.to_string(),
+            source_text: format!("line {i}"),
+            resource_path: if i < SIZE + 2 { "story" } else { "menu" }.into(),
+            context: String::new(),
+            ..template.clone()
+        })
+        .collect();
+    write_json(&path, &analysis).unwrap();
+
+    (root, app, id, analysis.extraction.units)
+}
+
+#[tokio::test]
+async fn context_uses_adjacent_rows_across_pages_but_stops_at_resource_boundaries() {
+    use crate::workbench::page_file::SIZE;
+
+    let (_root, app, id, units) = paginated_story().await;
+    for i in [0, SIZE / 2, SIZE - 1, SIZE, SIZE + 1, SIZE + 2] {
+        let expected = context_text(
+            &units[i],
+            i.checked_sub(1).map(|j| &units[j]),
+            units.get(i + 1),
+        );
+        assert_eq!(
+            app.workbench_context(&id, &i.to_string()).await.unwrap(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn batch_review_keeps_the_correct_text_for_out_of_order_selections_across_pages() {
+    use crate::workbench::page_file::SIZE;
+
+    let (_root, app, id, _) = paginated_story().await;
+    let keys = [SIZE + 2, 1, SIZE, SIZE - 1, 4].map(|i| i.to_string());
+    for key in &keys {
+        app.save_translation_edit(&id, key, format!("edited {key}"), false)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        app.mark_reviewed(&id, &keys, true).await.unwrap(),
+        keys.len()
+    );
+    let reviewed = WorkbenchFilter {
+        status: "reviewed".into(),
+        ..Default::default()
+    };
+    let page = app.workbench_page(&id, &reviewed, 0, 100).await.unwrap();
+    assert_eq!(page.summary.reviewed, keys.len());
+    assert_eq!(page.rows.len(), keys.len());
+    for (row, i) in page.rows.iter().zip([1, 4, SIZE - 1, SIZE, SIZE + 2]) {
+        assert_eq!(row.unit.id, i.to_string());
+        assert_eq!(row.text, Some(format!("edited {i}")));
+    }
+}
+
 #[tokio::test]
 async fn filtered_pages_keep_extraction_order_across_edits_and_index_recovery() {
     use gamel10n_translation::files::{read_json, write_json};
@@ -378,6 +449,7 @@ async fn filtered_pages_keep_extraction_order_across_edits_and_index_recovery() 
         203
     );
 }
+
 #[tokio::test]
 async fn browsing_retains_only_the_current_project_pages() {
     let (root, app, id, units) = fixture().await;

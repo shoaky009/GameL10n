@@ -471,7 +471,7 @@ impl Pages {
         let b = self.directory.blocks.get(p).ok_or_else(invalid)?;
         read_section(self.file.as_mut().ok_or_else(invalid)?, b.search, b.detail)
     }
-    pub(super) fn rows(&mut self, p: usize) -> Result<Vec<(TranslationUnit, RowState)>, CoreError> {
+    fn rows(&mut self, p: usize) -> Result<Vec<(TranslationUnit, RowState)>, CoreError> {
         let search = self.search_block(p)?;
         let b = &self.directory.blocks[p];
         let details: Vec<Detail> = serde_json::from_slice(&read_section(
@@ -480,6 +480,15 @@ impl Pages {
             b.end,
         )?)
         .map_err(json_error)?;
+        let expected = self
+            .directory
+            .summary
+            .total
+            .saturating_sub(p * SIZE)
+            .min(SIZE);
+        if details.len() != expected {
+            return Err(invalid());
+        }
         let mut bytes = search.as_slice();
         details
             .into_iter()
@@ -505,6 +514,32 @@ impl Pages {
             }
         }
         Ok(None)
+    }
+}
+
+/// Consumes rows in extraction order, retaining at most one decoded page per operation.
+#[derive(Default)]
+pub(super) struct RowCursor {
+    next: usize,
+    rows: std::vec::IntoIter<(TranslationUnit, RowState)>,
+}
+
+impl RowCursor {
+    pub(super) fn take(
+        &mut self,
+        pages: &mut Pages,
+        index: usize,
+    ) -> Result<(TranslationUnit, RowState), CoreError> {
+        if !(self.next..self.next + self.rows.len()).contains(&index) {
+            let page = index / SIZE;
+            // Release the unselected tail before allocating the next page.
+            self.rows = Default::default();
+            self.rows = pages.rows(page)?.into_iter();
+            self.next = page * SIZE;
+        }
+        let row = self.rows.nth(index - self.next).ok_or_else(invalid)?;
+        self.next = index + 1;
+        Ok(row)
     }
 }
 

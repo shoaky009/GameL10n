@@ -1,6 +1,6 @@
 use super::query::{Overlay, Query, Status};
 use super::{
-    page_file::{Pages, Record, SIZE},
+    page_file::{Pages, Record, RowCursor, SIZE},
     *,
 };
 use crate::project_migrations::{self, Stamps, stamps};
@@ -100,36 +100,25 @@ impl Session {
         if saved.entries.len() + saved.candidates.len() < self.pages.directory.blocks.len() {
             let keys = saved.entries.keys().chain(saved.candidates.keys());
             let keys: Vec<_> = keys.cloned().collect();
-            let mut block = Vec::new();
-            let mut loaded = None;
+            let mut cursor = RowCursor::default();
             for (i, _) in self.positions(&keys, false)? {
-                if loaded != Some(i / SIZE) {
-                    block = self.pages.rows(i / SIZE)?;
-                    loaded = Some(i / SIZE);
-                }
-                let (unit, state) = &mut block[i % SIZE];
-                self.apply_edit(i, unit, state, saved);
+                let (unit, mut state) = cursor.take(&mut self.pages, i)?;
+                self.apply_edit(i, &unit, &mut state, saved);
             }
             return Ok(());
         }
         for p in 0..self.pages.directory.blocks.len() {
             let block = self.pages.search_block(p)?;
             let mut bytes = block.as_slice();
-            let mut positions = Vec::new();
-            let mut i = 0;
+            let mut cursor = RowCursor::default();
+            let mut i = p * SIZE;
             while !bytes.is_empty() {
                 let r = Record::next(&mut bytes)?;
                 if saved.entries.contains_key(r.id) || saved.candidates.contains_key(r.id) {
-                    positions.push(i);
+                    let (unit, mut state) = cursor.take(&mut self.pages, i)?;
+                    self.apply_edit(i, &unit, &mut state, saved);
                 }
                 i += 1;
-            }
-            if !positions.is_empty() {
-                let mut rows = self.pages.rows(p)?;
-                for i in positions {
-                    let (unit, state) = &mut rows[i];
-                    self.apply_edit(p * SIZE + i, unit, state, saved);
-                }
             }
         }
         Ok(())
@@ -206,13 +195,6 @@ impl Session {
             .find(id)?
             .ok_or_else(|| CoreError::InvalidData("找不到所选文本。".into()))
     }
-    fn raw(&mut self, i: usize) -> Result<(TranslationUnit, RowState), CoreError> {
-        self.pages
-            .rows(i / SIZE)?
-            .into_iter()
-            .nth(i % SIZE)
-            .ok_or_else(|| CoreError::InvalidData("工作台分页行号无效。".into()))
-    }
     fn diff_against_patch(
         &mut self,
         baseline: &crate::library::PatchBaseline,
@@ -246,9 +228,8 @@ impl Session {
         })??;
         Ok((self.summary.clone(), diff))
     }
-    fn row(&mut self, id: &str) -> Result<WorkbenchRow, CoreError> {
-        let i = self.selected(id)?;
-        let (unit, mut state) = self.raw(i)?;
+    fn row(&mut self, cursor: &mut RowCursor, i: usize) -> Result<WorkbenchRow, CoreError> {
+        let (unit, mut state) = cursor.take(&mut self.pages, i)?;
         if self.overlay.contains_key(&i) {
             self.edits.read(|e| {
                 state.read_edits(
@@ -324,31 +305,11 @@ impl Session {
         self.prepare(f, current)?;
         let total = self.total();
         let offset = offset.min(total);
-        let mut rows = Vec::new();
-        let mut loaded = None;
-        let mut detail = Vec::new();
-        for rank in offset
-            ..offset
-                .saturating_add(limit.clamp(1, MAX_PAGE_SIZE))
-                .min(total)
-        {
-            let i = self.ordinal(rank);
-            if loaded != Some(i / SIZE) {
-                detail = self.pages.rows(i / SIZE)?;
-                loaded = Some(i / SIZE);
-            }
-            let (unit, state) = &mut detail[i % SIZE];
-            if self.overlay.contains_key(&i) {
-                self.edits.read(|e| {
-                    state.read_edits(
-                        e,
-                        unit,
-                        &self.policy.target_language,
-                        self.pages.fixed_output_encoding,
-                    )
-                })?;
-            }
-            rows.push(state.row(unit));
+        let count = limit.clamp(1, MAX_PAGE_SIZE).min(total - offset);
+        let mut rows = Vec::with_capacity(count);
+        let mut cursor = RowCursor::default();
+        for rank in offset..offset + count {
+            rows.push(self.row(&mut cursor, self.ordinal(rank))?);
         }
         Ok(WorkbenchPage {
             total,
@@ -405,21 +366,19 @@ impl Session {
                 .map_or(i + 1, |(_, v)| v.partition_point(|&n| (n as usize) <= i))
                 .min(total - 1),
         };
-        let (unit, _) = self.raw(self.ordinal(rank))?;
+        let i = self.ordinal(rank);
+        let (unit, _) = RowCursor::default().take(&mut self.pages, i)?;
         Ok(Some((unit.id, rank)))
     }
     fn context(&mut self, id: &str) -> Result<String, CoreError> {
         let i = self.selected(id)?;
-        let (unit, _) = self.raw(i)?;
-        let before = i
-            .checked_sub(1)
-            .map(|j| self.raw(j))
-            .transpose()?
-            .map(|v| v.0);
+        let mut cursor = RowCursor::default();
+        let mut read = |index| cursor.take(&mut self.pages, index).map(|(unit, _)| unit);
+        let before = i.checked_sub(1).map(&mut read).transpose()?;
+        let unit = read(i)?;
         let after = (i + 1 < self.summary.total)
-            .then(|| self.raw(i + 1))
-            .transpose()?
-            .map(|v| v.0);
+            .then(|| read(i + 1))
+            .transpose()?;
         Ok(super::context_text(&unit, before.as_ref(), after.as_ref()))
     }
 }
@@ -522,15 +481,10 @@ impl Application {
         self.paged(id, project, move |s| {
             let mut rows = Vec::with_capacity(keys.len());
             let positions = s.positions(&keys, true)?;
-            let mut loaded = None;
-            let mut block = Vec::new();
+            let mut cursor = RowCursor::default();
             for (i, _) in positions {
-                if loaded != Some(i / SIZE) {
-                    block = s.pages.rows(i / SIZE)?;
-                    loaded = Some(i / SIZE);
-                }
-                let (unit, state) = &block[i % SIZE];
-                rows.push((i, unit.clone(), state.clone()));
+                let (unit, state) = cursor.take(&mut s.pages, i)?;
+                rows.push((i, unit, state));
             }
             let store = Arc::clone(&s.edits);
             let committed = edit.commit(
@@ -592,7 +546,8 @@ impl Application {
     ) -> Result<Option<WorkbenchRow>, CoreError> {
         let unit = unit.to_owned();
         self.paged(id, Arc::new(self.lock_project(id).await?), move |s| {
-            s.row(&unit)
+            let index = s.selected(&unit)?;
+            s.row(&mut RowCursor::default(), index)
         })
         .await
     }
