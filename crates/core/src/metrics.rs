@@ -1,5 +1,6 @@
 //! Compact execution counters, independent of diagnostic logs and adaptation history.
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Write},
@@ -77,7 +78,8 @@ impl ConsumptionRecord {
     }
 
     pub fn model_key(&self) -> String {
-        serde_json::json!([self.profile_name, self.model, self.reasoning_effort]).to_string()
+        serde_json::to_string(&[&self.profile_name, &self.model, &self.reasoning_effort])
+            .expect("model keys only contain optional strings")
     }
 
     pub fn model_label(&self) -> String {
@@ -654,7 +656,14 @@ pub struct ConsumptionFilter {
 
 impl ConsumptionFilter {
     pub fn matches(&self, record: &ConsumptionRecord) -> bool {
-        let date = record.started_at.with_timezone(&Local).date_naive();
+        if self.from.is_some() || self.through.is_some() {
+            let date = record.started_at.with_timezone(&Local).date_naive();
+            if self.from.is_some_and(|from| date < from)
+                || self.through.is_some_and(|through| date > through)
+            {
+                return false;
+            }
+        }
         let task_matches = match self.task.as_str() {
             "" => true,
             "translation" => matches!(
@@ -673,15 +682,13 @@ impl ConsumptionFilter {
         let api_matches = !self.only_with_api
             || has_recorded_api_usage(&record.api)
             || record.status == STATUS_RUNNING;
-        self.from.is_none_or(|from| date >= from)
-            && self.through.is_none_or(|through| date <= through)
-            && (self.version.is_empty() || self.version == record.version_key())
-            && (self.model.is_empty() || self.model == record.model_key())
+        task_matches
+            && api_matches
             && (self.project.is_empty() || self.project == record.project_id)
-            && task_matches
             && (self.mode.is_empty() || self.mode == record.mode)
             && (self.status.is_empty() || self.status == record.status)
-            && api_matches
+            && (self.version.is_empty() || self.version == record.version_key())
+            && (self.model.is_empty() || self.model == record.model_key())
     }
 }
 
@@ -711,6 +718,14 @@ pub struct ConsumptionTotals {
     pub elapsed_ms: u64,
     pub api_ms: u64,
     pub waiting_ms: u64,
+}
+
+impl From<&ConsumptionRecord> for ConsumptionTotals {
+    fn from(record: &ConsumptionRecord) -> Self {
+        let mut totals = Self::default();
+        totals.add(record);
+        totals
+    }
 }
 
 impl ConsumptionTotals {
@@ -759,34 +774,37 @@ pub fn consumption_groups(
     dimension: ConsumptionDimension,
 ) -> (ConsumptionTotals, Vec<ConsumptionGroup>) {
     let mut total = ConsumptionTotals::default();
-    let mut groups: BTreeMap<String, ConsumptionGroup> = BTreeMap::new();
+    let mut groups: BTreeMap<Cow<'_, str>, ConsumptionGroup> = BTreeMap::new();
     for record in records.iter().filter(|record| filter.matches(record)) {
         total.add(record);
-        let (key, label) = match dimension {
-            ConsumptionDimension::Date => {
-                let date = record
+        let key = match dimension {
+            ConsumptionDimension::Date => Cow::Owned(
+                record
                     .started_at
                     .with_timezone(&Local)
                     .format("%Y-%m-%d")
-                    .to_string();
-                (date.clone(), date)
-            }
-            ConsumptionDimension::Version => (record.version_key(), record.version_label()),
-            ConsumptionDimension::Model => (record.model_key(), record.model_label()),
-            ConsumptionDimension::Task => (record.task.clone(), task_label(&record.task).into()),
-            ConsumptionDimension::Project => {
-                (record.project_id.clone(), record.project_name.clone())
-            }
-            ConsumptionDimension::Mode => (record.mode.clone(), mode_label(&record.mode).into()),
-            ConsumptionDimension::Status => {
-                (record.status.clone(), status_label(&record.status).into())
-            }
+                    .to_string(),
+            ),
+            ConsumptionDimension::Version => Cow::Owned(record.version_key()),
+            ConsumptionDimension::Model => Cow::Owned(record.model_key()),
+            ConsumptionDimension::Task => Cow::Borrowed(record.task.as_str()),
+            ConsumptionDimension::Project => Cow::Borrowed(record.project_id.as_str()),
+            ConsumptionDimension::Mode => Cow::Borrowed(record.mode.as_str()),
+            ConsumptionDimension::Status => Cow::Borrowed(record.status.as_str()),
         };
         groups
-            .entry(key.clone())
-            .or_insert_with(|| ConsumptionGroup {
-                key,
-                label,
+            .entry(key)
+            .or_insert_with_key(|key| ConsumptionGroup {
+                key: key.to_string(),
+                label: match dimension {
+                    ConsumptionDimension::Date => key.to_string(),
+                    ConsumptionDimension::Version => record.version_label(),
+                    ConsumptionDimension::Model => record.model_label(),
+                    ConsumptionDimension::Task => task_label(key).into(),
+                    ConsumptionDimension::Project => record.project_name.clone(),
+                    ConsumptionDimension::Mode => mode_label(key).into(),
+                    ConsumptionDimension::Status => status_label(key).into(),
+                },
                 totals: ConsumptionTotals::default(),
             })
             .totals
@@ -831,6 +849,36 @@ mod tests {
                 cache_input_tokens: if cached.is_some() { input } else { 0 },
                 ..Default::default()
             },
+        }
+    }
+
+    #[test]
+    fn single_run_totals_and_group_labels_keep_the_recorded_values() {
+        let mut first = record("first", 150, None);
+        first.profile_name = Some("配置 \"A\"".into());
+        first.reasoning_effort = None;
+        assert_eq!(first.model_key(), r#"["配置 \"A\"","model-a",null]"#);
+        let totals = ConsumptionTotals::from(&first);
+        assert_eq!(
+            (totals.runs, totals.total_tokens(), totals.cache_hit_rate()),
+            (1, 170, None)
+        );
+
+        let mut second = record("second", 300, Some(90));
+        second.project_name = "previous project name".into();
+        let records = [first, second];
+        for (dimension, key, label) in [
+            (ConsumptionDimension::Date, "2026-11-12", "2026-11-12"),
+            (ConsumptionDimension::Project, "game-a", "Game A"),
+            (ConsumptionDimension::Mode, "new", "新运行"),
+            (ConsumptionDimension::Status, "completed", "完成"),
+        ] {
+            let (_, groups) =
+                consumption_groups(&records, &ConsumptionFilter::default(), dimension);
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0].key, key);
+            assert_eq!(groups[0].label, label);
+            assert_eq!(groups[0].totals.runs, 2);
         }
     }
 

@@ -806,11 +806,7 @@ fn record_rows(
         .skip(offset)
         .take(LIST_PAGE_SIZE)
         .map(|record| {
-            let (totals, _) = consumption_groups(
-                std::slice::from_ref(record),
-                &ConsumptionFilter::default(),
-                ConsumptionDimension::Date,
-            );
+            let totals = ConsumptionTotals::from(record);
             let (status_text, status_tone) = status_badge(&record.status);
             let failed = if record.api.failed_requests > 0 {
                 format!(" · {} 失败", record.api.failed_requests)
