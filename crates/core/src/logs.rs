@@ -107,6 +107,11 @@ pub(crate) struct FileProgress {
 }
 
 impl FileProgress {
+    pub(crate) fn channel(capacity: usize) -> (Self, mpsc::Receiver<String>) {
+        let (sender, receiver) = mpsc::channel(capacity);
+        (Self { sender }, receiver)
+    }
+
     pub(crate) fn file(&self, action: &str, path: &Path, name: &str) {
         let message = match fs::metadata(path) {
             Ok(meta) if meta.is_file() => format!("{action}：{name}（{}）", FileSize(meta.len())),
@@ -124,8 +129,8 @@ impl Application {
         task: impl FnOnce(FileProgress) -> Result<T, CoreError> + Send + 'static,
     ) -> Result<T, CoreError> {
         // Bound pending messages so processing many small files cannot accumulate UI work.
-        let (sender, mut receiver) = mpsc::channel(FILE_PROGRESS_CHANNEL_CAPACITY);
-        let mut worker = tokio::task::spawn_blocking(move || task(FileProgress { sender }));
+        let (progress, mut receiver) = FileProgress::channel(FILE_PROGRESS_CHANNEL_CAPACITY);
+        let mut worker = tokio::task::spawn_blocking(move || task(progress));
         let result = loop {
             tokio::select! {
                 result = &mut worker => break result,
@@ -234,8 +239,7 @@ mod tests {
     fn file_progress_only_shows_sizes_for_existing_files() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("data");
-        let (sender, mut receiver) = mpsc::channel(3);
-        let progress = FileProgress { sender };
+        let (progress, mut receiver) = FileProgress::channel(3);
         progress.file("检查", root.path(), "目录");
         progress.file("检查", &path, "data");
         fs::write(&path, [0; 1024]).unwrap();

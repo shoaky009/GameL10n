@@ -208,6 +208,14 @@ pub struct InstallationEntry {
     pub extra: BTreeMap<String, Value>,
 }
 
+impl InstallationEntry {
+    fn is_external_change(&self, current: Option<&str>) -> bool {
+        current.is_some()
+            && !same_hash(current, self.installed_sha256.as_deref())
+            && !same_hash(current, self.original_sha256.as_deref())
+    }
+}
+
 fn default_original_existed() -> bool {
     true
 }
@@ -418,10 +426,7 @@ impl PatchInstaller {
                 {
                     return Err(missing_original(entry));
                 }
-                if !overwrite_modified
-                    && !original_present
-                    && !same_hash(current.as_deref(), entry.installed_sha256.as_deref())
-                {
+                if !overwrite_modified && entry.is_external_change(current.as_deref()) {
                     modified.push(file.relative_path.clone());
                 }
             }
@@ -537,6 +542,15 @@ impl PatchInstaller {
                     result.unchanged_files += 1;
                     continue;
                 }
+            } else if !overwrite_modified
+                && let Some(position) = existing
+                && journal.entries[position].is_external_change(current.as_deref())
+            {
+                // A game can save settings after preflight. Do not use those bytes
+                // as the expected target of the atomic replacement.
+                return Err(CoreError::ModifiedInstalledFiles(vec![
+                    file.relative_path.clone(),
+                ]));
             }
             let original_present = existing.is_some_and(|position| {
                 let entry = &journal.entries[position];
@@ -3050,6 +3064,52 @@ mod tests {
                 .entries
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn install_preserves_an_external_edit_made_after_the_initial_check() {
+        let fixture = Fixture::new();
+        fixture.prepare();
+        fixture
+            .installer
+            .install(&fixture.game, &fixture.patch)
+            .unwrap();
+        fs::write(fixture.payload.join("data.bin"), b"translated v2").unwrap();
+        for name in ["next.bin", "tail.bin"] {
+            fs::write(fixture.game.join(name), b"unchanged").unwrap();
+            fs::write(fixture.payload.join(name), b"unchanged").unwrap();
+        }
+        build_manifest(&fixture.patch, &BTreeMap::new()).unwrap();
+        let journal = fs::read(fixture.installer.journal_path()).unwrap();
+        let target = fixture.game.join("data.bin");
+
+        // Once next.bin is being checked, data.bin has been hashed. The single
+        // buffered slot can hold tail.bin but cannot also admit the first write.
+        let (progress, mut messages) = FileProgress::channel(1);
+        let installer = fixture.installer.clone().with_progress(progress);
+        let result = std::thread::scope(|scope| {
+            let game = &fixture.game;
+            let patch = &fixture.patch;
+            let worker = scope.spawn(move || installer.install(game, patch));
+            while let Some(message) = messages.blocking_recv() {
+                if message.starts_with("正在校验游戏文件：next.bin") {
+                    fs::write(&target, b"game saved settings").unwrap();
+                    break;
+                }
+            }
+            drop(messages);
+            worker.join().unwrap()
+        });
+        assert!(matches!(
+            result,
+            Err(CoreError::ModifiedInstalledFiles(paths)) if paths == ["data.bin"]
+        ));
+        assert_eq!(fs::read(target).unwrap(), b"game saved settings");
+        assert_eq!(
+            fs::read(fixture.game.join("data.bin.bak")).unwrap(),
+            b"original"
+        );
+        assert_eq!(fs::read(fixture.installer.journal_path()).unwrap(), journal);
     }
 
     #[test]
