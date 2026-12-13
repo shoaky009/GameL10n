@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs::{self, File, FileTimes, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Component, Path, PathBuf},
 };
@@ -22,8 +22,17 @@ use tempfile::NamedTempFile;
 
 use crate::{CoreError, logs::FileProgress};
 
+mod journal;
+mod manifest;
+mod recovery;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix_process;
+
+use journal::JournalChange;
+pub(crate) use manifest::remove_unchanged_files;
+use manifest::validate_manifest;
+pub use manifest::{build_manifest, read_manifest};
 
 pub const MANIFEST_FILENAME: &str = "patch-manifest.json";
 pub const PAYLOAD_DIRECTORY: &str = "files";
@@ -34,11 +43,8 @@ pub const TEST_STATUS_FAILED: &str = "failed";
 pub const TEST_STATUS_NOT_TESTED: &str = "not-tested";
 pub(crate) const BACKUP_SUFFIX: &str = ".bak";
 
-const INSTALLATION_JOURNAL_FILENAME: &str = "installation.json";
-const MANIFEST_SCHEMA_VERSION: u32 = 2;
-const JOURNAL_SCHEMA_VERSION: u32 = 1;
 const RUNTIME_TEST_SCHEMA_VERSION: u32 = 1;
-const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+
 #[cfg(windows)]
 const WIN32_CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(unix)]
@@ -122,76 +128,6 @@ pub struct InstalledPatch {
     pub is_trial: Option<bool>,
 }
 
-impl InstallationJournal {
-    fn reserved_paths(&self) -> HashSet<String> {
-        self.entries
-            .iter()
-            .flat_map(|entry| {
-                std::iter::once(&entry.relative_path).chain(&entry.backup_relative_path)
-            })
-            .map(|path| path.to_lowercase())
-            .collect()
-    }
-
-    pub(crate) fn operation_pending(&self) -> bool {
-        self.extra.get("launchPending") == Some(&Value::Bool(true))
-            || self
-                .entries
-                .iter()
-                .any(|entry| entry.pending_sha256.is_some() || entry.restoring)
-    }
-
-    pub fn confirmed_installation(&self) -> Option<&InstalledPatch> {
-        self.installed_patch
-            .as_ref()
-            .filter(|_| !self.operation_pending())
-    }
-
-    pub(crate) fn installation_evidence(&self, patch: &Path) -> Value {
-        if self.operation_pending() {
-            return serde_json::json!({"status":"incomplete"});
-        }
-        if let Some(receipt) = &self.installed_patch {
-            let mut evidence = serde_json::json!({
-                "status": "recorded", "patchId": receipt.patch_id, "installedAt": receipt.installed_at,
-            });
-            if let Some(is_trial) = receipt.is_trial {
-                evidence["isTrial"] = Value::Bool(is_trial);
-            }
-            return evidence;
-        }
-        // Legacy journals identify installed file content but lack a build ID and timestamp.
-        if !self.entries.is_empty()
-            && let Ok(manifest) = read_manifest(patch)
-        {
-            let hashes: BTreeMap<_, _> = self
-                .entries
-                .iter()
-                .map(|entry| {
-                    (
-                        entry.relative_path.to_lowercase(),
-                        entry.installed_sha256.as_deref(),
-                    )
-                })
-                .collect();
-            if manifest.files.len() == hashes.len()
-                && manifest.files.iter().all(|file| {
-                    same_hash(
-                        hashes
-                            .get(&file.relative_path.to_lowercase())
-                            .copied()
-                            .flatten(),
-                        Some(&file.sha256),
-                    )
-                })
-            {
-                return serde_json::json!({"status":"journalMatchesPatchFiles"});
-            }
-        }
-        serde_json::json!({"status":"unconfirmed"})
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallationEntry {
@@ -253,14 +189,6 @@ impl Drop for InstallationLock {
     }
 }
 
-// The journal is validated in full on load and final save. Intermediate saves
-// still check all record invariants, but only the affected file needs fresh I/O.
-enum JournalChange {
-    Full,
-    File(usize),
-    Removed,
-}
-
 impl PatchInstaller {
     pub fn new(project_directory: impl Into<PathBuf>) -> Self {
         Self {
@@ -269,10 +197,6 @@ impl PatchInstaller {
             progress: None,
             launch_fallback: None,
         }
-    }
-
-    pub fn journal_path(&self) -> PathBuf {
-        self.project_directory.join(INSTALLATION_JOURNAL_FILENAME)
     }
 
     pub fn with_launch_fallback(mut self, launch: Option<LaunchTarget>) -> Self {
@@ -305,11 +229,6 @@ impl PatchInstaller {
             return Err(gamel10n_engines::EngineError::Cancelled.into());
         }
         Ok(())
-    }
-
-    pub fn read_journal(&self, game_directory: &Path) -> Result<InstallationJournal, CoreError> {
-        let game = std::path::absolute(game_directory)?;
-        self.load_journal(&game)
     }
 
     /// Validates the complete payload before any game or installation-record write.
@@ -488,7 +407,8 @@ impl PatchInstaller {
                     .filter(|original| !same_hash(Some(original), Some(&file.sha256)))
                     .map(|_| file.relative_path.as_str())
             });
-            let retired = gamel10n_engines::retired_patch_runtime_files(&targets, replaced_originals)?;
+            let retired =
+                gamel10n_engines::retired_patch_runtime_files(&targets, replaced_originals)?;
             self.retire_replaced_runtime_files(&game, &mut journal, &retired)?;
         }
         if switching_overlay || !originals_to_restore.is_empty() {
@@ -727,236 +647,6 @@ impl PatchInstaller {
         Ok(result)
     }
 
-    pub fn restore(&self, game_directory: &Path) -> Result<PatchRestoreResult, CoreError> {
-        self.restore_with_options(game_directory, false)
-    }
-
-    pub fn restore_overwriting_modified(
-        &self,
-        game_directory: &Path,
-    ) -> Result<PatchRestoreResult, CoreError> {
-        self.restore_with_options(game_directory, true)
-    }
-
-    fn restore_with_options(
-        &self,
-        game_directory: &Path,
-        overwrite_modified: bool,
-    ) -> Result<PatchRestoreResult, CoreError> {
-        let game = directory_root(game_directory)?;
-        let _lock = self.operation_lock(&game)?;
-        let mut journal = self.load_journal(&game)?;
-        let result = self.restore_selected(&game, &mut journal, overwrite_modified, |_| true)?;
-        if result.conflicts.is_empty() {
-            journal.installed_patch = None;
-            journal.extra.remove("launch");
-            journal.extra.remove("launchPatch");
-            journal.extra.remove("launchPending");
-            self.save_journal(&game, &journal)?;
-        }
-        Ok(result)
-    }
-
-    fn retire_replaced_runtime_files(
-        &self,
-        game: &Path,
-        journal: &mut InstallationJournal,
-        retired: &BTreeMap<String, String>,
-    ) -> Result<(), CoreError> {
-        if retired.is_empty() {
-            return Ok(());
-        }
-        let mut paths = HashSet::new();
-        for entry in &journal.entries {
-            let path = entry.relative_path.replace('\\', "/").to_lowercase();
-            let Some(expected) = retired.get(&path) else {
-                continue;
-            };
-            if entry.original_existed
-                || !same_hash(entry.installed_sha256.as_deref(), Some(expected))
-            {
-                continue;
-            }
-            self.check_cancelled()?;
-            let target = safe_path(game, &entry.relative_path)?;
-            self.report_file("正在校验旧补丁运行文件", &target, &entry.relative_path);
-            if let Some(current) = hash_if_present(&target)?
-                && !same_hash(Some(&current), Some(expected))
-            {
-                return Err(invalid(format!(
-                    "旧运行文件「{}」的内容已发生变化。请检查该文件后再安装补丁。",
-                    entry.relative_path
-                )));
-            }
-            paths.insert(path);
-        }
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let restored = self.restore_selected(game, journal, false, |entry| {
-            paths.contains(&entry.relative_path.replace('\\', "/").to_lowercase())
-        })?;
-        if !restored.conflicts.is_empty() {
-            return Err(invalid(format!(
-                "旧运行文件「{}」的内容已发生变化。请检查这些文件后再安装补丁。",
-                restored.conflicts.join("、")
-            )));
-        }
-        Ok(())
-    }
-
-    fn restore_selected(
-        &self,
-        game: &Path,
-        journal: &mut InstallationJournal,
-        overwrite_modified: bool,
-        include: impl Fn(&InstallationEntry) -> bool,
-    ) -> Result<PatchRestoreResult, CoreError> {
-        let mut result = PatchRestoreResult {
-            restored_files: 0,
-            removed_files: 0,
-            conflicts: self.recover_inner_with_options(game, journal, overwrite_modified)?,
-        };
-        let mut reserved = journal.reserved_paths();
-        for position in (0..journal.entries.len()).rev() {
-            self.check_cancelled()?;
-            let entry = &journal.entries[position];
-            if !include(entry) {
-                continue;
-            }
-            if result
-                .conflicts
-                .iter()
-                .any(|path| same_relative(path, &entry.relative_path))
-            {
-                continue;
-            }
-            let target = safe_path(game, &entry.relative_path)?;
-            self.report_file("正在校验待恢复文件", &target, &entry.relative_path);
-            let current = hash_if_present(&target)?;
-            if same_hash(current.as_deref(), entry.original_sha256.as_deref()) {
-                if !self.complete_restore(game, journal, position)? {
-                    result
-                        .conflicts
-                        .push(journal.entries[position].relative_path.clone());
-                }
-                continue;
-            }
-            if !overwrite_modified
-                && !same_hash(current.as_deref(), entry.installed_sha256.as_deref())
-            {
-                result.conflicts.push(entry.relative_path.clone());
-                continue;
-            }
-            let backup = if entry.original_existed {
-                Some(
-                    self.ensure_original_backup(game, journal, position, &mut reserved)?
-                        .0,
-                )
-            } else {
-                None
-            };
-            // A first install can still be pending. Its journal already covers both
-            // rollback outcomes (the original is back, or an added file is absent).
-            let entry = &mut journal.entries[position];
-            entry.restoring = entry.installed_sha256.is_some();
-            journal
-                .extra
-                .insert("launchPending".into(), Value::Bool(true));
-            self.save_change(game, journal, JournalChange::File(position))?;
-            let entry = &journal.entries[position];
-            let expected_target = if overwrite_modified {
-                current.as_deref()
-            } else {
-                entry.installed_sha256.as_deref()
-            };
-            ensure_hash(&target, expected_target)?;
-            if let Some(backup) = backup {
-                self.restore_original(
-                    &safe_path(game, &backup)?,
-                    &target,
-                    entry,
-                    overwrite_modified,
-                    expected_target,
-                )?;
-                result.restored_files += 1;
-            } else {
-                remove_file(&target)?;
-                result.removed_files += 1;
-            }
-            if !self.complete_restore(game, journal, position)? {
-                result
-                    .conflicts
-                    .push(journal.entries[position].relative_path.clone());
-            }
-        }
-        self.remove_created_directories(game, journal)?;
-        Ok(result)
-    }
-
-    /// Resolves journal interruptions and returns paths requiring the user's external conflict resolution.
-    pub fn recover(&self, game_directory: &Path) -> Result<Vec<String>, CoreError> {
-        let game = directory_root(game_directory)?;
-        let _lock = self.operation_lock(&game)?;
-        let mut journal = self.load_journal(&game)?;
-        self.recover_inner(&game, &mut journal)
-    }
-
-    /// Finds original source bytes without changing the game, journal, backups, or snapshots.
-    pub fn resolve_original_file(
-        &self,
-        game_directory: &Path,
-        relative: &str,
-    ) -> Result<PathBuf, CoreError> {
-        self.resolve_source_file(game_directory, relative, None)
-    }
-
-    pub(crate) fn resolve_source_file(
-        &self,
-        game_directory: &Path,
-        relative: &str,
-        expected_original: Option<&str>,
-    ) -> Result<PathBuf, CoreError> {
-        let game = directory_root(game_directory)?;
-        let relative = normalize_relative(relative)?;
-        let target = safe_path(&game, &relative)?;
-        self.report_file("正在查找并校验原始资源", &target, &relative);
-        let journal = self.load_journal(&game)?;
-        let Some(entry) = journal
-            .entries
-            .iter()
-            .find(|entry| same_relative(&entry.relative_path, &relative))
-        else {
-            return target
-                .is_file()
-                .then_some(target)
-                .ok_or_else(|| invalid("所需游戏资源不存在。"));
-        };
-        let current = hash_if_present(&target)?;
-        if current.is_some() && same_hash(current.as_deref(), entry.original_sha256.as_deref()) {
-            return Ok(target);
-        }
-        if current.is_some()
-            && !same_hash(current.as_deref(), entry.installed_sha256.as_deref())
-            && !same_hash(current.as_deref(), entry.pending_sha256.as_deref())
-        {
-            // A game may save settings in a previously patched file. A bound extraction
-            // can still read its exact original from the journal without touching that file.
-            if expected_original.is_some()
-                && same_hash(expected_original, entry.original_sha256.as_deref())
-                && let Some(backup) = self.find_original_backup(&game, entry)?
-            {
-                return Ok(backup);
-            }
-            return Ok(target);
-        }
-        if !entry.original_existed {
-            return Err(invalid("所需文件由补丁新增，没有原始资源。"));
-        }
-        self.find_original_backup(&game, entry)?
-            .ok_or_else(|| missing_original(entry))
-    }
-
     pub fn record_runtime_test(
         &self,
         patch_directory: &Path,
@@ -1042,663 +732,6 @@ impl PatchInstaller {
             .map_err(|error| invalid(format!("另一个进程正在安装或恢复此游戏：{error}")))?;
         Ok(InstallationLock { file: lock })
     }
-
-    fn load_journal(&self, game: &Path) -> Result<InstallationJournal, CoreError> {
-        let current = self.journal_path();
-        check_path(&current)?;
-        let journal = if current.try_exists()? {
-            Some(read_installation_journal(&current)?)
-        } else {
-            None
-        };
-        let mut journal = journal.unwrap_or_else(|| InstallationJournal {
-            schema_version: JOURNAL_SCHEMA_VERSION,
-            game_directory: Some(game.to_path_buf()),
-            entries: Vec::new(),
-            installed_patch: None,
-            created_directories: Vec::new(),
-            extra: BTreeMap::new(),
-        });
-        validate_journal(&journal, game, JournalChange::Full)?;
-        for entry in &mut journal.entries {
-            entry.relative_path = normalize_relative(&entry.relative_path)?;
-            if let Some(backup) = &mut entry.backup_relative_path {
-                *backup = normalize_relative(backup)?;
-            }
-        }
-        for directory in &mut journal.created_directories {
-            *directory = normalize_relative(directory)?;
-        }
-        journal.game_directory = Some(game.to_path_buf());
-        Ok(journal)
-    }
-
-    fn save_journal(&self, game: &Path, journal: &InstallationJournal) -> Result<(), CoreError> {
-        self.save_change(game, journal, JournalChange::Full)
-    }
-
-    fn save_change(
-        &self,
-        game: &Path,
-        journal: &InstallationJournal,
-        change: JournalChange,
-    ) -> Result<(), CoreError> {
-        validate_journal(journal, game, change)?;
-        check_path(&self.journal_path())?;
-        write_json(&self.journal_path(), journal)?;
-        Ok(())
-    }
-
-    fn recover_inner(
-        &self,
-        game: &Path,
-        journal: &mut InstallationJournal,
-    ) -> Result<Vec<String>, CoreError> {
-        self.recover_inner_with_options(game, journal, false)
-    }
-
-    fn recover_inner_with_options(
-        &self,
-        game: &Path,
-        journal: &mut InstallationJournal,
-        overwrite_modified: bool,
-    ) -> Result<Vec<String>, CoreError> {
-        let mut conflicts = Vec::new();
-        for position in (0..journal.entries.len()).rev() {
-            self.check_cancelled()?;
-            let entry = &journal.entries[position];
-            if entry.pending_sha256.is_none() && !entry.restoring {
-                continue;
-            }
-            let target = safe_path(game, &entry.relative_path)?;
-            self.report_file("正在检查中断文件", &target, &entry.relative_path);
-            let current = hash_if_present(&target)?;
-            if !entry.original_existed && current.is_none() {
-                if !self.complete_restore(game, journal, position)? {
-                    conflicts.push(journal.entries[position].relative_path.clone());
-                }
-                continue;
-            }
-            if entry.restoring {
-                if same_hash(current.as_deref(), entry.original_sha256.as_deref()) {
-                    if !self.complete_restore(game, journal, position)? {
-                        conflicts.push(journal.entries[position].relative_path.clone());
-                    }
-                    continue;
-                }
-                if same_hash(current.as_deref(), entry.installed_sha256.as_deref()) {
-                    journal.entries[position].restoring = false;
-                } else if current.is_none() && entry.original_existed {
-                    if self.recover_missing_target(game, journal, position)? {
-                        continue;
-                    }
-                    conflicts.push(journal.entries[position].relative_path.clone());
-                    continue;
-                } else if overwrite_modified
-                    && (!entry.original_existed
-                        || self.find_original_backup(game, entry)?.is_some())
-                {
-                    journal.entries[position].restoring = false;
-                } else {
-                    conflicts.push(entry.relative_path.clone());
-                    continue;
-                }
-            } else if same_hash(current.as_deref(), entry.pending_sha256.as_deref()) {
-                if entry.installed_sha256.is_none()
-                    && same_hash(current.as_deref(), entry.original_sha256.as_deref())
-                    && self.find_original_backup(game, entry)?.is_none()
-                {
-                    // A permissions-only install was interrupted before moving the original.
-                    if !self.complete_restore(game, journal, position)? {
-                        conflicts.push(journal.entries[position].relative_path.clone());
-                    }
-                    continue;
-                }
-                let entry = &mut journal.entries[position];
-                entry.installed_sha256 = entry.pending_sha256.take();
-            } else if (entry.installed_sha256.is_some()
-                && same_hash(current.as_deref(), entry.installed_sha256.as_deref()))
-                || (entry.installed_sha256.is_none()
-                    && same_hash(current.as_deref(), entry.original_sha256.as_deref()))
-            {
-                if entry.installed_sha256.is_none() {
-                    if !self.complete_restore(game, journal, position)? {
-                        conflicts.push(journal.entries[position].relative_path.clone());
-                    }
-                    continue;
-                }
-                journal.entries[position].pending_sha256 = None;
-            } else if current.is_none()
-                && entry.installed_sha256.is_none()
-                && entry.original_existed
-            {
-                if self.recover_missing_target(game, journal, position)? {
-                    continue;
-                }
-                conflicts.push(journal.entries[position].relative_path.clone());
-                continue;
-            } else if overwrite_modified
-                && (!entry.original_existed || self.find_original_backup(game, entry)?.is_some())
-            {
-                if entry.installed_sha256.is_none() {
-                    // Keep the only recorded payload until restore_selected finishes rollback.
-                    continue;
-                }
-                journal.entries[position].pending_sha256 = None;
-            } else {
-                conflicts.push(entry.relative_path.clone());
-                continue;
-            }
-            self.save_journal(game, journal)?;
-        }
-        Ok(conflicts)
-    }
-
-    fn recover_missing_target(
-        &self,
-        game: &Path,
-        journal: &mut InstallationJournal,
-        position: usize,
-    ) -> Result<bool, CoreError> {
-        let Some(source) = self.find_original_backup(game, &journal.entries[position])? else {
-            return Ok(false);
-        };
-        let mut reserved = journal.reserved_paths();
-        let (backup, _) =
-            self.record_original_backup(game, journal, position, &mut reserved, &source)?;
-        let entry = &journal.entries[position];
-        self.restore_original(
-            &safe_path(game, &backup)?,
-            &safe_path(game, &entry.relative_path)?,
-            entry,
-            false,
-            None,
-        )?;
-        self.complete_restore(game, journal, position)
-    }
-
-    fn find_original_backup(
-        &self,
-        game: &Path,
-        entry: &InstallationEntry,
-    ) -> Result<Option<PathBuf>, CoreError> {
-        if !entry.original_existed {
-            return Ok(None);
-        }
-        let Some(expected) = &entry.original_sha256 else {
-            return Ok(None);
-        };
-        if let Some(relative) = &entry.backup_relative_path {
-            let path = safe_path(game, relative)?;
-            if same_hash(hash_if_present(&path)?.as_deref(), Some(expected)) {
-                return Ok(Some(path));
-            }
-        }
-        let target = safe_path(game, &entry.relative_path)?;
-        let parent = target
-            .parent()
-            .ok_or_else(|| invalid("原始资源路径无父目录。"))?;
-        if parent.is_dir() {
-            let prefix = target
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_lowercase()
-                + ".";
-            let mut candidates: Vec<_> = fs::read_dir(parent)?.collect::<Result<Vec<_>, _>>()?;
-            candidates.sort_by_key(|entry| entry.file_name());
-            for candidate in candidates {
-                let name = candidate.file_name().to_string_lossy().to_lowercase();
-                if name.starts_with(&prefix) && name.ends_with(BACKUP_SUFFIX) {
-                    check_path(&candidate.path())?;
-                    if same_hash(
-                        hash_if_present(&candidate.path())?.as_deref(),
-                        Some(expected),
-                    ) {
-                        return Ok(Some(candidate.path()));
-                    }
-                }
-            }
-        }
-        Ok(None)
-    }
-
-    fn ensure_original_backup(
-        &self,
-        game: &Path,
-        journal: &mut InstallationJournal,
-        position: usize,
-        reserved: &mut HashSet<String>,
-    ) -> Result<(String, bool), CoreError> {
-        let entry = &journal.entries[position];
-        let source = self
-            .find_original_backup(game, entry)?
-            .ok_or_else(|| missing_original(entry))?;
-        self.record_original_backup(game, journal, position, reserved, &source)
-    }
-
-    fn record_original_backup(
-        &self,
-        game: &Path,
-        journal: &mut InstallationJournal,
-        position: usize,
-        reserved: &mut HashSet<String>,
-        source: &Path,
-    ) -> Result<(String, bool), CoreError> {
-        let entry = &journal.entries[position];
-        let recorded = entry
-            .backup_relative_path
-            .as_ref()
-            .ok_or_else(|| invalid("原始文件缺少备份位置。"))?;
-        if same_path(source, &safe_path(game, recorded)?) {
-            return Ok((recorded.clone(), false));
-        }
-        let relative = source
-            .strip_prefix(game)
-            .map_err(|_| invalid("原始备份必须位于游戏目录内。"))?
-            .to_string_lossy()
-            .replace('\\', "/");
-        if reserved.contains(&relative.to_lowercase()) {
-            return Err(invalid(format!("原始备份已被其他文件占用：{relative}")));
-        }
-        journal.entries[position].backup_relative_path = Some(relative.clone());
-        reserved.insert(relative.to_lowercase());
-        self.save_journal(game, journal)?;
-        Ok((relative, true))
-    }
-
-    fn complete_restore(
-        &self,
-        game: &Path,
-        journal: &mut InstallationJournal,
-        position: usize,
-    ) -> Result<bool, CoreError> {
-        let entry = &journal.entries[position];
-        let target = safe_path(game, &entry.relative_path)?;
-        if target.is_file() {
-            self.report_file("正在校验恢复结果", &target, &entry.relative_path);
-        }
-        ensure_hash(&target, entry.original_sha256.as_deref())?;
-        if let Some(relative) = &entry.backup_relative_path {
-            let backup = safe_path(game, relative)?;
-            if backup.is_file() {
-                if !same_hash(
-                    hash_if_present(&backup)?.as_deref(),
-                    entry.original_sha256.as_deref(),
-                ) {
-                    return Ok(false);
-                }
-                if cfg!(unix) && entry.installed_sha256.is_none() && entry.pending_sha256.is_some()
-                {
-                    // Interrupted before moving the current original into its backup.
-                    // The target still carries the metadata recorded for this install.
-                    ensure_hash(&target, entry.original_sha256.as_deref())?;
-                    remove_file(&backup)?;
-                } else {
-                    self.restore_original(&backup, &target, entry, false, None)?;
-                }
-            }
-        }
-        if entry.original_existed {
-            let metadata = fs::metadata(&target)?;
-            let mut times = FileTimes::new();
-            let mut changed = false;
-            if let Some(modified) = entry.original_last_write_time_utc {
-                let expected: std::time::SystemTime = modified.into();
-                if metadata.modified()? != expected {
-                    times = times.set_modified(expected);
-                    changed = true;
-                }
-            }
-            #[cfg(any(windows, target_os = "macos"))]
-            {
-                #[cfg(target_os = "macos")]
-                use std::os::darwin::fs::FileTimesExt;
-                #[cfg(windows)]
-                use std::os::windows::fs::FileTimesExt;
-                if let Some(created) = entry.original_creation_time_utc {
-                    let expected: std::time::SystemTime = created.into();
-                    if metadata.created()? != expected {
-                        times = times.set_created(expected);
-                        changed = true;
-                    }
-                }
-            }
-            if changed {
-                if metadata.permissions().readonly() {
-                    make_writable(&target)?;
-                }
-                OpenOptions::new()
-                    .write(true)
-                    .open(&target)?
-                    .set_times(times)?;
-            }
-            if entry.original_read_only {
-                let mut permissions = fs::metadata(&target)?.permissions();
-                permissions.set_readonly(true);
-                fs::set_permissions(&target, permissions)?;
-            } else if fs::metadata(&target)?.permissions().readonly() {
-                make_writable(&target)?;
-            }
-        }
-        journal.entries.remove(position);
-        journal.installed_patch = None;
-        self.save_change(game, journal, JournalChange::Removed)?;
-        Ok(true)
-    }
-
-    fn restore_original(
-        &self,
-        backup: &Path,
-        target: &Path,
-        entry: &InstallationEntry,
-        overwrite_modified: bool,
-        expected_target: Option<&str>,
-    ) -> Result<(), CoreError> {
-        self.report_file("正在移动备份恢复原版", backup, &entry.relative_path);
-        move_original(backup, target, entry, overwrite_modified, expected_target)
-    }
-
-    fn record_missing_directories(
-        &self,
-        game: &Path,
-        target: &Path,
-        journal: &mut InstallationJournal,
-    ) -> Result<(), CoreError> {
-        let mut missing = Vec::new();
-        let mut parent = target.parent();
-        while let Some(directory) = parent.filter(|path| *path != game) {
-            if directory.exists() {
-                break;
-            }
-            missing.push(
-                directory
-                    .strip_prefix(game)
-                    .map_err(|_| invalid("补丁目录不属于当前游戏。"))?
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            );
-            parent = directory.parent();
-        }
-        for directory in missing.into_iter().rev() {
-            if !journal
-                .created_directories
-                .iter()
-                .any(|path| same_relative(path, &directory))
-            {
-                journal.created_directories.push(directory);
-            }
-        }
-        Ok(())
-    }
-
-    fn remove_created_directories(
-        &self,
-        game: &Path,
-        journal: &mut InstallationJournal,
-    ) -> Result<(), CoreError> {
-        if journal.created_directories.is_empty() {
-            return Ok(());
-        }
-        // Remove only directories created by installation, from children to parents.
-        let mut directories = journal.created_directories.clone();
-        directories.sort_unstable_by_key(|path| std::cmp::Reverse(path.len()));
-        for relative in directories {
-            self.check_cancelled()?;
-            let path = safe_path(game, &relative)?;
-            match fs::remove_dir(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => continue,
-                Err(error) => return Err(error.into()),
-            }
-            journal
-                .created_directories
-                .retain(|directory| !same_relative(directory, &relative));
-        }
-        self.save_journal(game, journal)
-    }
-}
-
-fn read_installation_journal(path: &Path) -> Result<InstallationJournal, CoreError> {
-    let mut document: Value = read_json(path)?;
-    if let Some(entries) = document.get_mut("entries").and_then(Value::as_array_mut) {
-        for entry in entries {
-            // Older records explicitly stored a null original hash for patch-added files.
-            // Missing metadata alone does not establish that a file can be deleted.
-            if let Some(entry) = entry.as_object_mut()
-                && !entry.contains_key("originalExisted")
-                && entry.get("originalSha256").is_some_and(Value::is_null)
-                && entry.get("backupRelativePath").is_none_or(Value::is_null)
-            {
-                entry.insert("originalExisted".into(), Value::Bool(false));
-            }
-        }
-    }
-    serde_json::from_value(document).map_err(|error| invalid(format!("安装记录无效：{error}")))
-}
-
-/// Reads metadata only; installation additionally checks the payload bytes.
-pub fn read_manifest(patch_directory: &Path) -> Result<PatchManifest, CoreError> {
-    let path = safe_path(patch_directory, MANIFEST_FILENAME)?;
-    if fs::metadata(&path)?.len() > MAX_MANIFEST_BYTES {
-        return Err(invalid("补丁清单过大。"));
-    }
-    let mut manifest: PatchManifest = read_json(&path)?;
-    validate_manifest(&mut manifest)?;
-    Ok(manifest)
-}
-
-/// Hashes game-ready files in `files/`, keeping patch records outside the payload.
-pub fn build_manifest(
-    patch_directory: &Path,
-    originals: &BTreeMap<String, String>,
-) -> Result<PatchManifest, CoreError> {
-    let root = directory_root(patch_directory)?;
-    let payload = directory_root(&safe_path(&root, PAYLOAD_DIRECTORY)?)?;
-    let mut paths = Vec::new();
-    collect_files(&payload, &payload, &mut paths)?;
-    paths.sort();
-    let mut manifest = PatchManifest {
-        schema_version: MANIFEST_SCHEMA_VERSION,
-        files: Vec::new(),
-        mode: BuildMode::Replace,
-        required_sources: BTreeMap::new(),
-        launch: None,
-    };
-    let mut original_hashes = HashMap::with_capacity(originals.len());
-    for (path, hash) in originals {
-        // Legacy inputs may spell the same path twice. The first BTreeMap entry takes precedence.
-        original_hashes.entry(relative_path_key(path)).or_insert(hash);
-    }
-    for relative in paths {
-        let source = safe_path(&payload, &relative)?;
-        manifest.files.push(PatchFile {
-            sha256: hash_file(&source)?,
-            #[cfg(unix)]
-            unix_execute_bits: Some(fs::metadata(&source)?.permissions().mode() & 0o111),
-            #[cfg(not(unix))]
-            unix_execute_bits: None,
-            expected_original_sha256: original_hashes
-                .get(&relative_path_key(&relative))
-                .map(|&hash| hash.clone()),
-            relative_path: relative,
-        });
-    }
-    validate_manifest(&mut manifest)?;
-    write_json(&safe_path(&root, MANIFEST_FILENAME)?, &manifest)?;
-    Ok(manifest)
-}
-
-/// Removes unchanged source copies from the payload and its install list.
-pub(crate) fn remove_unchanged_files(
-    patch_directory: &Path,
-    manifest: &mut PatchManifest,
-) -> Result<(), CoreError> {
-    let payload = directory_root(&safe_path(patch_directory, PAYLOAD_DIRECTORY)?)?;
-    for file in &manifest.files {
-        if same_hash(Some(&file.sha256), file.expected_original_sha256.as_deref()) {
-            remove_file(&safe_path(&payload, &file.relative_path)?)?;
-            if let Some(launch) = &mut manifest.launch
-                && launch.location == LaunchLocation::Patch
-                && same_relative(&launch.configuration.executable, &file.relative_path)
-            {
-                launch.location = LaunchLocation::Game;
-            }
-        }
-    }
-    manifest
-        .files
-        .retain(|file| !same_hash(Some(&file.sha256), file.expected_original_sha256.as_deref()));
-    validate_manifest(manifest)
-}
-
-fn validate_manifest(manifest: &mut PatchManifest) -> Result<(), CoreError> {
-    if let Some(launch) = &manifest.launch {
-        launch.configuration.validate_relative()?;
-        if launch.location == LaunchLocation::Patch
-            && !manifest.files.iter().any(|file| {
-                file.relative_path
-                    .eq_ignore_ascii_case(&launch.configuration.executable)
-            })
-        {
-            return Err(invalid("补丁启动程序必须包含在补丁文件清单中。"));
-        }
-    }
-    if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
-        return Err(invalid("补丁清单版本不支持，请重新生成补丁。"));
-    }
-    let mut paths = HashSet::new();
-    for file in &mut manifest.files {
-        file.relative_path = normalize_relative(&file.relative_path)?;
-        if file
-            .unix_execute_bits
-            .is_some_and(|bits| bits & !0o111 != 0)
-        {
-            return Err(invalid("补丁清单包含无效的执行权限。"));
-        }
-        validate_hash(&file.sha256)?;
-        file.sha256.make_ascii_lowercase();
-        if let Some(original) = &file.expected_original_sha256 {
-            validate_hash(original)?;
-        }
-        if !paths.insert(file.relative_path.to_lowercase()) {
-            return Err(invalid("补丁清单含重复目标。"));
-        }
-    }
-    for path in &paths {
-        let mut parent = Path::new(path).parent();
-        while let Some(directory) = parent {
-            if paths.contains(&directory.to_string_lossy().into_owned()) {
-                return Err(invalid("补丁文件同时被用作目录。"));
-            }
-            parent = directory.parent();
-        }
-    }
-    if manifest.mode == BuildMode::Overlay && manifest.required_sources.is_empty() {
-        return Err(invalid("覆盖包缺少原资源版本信息。"));
-    }
-    let mut sources = BTreeMap::new();
-    let mut source_paths = HashSet::new();
-    for (relative, hash) in std::mem::take(&mut manifest.required_sources) {
-        let relative = normalize_relative(&relative)?;
-        validate_hash(&hash)?;
-        let normalized = relative.to_lowercase();
-        if !source_paths.insert(normalized.clone()) || paths.contains(&normalized) {
-            return Err(invalid("补丁所需原资源重复或与输出路径重叠。"));
-        }
-        sources.insert(relative, hash.to_ascii_lowercase());
-    }
-    manifest.required_sources = sources;
-    Ok(())
-}
-
-fn validate_journal(
-    journal: &InstallationJournal,
-    game: &Path,
-    change: JournalChange,
-) -> Result<(), CoreError> {
-    if journal.schema_version != JOURNAL_SCHEMA_VERSION {
-        return Err(invalid("安装记录版本不支持。"));
-    }
-    if journal
-        .game_directory
-        .as_ref()
-        .is_some_and(|directory| !same_path(directory, game))
-    {
-        return Err(invalid(
-            "安装记录属于另一个游戏目录，请使用对应的项目数据。",
-        ));
-    }
-    let mut paths = HashSet::with_capacity(journal.entries.len());
-    let mut backups = HashSet::new();
-    for (index, entry) in journal.entries.iter().enumerate() {
-        let check_file = match change {
-            JournalChange::Full => true,
-            JournalChange::File(changed) => index == changed,
-            JournalChange::Removed => false,
-        };
-        let relative = normalize_relative(&entry.relative_path)?;
-        if check_file {
-            check_path(&game.join(&relative))?;
-        }
-        if !paths.insert(relative.to_lowercase()) {
-            return Err(invalid("安装记录含重复目标。"));
-        }
-        if entry.original_existed {
-            let original = entry
-                .original_sha256
-                .as_ref()
-                .ok_or_else(|| invalid("原始文件缺少哈希，不能按新增文件处理。"))?;
-            validate_hash(original)?;
-            let backup = entry
-                .backup_relative_path
-                .as_ref()
-                .ok_or_else(|| invalid("原始文件没有备份位置。"))?;
-            let backup = normalize_relative(backup)?;
-            if check_file {
-                check_path(&game.join(&backup))?;
-            }
-            let backup = backup.to_lowercase();
-            if !backup.starts_with(&(relative.to_lowercase() + "."))
-                || !backup.ends_with(BACKUP_SUFFIX)
-                || !backups.insert(backup)
-            {
-                return Err(invalid("原始备份位置无效。"));
-            }
-        } else if entry.original_sha256.is_some() || entry.backup_relative_path.is_some() {
-            return Err(invalid("新增文件不能有原始备份。"));
-        }
-        if let Some(hash) = &entry.installed_sha256 {
-            validate_hash(hash)?;
-        }
-        if let Some(hash) = &entry.pending_sha256 {
-            validate_hash(hash)?;
-        }
-        if (entry.installed_sha256.is_none() && entry.pending_sha256.is_none())
-            || (entry.restoring
-                && (entry.installed_sha256.is_none() || entry.pending_sha256.is_some()))
-        {
-            return Err(invalid("安装记录的待完成操作无效。"));
-        }
-    }
-    if !paths.is_disjoint(&backups) {
-        return Err(invalid("安装记录会覆盖原始备份。"));
-    }
-    let mut directories = HashSet::new();
-    for directory in &journal.created_directories {
-        let directory = normalize_relative(directory)?;
-        // Any new directories are ancestors of the file checked above. Cleanup
-        // checks each path again immediately before trying to remove it.
-        if matches!(change, JournalChange::Full) {
-            check_path(&game.join(&directory))?;
-        }
-        let key = directory.to_lowercase();
-        if !directories.insert(key.clone()) || paths.contains(&key) || backups.contains(&key) {
-            return Err(invalid("安装记录的新增目录无效。"));
-        }
-    }
-    Ok(())
 }
 
 /// Rejects Windows aliases and traversal consistently on every supported host.
@@ -1747,7 +780,9 @@ pub(crate) fn check_path(path: &Path) -> Result<(), CoreError> {
                 #[cfg(windows)]
                 let linked = {
                     use std::os::windows::fs::MetadataExt;
-                    linked || metadata.file_attributes() & crate::WIN32_FILE_ATTRIBUTE_REPARSE_POINT != 0
+                    linked
+                        || metadata.file_attributes() & crate::WIN32_FILE_ATTRIBUTE_REPARSE_POINT
+                            != 0
                 };
                 if linked {
                     return Err(invalid(format!(
@@ -1814,6 +849,7 @@ fn same_hash(left: Option<&str>, right: Option<&str>) -> bool {
         _ => false,
     }
 }
+
 pub(crate) fn relative_path_key(path: &str) -> String {
     let mut key = path.replace('\\', "/");
     key.make_ascii_lowercase();
@@ -1854,9 +890,11 @@ fn paths_overlap(left: &Path, right: &Path) -> bool {
     let right = key(right);
     left == right || left.starts_with(&(right.clone() + "/")) || right.starts_with(&(left + "/"))
 }
+
 fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::InvalidData(message.into())
 }
+
 fn missing_original(entry: &InstallationEntry) -> CoreError {
     invalid(format!(
         "无法找到可用的原始备份：{}。游戏目录中的备份缺失或校验未通过；请恢复游戏原文件后重试。已保存的译文仍可继续使用。",
@@ -1955,50 +993,6 @@ fn atomic_copy(
     Ok(())
 }
 
-fn move_original(
-    backup: &Path,
-    target: &Path,
-    entry: &InstallationEntry,
-    overwrite_modified: bool,
-    expected_target: Option<&str>,
-) -> Result<(), CoreError> {
-    ensure_hash(backup, entry.original_sha256.as_deref())?;
-    let current = hash_if_present(target)?;
-    let matches_expected = if overwrite_modified {
-        same_hash(current.as_deref(), expected_target)
-    } else {
-        same_hash(current.as_deref(), entry.installed_sha256.as_deref())
-    };
-    if !matches_expected
-        && !same_hash(current.as_deref(), entry.original_sha256.as_deref())
-        && current.is_some()
-    {
-        return Err(invalid("恢复目标已被其他程序修改。"));
-    }
-    let permissions = if target.is_file() {
-        Some(fs::metadata(target)?.permissions())
-    } else {
-        None
-    };
-    if permissions
-        .as_ref()
-        .is_some_and(|permissions| permissions.readonly())
-    {
-        make_writable(target)?;
-    }
-    check_path(backup)?;
-    check_path(target)?;
-    if let Err(error) = fs::rename(backup, target) {
-        if let Some(permissions) = permissions
-            && target.is_file()
-        {
-            fs::set_permissions(target, permissions)?;
-        }
-        return Err(error.into());
-    }
-    Ok(())
-}
-
 fn make_writable(path: &Path) -> Result<(), CoreError> {
     let mut permissions = fs::metadata(path)?.permissions();
     #[cfg(windows)]
@@ -2023,27 +1017,6 @@ fn remove_file(path: &Path) -> Result<(), CoreError> {
             make_writable(path)?;
         }
         fs::remove_file(path)?;
-    }
-    Ok(())
-}
-
-fn collect_files(root: &Path, directory: &Path, output: &mut Vec<String>) -> Result<(), CoreError> {
-    check_path(directory)?;
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        check_path(&entry.path())?;
-        if entry.file_type()?.is_dir() {
-            collect_files(root, &entry.path(), output)?;
-        } else if entry.file_type()?.is_file() {
-            output.push(
-                entry
-                    .path()
-                    .strip_prefix(root)
-                    .map_err(|error| invalid(error.to_string()))?
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            );
-        }
     }
     Ok(())
 }

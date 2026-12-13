@@ -1,4 +1,5 @@
 use super::*;
+use std::fs::FileTimes;
 
 struct Fixture {
     _root: tempfile::TempDir,
