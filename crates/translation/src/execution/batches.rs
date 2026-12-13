@@ -614,11 +614,8 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                             (!immediate).then_some(Duration::from_secs(RETRY_DELAY_SECS));
                         let new_task_id = next_task_id;
                         next_task_id += 1;
-                        let owned_units: Vec<_> = task
-                            .groups
-                            .iter()
-                            .map(|group| group[0].clone())
-                            .collect();
+                        let owned_units: Vec<_> =
+                            task.groups.iter().map(|group| group[0].clone()).collect();
                         let owned_policy = Arc::clone(self.policy);
                         let owned_feedback = task.feedback.clone();
                         let owned_provider = provider.clone();

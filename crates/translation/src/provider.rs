@@ -1223,7 +1223,8 @@ impl OpenAiProvider {
         cancellation: &CancellationToken,
         mode: CompletionMode<'_>,
     ) -> Result<Completion, ProviderError> {
-        let payload = self.encode_request(messages, tools, maximum_output_tokens, mode.streams())?;
+        let payload =
+            self.encode_request(messages, tools, maximum_output_tokens, mode.streams())?;
         let payload_len = payload.len();
         let mut request = self
             .client

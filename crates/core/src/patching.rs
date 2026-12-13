@@ -1135,7 +1135,8 @@ impl PatchInstaller {
                     conflicts.push(journal.entries[position].relative_path.clone());
                     continue;
                 } else if overwrite_modified
-                    && (!entry.original_existed || self.find_original_backup(game, entry)?.is_some())
+                    && (!entry.original_existed
+                        || self.find_original_backup(game, entry)?.is_some())
                 {
                     journal.entries[position].restoring = false;
                 } else {
