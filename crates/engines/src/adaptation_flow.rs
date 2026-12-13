@@ -2,7 +2,8 @@
 use super::history;
 use super::*;
 use gamel10n_translation::provider::{
-    ESTIMATED_BYTES_PER_TOKEN, HTTP_REQUEST_TIMEOUT, ProviderError, diagnostic_codes,
+    AnalysisStreamTiming, ESTIMATED_BYTES_PER_TOKEN, HTTP_REQUEST_TIMEOUT, ProviderError,
+    diagnostic_codes,
 };
 use std::{fmt::Write as _, time::Duration};
 
@@ -1301,15 +1302,15 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
     async fn model_turn(&mut self, state: &mut Session) -> Result<Option<RunOutcome>, EngineError> {
         let (mut decision_context, visible, retained) = self.decision_context(state)?;
         let output_limit = self.request.limits.maximum_output_tokens;
-        let estimated =
-            (visible + self.instructions.len() + self.tools_bytes) as u64
-                / ESTIMATED_BYTES_PER_TOKEN
-                + 1;
-        let remaining = self
-            .request
-            .limits
-            .maximum_tokens
-            .saturating_sub(state.usage.total_tokens().saturating_sub(self.initial_usage));
+        let estimated = (visible + self.instructions.len() + self.tools_bytes) as u64
+            / ESTIMATED_BYTES_PER_TOKEN
+            + 1;
+        let remaining = self.request.limits.maximum_tokens.saturating_sub(
+            state
+                .usage
+                .total_tokens()
+                .saturating_sub(self.initial_usage),
+        );
         if remaining < estimated + 256 {
             save_session(self.path, state).await?;
             return Ok(Some((
@@ -1353,7 +1354,10 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
                 .saturating_sub(requests_before),
         );
         let metrics_after = self.provider.request_metrics();
-        let trace_model = |mut entry: Value| {
+        let verification_configured = state.workflow.verification_args.is_some();
+        let trace_model = |mut entry: Value, timing: Option<&AnalysisStreamTiming>| {
+            entry["verificationConfigured"] = Value::Bool(verification_configured);
+            entry["streamAttempt"] = json!(timing);
             entry["apiMs"] = json!(metrics_after.api_ms.saturating_sub(metrics_before.api_ms));
             entry["waitingMs"] = json!(
                 metrics_after
@@ -1362,20 +1366,32 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
             );
             (self.trace)(entry)
         };
-        let stream_timing = match &response {
-            Ok(response) => response.stream_timing.clone(),
-            Err(error) => error.stream_timing.as_deref().cloned(),
-        };
-        let trace_model = |mut entry: Value| {
-            entry["streamAttempt"] = json!(stream_timing);
-            trace_model(entry)
-        };
         let response = match response {
             Ok(response) => response,
             Err(error) => {
                 state.usage.accumulate(&error.usage);
                 trace_model(
-                    json!({"operation":"model","status":"failed","turn":state.total_turns+1,"elapsedMs":started.elapsed().as_millis(),"error":error.to_string(),"diagnostic":error.diagnostic,"failureCode":error.diagnostic.code,"httpStatus":error.status_code,"outcomeUnknown":error.outcome_unknown,"usage":error.usage,"maximumOutputTokens":requested,"visibleHistoryBytes":visible,"retainedHistoryBytes":retained,"contextComponents":decision_context.components,"instructionBytes":self.instructions.len(),"instructionFingerprint":self.instruction_fingerprint,"toolDefinitionBytes":self.tools_bytes,"toolDefinitionFingerprint":self.tool_fingerprint,"verificationConfigured":state.workflow.verification_args.is_some()}),
+                    json!({
+                        "operation": "model",
+                        "status": "failed",
+                        "turn": state.total_turns + 1,
+                        "elapsedMs": started.elapsed().as_millis(),
+                        "error": error.to_string(),
+                        "diagnostic": error.diagnostic,
+                        "failureCode": error.diagnostic.code,
+                        "httpStatus": error.status_code,
+                        "outcomeUnknown": error.outcome_unknown,
+                        "usage": error.usage,
+                        "maximumOutputTokens": requested,
+                        "visibleHistoryBytes": visible,
+                        "retainedHistoryBytes": retained,
+                        "contextComponents": decision_context.components,
+                        "instructionBytes": self.instructions.len(),
+                        "instructionFingerprint": self.instruction_fingerprint,
+                        "toolDefinitionBytes": self.tools_bytes,
+                        "toolDefinitionFingerprint": self.tool_fingerprint,
+                    }),
+                    error.stream_timing.as_deref(),
                 )?;
                 save_session(self.path, state).await?;
                 if error.is_cancelled() {
@@ -1415,10 +1431,35 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
         let usage = completion_usage(&response, estimated)?;
         state.usage.accumulate(&usage);
         trace_model(
-            json!({"operation":"model","status":"completed","turn":state.total_turns,"elapsedMs":started.elapsed().as_millis(),"usage":usage,"requestId":response.request_id,"tools":response.tool_calls.iter().map(|c|&c.name).collect::<Vec<_>>(),"visibleHistoryBytes":visible,"retainedHistoryBytes":retained,"omittedToolResults":decision_context.replay.omitted,"decisionHistoryStart":decision_context.selected_start,"decisionEvidenceCount":decision_context.evidence_count,"problemId":state.decision.current_problem.as_ref().map(|p|&p.id),"toolDefinitionBytes":self.tools_bytes,"toolDefinitionFingerprint":self.tool_fingerprint,"instructionBytes":self.instructions.len(),"instructionFingerprint":self.instruction_fingerprint,"availableToolCount":self.tools.len(),"maximumOutputTokens":requested,"contextComponents":decision_context.components,"verificationConfigured":state.workflow.verification_args.is_some()}),
+            json!({
+                "operation": "model",
+                "status": "completed",
+                "turn": state.total_turns,
+                "elapsedMs": started.elapsed().as_millis(),
+                "usage": usage,
+                "requestId": response.request_id,
+                "tools": response.tool_calls.iter().map(|call| &call.name).collect::<Vec<_>>(),
+                "visibleHistoryBytes": visible,
+                "retainedHistoryBytes": retained,
+                "omittedToolResults": decision_context.replay.omitted,
+                "decisionHistoryStart": decision_context.selected_start,
+                "decisionEvidenceCount": decision_context.evidence_count,
+                "problemId": state.decision.current_problem.as_ref().map(|problem| &problem.id),
+                "toolDefinitionBytes": self.tools_bytes,
+                "toolDefinitionFingerprint": self.tool_fingerprint,
+                "instructionBytes": self.instructions.len(),
+                "instructionFingerprint": self.instruction_fingerprint,
+                "availableToolCount": self.tools.len(),
+                "maximumOutputTokens": requested,
+                "contextComponents": decision_context.components,
+            }),
+            response.stream_timing.as_ref(),
         )?;
         self.store_response(state, response).await?;
-        if state.usage.total_tokens().saturating_sub(self.initial_usage)
+        if state
+            .usage
+            .total_tokens()
+            .saturating_sub(self.initial_usage)
             > self.request.limits.maximum_tokens
         {
             return Ok(Some((
@@ -2093,6 +2134,26 @@ mod tests {
         assert_eq!(restored.api_requests(), 3);
         assert_eq!(restored.usage.total_tokens(), request.limits.maximum_tokens);
         let events = events.into_inner().unwrap();
+        let attempts: Vec<_> = events
+            .iter()
+            .filter(|event| event["operation"] == "model")
+            .collect();
+        assert_eq!(attempts.len(), 3);
+        for attempt in &attempts {
+            assert_eq!(attempt["turn"], 1);
+            assert!(attempt["apiMs"].is_u64());
+            assert!(attempt["waitingMs"].is_u64());
+            assert!(attempt.get("streamAttempt").is_some());
+            assert!(attempt["contextComponents"]["requestPrefix"].is_object());
+            assert_eq!(attempt["usage"]["outputTokens"], 20);
+        }
+        for failed in &attempts[..2] {
+            assert_eq!(failed["status"], "failed");
+            assert_eq!(failed["failureCode"], failed["diagnostic"]["code"]);
+            assert!(failed["failureCode"].is_string());
+        }
+        assert_eq!(attempts[2]["status"], "completed");
+        assert_eq!(attempts[2]["tools"], json!(["write_file"]));
         assert_eq!(
             events
                 .iter()
