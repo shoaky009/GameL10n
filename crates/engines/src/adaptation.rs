@@ -369,7 +369,11 @@ pub fn blocker_prompt(blocker: &Value) -> Option<&str> {
     blocker["question"]["prompt"]
         .as_str()
         .filter(|prompt| !prompt.trim().is_empty())
-        .or_else(|| blocker["nextAction"].as_str())
+        .or_else(|| {
+            blocker["nextAction"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+        })
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2931,6 +2935,12 @@ fn result(
     diagnostics: Vec<String>,
 ) -> AdaptationResult {
     state.last_status = status;
+    if !matches!(
+        status,
+        AdaptationStatus::WaitingForUser | AdaptationStatus::Unsupported
+    ) {
+        state.extra.remove("blocker");
+    }
     state.summary = summary.into();
     let (next_action, next_action_from_model) = match status {
         AdaptationStatus::Activated | AdaptationStatus::Reused => (

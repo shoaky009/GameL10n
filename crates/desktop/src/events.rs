@@ -261,7 +261,8 @@ fn update_current_task(app: &App, state: TaskState) {
             recognition_ui::clear_failure(app);
             app.set_adaptation_progress("".into());
             app.set_adaptation_notes("".into());
-            crate::adaptation_question::clear_answer(app);
+            crate::adaptation_question::Question::apply(None, app);
+            app.set_can_resume_adaptation(false);
         }
     }
     if !state.running || !is_translation {
@@ -528,7 +529,7 @@ mod tests {
             &serde_json::Value::Null,
             &serde_json::Value::Null,
         )
-        .apply(&app);
+        .apply(&app, false);
         assert!(!app.get_has_saved_text());
         assert!(!app.get_has_workbench_text());
         assert!(!app.get_can_extract_terminology());
@@ -565,7 +566,7 @@ mod tests {
             &serde_json::Value::Null,
             &serde_json::Value::Null,
         )
-        .apply(&app);
+        .apply(&app, false);
         assert!(app.get_has_saved_text());
         assert!(app.get_can_extract_terminology());
         app.set_busy(false);

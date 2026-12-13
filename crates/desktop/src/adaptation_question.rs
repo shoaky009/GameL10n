@@ -86,24 +86,19 @@ pub fn install_callbacks(ui: &MainWindow) {
                 return;
             };
             if index < options.row_count() {
-                set_selection(&options, Some(index));
+                select_one(&options, index);
             }
         });
 }
 
-fn set_selection(options: &ModelRc<AdaptationQuestionOption>, selected: Option<usize>) {
+fn select_one(options: &ModelRc<AdaptationQuestionOption>, selected: usize) {
     for (index, mut option) in options.iter().enumerate() {
-        let checked = selected == Some(index);
+        let checked = selected == index;
         if option.selected != checked {
             option.selected = checked;
             options.set_row_data(index, option);
         }
     }
-}
-
-pub fn clear_answer(app: &App) {
-    app.set_adaptation_answer(Default::default());
-    set_selection(&app.get_adaptation_question_options(), None);
 }
 
 #[derive(Clone)]
@@ -173,7 +168,7 @@ mod tests {
 
     fn show_question(app: &App, blocker: &Value) {
         let result = json!({"status":"WaitingForUser","blocker":blocker});
-        RecognitionView::new(&BTreeMap::new(), None, &Value::Null, &result).apply(app);
+        RecognitionView::new(&BTreeMap::new(), None, &Value::Null, &result).apply(app, true);
     }
 
     fn choice_question(kind: &str) -> Value {
@@ -184,6 +179,34 @@ mod tests {
                 "options":[{"id":"a","label":"原文"},{"id":"b","label":"译文"}]
             }
         })
+    }
+
+    #[test]
+    fn only_a_resumable_waiting_result_keeps_a_question_and_its_draft() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = MainWindow::new().unwrap();
+        let app = ui.global::<App>();
+        let blocker = choice_question("multiple");
+        for (status, resumable) in [
+            ("WaitingForUser", false),
+            ("Cancelled", true),
+            ("Failed", true),
+            ("Activated", true),
+            ("Unsupported", true),
+            ("BudgetExhausted", true),
+        ] {
+            show_question(&app, &blocker);
+            assert!(app.get_adaptation_awaiting_input());
+            app.set_adaptation_answer("上次填写的说明".into());
+            let result = json!({"status":status,"blocker":blocker});
+            RecognitionView::new(&BTreeMap::new(), None, &Value::Null, &result)
+                .apply(&app, resumable);
+            assert!(!app.get_adaptation_awaiting_input(), "{status}");
+            assert!(app.get_adaptation_question().is_empty());
+            assert!(app.get_adaptation_answer().is_empty());
+            assert_eq!(app.get_adaptation_question_options().row_count(), 0);
+            assert_eq!(app.get_can_resume_adaptation(), resumable);
+        }
     }
 
     #[test]
@@ -234,7 +257,8 @@ mod tests {
             Answer::capture(&app).instruction().unwrap(),
             "针对“出现了什么？”的回答：\n- 原文\n- 译文"
         );
-        clear_answer(&app);
+        Question::apply(None, &app);
+        show_question(&app, &blocker);
         assert!(Answer::capture(&app).instruction().is_err());
         blocker["question"]["required"] = json!(false);
         show_question(&app, &blocker);

@@ -16,6 +16,10 @@ pub struct AdaptationSessionSummary {
 }
 
 impl AdaptationSessionSummary {
+    pub fn waiting_for_user(&self) -> bool {
+        self.last_status == Some(AdaptationStatus::WaitingForUser)
+    }
+
     pub fn completed(&self) -> bool {
         matches!(
             self.last_status,

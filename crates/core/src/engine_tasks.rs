@@ -1367,9 +1367,11 @@ impl Application {
             None => saved_adaptation_objective(&project, &self.project_directory(id)?)?
                 .unwrap_or(AdaptationObjective::Develop),
         };
-        let instruction = instruction
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or(saved.user_instruction);
+        let instruction = instruction.filter(|value| !value.trim().is_empty());
+        if instruction.is_some() && !saved.waiting_for_user() {
+            return Err(CoreError::InvalidData("当前会话没有待回答的问题。".into()));
+        }
+        let instruction = instruction.unwrap_or(saved.user_instruction);
         self.start_adaptation(
             id,
             instruction,

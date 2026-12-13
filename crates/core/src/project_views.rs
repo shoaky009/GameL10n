@@ -282,19 +282,26 @@ impl Application {
             } else {
                 live_progress.unwrap_or_else(|| optional(ADAPTATION_PROGRESS_FILE, "适配进度"))
             };
-            let adaptation = optional(ADAPTATION_RESULT_FILE, "适配详情");
+            let mut adaptation = optional(ADAPTATION_RESULT_FILE, "适配详情");
             let review = optional(ENGINE_REVIEW_RESULT_FILE, "经验总结");
-            let can_resume_adaptation = if task.as_ref().is_some_and(|task| task.running) {
-                false
+            let session = if task.as_ref().is_some_and(|task| task.running) {
+                None
             } else {
                 match crate::engine_tasks::resumable_adaptation(&directory, task.as_ref()) {
-                    Ok(saved) => saved.is_some(),
+                    Ok(saved) => saved,
                     Err(error) => {
                         warnings.push(format!("无法读取智能识别会话：{error}"));
-                        false
+                        None
                     }
                 }
             };
+            // The session is checkpointed before the result file is replaced.
+            if adaptation["blocker"]["kind"] == "needs_input"
+                && session.as_ref().is_none_or(|saved| !saved.waiting_for_user())
+                && let Some(report) = adaptation.as_object_mut()
+            {
+                report.remove("blocker");
+            }
             let can_review_engine = if task.as_ref().is_some_and(|task| {
                 task.running
                     && matches!(
@@ -332,7 +339,7 @@ impl Application {
                 task,
                 progress,
                 adaptation,
-                can_resume_adaptation,
+                can_resume_adaptation: session.is_some(),
                 can_review_engine,
                 review,
                 warnings,
@@ -594,6 +601,56 @@ mod tests {
         assert_eq!(snapshot.project.id, project.id);
         assert_eq!(snapshot.warnings.len(), 1);
         assert!(snapshot.adaptation.is_null());
+    }
+
+    #[tokio::test]
+    async fn a_saved_result_cannot_reopen_a_consumed_or_removed_question() {
+        use gamel10n_engines::adaptation::ADAPTATION_SESSION_PATH;
+        use gamel10n_translation::files::write_json;
+        use serde_json::json;
+
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        std::fs::create_dir(&game).unwrap();
+        let app = Application::open(root.path().join("data"), &crate::ToolPaths::new("missing"))
+            .await
+            .unwrap();
+        let id = app.add_project(&game).await.unwrap().id;
+        let directory = app.project_directory(&id).unwrap();
+        let session = directory.join(ADAPTATION_SESSION_PATH);
+        let result = directory.join(ADAPTATION_RESULT_FILE);
+        let blocker = json!({"kind":"needs_input","nextAction":"请描述游戏画面。"});
+        write_json(
+            &session,
+            &json!({"lastStatus":"WaitingForUser","blocker":blocker}),
+        )
+        .unwrap();
+        write_json(
+            &result,
+            &json!({"status":"WaitingForUser","blocker":blocker}),
+        )
+        .unwrap();
+        let waiting = app.project_snapshot(&id).await.unwrap();
+        assert!(waiting.can_resume_adaptation);
+        assert_eq!(waiting.adaptation["blocker"], blocker);
+
+        write_json(&session, &json!({"lastStatus":"Incomplete"})).unwrap();
+        let interrupted = app.project_snapshot(&id).await.unwrap();
+        assert!(interrupted.can_resume_adaptation);
+        assert!(interrupted.adaptation["blocker"].is_null());
+        let error = app
+            .resume_adaptation_with_instruction(&id, Some("是".into()))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("没有待回答的问题"));
+
+        app.cleanup_materials(&id, &[crate::cleanup::CleanupCategory::Adaptation], None)
+            .await
+            .unwrap();
+        let cleared = app.project_snapshot(&id).await.unwrap();
+        assert!(!cleared.can_resume_adaptation);
+        assert!(cleared.adaptation["blocker"].is_null());
+        assert_eq!(read_json::<Value>(&result).unwrap()["blocker"], blocker);
     }
 
     #[tokio::test]

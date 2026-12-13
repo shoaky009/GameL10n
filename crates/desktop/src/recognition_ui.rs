@@ -708,6 +708,14 @@ impl RecognitionView {
         } else {
             String::new()
         };
+        let (blocker, question) = match result_status {
+            Some(adaptation_status::WAITING_FOR_USER) => (
+                blocker(&result["blocker"]),
+                Question::from_blocker(&result["blocker"]),
+            ),
+            Some(adaptation_status::UNSUPPORTED) => (blocker(&result["blocker"]), None),
+            _ => (String::new(), None),
+        };
         Self {
             status,
             overview_details,
@@ -724,8 +732,8 @@ impl RecognitionView {
             } else {
                 String::new()
             },
-            blocker: blocker(&result["blocker"]),
-            question: Question::from_blocker(&result["blocker"]),
+            blocker,
+            question,
             coverage: coverage.join("\n"),
             validation: validation.join("\n"),
             runtime_checks: runtime_checks.join("\n"),
@@ -741,7 +749,7 @@ impl RecognitionView {
         !self.failure.message.is_empty()
     }
 
-    pub fn apply(self, app: &App) {
+    pub fn apply(self, app: &App, can_resume_adaptation: bool) {
         app.set_status(self.status.into());
         app.set_recognition(self.overview_details.into());
         app.set_has_saved_text(self.has_saved_text);
@@ -759,7 +767,8 @@ impl RecognitionView {
         app.set_adaptation_summary(self.summary.into());
         app.set_adaptation_next_action(self.next_action.into());
         app.set_adaptation_blocker(self.blocker.into());
-        Question::apply(self.question, app);
+        app.set_can_resume_adaptation(can_resume_adaptation);
+        Question::apply(self.question.filter(|_| can_resume_adaptation), app);
         app.set_adaptation_pending_coverage(self.coverage.into());
         app.set_adaptation_validation(self.validation.into());
         app.set_adaptation_runtime_checks(self.runtime_checks.into());
@@ -783,7 +792,7 @@ pub fn show_task_failure(app: &App, state: &TaskState) {
 }
 
 pub fn clear(app: &App) {
-    RecognitionView::new(&BTreeMap::new(), None, &Value::Null, &Value::Null).apply(app);
+    RecognitionView::new(&BTreeMap::new(), None, &Value::Null, &Value::Null).apply(app, false);
     app.set_adaptation_usage(Default::default());
     app.set_has_review_evidence(false);
     app.set_review_summary("".into());

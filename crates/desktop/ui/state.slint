@@ -299,7 +299,7 @@ export global App {
     in-out property <QuestionType> adaptation-question-type;
     in-out property <bool> adaptation-question-required: true;
     in-out property <[AdaptationQuestionOption]> adaptation-question-options;
-    out property <bool> adaptation-awaiting-input: adaptation-question != "";
+    out property <bool> adaptation-awaiting-input: can-resume-adaptation && !recognition-running && adaptation-question != "";
     callback select-adaptation-option(int);
     in-out property <string> adaptation-pending-coverage;
     in-out property <string> adaptation-runtime-checks;

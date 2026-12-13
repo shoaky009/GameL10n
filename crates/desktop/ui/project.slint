@@ -217,7 +217,7 @@ export component AdaptationReport inherits VerticalLayout {
                     text: "提交并继续";
                     icon: "send";
                     primary: true;
-                    enabled: !App.busy;
+                    enabled: App.adaptation-awaiting-input && !App.busy && !App.review-running;
                     clicked => { App.action("adaptation-answer", ""); }
                 }
                 Caption { text: "提交后会从已保存的会话继续分析。"; vertical-alignment: center; }

@@ -142,6 +142,12 @@ pub(super) fn recover(state: &mut Session, request: &AdaptationRequest<'_>, iden
     // A plain resume reuses the saved instruction. A fresh repair can report the same result again.
     let reply = (!request.resume_session || changed_instruction).then_some(instruction);
     retain_repair_reply(state, request, reply);
+    // Preparation can save or finish the run before the first model call.
+    state.extra.remove("blocker");
+    state.next_action.clear();
+    if state.last_status == AdaptationStatus::WaitingForUser {
+        state.last_status = AdaptationStatus::Incomplete;
+    }
     workflow::recover(state);
     if let Some(interrupted) = state.running_tool_id.take() {
         for ticket in &mut state.repairs {
@@ -861,8 +867,6 @@ pub(super) async fn run(
     progress: ProgressCallback<'_>,
     trace_run: &impl Fn(Value) -> Result<(), EngineError>,
 ) -> Result<(AdaptationStatus, String, Option<AdapterHandle>), EngineError> {
-    state.extra.remove("blocker");
-    state.next_action.clear();
     decision::bootstrap(state);
     let initial_usage = tokens(&state.usage);
     // Keep the full registry in order across turns and resumes for a stable request prefix.
@@ -1597,6 +1601,44 @@ mod tests {
             workspace,
             state,
         )
+    }
+
+    #[tokio::test]
+    async fn interrupted_preparation_does_not_restore_the_last_question() {
+        for status in [AdaptationStatus::Cancelled, AdaptationStatus::Failed] {
+            let root = tempfile::tempdir().unwrap();
+            let (service, mut request, workspace, mut state) = fixture(root.path());
+            request.resume_session = true;
+            request.require_model_analysis = true;
+            state.last_status = AdaptationStatus::WaitingForUser;
+            state.push_user_message("检查脚本");
+            state.extra.insert(
+                "blocker".into(),
+                json!({"kind":"needs_input","nextAction":"请提供脚本样本。"}),
+            );
+            let cancel = CancellationToken::new();
+            if status == AdaptationStatus::Cancelled {
+                cancel.cancel();
+            } else {
+                // Reconciliation cannot read a tracked file that is now a directory.
+                fs::create_dir_all(request.game_directory.join("script")).unwrap();
+                state
+                    .extra
+                    .insert("resourceHashes".into(), json!({"script":"01234567"}));
+            }
+            let path = workspace.join("session.json");
+            save_session(&path, &mut state).await.unwrap();
+            let (provider, server) = model(vec![]);
+            let completed = Box::pin(service.adapt(&request, &provider, &cancel, None))
+                .await
+                .unwrap();
+            assert!(server.join().unwrap().is_empty());
+            assert_eq!(completed.status, status);
+            assert!(completed.blocker.is_null());
+            let saved = load_session(&path).unwrap();
+            assert_eq!(saved.last_status, status);
+            assert!(!saved.extra.contains_key("blocker"));
+        }
     }
 
     #[tokio::test]
@@ -3114,8 +3156,11 @@ mod tests {
         request.user_instruction = "No change".into();
         state.user_instruction.clone_from(&request.user_instruction);
         request.resume_session = true;
-        recover(&mut state, &request, "one");
-        assert!(!state.extra.contains_key("repairReplies"));
+        let mut resumed = state.clone();
+        recover(&mut resumed, &request, "one");
+        assert!(!resumed.extra.contains_key("repairReplies"));
+        assert!(!resumed.extra.contains_key("blocker"));
+        assert_eq!(resumed.last_status, AdaptationStatus::Incomplete);
         request.resume_session = false;
         recover(&mut state, &request, "two");
         let (provider, server) = model(vec![input_required_response("clarify")]);
