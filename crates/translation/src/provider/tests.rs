@@ -1574,3 +1574,465 @@ async fn api_max_concurrency_is_enforced_globally_across_providers() {
     server.join().unwrap();
     assert_eq!(max_seen.load(Ordering::SeqCst), 2);
 }
+
+fn read_raw_mock_request(stream: &mut std::net::TcpStream) -> (Option<String>, Vec<u8>) {
+    use std::io::Read;
+    let mut request = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    let mut expected = None;
+    let mut encoding = None;
+    loop {
+        let size = stream.read(&mut buffer).unwrap();
+        assert!(size > 0);
+        request.extend_from_slice(&buffer[..size]);
+        if expected.is_none()
+            && let Some(start) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n")
+        {
+            let headers = String::from_utf8_lossy(&request[..start]);
+            let length = headers
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|value| value.trim().parse::<usize>().unwrap())
+                })
+                .unwrap();
+            encoding = headers.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.trim()
+                    .eq_ignore_ascii_case("content-encoding")
+                    .then(|| value.trim().to_ascii_lowercase())
+            });
+            expected = Some((start + 4, length));
+        }
+        if let Some((start, size)) = expected
+            && request.len() >= start + size
+        {
+            return (encoding, request[start..start + size].to_vec());
+        }
+    }
+}
+
+fn decode_mock_body(encoding: Option<&str>, raw_body: &[u8]) -> Value {
+    use std::io::Read;
+    if encoding == Some("gzip") {
+        let mut decoder = flate2::read::GzDecoder::new(raw_body);
+        let mut decoded = Vec::new();
+        decoder.read_to_end(&mut decoded).unwrap();
+        serde_json::from_slice(&decoded).unwrap()
+    } else {
+        serde_json::from_slice(raw_body).unwrap()
+    }
+}
+
+fn large_agent_messages() -> Vec<Value> {
+    vec![
+        json!({"role": "system", "content": "Agent instructions"}),
+        json!({"role": "user", "content": "Inspect repeated game script resources.\n".repeat(400)}),
+    ]
+}
+
+fn responses_ok_body(text: &str) -> Value {
+    json!({
+        "status": "completed",
+        "output": [{
+            "type": "message",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": text}]
+        }],
+        "usage": {"input_tokens": 100, "output_tokens": 5}
+    })
+}
+
+fn chat_ok_body(text: &str) -> Value {
+    json!({
+        "choices": [{
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": text}
+        }],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 5}
+    })
+}
+
+fn write_mock_http_response(
+    stream: &mut std::net::TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &str,
+) {
+    use std::io::Write;
+    let response = format!(
+        "HTTP/1.1 {status} Test\r\nContent-Type: {content_type}\r\nRetry-After: 0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(response.as_bytes()).unwrap();
+}
+
+#[tokio::test]
+async fn large_requests_compress_with_gzip_and_cache_endpoint_support() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        for (index, status) in [(0, 200_u16), (1, 200), (2, 400)] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (encoding, raw_body) = read_raw_mock_request(&mut stream);
+            let parsed = decode_mock_body(encoding.as_deref(), &raw_body);
+            tx.send((encoding, raw_body.len(), parsed["stream"] == true))
+                .unwrap();
+            if status == 200 {
+                let body = stream_fixture(
+                    responses_ok_body(&format!("ok-{index}")),
+                    ApiProtocol::Responses,
+                );
+                write_mock_http_response(&mut stream, 200, "text/event-stream", &body);
+            } else {
+                write_mock_http_response(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    r#"{"error":{"message":"bad request"}}"#,
+                );
+            }
+        }
+    });
+
+    let mut provider = local_agent(format!("http://{address}/v1"), ApiProtocol::Responses);
+    provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
+    provider.compress_loopback = true;
+    let messages = large_agent_messages();
+    let tools = agent_tools();
+    let cancel = CancellationToken::new();
+
+    let first = provider
+        .complete_agent(&messages, &tools, &[], 128, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(first.text, "ok-0");
+    assert_eq!(
+        provider.request_compression_support(),
+        RequestCompressionSupport::Supported
+    );
+
+    let second = provider
+        .complete_agent(&messages, &tools, &[], 128, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(second.text, "ok-1");
+
+    // Once gzip is confirmed supported, a later HTTP 400 must not retry uncompressed or downgrade.
+    let err = provider
+        .complete_agent(&messages, &tools, &[], 128, &cancel)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status_code, Some(400));
+    assert_eq!(provider.request_count(), 3);
+    assert_eq!(
+        provider.request_compression_support(),
+        RequestCompressionSupport::Supported
+    );
+
+    server.join().unwrap();
+    let recorded: Vec<_> = rx.try_iter().collect();
+    assert_eq!(recorded.len(), 3);
+    for (encoding, wire_len, streaming) in recorded {
+        assert_eq!(encoding.as_deref(), Some("gzip"));
+        assert!(wire_len < REQUEST_COMPRESSION_MIN_BYTES / 2);
+        assert!(streaming);
+    }
+}
+
+#[tokio::test]
+async fn unsupported_gzip_endpoint_falls_back_automatically_and_caches_uncompressed() {
+    for (status, protocol) in [
+        (415_u16, ApiProtocol::Responses),
+        (400, ApiProtocol::Responses),
+        (422, ApiProtocol::ChatCompletions),
+        (501, ApiProtocol::ChatCompletions),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let (encoding, raw_body) = read_raw_mock_request(&mut stream);
+                tx.send(encoding.clone()).unwrap();
+                if encoding.is_some() {
+                    write_mock_http_response(
+                        &mut stream,
+                        status,
+                        "application/json",
+                        r#"{"error":{"message":"gzip not supported"}}"#,
+                    );
+                    continue;
+                }
+                let parsed: Value = serde_json::from_slice(&raw_body).unwrap();
+                if parsed["stream"] == true {
+                    let body = stream_fixture(responses_ok_body("fallback-ok"), protocol);
+                    write_mock_http_response(&mut stream, 200, "text/event-stream", &body);
+                } else {
+                    let body = chat_ok_body("fallback-ok").to_string();
+                    write_mock_http_response(&mut stream, 200, "application/json", &body);
+                }
+            }
+        });
+
+        let make_provider = || {
+            let mut provider = local_agent(format!("http://{address}/v1"), protocol);
+            provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
+            provider.compress_loopback = true;
+            provider
+        };
+        let provider = make_provider();
+        let messages = large_agent_messages();
+        let tools = agent_tools();
+        let cancel = CancellationToken::new();
+
+        let first = if protocol == ApiProtocol::Responses {
+            provider
+                .complete_agent(&messages, &tools, &[], 128, &cancel)
+                .await
+                .unwrap()
+        } else {
+            provider
+                .complete(&messages, None, 128, &cancel)
+                .await
+                .unwrap()
+        };
+        assert_eq!(first.text, "fallback-ok");
+        let metrics = provider.request_metrics();
+        assert_eq!((metrics.requests, metrics.failed_requests, metrics.usage_requests), (2, 1, 1));
+        assert_eq!(
+            provider.request_compression_support(),
+            RequestCompressionSupport::Unsupported
+        );
+
+        // A new provider pointing at the same endpoint must reuse the cached fallback state.
+        let second_provider = make_provider();
+        let second = if protocol == ApiProtocol::Responses {
+            second_provider
+                .complete_agent(&messages, &tools, &[], 128, &cancel)
+                .await
+                .unwrap()
+        } else {
+            second_provider
+                .complete(&messages, None, 128, &cancel)
+                .await
+                .unwrap()
+        };
+        assert_eq!(second.text, "fallback-ok");
+        assert_eq!(second_provider.request_count(), 1);
+
+        server.join().unwrap();
+        let encodings: Vec<_> = rx.try_iter().collect();
+        assert_eq!(encodings, vec![Some("gzip".into()), None, None]);
+    }
+}
+
+#[tokio::test]
+async fn shared_bad_request_on_both_compressed_and_plain_does_not_poison_compression_cache() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        for attempt in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (encoding, raw_body) = read_raw_mock_request(&mut stream);
+            let _ = decode_mock_body(encoding.as_deref(), &raw_body);
+            tx.send(encoding).unwrap();
+            if attempt < 2 {
+                write_mock_http_response(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    r#"{"error":{"message":"invalid prompt"}}"#,
+                );
+            } else {
+                let body = stream_fixture(responses_ok_body("recovered"), ApiProtocol::Responses);
+                write_mock_http_response(&mut stream, 200, "text/event-stream", &body);
+            }
+        }
+    });
+
+    let mut provider = local_agent(format!("http://{address}/v1"), ApiProtocol::Responses);
+    provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
+    provider.compress_loopback = true;
+    let messages = large_agent_messages();
+    let tools = agent_tools();
+    let cancel = CancellationToken::new();
+
+    let err = provider
+        .complete_agent(&messages, &tools, &[], 128, &cancel)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status_code, Some(400));
+    assert_eq!(
+        provider.request_compression_support(),
+        RequestCompressionSupport::Unknown
+    );
+
+    let ok = provider
+        .complete_agent(&messages, &tools, &[], 128, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(ok.text, "recovered");
+    assert_eq!(
+        provider.request_compression_support(),
+        RequestCompressionSupport::Supported
+    );
+
+    server.join().unwrap();
+    let encodings: Vec<_> = rx.try_iter().collect();
+    assert_eq!(encodings, vec![Some("gzip".into()), None, Some("gzip".into())]);
+}
+
+#[tokio::test]
+async fn model_refusal_on_compressed_request_marks_compression_supported_without_fallback() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (encoding, raw_body) = read_raw_mock_request(&mut stream);
+        let _ = decode_mock_body(encoding.as_deref(), &raw_body);
+        tx.send(encoding).unwrap();
+        write_mock_http_response(
+            &mut stream,
+            400,
+            "application/json",
+            r#"{"error":{"code":"content_filter","message":"blocked"}}"#,
+        );
+    });
+
+    let mut provider = local_agent(format!("http://{address}/v1"), ApiProtocol::ChatCompletions);
+    provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
+    provider.compress_loopback = true;
+    let err = provider
+        .complete(&large_agent_messages(), None, 128, &CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.diagnostic.code, diagnostic_codes::MODEL_REFUSAL);
+    assert_eq!(provider.request_count(), 1);
+    assert_eq!(
+        provider.request_compression_support(),
+        RequestCompressionSupport::Supported
+    );
+
+    server.join().unwrap();
+    assert_eq!(rx.recv().unwrap().as_deref(), Some("gzip"));
+}
+
+#[tokio::test]
+async fn compressed_500_on_unknown_endpoint_retries_uncompressed_and_caches_unsupported() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (encoding, raw_body) = read_raw_mock_request(&mut stream);
+            tx.send(encoding.clone()).unwrap();
+            if encoding.is_some() {
+                write_mock_http_response(
+                    &mut stream,
+                    500,
+                    "application/json",
+                    r#"{"error":{"message":"decode failure"}}"#,
+                );
+                continue;
+            }
+            let _parsed: Value = serde_json::from_slice(&raw_body).unwrap();
+            let body = stream_fixture(responses_ok_body("retry-ok"), ApiProtocol::Responses);
+            write_mock_http_response(&mut stream, 200, "text/event-stream", &body);
+        }
+    });
+
+    let mut provider = local_agent(format!("http://{address}/v1"), ApiProtocol::Responses);
+    provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
+    provider.compress_loopback = true;
+    let messages = large_agent_messages();
+    let tools = agent_tools();
+    let cancel = CancellationToken::new();
+
+    let first = provider
+        .complete_agent(&messages, &tools, &[], 128, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(first.text, "retry-ok");
+    assert_eq!(
+        provider.request_compression_support(),
+        RequestCompressionSupport::Unsupported
+    );
+
+    let second = provider
+        .complete_agent(&messages, &tools, &[], 128, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(second.text, "retry-ok");
+    assert_eq!(provider.request_count(), 3);
+
+    server.join().unwrap();
+    let encodings: Vec<_> = rx.try_iter().collect();
+    assert_eq!(encodings, vec![Some("gzip".into()), None, None]);
+}
+
+#[test]
+fn small_incompressible_and_loopback_requests_skip_gzip() {
+    assert!(compress_request_body(&vec![b'a'; REQUEST_COMPRESSION_MIN_BYTES - 1]).is_none());
+
+    // Pseudo-random bytes do not shrink meaningfully and must skip compression.
+    let mut state = 0x1234_5678_9abc_def0_u64;
+    let mut random_like = Vec::with_capacity(REQUEST_COMPRESSION_MIN_BYTES * 2);
+    for _ in 0..(REQUEST_COMPRESSION_MIN_BYTES * 2) {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        random_like.push((state >> 56) as u8);
+    }
+    assert!(compress_request_body(&random_like).is_none());
+
+    let compressible = "Repeated dialogue line for gzip check.\n".repeat(400);
+    let compressed = compress_request_body(compressible.as_bytes()).unwrap();
+    assert!(compressed.len() < compressible.len() / 5);
+
+    assert!(is_loopback_endpoint(&reqwest::Url::parse("http://127.0.0.1:8080/v1/responses").unwrap()));
+    assert!(is_loopback_endpoint(&reqwest::Url::parse("http://localhost:8080/v1/responses").unwrap()));
+    assert!(is_loopback_endpoint(&reqwest::Url::parse("http://[::1]:8080/v1/responses").unwrap()));
+    assert!(!is_loopback_endpoint(&reqwest::Url::parse("https://m2.ilili.me/v1/responses").unwrap()));
+    assert!(!is_loopback_endpoint(&reqwest::Url::parse("http://truenas.home:3430/v1/responses").unwrap()));
+
+    let mut cache = RequestCompressionCache::default();
+    for index in 0..(MAX_COMPRESSION_CACHE_ENTRIES + 4) {
+        cache.record(
+            &format!("https://host-{index}.example/v1/responses"),
+            RequestCompressionSupport::Supported,
+        );
+    }
+    assert_eq!(cache.entries.len(), MAX_COMPRESSION_CACHE_ENTRIES);
+    assert_eq!(
+        cache.get("https://host-0.example/v1/responses"),
+        RequestCompressionSupport::Unknown
+    );
+    assert_eq!(
+        cache.get(&format!(
+            "https://host-{}.example/v1/responses",
+            MAX_COMPRESSION_CACHE_ENTRIES + 3
+        )),
+        RequestCompressionSupport::Supported
+    );
+}

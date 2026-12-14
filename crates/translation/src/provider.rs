@@ -10,8 +10,9 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fmt,
+    io::Write as _,
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -69,10 +70,17 @@ const HTTP_BAD_REQUEST: u16 = StatusCode::BAD_REQUEST.as_u16();
 const HTTP_UNAUTHORIZED: u16 = StatusCode::UNAUTHORIZED.as_u16();
 const HTTP_FORBIDDEN: u16 = StatusCode::FORBIDDEN.as_u16();
 const HTTP_CONFLICT: u16 = StatusCode::CONFLICT.as_u16();
+const HTTP_UNSUPPORTED_MEDIA_TYPE: u16 = StatusCode::UNSUPPORTED_MEDIA_TYPE.as_u16();
 const HTTP_UNPROCESSABLE_ENTITY: u16 = StatusCode::UNPROCESSABLE_ENTITY.as_u16();
 const HTTP_TOO_EARLY: u16 = 425;
 const HTTP_UNAVAILABLE_FOR_LEGAL_REASONS: u16 = StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS.as_u16();
+const HTTP_INTERNAL_SERVER_ERROR: u16 = StatusCode::INTERNAL_SERVER_ERROR.as_u16();
+const HTTP_NOT_IMPLEMENTED: u16 = StatusCode::NOT_IMPLEMENTED.as_u16();
 const HTTP_GATEWAY_TIMEOUT: u16 = StatusCode::GATEWAY_TIMEOUT.as_u16();
+
+const REQUEST_COMPRESSION_MIN_BYTES: usize = 8 * 1024;
+const REQUEST_COMPRESSION_MIN_SAVINGS: usize = 1024;
+const MAX_COMPRESSION_CACHE_ENTRIES: usize = 256;
 
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 const ANALYSIS_FIRST_RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
@@ -422,6 +430,7 @@ pub struct OpenAiProvider {
     metrics: Arc<Mutex<RequestMetrics>>,
     analysis_first_response_timeout: Duration,
     analysis_stream_idle_timeout: Duration,
+    compress_loopback: bool,
 }
 
 /// Observed usage belongs to HTTP attempts, including responses rejected by the caller.
@@ -578,6 +587,108 @@ impl AccountLimiter {
 static ACCOUNT_SLOTS: LazyLock<Mutex<HashMap<String, Arc<AccountLimiter>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestCompressionSupport {
+    Unknown,
+    Supported,
+    Unsupported,
+}
+
+#[derive(Default)]
+struct RequestCompressionCache {
+    entries: HashMap<String, RequestCompressionSupport>,
+    order: VecDeque<String>,
+}
+
+impl RequestCompressionCache {
+    fn get(&self, endpoint: &str) -> RequestCompressionSupport {
+        self.entries
+            .get(endpoint)
+            .copied()
+            .unwrap_or(RequestCompressionSupport::Unknown)
+    }
+
+    fn record(&mut self, endpoint: &str, support: RequestCompressionSupport) {
+        if support == RequestCompressionSupport::Unknown {
+            return;
+        }
+        if let Some(existing) = self.entries.get_mut(endpoint) {
+            *existing = support;
+            return;
+        }
+        while self.entries.len() >= MAX_COMPRESSION_CACHE_ENTRIES {
+            let Some(oldest) = self.order.pop_front() else {
+                self.entries.clear();
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        let key = endpoint.to_owned();
+        self.order.push_back(key.clone());
+        self.entries.insert(key, support);
+    }
+}
+
+static REQUEST_COMPRESSION_SUPPORT: LazyLock<Mutex<RequestCompressionCache>> =
+    LazyLock::new(|| Mutex::new(RequestCompressionCache::default()));
+
+fn is_loopback_endpoint(endpoint: &reqwest::Url) -> bool {
+    let Some(host) = endpoint.host_str() else {
+        return false;
+    };
+    if host.trim_end_matches('.').eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+#[derive(Clone, Copy)]
+struct RequestContext<'a> {
+    tools: Option<&'a [Value]>,
+    known_tool_names: Option<&'a HashSet<String>>,
+    cancellation: &'a CancellationToken,
+    mode: CompletionMode<'a>,
+}
+
+fn compress_request_body(payload: &[u8]) -> Option<Vec<u8>> {
+    if payload.len() < REQUEST_COMPRESSION_MIN_BYTES {
+        return None;
+    }
+    let mut encoder = flate2::write::GzEncoder::new(
+        Vec::with_capacity(payload.len() / 2),
+        flate2::Compression::default(),
+    );
+    encoder.write_all(payload).ok()?;
+    let compressed = encoder.finish().ok()?;
+    let saved = payload.len().saturating_sub(compressed.len());
+    (saved >= REQUEST_COMPRESSION_MIN_SAVINGS
+        && compressed.len().saturating_mul(10) < payload.len().saturating_mul(9))
+    .then_some(compressed)
+}
+
+fn is_request_compression_rejection(error: &ProviderError) -> bool {
+    error.diagnostic.code == diagnostic_codes::HTTP_ERROR
+        && matches!(
+            error.status_code,
+            Some(
+                HTTP_BAD_REQUEST
+                    | HTTP_UNSUPPORTED_MEDIA_TYPE
+                    | HTTP_UNPROCESSABLE_ENTITY
+                    | HTTP_NOT_IMPLEMENTED
+            )
+        )
+}
+
+fn is_explicit_compression_rejection(error: &ProviderError) -> bool {
+    error.diagnostic.code == diagnostic_codes::HTTP_ERROR
+        && matches!(
+            error.status_code,
+            Some(HTTP_UNSUPPORTED_MEDIA_TYPE | HTTP_NOT_IMPLEMENTED)
+        )
+}
+
 impl OpenAiProvider {
     pub const DEFAULT_MAX_CONCURRENCY: usize = 1;
     pub const MAX_CONCURRENCY: usize = 32;
@@ -693,6 +804,7 @@ impl OpenAiProvider {
             metrics: Arc::new(Mutex::new(RequestMetrics::default())),
             analysis_first_response_timeout: ANALYSIS_FIRST_RESPONSE_TIMEOUT,
             analysis_stream_idle_timeout: ANALYSIS_STREAM_IDLE_TIMEOUT,
+            compress_loopback: false,
         })
     }
     pub fn max_concurrency(&self) -> usize {
@@ -874,26 +986,44 @@ impl OpenAiProvider {
                 maximum_output_tokens.unwrap_or(0),
             )?;
         }
+        let context = RequestContext {
+            tools,
+            known_tool_names,
+            cancellation,
+            mode,
+        };
         let mut retries = 0;
+        let mut fallback_after_compressed_500 = false;
         loop {
             let account_permit = self
                 .account_limiter
                 .acquire(self.max_concurrency(), cancellation, &self.metrics)
                 .await?;
-            let result = self
+            let (result, sent_compressed_while_unknown) = self
                 .complete_once(
                     messages,
-                    tools,
-                    known_tool_names,
                     maximum_output_tokens,
-                    cancellation,
-                    mode,
+                    context,
+                    !fallback_after_compressed_500,
                 )
                 .await;
             let error = match result {
-                Ok(completion) => return Ok(completion),
+                Ok(completion) => {
+                    if fallback_after_compressed_500 {
+                        self.record_request_compression_support(
+                            RequestCompressionSupport::Unsupported,
+                        );
+                    }
+                    return Ok(completion);
+                }
                 Err(error) => error,
             };
+            if sent_compressed_while_unknown
+                && error.diagnostic.code == diagnostic_codes::HTTP_ERROR
+                && error.status_code == Some(HTTP_INTERNAL_SERVER_ERROR)
+            {
+                fallback_after_compressed_500 = true;
+            }
             let delay = error
                 .retry_after
                 .unwrap_or(Duration::from_secs(retries + 1));
@@ -1038,24 +1168,125 @@ impl OpenAiProvider {
         Ok(payload)
     }
 
+    fn request_compression_support(&self) -> RequestCompressionSupport {
+        REQUEST_COMPRESSION_SUPPORT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(self.endpoint.as_str())
+    }
+
+    fn record_request_compression_support(&self, support: RequestCompressionSupport) {
+        REQUEST_COMPRESSION_SUPPORT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .record(self.endpoint.as_str(), support);
+    }
+
+    fn can_compress_request(&self, allow_compression: bool) -> bool {
+        allow_compression && (self.compress_loopback || !is_loopback_endpoint(&self.endpoint))
+    }
+
     async fn complete_once(
         &self,
         messages: &[Value],
-        tools: Option<&[Value]>,
-        known_tool_names: Option<&HashSet<String>>,
         maximum_output_tokens: Option<u32>,
-        cancellation: &CancellationToken,
-        mode: CompletionMode<'_>,
-    ) -> Result<Completion, ProviderError> {
-        let payload =
-            self.encode_request(messages, tools, maximum_output_tokens, mode.streams())?;
+        context: RequestContext<'_>,
+        allow_compression: bool,
+    ) -> (Result<Completion, ProviderError>, bool) {
+        let payload = match self.encode_request(
+            messages,
+            context.tools,
+            maximum_output_tokens,
+            context.mode.streams(),
+        ) {
+            Ok(payload) => payload,
+            Err(error) => return (Err(error), false),
+        };
         let payload_len = payload.len();
+        let support = if self.can_compress_request(allow_compression) {
+            self.request_compression_support()
+        } else {
+            RequestCompressionSupport::Unsupported
+        };
+        let compressed = if support != RequestCompressionSupport::Unsupported {
+            compress_request_body(&payload)
+        } else {
+            None
+        };
+        let Some(compressed) = compressed else {
+            return (
+                self.send_once(payload, false, payload_len, context).await,
+                false,
+            );
+        };
+        if support == RequestCompressionSupport::Supported {
+            drop(payload);
+            return (
+                self.send_once(compressed, true, payload_len, context).await,
+                false,
+            );
+        }
+        // Keep the uncompressed payload while endpoint gzip support is unconfirmed.
+        let first_result = self
+            .send_once(compressed, true, payload_len, context)
+            .await;
+        let first_error = match first_result {
+            Ok(completion) => {
+                self.record_request_compression_support(RequestCompressionSupport::Supported);
+                return (Ok(completion), false);
+            }
+            Err(error) if error.diagnostic.code == diagnostic_codes::MODEL_REFUSAL => {
+                self.record_request_compression_support(RequestCompressionSupport::Supported);
+                return (Err(error), false);
+            }
+            Err(error) => error,
+        };
+        if !is_request_compression_rejection(&first_error) {
+            return (Err(first_error), true);
+        }
+        if context.cancellation.is_cancelled() {
+            return (
+                Err(ProviderError::new(
+                    diagnostic_codes::CANCELLED,
+                    "任务已取消。",
+                )),
+                false,
+            );
+        }
+        let fallback_result = self
+            .send_once(payload, false, payload_len, context)
+            .await;
+        let proved_unsupported = is_explicit_compression_rejection(&first_error)
+            || match &fallback_result {
+                Ok(_) => true,
+                Err(error) => {
+                    error.diagnostic.code == diagnostic_codes::MODEL_REFUSAL
+                        || (error.diagnostic.code == diagnostic_codes::HTTP_ERROR
+                            && error.status_code != first_error.status_code)
+                }
+            };
+        if proved_unsupported {
+            self.record_request_compression_support(RequestCompressionSupport::Unsupported);
+        }
+        (fallback_result, false)
+    }
+
+    async fn send_once(
+        &self,
+        body: Vec<u8>,
+        compressed: bool,
+        payload_len: usize,
+        context: RequestContext<'_>,
+    ) -> Result<Completion, ProviderError> {
         let mut request = self
             .client
             .post(self.endpoint.clone())
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(payload);
-        if !mode.streams() {
+            .header(reqwest::header::CONTENT_TYPE, "application/json");
+        if compressed {
+            request = request.header(reqwest::header::CONTENT_ENCODING, "gzip");
+        }
+        request = request.body(body);
+        if !context.mode.streams() {
             request = request.timeout(self.request_timeout);
         }
         if !self.settings.api_key.is_empty() {
@@ -1063,12 +1294,12 @@ impl OpenAiProvider {
         }
         let started = std::time::Instant::now();
         let mut attempted = false;
-        let mut result = if mode.streams() {
+        let mut result = if context.mode.streams() {
             self.receive_agent_stream(
                 request,
                 payload_len,
-                known_tool_names,
-                cancellation,
+                context.known_tool_names,
+                context.cancellation,
                 &mut attempted,
             )
             .await
@@ -1076,15 +1307,15 @@ impl OpenAiProvider {
             self.receive_completion(
                 request,
                 payload_len,
-                known_tool_names,
-                cancellation,
+                context.known_tool_names,
+                context.cancellation,
                 &mut attempted,
             )
             .await
         };
         if attempted {
             // Once send() has started, cancelling a batch cannot rule out provider charges.
-            if tools.is_none()
+            if context.tools.is_none()
                 && let Err(error) = &mut result
                 && error.is_cancelled()
             {
