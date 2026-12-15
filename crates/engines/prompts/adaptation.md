@@ -238,11 +238,15 @@ For isolated gaps try a matching supplement. If fallback is frequent or matching
 compatible face for that style's target script. Use the target language's common characters (the fixed probe for Simplified Chinese)
 to choose a stable policy. Reuse it across trial and full builds and check each style's actual translations.
 Keep a working fallback for remaining glyphs when the renderer supports it. A visible glyph with a size mismatch is preferable
-to a blank. For small glyphs compare ink height and width at the game's size with a normal neighbor and shared characters.
+to a blank. For size differences compare ink height and width at the game's size with a normal neighbor and shared characters.
 Retain the original size for unaffected text. Bitmap engines need a reachable glyph in their own atlas or font slots.
 Compare only plausible candidates on a small sample before full verification. For GDI, use windows-font-metrics at the actual
 signed size, weight and raster mode. Compare shared glyphs (e.g. 日月中田 for Han) for ink, stroke width, baseline and advance.
-For a bitmap supplement, redraw a few existing characters through the actual writer on a scratch copy. Decode both versions at
+For fixed full-width bitmap cells, use bitmap-font's calibrate once per affected style in the build, including reused adapters.
+Sample a mix of sparse and dense shared characters from this game's original foreground cells with margins intact.
+Compare plausible faces with a stable target-language probe. Replace inherited cell-size and group-number guesses with the
+fitted style and render_cells for missing slots. If no style fits, keep a usable fallback and flag the mixed line for trial.
+For bitmap supplements, redraw a few other shared characters through the writer on a scratch copy. Decode both versions at
 the same origin. Use bitmap-font's compare_bitmap_cells for ink, strokes, placement and outline offset. Preserve the original glyphs in the release.
 Fix demonstrated encoding errors and unreachable glyphs before trial. When a focused lookup leaves the renderer unknown,
 or selection, shaping, effects or wrapping can only be judged in game, record the style, a recognizable line and what to look for in runtimeChecks.

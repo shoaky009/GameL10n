@@ -12,7 +12,7 @@
 | KiriKiri 场景、对白字体和预渲染字库 | `kirikiri-kag-fields`、`kirikiri-scn-text`、`kirikiri-scn-parallel`、`kirikiri-puppet-dialogue-font`、`kirikiri-addfont`、`kirikiri-tft` |
 | CP932 与隧道编码 | `cp932-glyph-map`、`sjis-tunnel`、`gdi-text-bridge`、`vntextproxy-runtime` |
 | 字体诊断 | `inspect_font_coverage` 检查 SFNT/TTC 覆盖，`windows-font-metrics` 检查 GDI 和 GDI+ |
-| 位图字库与图集 | `bitmap-font` 按指定字体和字号生成灰度字形、基线偏移及前进量 |
+| 位图字库与图集 | `bitmap-font` 根据原字格校准补字样式，也可单独生成灰度字形、基线偏移及前进量 |
 | 独立补丁字体 | `sfnt-patch-font` 生成 TTF/OTF，用真实译句核对覆盖、Windows 选中的字体及笔画 |
 | 字体和启动 | `gdi-text-bridge`、`gdiplus-font-bridge`、QLIE 字体与启动器、`system4-fnl-glyph` 按字号回读字槽、核对补字位图 |
 
@@ -94,9 +94,36 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。规划时应
 
 `kirikiri-puppet-dialogue-font` 识别 PuppetEngine 中以 MS Gothic 为默认字体、子图层继承字体的 CP932 对白脚本。简体译文需要回退时，组件将对白层的字体固定为微软雅黑的英文与本地化名称，沿用该层的字号和字重。适配器按实际加载顺序选择成员，并从生成的归档回读核对。[对白字体接口](../../adapters/kirikiri/kirikiri_puppet_font.py)
 
-需要补绘位图字时，复制 `bitmap-font` 组件，用它的 `probeCall` 检查代表字。Windows 可用 `GdiRenderer` 测量 GDI 实际选中的字体；Linux 和 macOS 使用 `FileRenderer`，传入字体文件、TTC 面索引、em 像素字号及宿主的 `toolPaths`。每个字返回逐行排列的 0–64 灰度像素及度量。相对绘制起点和基线，左上角位于 `(pen_x + origin_x, baseline_y - origin_y)`。适配器按游戏格式处理字形槽位、描边、像素转换和写回。[渲染接口](../../adapters/components/bitmap_renderer.py)
+### 位图字库补字
 
-校准补字时，每种受影响的样式选几个原字库已有的可见字，在临时副本上用实际补字流程重绘。从原资源和写回资源解出同一个字，按游戏的绘制原点放到等大的字格，保留留白和字形偏移。工作区探针可调用 `work.bitmap_font_calibration.compare_bitmap_cells(width, height, original, rebuilt)`，传入逐行排列的 0–255 覆盖值字节。结果给出重绘相对原字的重心位移（向右、向下为正）及墨量、横竖笔宽比。能单独解出描边时，另传 `original_outline`、`rebuilt_outline`，检查描边相对正文的偏移变化。多个字出现一致偏差时，按实测调整并复查；正式补字保留原字形。缺少可比字格时，用原字与补字混排的试译句做实机确认。
+定宽全角字格可用 `bitmap-font` 按原版样式补字。每种受影响的样式从当前游戏的原字库取一组共同汉字，兼顾疏密不同的笔画。用字符作键，保留原字格的留白，按行存放宽 × 高个前景覆盖字节（0–255，0 为背景）。有效样本超过 32 个时，组件按墨量分布选取 32 个字。同组在一次构建里只需校准一次。复用适配器时重新读取当前原字格，避免沿用其他游戏的字号或字重。
+
+候选字体使用已获许可的文件。也可以在 `copy_adapter_components(ids=["bitmap-font"])` 中指定 `sourceBundle="NotoSansSC"` 或 `"NotoSerifSC"`，每次复制一套固定字体及对应的 OFL 许可。只准备与原版风格相符的候选。下面的示例假设已复制两套字体。
+
+```python
+from tools.bitmap_font import calibrate, render_cells
+
+fonts = [
+    {"file": adapter_directory / "tools/NotoSansSC-VF.ttf", "face": "Noto Sans SC"},
+    {"file": adapter_directory / "tools/NotoSerifSC-VF.ttf", "face": "Noto Serif SC"},
+]
+paths = request.get("toolPaths")
+fit = calibrate(width, height, original_cells, fonts, required="汉译简体", tool_paths=paths)
+if fit["style"] is not None:
+    cells = render_cells(width, height, missing_chars, fonts, fit["style"], tool_paths=paths)
+```
+
+`required` 是固定的目标语言代表字，供试译和全量构建选择同一方案。组件按同字的字面、墨量和灰度分布比较候选。结果 `style` 包含字体下标、em 像素字号、字重、相对居中的偏移和灰度曲线。Windows 比较常规和粗体，Linux 和 macOS 使用所选字体面的默认轴值，可用 `faceIndex` 指定 TTC 面。排除空白和重复占位后不足四个不同原字、或没有可用候选时，`style` 为 `None`。根据 `reason` 和 `rejected` 补充样本或更换候选，也可保留可用的回退方案并安排混排试译。
+
+正式构建只把实际缺字交给 `render_cells`，沿用校准时的字体顺序和渲染环境。结果按字符返回完整的 0–255 灰度字格。缺字、可见字符空白或越界会报错。适配器负责字槽选择、描边、格式转换和写回。[校准与补字接口](../../adapters/components/bitmap_font.py)
+
+组件的 `probeCall` 默认检查单个字体的代表字度量。传入 `operation="calibrate"`、`width`、`height`、`fonts`、`samples` 和可选的 `required`、`toolPaths` 可试算样式。JSON 中的 `samples` 将字符映射到 base64 编码的完整字格，解包脚本可直接把原始字节传给 `calibrate`。
+
+需要按基线定位、使用变宽字形或自定义布局时，Windows 可用 `GdiRenderer`，Linux 和 macOS 使用 `FileRenderer`，传入字体文件、TTC 面索引、em 像素字号及宿主的 `toolPaths`。每个字返回逐行排列的 0–64 灰度像素及度量。相对绘制起点和基线，左上角位于 `(pen_x + origin_x, baseline_y - origin_y)`。[渲染接口](../../adapters/components/bitmap_renderer.py)
+
+写回验证时，另取几个未参与校准的原字，在临时副本上用实际补字流程重绘。从原资源和写回资源解出同一个字，按游戏的绘制原点放到等大的字格，保留留白和字形偏移。工作区探针可调用 `work.bitmap_font_calibration.compare_bitmap_cells(width, height, original, rebuilt)`，传入逐行排列的 0–255 覆盖值字节。结果给出重绘相对原字的重心位移（向右、向下为正）及墨量、横竖笔宽比。能单独解出描边时，另传 `original_outline`、`rebuilt_outline`，检查描边相对正文的偏移变化。多个字出现一致偏差时，按实测调整并复查。正式补字保留原字形，用原字与补字混排的试译句做实机确认。
+
+### 字体选择与启动
 
 优先使用覆盖所需字符的原字体。替换时核对实际选中的 face、字宽和基线，按游戏使用的字体创建方式比较，最后在游戏内确认换行和布局。[字体诊断入口](../../adapters/components/windows_font_metrics.py)
 

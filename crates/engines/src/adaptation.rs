@@ -107,11 +107,11 @@ impl RepairIssue {
                     "\nFor font feedback, locate a reported character in the tested patch or use a repairPatch sample. Use the pictured or reported display area when available. ",
                     "Follow it and a normal neighbor in the same style through decoding, substitutions and the effective glyph source under the reported launch route. ",
                     "For invisible characters, locate where the character is dropped or its glyph draws no ink. For boxes or replacement symbols, check whether decoding produced the symbol or the renderer drew it for the intended character. ",
-                    "dialogueFontRepair replays the reported translation, with a statically identified font binding when the host has one. With inspect_existing_text and patchTextQuery, pass the intended characters as missingGlyphs for blanks or placeholders, or selectedGlyphs for visible small/thin characters. ",
-                    "For garbled runs check decoding, for a different legible character compare its stored code and glyph mapping. For partial thinness compare primary and fallback coverage on the line and repair the shared path. ",
-                    "For overall thinness check weight, for blur check rasterization and scaling. For overlap or spacing compare advances and line height, for clipping check glyph and text bounds. ",
+                    "dialogueFontRepair replays the reported translation, with a statically identified font binding when the host has one. With inspect_existing_text and patchTextQuery, pass the intended characters as missingGlyphs for blanks or placeholders, or selectedGlyphs for visible characters with mismatched size, weight or placement. ",
+                    "For garbled runs check decoding, for a different legible character compare its stored code and glyph mapping. If only some glyphs differ, check whether they share a fallback face or newly drawn slots and repair that path. ",
+                    "For overall weight differences check the selected weight, for blur check rasterization and scaling. For overlap or spacing compare advances and line height, for clipping check glyph and text bounds. ",
                     "Compare the reported build with the rebuilt sample at the binding, slot or rendered glyph that explains the symptom. ",
-                    "For repeated visible-thin feedback, first compare the actual installed and rebuilt selection path and the reported character's ink and stroke width against normal neighbors at the same size, weight and raster mode. A candidate face's coverage establishes its capacity; follow the actual render path to establish the changed glyph source. ",
+                    "For repeated size or weight feedback, first compare the actual installed and rebuilt selection path and the reported character's ink and stroke width against normal neighbors at the same size, weight and raster mode. Follow the actual render path to establish the changed glyph source. ",
                     "A change visible only in game belongs in runtimeChecks with the line and expected difference."
                 )
             }

@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.31.0";
+const VERSION: &str = "2.32.0";
 const SLOW_STAGE_MS: u64 = 10_000;
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 #[path = "adaptation_components/attached_sources.rs"]
@@ -35,6 +35,7 @@ struct Component {
     prepared_assets: BTreeMap<String, PinnedAsset>,
     #[serde(default)]
     source_bundles: BTreeMap<String, SourceBundle>,
+    source_bundles_from: Option<String>,
     engine_families: Vec<String>,
     #[serde(default)]
     search_aliases: Vec<String>,
@@ -239,6 +240,10 @@ struct PartialBuildMatch {
 }
 
 impl Component {
+    fn asset_catalog(&self) -> &str {
+        self.source_bundles_from.as_deref().unwrap_or(&self.id)
+    }
+
     fn recommendation(&self) -> Value {
         json!({
             "id": self.id,
@@ -277,7 +282,7 @@ struct PinnedAsset {
     sha256: String,
 }
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 struct SourceBundle {
     asset: String,
     license: String,
@@ -315,9 +320,15 @@ pub(super) fn retain_release_sources(
 }
 
 fn catalog() -> Result<Vec<Component>, EngineError> {
-    Ok(serde_json::from_str(include_str!(
-        "../prompts/adapter-components.json"
-    ))?)
+    let mut components: Vec<Component> =
+        serde_json::from_str(include_str!("../prompts/adapter-components.json"))?;
+    for index in 0..components.len() {
+        if let Some(id) = &components[index].source_bundles_from {
+            let provider = find(&components, id)?;
+            components[index].source_bundles = provider.source_bundles.clone();
+        }
+    }
+    Ok(components)
 }
 
 pub(crate) fn prepared_asset_hash(component: &str, name: &str) -> Result<String, EngineError> {
@@ -503,7 +514,7 @@ pub(super) fn matches_shipped_dependency(
                 .source_bundles
                 .values()
                 .any(|bundle| bundle.asset == name || bundle.license == name)
-                && let Some(sources) = crate::adapter_assets::sources(&component.id)?
+                && let Some(sources) = crate::adapter_assets::sources(component.asset_catalog())?
                 && sources.get(name).is_some_and(|pin| pin.sha256 == sha256)
             {
                 return Ok(true);
@@ -885,6 +896,9 @@ fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "bitmap_renderer.py" => Ok(include_bytes!(
             "../../../adapters/components/bitmap_renderer.py"
         )),
+        "bitmap_font.py" => Ok(include_bytes!(
+            "../../../adapters/components/bitmap_font.py"
+        )),
         "kirikiri_tft.py" => Ok(include_bytes!(
             "../../../adapters/kirikiri/kirikiri_tft.py"
         )),
@@ -943,7 +957,7 @@ pub(super) fn inspect(
     let component = find(&components, id)?;
     let Some(path) = args.get("path").and_then(Value::as_str) else {
         let mut description = describe(component, service);
-        if let Some(sources) = crate::adapter_assets::sources(&component.id)? {
+        if let Some(sources) = crate::adapter_assets::sources(component.asset_catalog())? {
             description["sources"] = json!(sources);
         }
         let recommendations = recommendations(&components, &[component.id.as_str()]);
@@ -1036,11 +1050,11 @@ pub(super) async fn copy_selected(
         .get(bundle_name)
         .ok_or_else(|| EngineError::Protocol("组件未登记此素材包。".into()))?;
     let required = crate::protocol::RequiredAssets {
-        catalog: component.id.clone(),
+        catalog: component.asset_catalog().to_owned(),
         files: vec![bundle.asset.clone(), bundle.license.clone()],
     };
     let paths = crate::adapter_assets::resolve(service, &required, cancellation).await?;
-    let pins = crate::adapter_assets::sources(&component.id)?.unwrap_or_default();
+    let pins = crate::adapter_assets::sources(&required.catalog)?.unwrap_or_default();
     let mut files = Vec::new();
     for (name, path) in paths {
         if cancellation.is_cancelled() {

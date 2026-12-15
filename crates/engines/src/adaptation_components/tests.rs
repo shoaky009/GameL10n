@@ -650,6 +650,9 @@ fn bitmap_font_is_searchable_and_shares_its_build_renderer_with_tft() {
         "位图字形",
         "位图字体",
         "图集",
+        "偏粗",
+        "补字校准",
+        "calibrate",
         "raster",
         "font atlas",
     ] {
@@ -660,11 +663,33 @@ fn bitmap_font_is_searchable_and_shares_its_build_renderer_with_tft() {
     let service = service(workspace.path());
     let mut state = Session::default();
     let bitmap_args = json!({"ids":["bitmap-font"]});
+    let description = inspect(
+        &service,
+        &json!({"id":"bitmap-font"}),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    let bundles = &description["sourceBundles"];
+    for name in ["NotoSerifSC", "NotoSansSC"] {
+        for key in ["asset", "license"] {
+            let file = bundles[name][key].as_str().unwrap();
+            assert!(description["sources"][file]["sha256"].is_string());
+        }
+    }
     let result = copy(&service, workspace.path(), &mut state, &bitmap_args).unwrap();
     let probe = result["components"][0]["probeCall"]["arguments"]["script"]
         .as_str()
         .unwrap();
     assert!(workspace.path().join(probe).is_file());
+    assert!(
+        workspace
+            .path()
+            .join("work/bitmap_font_calibration.py")
+            .is_file()
+    );
+    let path = "src/tools/bitmap_font.py";
+    let hash = hash_bytes(&fs::read(workspace.path().join(path)).unwrap());
+    assert!(matches_shipped_dependency(&service, path, &hash).unwrap());
     assert!(!workspace.path().join("src/tools/kirikiri_tft.py").exists());
     let tft_args = json!({"ids":["kirikiri-tft"]});
     let tft = copy(&service, workspace.path(), &mut state, &tft_args).unwrap();
@@ -677,6 +702,7 @@ fn bitmap_font_is_searchable_and_shares_its_build_renderer_with_tft() {
     assert_eq!(
         paths,
         BTreeSet::from([
+            "tools/bitmap_font.py",
             "tools/bitmap_renderer.py",
             "tools/glyph_rasterizer.py",
             "tools/kirikiri_tft.py"

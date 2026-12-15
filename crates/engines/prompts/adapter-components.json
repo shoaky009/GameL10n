@@ -803,19 +803,22 @@
   },
   {
     "id": "bitmap-font",
-    "name": "位图字形生成",
-    "scope": "Windows GDI 灰度字形生成与同字校准（bitmap font / glyph rasterizer / font atlas）。用于位图字体、游戏字库、字形缓存和图集，按字体、字符、像素字号和字重输出字形，对照原字格检查写回后的笔画粗细、位置和描边偏移。",
+    "name": "位图字形生成与补字校准",
+    "sourceBundlesFrom": "sfnt-patch-font",
+    "searchAliases": ["粗细", "偏粗", "偏大", "偏细", "偏小", "字重", "calibrate", "bitmap_font"],
+    "scope": "位图字体、游戏字库、字形缓存和图集（bitmap font / glyph rasterizer / font atlas）。定宽字格按当前原字库自动匹配字体、字号、字重、位置和灰度，保留原字，仅补缺字。另有灰度字形与度量接口、写回后同字与描边比较。",
     "origin": "Windows 使用 GDI，Linux 和 macOS 使用宿主的 FreeType 工具，按实际字体文件及 TTC 字体面生成灰度位图。",
-    "api": "复制后从 tools.bitmap_renderer 导入 GdiRenderer，可独立绘制。size 为正 em 像素。对每个 BMP 字符调用 metrics, pixels = renderer.glyph(ord(char))。pixels 为从上到下逐行、无行填充的 0..64 灰度 bytes，长度为 width*height。左上角位置为 (penX+origin_x, baselineY-origin_y)，前进量为 inc_x/inc_y。空白字可有前进量和零个像素。实际 face 不匹配、缺字或非 BMP 输入会报错。适配器负责槽位、像素范围转换、描边、原格式回写及字体许可。 Linux/macOS 使用 FileRenderer(font_file, size, face_index=0, tool_paths=request[\"toolPaths\"])。它使用所选字体面的默认轴值，可批量调用 glyphs(codes)。",
-    "example": "copy_adapter_components(ids=[\"bitmap-font\"])\nfrom tools.bitmap_renderer import GdiRenderer\nwith GdiRenderer(font_file, face, em_pixels, weight=weight, italic=False) as renderer:\n    metrics, pixels = renderer.glyph(ord(ch))\n    # 8-bit alpha: round(v * 255 / 64). Place using the engine's pen and baseline.\n# In a work/ probe, redraw a few existing visible characters using the supplement writer on a scratch copy. Decode the same characters from both resources on a common canvas, retaining original margins and bearings.\nfrom work.bitmap_font_calibration import compare_bitmap_cells\nreport = compare_bitmap_cells(w, h, original_alpha, written_alpha, original_outline=old_edge, rebuilt_outline=new_edge)\n# Pass row-major alpha bytes (0..255). Omit both outline arguments for single-layer cells. Compare foreground centerX/YDelta in pixels, inkRatio, stroke ratios and outlineOffsetX/YDelta relative to the foreground.",
+    "api": "定宽全角字格用 tools.bitmap_font。每种样式从当前原版解出有疏有密的共同汉字，samples={字符:保留留白、逐行排列的 w*h 字节前景覆盖值(0..255)}。fonts 按稳定顺序传 {file,face,faceIndex?}，可分次用 sourceBundle 复制 NotoSansSC、NotoSerifSC 及许可。calibrate 每组调用一次，required 是固定目标语言代表字。style 记录 fontIndex、size、weight（FreeType 为 null）、offsetX/Y 和 gamma。少于四种有效字形或无可用候选时 style 为 None，查看 reason、rejected，保留可用回退并安排混排试译。render_cells 返回 {字符:完整字格 bytes}，缺字或越界报错。适配器负责槽位、描边、格式写回及许可。需要基线、变宽或自定义布局时从 tools.bitmap_renderer 导入 GdiRenderer(file,face,size,weight=400,italic=False) 用 with，或 FileRenderer(file,size,face_index=0,tool_paths=...) 批量 glyphs(codes)。glyph(ord(ch)) 返回 metrics,pixels，灰度 0..64，size 为 em 像素，左上角 (penX+origin_x,baselineY-origin_y)，前进量 inc_x/inc_y。",
+    "example": "copy_adapter_components(ids=[\"bitmap-font\"], sourceBundle=\"NotoSerifSC\")\n# In the build, use the current original cells even when reusing an adapter.\nfrom tools.bitmap_font import calibrate, render_cells\nfonts = [{\"file\": adapter_directory / \"tools/NotoSerifSC-VF.ttf\", \"face\": \"Noto Serif SC\"}]\npaths = request.get(\"toolPaths\")\nfit = calibrate(w, h, samples, fonts, required=\"汉译简体\", tool_paths=paths)\nif fit[\"style\"] is not None:\n    cells = render_cells(w, h, missing, fonts, fit[\"style\"], tool_paths=paths)\n# In work/ only, redraw shared glyphs on a scratch copy and decode the written cells.\nfrom work.bitmap_font_calibration import compare_bitmap_cells\ncheck = compare_bitmap_cells(w, h, original_alpha, written_alpha, original_outline=old_edge, rebuilt_outline=new_edge)\n# Omit both outlines for a single layer. Preserve original glyphs in the release.",
     "probeCall": {
       "tool": "run_engine_python",
       "arguments": {"script":"work/probe_bitmap_font.py","stdin":"{\"file\":\"work/font.ttf\",\"face\":\"Noto Sans SC\",\"size\":24,\"weight\":400,\"text\":\"译。\"}"},
-      "inputs": "传实际字体文件、内部 face、em 像素字号、字重和少量代表字。返回逐字度量及有墨像素数，正式构建通过同一 renderer.glyph 取得完整像素。"
+      "inputs": "默认返回实际字体的代表字度量。自动选参传 operation=calibrate、width、height、fonts、samples（字符到 base64 完整灰度字格）、可选 required 和 toolPaths。在解包脚本中直接调用 calibrate 并传 bytes，无需把像素发给模型。"
     },
     "files": [
       {"name":"glyph_rasterizer.py","path":"src/tools/glyph_rasterizer.py","binary":false},
       {"name":"bitmap_renderer.py","path":"src/tools/bitmap_renderer.py","binary":false},
+      {"name":"bitmap_font.py","path":"src/tools/bitmap_font.py","binary":false},
       {"name":"probe_bitmap_font.py","path":"work/probe_bitmap_font.py","binary":false},
       {"name":"bitmap_font_calibration.py","path":"work/bitmap_font_calibration.py","binary":false},
       {"name":"windows_font_metrics.py","path":"work/windows_font_metrics.py","binary":false}
