@@ -625,8 +625,8 @@ pub(super) fn identify(head: &[u8], tail: &[u8]) -> Option<(&'static str, String
             9,
         ),
         (
-            b"SYS4",
-            "Age",
+            crate::vntextpatch::AGE_SCRIPT_MAGIC,
+            crate::vntextpatch::AGE_FORMAT,
             "文件头匹配 ArcGameEngine SYS4 签名（不是 System4 AIN）",
             false,
             8,

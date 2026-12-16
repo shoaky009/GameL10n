@@ -14,7 +14,7 @@ use crate::{
     AdapterHandle, CancellationToken, EngineError, PackageManifest,
     discovery::{ADAPTER_SRC_DIR, Inventory, RecognitionStatus},
     protocol::{AdapterRequest, OP_EXTRACT, OP_PROBE, ProbeResult, STAGE_PROBE},
-    vntextpatch::native_candidates,
+    vntextpatch::{native_candidates, needs_native_probe},
 };
 
 const MAX_REUSE_FAILURES: usize = 6;
@@ -542,21 +542,32 @@ impl Discovery<'_> {
             {
                 continue;
             }
+            if let AdapterHandle::Native { format } = &adapter {
+                if let Err(error) = inventory.require_complete_native_inventory() {
+                    if !recorded_incomplete_native {
+                        let message = error.to_string();
+                        EngineService::report(self.progress, "适配器检查未通过", &message);
+                        self.diagnostics.push(message);
+                        recorded_incomplete_native = true;
+                    }
+                    continue;
+                }
+                if self.selected.is_none()
+                    && !needs_native_probe(
+                        format,
+                        &resources,
+                        |path| self.service.discovery_inputs.file(self.source, path),
+                        self.cancellation,
+                    )?
+                {
+                    continue;
+                }
+            }
             EngineService::report(
                 self.progress,
                 "检查内置解析器",
                 format!("正在检查 {}。", adapter.id()),
             );
-            let native = matches!(&adapter, AdapterHandle::Native { .. });
-            if native && let Err(error) = inventory.require_complete_native_inventory() {
-                if !recorded_incomplete_native {
-                    let message = error.to_string();
-                    EngineService::report(self.progress, "适配器检查未通过", &message);
-                    self.diagnostics.push(message);
-                    recorded_incomplete_native = true;
-                }
-                continue;
-            }
             let bounded = bundled.is_some_and(|entry| entry.probe_mode == ProbeMode::Bounded);
             let mut request = AdapterRequest::new(OP_PROBE, self.source);
             let mut original = None;
@@ -564,7 +575,7 @@ impl Discovery<'_> {
                 let resources: Vec<_> = resources.into_iter().map(str::to_owned).collect();
                 self.probe_with_remaining_budget(&adapter, &resources).await
             } else {
-                if native {
+                if matches!(&adapter, AdapterHandle::Native { .. }) {
                     request.resource_files =
                         Some(resources.iter().map(|path| (*path).to_owned()).collect());
                 }

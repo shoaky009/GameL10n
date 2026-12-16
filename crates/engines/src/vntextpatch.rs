@@ -1,7 +1,9 @@
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap},
-    path::Path,
+    fs::File,
+    io::{self, Read},
+    path::{Path, PathBuf},
 };
 
 use gamel10n_translation::text::FixedOutputEncoding;
@@ -22,6 +24,9 @@ pub(crate) fn patch_text_policy(format: &str) -> PatchTextPolicy {
 
 /// Version shared by the built-in VNTextPatch adapter families.
 pub(crate) const ADAPTER_VERSION: &str = "1.0.1";
+
+pub(crate) const AGE_FORMAT: &str = "Age";
+pub(crate) const AGE_SCRIPT_MAGIC: &[u8; 4] = b"SYS4";
 
 /// Native parser keys in discovery order, also exposed by the CLI.
 pub const FORMATS: &[&str] = &{
@@ -159,7 +164,7 @@ pub(crate) const BUILTIN_FORMATS: &[BuiltinFormat] = &[
         patch_text_policy: PatchTextPolicy::Verbatim,
     },
     BuiltinFormat {
-        key: "Age",
+        key: AGE_FORMAT,
         name: "ArcGameEngine / BIN",
         extensions: &["bin"],
         output_encoding: Some(FixedOutputEncoding::Cp932),
@@ -528,6 +533,35 @@ pub(crate) fn native_candidates(
         resources.dedup();
         Some((format.key, resources))
     })
+}
+
+/// AgeScript loads each BIN in full before AgeDisassembler checks its header.
+/// Skip the worker only when every candidate is ruled out. A possible match
+/// still gets the complete selection, including companions and rejected-file diagnostics.
+pub(crate) fn needs_native_probe(
+    format: &str,
+    resources: &[&str],
+    resolve: impl Fn(&str) -> Result<PathBuf, EngineError>,
+    cancellation: &CancellationToken,
+) -> Result<bool, EngineError> {
+    if format != AGE_FORMAT {
+        return Ok(true);
+    }
+    for relative in resources {
+        if cancellation.is_cancelled() {
+            return Err(EngineError::Cancelled);
+        }
+        let Ok(path) = resolve(relative) else {
+            return Ok(true);
+        };
+        let mut header = [0; AGE_SCRIPT_MAGIC.len()];
+        match File::open(path).and_then(|mut file| file.read_exact(&mut header)) {
+            Ok(()) if &header != AGE_SCRIPT_MAGIC => {}
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {}
+            _ => return Ok(true),
+        }
+    }
+    Ok(false)
 }
 
 /// A paged extraction can retain the observed marker files and recheck them on reopen.

@@ -435,6 +435,51 @@ async fn documentation_alone_does_not_start_a_native_parser() {
 }
 
 #[tokio::test]
+async fn native_discovery_skips_unrelated_bin_archives_but_checks_original_scripts() {
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    fs::create_dir(&game).unwrap();
+    fs::write(game.join("gfx.bin"), b"ESC-ARC2").unwrap();
+    fs::write(game.join("script.BIN"), b"ESC-ARC2").unwrap();
+    fs::write(game.join("empty.bin"), []).unwrap();
+    let service = EngineService::new(
+        root.path(),
+        ToolPaths::new(root.path().join("missing-tools")),
+    );
+    let token = CancellationToken::new();
+
+    let result = service.discover(&game, &[], &token, None).await.unwrap();
+    assert!(result.adapter.is_none());
+    assert!(result.diagnostics.is_empty());
+    let inventory = Inventory::scan(&game).unwrap();
+    assert!(matches!(
+        service
+            .probe_selected(
+                &game,
+                &inventory,
+                ("engine.vntextpatch-age", "1.0.1"),
+                None,
+                &token
+            )
+            .await,
+        Err(EngineError::ToolMissing(_))
+    ));
+
+    // A matching original must still reach the parser, even when the installed file differs.
+    let original = root.path().join("script.bak");
+    fs::write(&original, b"SYS4").unwrap();
+    let inputs = crate::adaptation::AdaptationInputs {
+        files: BTreeMap::from([("script.BIN".into(), original)]),
+        ..Default::default()
+    };
+    let service = service.with_discovery_inputs(inputs);
+    assert!(matches!(
+        service.discover(&game, &[], &token, None).await,
+        Err(EngineError::ToolMissing(_))
+    ));
+}
+
+#[tokio::test]
 async fn builtin_discovery_reads_the_backup_for_both_probe_and_extraction() {
     let tools = ToolPaths::development();
     if !tools.vntextpatch().is_file() {
