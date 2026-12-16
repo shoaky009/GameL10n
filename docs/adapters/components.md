@@ -121,7 +121,19 @@ if fit["style"] is not None:
 
 需要按基线定位、使用变宽字形或自定义布局时，Windows 可用 `GdiRenderer`，Linux 和 macOS 使用 `FileRenderer`，传入字体文件、TTC 面索引、em 像素字号及宿主的 `toolPaths`。每个字返回逐行排列的 0–64 灰度像素及度量。相对绘制起点和基线，左上角位于 `(pen_x + origin_x, baseline_y - origin_y)`。[渲染接口](../../adapters/components/bitmap_renderer.py)
 
-写回验证时，另取几个未参与校准的原字，在临时副本上用实际补字流程重绘。从原资源和写回资源解出同一个字，按游戏的绘制原点放到等大的字格，保留留白和字形偏移。工作区探针可调用 `work.bitmap_font_calibration.compare_bitmap_cells(width, height, original, rebuilt)`，传入逐行排列的 0–255 覆盖值字节。结果给出重绘相对原字的重心位移（向右、向下为正）及墨量、横竖笔宽比。能单独解出描边时，另传 `original_outline`、`rebuilt_outline`，检查描边相对正文的偏移变化。多个字出现一致偏差时，按实测调整并复查。正式补字保留原字形，用原字与补字混排的试译句做实机确认。
+写回验证时，另取几个未参与校准的原字，在内存或临时副本上用实际补字流程重绘。从原资源和写回资源解出同一个字，按游戏的绘制原点放到等大的字格，保留留白和字形偏移。正式补字保留原字形，用原字与补字混排的试译句做实机确认。
+
+适配器可在 `src/bitmap_font_samples.py` 提供 `sample_cells(request)`。宿主在智能适配完整验收通过后独立调用，按样式接收最多四组样本。`request` 包含只读资源 `resourcePaths`（相对文件名到 Python `Path`）、适配器目录 `adapterDirectory`（`Path`）、`buildHints`、`targetLanguage` 和 `toolPaths`。每组返回样式名、字格宽高及 4–16 个共同字的前景字节对，格式与校准时相同。
+
+```python
+def sample_cells(request):
+    for name, w, h, original, written in redraw_samples(request):
+        yield name, w, h, {ch: (original[ch], written[ch]) for ch in written}
+```
+
+`redraw_samples` 由适配器按格式实现。使用[已支持的 ESC-ARC2 图集写入器](../../adapters/escude/bitmap_font_samples.py)时，宿主可直接抽样。宿主过滤空白和重复占位字，每组至少四个有效字时返回 `bitmapFontStyle.styles`，包含样本数、重绘相对原字的字面宽高比、墨量比、可测的横竖笔宽比及重心偏移中位数（像素，向右、向下为正）。`deviations` 标出多个字一致偏离的指标。没有结果表示未取得可用对照。该抽查不验证游戏实际选字和显示效果。
+
+单字或描边需要细查时，工作区探针可调用 `work.bitmap_font_calibration.compare_bitmap_cells(width, height, original, rebuilt)`。能单独解出描边时，另传 `original_outline`、`rebuilt_outline`，检查描边相对正文的偏移变化。
 
 ### 字体选择与启动
 

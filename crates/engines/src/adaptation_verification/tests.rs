@@ -55,6 +55,181 @@ fn arguments() -> Value {
     json!({"kind":"engine","key":"fixture","name":"Fixture","resourcePatterns":["*.json","*.bin"]})
 }
 
+#[tokio::test]
+async fn bitmap_font_advice_is_optional_and_only_accompanies_fresh_full_verification() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, request, workspace, mut state) = fixture(root.path());
+    if !service.tools.python().is_file() {
+        return;
+    }
+    let token = CancellationToken::new();
+    let sampler = "src/bitmap_font_samples.py";
+    fs::write(
+        workspace.join(sampler),
+        r#"
+def sample_cells(request):
+    assert set(request["resourcePaths"]) == {"text.json"}
+    assert "原文" in request["resourcePaths"]["text.json"].read_text(encoding="utf8")
+    assert (request["adapterDirectory"] / "src/adapter.py").is_file()
+    print("incidental adapter output")
+    def cell(x, width):
+        row = bytearray(12)
+        row[x:x+width] = bytes([255]) * width
+        return row * 10
+    yield "body", 12, 10, {ch: (cell(x, 1), cell(x, 2)) for x, ch in enumerate("abcd")}
+"#,
+    )
+    .unwrap();
+    register_python(&mut state, sampler).unwrap();
+    let mut args = arguments();
+    args["coverageSamples"] = json!([
+        {"resourcePath":"text.json","locator":"0","sourceText":"原文"}
+    ]);
+    for (key, value) in [
+        ("discoveryOnly", json!(true)),
+        ("trialFiles", json!(["text.json"])),
+        ("fullBuildOnly", json!(true)),
+    ] {
+        let mut partial = args.clone();
+        partial[key] = value;
+        let result = service
+            .test_adapter(&request, &workspace, &mut state, &partial, &token, None)
+            .await
+            .unwrap();
+        assert_eq!(result["passed"], true, "{result}");
+        assert!(result.get("bitmapFontStyle").is_none());
+    }
+    let full = service
+        .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+        .await
+        .unwrap();
+    assert_eq!(full["stage"], "finish-ready", "{full}");
+    assert_eq!(full["issues"], json!([]));
+    let style = &full["bitmapFontStyle"];
+    assert_eq!(style["styles"][0]["inkRatio"], 2.0, "{full}");
+    assert_eq!(style["styles"][0]["sampleCount"], 4);
+    assert!(style["advice"].is_string());
+    assert!(style["elapsedMs"].is_number());
+    assert_eq!(full["runtimeTested"], false);
+    let dir = build_directory(&workspace, state.verified_fingerprint.as_deref().unwrap());
+    assert!(!dir.join("work").exists());
+    assert!(state.verified_package.is_some());
+    assert!(
+        state.extra[VERIFICATION_CACHE_KEY]["result"]
+            .get("bitmapFontStyle")
+            .is_none()
+    );
+    let cached = service
+        .test_adapter(&request, &workspace, &mut state, &args, &token, None)
+        .await
+        .unwrap();
+    assert_eq!(cached["reused"], true);
+    assert!(cached.get("bitmapFontStyle").is_none());
+    let published = service
+        .finish_adapter(
+            &request,
+            &workspace,
+            &mut state,
+            &json!({"summary":"Fixture", "smallGameEvidence":"Complete fixture data"}),
+            &token,
+        )
+        .await
+        .unwrap();
+    assert_eq!(published["success"], true);
+}
+
+#[tokio::test]
+async fn failed_bitmap_font_sampler_preserves_verification_and_coverage_review() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, request, workspace, mut state) = fixture(root.path());
+    if !service.tools.python().is_file() {
+        return;
+    }
+    let sampler = "src/bitmap_font_samples.py";
+    fs::write(
+        workspace.join(sampler),
+        "def sample_cells(request):\n    raise ValueError('unsupported layout')\n",
+    )
+    .unwrap();
+    register_python(&mut state, sampler).unwrap();
+    let result = service
+        .test_adapter(
+            &request,
+            &workspace,
+            &mut state,
+            &arguments(),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["stage"], "finish-ready", "{result}");
+    assert_eq!(result["passed"], true);
+    assert_eq!(result["issues"], json!([]));
+    assert_eq!(result["coveragePending"], true);
+    assert!(result.get("bitmapFontStyle").is_none());
+    assert!(state.verified_package.is_some());
+}
+
+#[tokio::test]
+async fn slow_bitmap_font_sampling_respects_both_its_budget_and_user_cancellation() {
+    for cancel in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (service, request, workspace, mut state) = fixture(root.path());
+        if !service.tools.python().is_file() {
+            return;
+        }
+        let sampler = "src/bitmap_font_samples.py";
+        fs::write(
+            workspace.join(sampler),
+            r#"
+def sample_cells(request):
+    import time
+    (request["adapterDirectory"].parent / "work/started").touch()
+    time.sleep(30)
+"#,
+        )
+        .unwrap();
+        register_python(&mut state, sampler).unwrap();
+        let token = CancellationToken::new();
+        let args = arguments();
+        let mut test = std::pin::pin!(
+            service.test_adapter(&request, &workspace, &mut state, &args, &token, None,)
+        );
+        let builds = workspace.join("builds");
+        let started = async {
+            loop {
+                if let Ok(mut entries) = fs::read_dir(&builds)
+                    && let Some(Ok(build)) = entries.next()
+                    && build.path().join("work/started").exists()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            () = started => (),
+            result = &mut test => panic!("sampler never started: {result:?}"),
+        }
+        if cancel {
+            token.cancel();
+        }
+        let result = tokio::time::timeout(std::time::Duration::from_secs(15), test)
+            .await
+            .expect("sampling must stop well before the script finishes");
+        if cancel {
+            assert!(matches!(result, Err(EngineError::Cancelled)));
+        } else {
+            let result = result.unwrap();
+            assert_eq!(result["passed"], true, "{result}");
+            assert!(result.get("bitmapFontStyle").is_none());
+        }
+        let build = fs::read_dir(&builds).unwrap().next().unwrap().unwrap();
+        assert!(!build.path().join("work").exists());
+    }
+}
+
 #[test]
 fn full_build_timeouts_offer_a_callable_retest_with_the_current_scope() {
     let mut state = Session::default();

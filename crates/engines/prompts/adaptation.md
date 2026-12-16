@@ -246,8 +246,8 @@ For fixed full-width bitmap cells, use bitmap-font's calibrate once per affected
 Sample a mix of sparse and dense shared characters from this game's original foreground cells with margins intact.
 Compare plausible faces with a stable target-language probe. Replace inherited cell-size and group-number guesses with the
 fitted style and render_cells for missing slots. If no style fits, keep a usable fallback and flag the mixed line for trial.
-For bitmap supplements, redraw a few other shared characters through the writer on a scratch copy. Decode both versions at
-the same origin. Use bitmap-font's compare_bitmap_cells for ink, strokes, placement and outline offset. Preserve the original glyphs in the release.
+For bitmap supplements, compare other shared glyphs redrawn through the writer. Use test_adapter.bitmapFontStyle when
+available (see bitmap-font for sampling). Consistent deviations can guide recalibration or a mixed-text trial. Preserve original glyphs.
 Fix demonstrated encoding errors and unreachable glyphs before trial. When a focused lookup leaves the renderer unknown,
 or selection, shaping, effects or wrapping can only be judged in game, record the style, a recognizable line and what to look for in runtimeChecks.
 Proceed to trial after normal resource verification. Repeat a probe or full build only when the inputs or implementation warrant it.

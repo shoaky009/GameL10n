@@ -127,6 +127,55 @@ pub(crate) fn archive_member_retry_spec(resource: &str) -> Option<&'static Archi
         .find(|spec| lower.ends_with(spec.extension))
 }
 
+pub(crate) struct BitmapFontSampler<'a> {
+    pub(crate) resources: &'a [String],
+    pub(crate) bridge: Option<&'static str>,
+}
+
+struct BitmapFontBridge {
+    package_files: &'static [&'static str],
+    resource_hint: &'static str,
+    source: &'static str,
+}
+
+const BITMAP_FONT_BRIDGES: &[BitmapFontBridge] = &[BitmapFontBridge {
+    package_files: &[
+        "src/font_atlas_patch.py",
+        "src/png_atlas.py",
+        "tools/NotoSansSC.ttf",
+    ],
+    resource_hint: "fontArchive",
+    source: include_str!("../../../adapters/escude/bitmap_font_samples.py"),
+}];
+
+pub(crate) fn bitmap_font_sampler<'a>(
+    package_files: &BTreeMap<String, String>,
+    probe: &'a crate::protocol::ProbeResult,
+) -> Option<BitmapFontSampler<'a>> {
+    if package_files.contains_key("src/bitmap_font_samples.py") {
+        return Some(BitmapFontSampler {
+            resources: &probe.required_files,
+            bridge: None,
+        });
+    }
+    BITMAP_FONT_BRIDGES.iter().find_map(|bridge| {
+        if !bridge
+            .package_files
+            .iter()
+            .all(|&path| package_files.contains_key(path))
+        {
+            return None;
+        }
+        // Hints can select an already verified resource, never grant another path.
+        let name = probe.build_hints.get(bridge.resource_hint)?.as_str()?;
+        let resource = probe.required_files.iter().find(|path| *path == name)?;
+        Some(BitmapFontSampler {
+            resources: std::slice::from_ref(resource),
+            bridge: Some(bridge.source),
+        })
+    })
+}
+
 type ArchiveSampleNextAction = fn(&Value, Option<String>) -> Option<String>;
 
 pub(crate) struct ArchiveSampleSpec {
@@ -1168,6 +1217,36 @@ pub(crate) async fn inspect_builtin(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn bitmap_font_sampler_selects_verified_inputs_and_prefers_the_adapter() {
+        let mut probe: crate::protocol::ProbeResult = serde_json::from_value(json!({
+            "engineId":"fixture","adapterId":"fixture","adapterVersion":"1","description":"fixture",
+            "requiredFiles":["dialogue","atlas"], "buildHints":{"fontArchive":"outside"}
+        }))
+        .unwrap();
+        let mut files: BTreeMap<_, _> = [
+            "src/font_atlas_patch.py",
+            "src/png_atlas.py",
+            "tools/NotoSansSC.ttf",
+        ]
+        .map(|name| (name.to_owned(), String::new()))
+        .into();
+        assert!(bitmap_font_sampler(&files, &probe).is_none());
+        probe
+            .build_hints
+            .insert("fontArchive".into(), json!("atlas"));
+        let registered = bitmap_font_sampler(&files, &probe).unwrap();
+        assert!(registered.bridge.is_some());
+        assert_eq!(registered.resources, ["atlas"]);
+        files.remove("src/png_atlas.py");
+        assert!(bitmap_font_sampler(&files, &probe).is_none());
+        files.insert("src/png_atlas.py".into(), String::new());
+        files.insert("src/bitmap_font_samples.py".into(), String::new());
+        let supplied = bitmap_font_sampler(&files, &probe).unwrap();
+        assert!(supplied.bridge.is_none());
+        assert_eq!(supplied.resources, probe.required_files);
+    }
 
     #[test]
     fn kaguya_inspects_only_discovered_samples_and_neighbor_libraries() {

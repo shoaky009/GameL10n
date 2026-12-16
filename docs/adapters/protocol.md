@@ -51,6 +51,8 @@ Python 适配器入口为 `src/adapter.py`。从标准输入读取一份 UTF-8 J
 - `validation.issues` 中每项都是阻塞错误，包含 `code`、`message` 和可选的 `unitId`。通过时返回 `passed: true` 和空数组。覆盖限制放入 `warnings`，资源验收的 `runtimeStatus` 为 `"not-tested"`。
 - 宿主独立检查源文件哈希、原文往返和翻译后复提。完整验收会检查部分翻译是否保留其他文本及身份。编码、字体和实际显示需单独验证。[验收与运行记录](automatic-adaptation.md#验证与产物)
 
+智能适配的 `test_adapter` 可额外返回 `bitmapFontStyle`，供模型判断补字和原字混排时的外观差异。适配器可通过可选的[同字抽样接口](components.md#位图字库补字)提供样本。该字段不参与 `validation.issues`、发布资格或运行状态判定。
+
 ## 启动声明
 
 `probe.launch` 可声明已确认的原游戏入口。修改原 EXE 时，将其登记为 `originalExecutable`，并纳入 `requiredFiles`。配套的已有 `.le.config` 需随所选 EXE 纳入验收并保留原内容。

@@ -1,5 +1,7 @@
 //! Packaging and verification shared by model-driven adapter tools.
 
+#[path = "adaptation_verification/bitmap_font.rs"]
+mod bitmap_font;
 #[path = "adaptation_verification/inputs.rs"]
 mod inputs;
 #[path = "adaptation_verification/package.rs"]
@@ -522,6 +524,7 @@ pub(super) async fn test_adapter(
         display_dependencies: None,
         probe: None,
         verification: None,
+        bitmap_font_style: None,
         verification_ms: 0,
         verification_directory: None,
         stage: if scope.trial.is_some() {
@@ -665,6 +668,7 @@ struct AdapterTest<'a, 'r> {
     display_dependencies: Option<String>,
     probe: Option<ProbeResult>,
     verification: Option<VerificationResult>,
+    bitmap_font_style: Option<Value>,
     verification_ms: u128,
     verification_directory: Option<PathBuf>,
 }
@@ -976,6 +980,10 @@ impl AdapterTest<'_, '_> {
             }
             if result.passed {
                 self.stage = "finish-ready";
+                if complete && let Some(probe) = &self.probe {
+                    self.bitmap_font_style =
+                        self.sample_bitmap_font(source.directory(), probe).await?;
+                }
             }
         }
         let passed = result.passed;
@@ -1054,6 +1062,7 @@ impl AdapterTest<'_, '_> {
             stats,
             probe,
             mut verification,
+            bitmap_font_style,
             verification_directory,
             verification_ms,
             scope,
@@ -1182,6 +1191,9 @@ impl AdapterTest<'_, '_> {
             && !(cache_key == VERIFICATION_CACHE_KEY && state.coverage_retry.is_some())
         {
             state.extra.insert(cache_key.into(),json!({"fingerprint":input,"baseFingerprint":base_input,"implementation":implementation,"revision":VERIFIER_REVISION,"readsAdapterFailureResponse":true,"package":package_info,"verification":verification,"result":result}));
+        }
+        if passed && let Some(style) = bitmap_font_style {
+            result["bitmapFontStyle"] = style;
         }
         if !reused
             && trial.is_none()
