@@ -16,7 +16,7 @@ Linux 和 macOS 可从仓库根目录生成当前架构的桌面归档。
 ./scripts/run-dev.sh python3 scripts/publish_unix.py
 ```
 
-归档在 `artifacts/` 下。Linux 解压后运行 `GameL10n/GameL10n`，macOS 解压后打开 `GameL10n.app`。两种归档都含诊断命令 `GameL10n.Cli`。Linux 桌面构建还需 pkg-config 和 Fontconfig 开发库，运行文件选择器需要桌面提供 XDG Desktop Portal。macOS 包采用本地签名。[桌面打包流程](../.github/workflows/desktop-packages.yml)
+归档在 `artifacts/` 下。Linux 解压后运行 `GameL10n/GameL10n`，macOS 解压后打开 `GameL10n.app`。两种归档都含诊断命令 `GameL10n.Cli`。Linux 桌面构建还需 pkg-config 和 Fontconfig 开发库，运行文件选择器需要桌面提供 XDG Desktop Portal。macOS 打包时使用系统自带的 `sips` 和 `iconutil` 从[高清源图](../crates/desktop/assets/icon.png)生成应用图标，再对 `.app` 进行本地签名。[桌面打包流程](../.github/workflows/desktop-packages.yml)
 
 分发时保留完整程序目录、许可证和第三方声明，并按 GPLv3 提供对应源码与构建脚本。[许可声明](../THIRD-PARTY-NOTICES.md) · [免责声明](../DISCLAIMER.md)
 

@@ -2,11 +2,22 @@
 import argparse
 import os
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 import sys
 import tempfile
 import time
+
+
+def check_macos_icon(binary, folder):
+    contents = binary.parent.parent
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    icon = info.get("CFBundleIconFile")
+    if not icon:
+        raise RuntimeError("GameL10n.app does not declare an application icon")
+    subprocess.run(["iconutil", "-c", "iconset", contents / "Resources" / icon,
+                    "-o", folder / "GameL10n.iconset"], check=True)
 
 
 def wait_for_rendering(app, log, mode):
@@ -44,6 +55,8 @@ def main():
     if args.mode == "software":
         environment["SLINT_BACKEND"] = "winit-software"
     with tempfile.TemporaryDirectory() as folder:
+        if sys.platform == "darwin":
+            check_macos_icon(binary, Path(folder))
         log = Path(folder) / "renderer.log"
         with log.open("wb") as output:
             app = subprocess.Popen([binary, "--data-directory", folder], cwd=folder, env=environment,

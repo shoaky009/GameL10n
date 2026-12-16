@@ -13,6 +13,7 @@ export { App, ProjectRow, TextRow, NamedRow, EngineRow, TermRow, TokenDisplay, C
 component MainContent inherits FocusScope {
     focus-on-click: false;
     focus-on-tab-navigation: false;
+    private property <string> add-game-label: App.can-add-app-bundle ? "添加游戏（文件夹或 .app）" : "添加游戏目录";
     private property <bool> logs-expanded: true;
     private property <bool> log-panel-visible: App.page == 0 && App.project-id != "";
     private property <bool> log-search-open;
@@ -40,15 +41,9 @@ component MainContent inherits FocusScope {
                 Heading { text: "游戏项目"; font-size: 18px; vertical-alignment: center; horizontal-stretch: 1; }
                 IconButton {
                     icon: "plus"; primary: true; button-size: 28px; icon-size: 15px;
-                    tooltip: "添加游戏目录";
+                    tooltip: root.add-game-label;
                     enabled: App.ready && !App.adding-game;
                     clicked => { App.action("browse", ""); }
-                }
-                if App.can-add-app-bundle: IconButton {
-                    icon: "package"; button-size: 28px; icon-size: 15px;
-                    tooltip: "添加游戏应用（.app）";
-                    enabled: App.ready && !App.adding-game;
-                    clicked => { App.action("browse", "app"); }
                 }
                 IconButton {
                     icon: "list-checks"; button-size: 28px; icon-size: 15px;
@@ -224,18 +219,13 @@ component MainContent inherits FocusScope {
                                     }
                                 }
                                 Heading { text: "选择或添加游戏"; font-size: 22px; horizontal-alignment: center; }
-                                Label { text: "从左侧选择已有项目，或添加一个游戏目录开始翻译。"; color: Theme.secondary; horizontal-alignment: center; }
+                                Label { text: "从左侧选择已有项目，或添加新游戏开始翻译。"; color: Theme.secondary; horizontal-alignment: center; }
                                 Caption { text: "1. 识别引擎与文本  →  2. 翻译与校对  →  3. 生成并安装补丁"; horizontal-alignment: center; }
-                                HorizontalLayout { alignment: center; padding-top: 6px; spacing: 8px;
+                                HorizontalLayout { alignment: center; padding-top: 6px;
                                     ActionButton {
-                                        text: "添加游戏目录"; icon: "plus"; primary: true;
+                                        text: root.add-game-label; icon: "plus"; primary: true;
                                         enabled: App.ready && !App.adding-game;
                                         clicked => { App.action("browse", ""); }
-                                    }
-                                    if App.can-add-app-bundle: ActionButton {
-                                        text: "添加游戏应用（.app）"; icon: "package";
-                                        enabled: App.ready && !App.adding-game;
-                                        clicked => { App.action("browse", "app"); }
                                     }
                                 }
                             }

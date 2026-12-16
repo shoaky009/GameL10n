@@ -197,7 +197,7 @@ async fn handle_project_action(
             }
         }
         "project-reference" => follow_project_reference(ctx, input).await?,
-        "browse" => browse_game(ctx, input.argument == "app").await?,
+        "browse" => browse_game(ctx).await?,
         "project" => select_project(ctx, input).await?,
         "refresh-project" => refresh_project(ctx, &input.project_id, false).await?,
         "logs" => crate::log_ui::refresh(ctx, &input.project_id).await?,

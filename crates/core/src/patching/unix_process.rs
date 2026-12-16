@@ -39,10 +39,15 @@ mod tests {
         use std::{fs, process::Command};
 
         let root = tempfile::tempdir().unwrap();
-        let game = root.path().join("game");
-        fs::create_dir(&game).unwrap();
         // Multicall coreutils dispatch by executable basename.
-        let binary = game.join("sleep");
+        let (directory, entry) = if cfg!(target_os = "macos") {
+            ("Game.app", "Contents/MacOS/sleep")
+        } else {
+            ("game", "sleep")
+        };
+        let game = root.path().join(directory);
+        let binary = game.join(entry);
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
         // Keep the writable descriptor out of forks from concurrent tests.
         let copied = Command::new("/bin/cp")
             .arg("/bin/sleep")
@@ -50,6 +55,16 @@ mod tests {
             .status()
             .unwrap();
         assert!(copied.success());
+        #[cfg(target_os = "macos")]
+        {
+            // macOS can kill a copied system executable before the process check runs.
+            let signed = Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&binary)
+                .status()
+                .unwrap();
+            assert!(signed.success());
+        }
         let mut child = Command::new(&binary)
             .arg("30")
             .current_dir(root.path())

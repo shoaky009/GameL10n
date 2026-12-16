@@ -188,19 +188,24 @@ pub(super) async fn follow_project_reference(
     Ok(())
 }
 
-pub(super) async fn browse_game(ctx: &Context, app_bundle: bool) -> Result<(), CoreError> {
-    let folder = tokio::task::spawn_blocking(move || {
-        let dialog = rfd::FileDialog::new();
-        if app_bundle {
-            return dialog
-                .set_title("选择游戏应用（.app）")
-                .add_filter("macOS 应用", &["app"])
-                .pick_file();
-        }
+fn pick_game_directory() -> Option<PathBuf> {
+    let dialog = rfd::FileDialog::new();
+    #[cfg(target_os = "macos")]
+    {
+        // Finder presents .app bundles as files, but the bundle itself is the game directory.
+        dialog
+            .set_title("选择游戏安装目录或 .app 应用")
+            .add_filter("macOS 应用", &["app"])
+            .pick_file_or_folder()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
         dialog.set_title("选择游戏安装目录").pick_folder()
-    })
-    .await?;
-    if let Some(folder) = folder {
+    }
+}
+
+pub(super) async fn browse_game(ctx: &Context) -> Result<(), CoreError> {
+    if let Some(folder) = tokio::task::spawn_blocking(pick_game_directory).await? {
         if !confirm_game_directory(folder.clone()).await? {
             return Ok(());
         }

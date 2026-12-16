@@ -20,6 +20,21 @@ def copy_file(source, dest):
     dest.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
 
 
+def build_macos_icon(stage, destination):
+    source = ROOT / "crates/desktop/assets/icon.png"
+    iconset = stage / "GameL10n.iconset"
+    iconset.mkdir()
+    for size in (16, 32, 128, 256, 512):
+        for scale, suffix in ((1, ""), (2, "@2x")):
+            pixels = str(size * scale)
+            output = iconset / f"icon_{size}x{size}{suffix}.png"
+            # Fit the non-square artwork on a transparent square without stretching it.
+            subprocess.run(["sips", "--resampleHeightWidthMax", pixels, "--padToHeightWidth",
+                            pixels, pixels, source, "--out", output],
+                           check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["iconutil", "-c", "icns", iconset, "-o", destination], check=True)
+
+
 def install_resources(dest, include_windows_payloads=False):
     def tool(name):
         copy_file(RUNTIME / name, dest / "tools" / name)
@@ -81,8 +96,10 @@ def main():
         copy_file(binary / "gamel10n", programs / "GameL10n.Cli")
         install_resources(resources, args.game_components is not None)
         if mac:
+            icon = resources / "GameL10n.icns"
+            build_macos_icon(stage, icon)
             info = dict(CFBundleName="GameL10n", CFBundleIdentifier="io.github.shoaky009.GameL10n",
-                        CFBundleExecutable="GameL10n", CFBundlePackageType="APPL",
+                        CFBundleExecutable="GameL10n", CFBundlePackageType="APPL", CFBundleIconFile=icon.name,
                         CFBundleShortVersionString=version, CFBundleVersion=version,
                         NSHighResolutionCapable=True)
             (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
