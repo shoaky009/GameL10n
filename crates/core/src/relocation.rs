@@ -3,9 +3,9 @@ use crate::{
     Application, CoreError, ToolPaths,
     application::NATIVE_EXTRACTION_FILE,
     engine_tasks::{LATEST_PATCH_RESULT_FILE, PATCH_RESULT_SUFFIX},
-    patching::RUNTIME_TEST_FILENAME,
+    patching::{PATCHES_DIR, RUNTIME_TEST_FILENAME},
     projects::{
-        APP_LOCK_FILENAME, ENV_DATA_DIR, LOCATION_FILENAME, WindowsDirectoryKey,
+        APP_LOCK_FILENAME, ENV_DATA_DIR, GAMES_DIR, LOCATION_FILENAME, WindowsDirectoryKey,
         application_directory,
     },
 };
@@ -122,10 +122,7 @@ fn transfer(source: &Path, target: &Path) -> Result<(), CoreError> {
         )?;
         if let Some(value) = relocated_metadata(&input, &relative, source, target)? {
             let mut writer = BufWriter::new(temporary.as_file_mut());
-            let result = if relative
-                .replace('\\', "/")
-                .ends_with(&format!("/{NATIVE_EXTRACTION_FILE}"))
-            {
+            let result = if input.ends_with(NATIVE_EXTRACTION_FILE) {
                 serde_json::to_writer(&mut writer, &value)
             } else {
                 serde_json::to_writer_pretty(&mut writer, &value)
@@ -202,12 +199,16 @@ fn relocated_metadata(
     source: &Path,
     target: &Path,
 ) -> Result<Option<Value>, CoreError> {
+    // Game resources can have the same names as project records, even inside a patch.
     let relative = relative.replace('\\', "/");
-    let native = relative.ends_with(&format!("/{NATIVE_EXTRACTION_FILE}"));
-    let patch = relative.ends_with(&format!("/{LATEST_PATCH_RESULT_FILE}"))
-        || relative.ends_with(PATCH_RESULT_SUFFIX)
-        || relative.ends_with(&format!("/{RUNTIME_TEST_FILENAME}"));
-    if !native && !patch {
+    let Some((GAMES_DIR, project)) = relative.split_once('/') else {
+        return Ok(None);
+    };
+    let Some((_id, path)) = project.split_once('/') else {
+        return Ok(None);
+    };
+    let native = path == NATIVE_EXTRACTION_FILE;
+    if !native && !is_patch_record(path) {
         return Ok(None);
     }
     let mut value: Value = read_json(input)?;
@@ -218,11 +219,23 @@ fn relocated_metadata(
                 remap_field(adapter, field, source, target);
             }
         }
-    }
-    if patch {
+    } else {
         remap_field(&mut value, "patchDirectory", source, target);
     }
     Ok(Some(value))
+}
+
+fn is_patch_record(path: &str) -> bool {
+    if path == LATEST_PATCH_RESULT_FILE {
+        return true;
+    }
+    let Some((PATCHES_DIR, patch)) = path.split_once('/') else {
+        return false;
+    };
+    match patch.split_once('/') {
+        None => patch.ends_with(PATCH_RESULT_SUFFIX),
+        Some((_id, file)) => file == RUNTIME_TEST_FILENAME,
+    }
 }
 
 fn remap_field(value: &mut Value, key: &str, source: &Path, target: &Path) {
@@ -271,6 +284,47 @@ mod tests {
             fs::read(target.join("games/id/sources/hash/data.bin")).unwrap(),
             b"original"
         );
+    }
+
+    #[test]
+    fn transfer_remaps_patch_records_and_preserves_resources_with_matching_names() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("source");
+        let target = fixture.path().join("target");
+        let records = [
+            "games/id/latest-result.json",
+            "games/id/patches/build.result.json",
+            "games/id/patches/build/runtime-test.json",
+        ];
+        let patch = "games/id/patches/build";
+        let original = json!({"patchDirectory": source.join(patch)});
+        for path in records {
+            write_json(&source.join(path), &original).unwrap();
+        }
+        let resources = [
+            "games/id/patches/build/files/scene.result.json",
+            "games/id/patches/build/files/runtime-test.json",
+            "games/id/patches/build/files/latest-result.json",
+            "games/id/sources/hash/extraction/native.json",
+            "extensions/packages/engine/v1/scene.result.json",
+        ];
+        let bytes = b"{\"line\":\"translation\"}\n";
+        for path in resources {
+            let file = source.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, bytes).unwrap();
+        }
+
+        transfer(&source, &target).unwrap();
+        transfer(&source, &target).unwrap();
+        let moved = json!({"patchDirectory": target.join(patch)});
+        for path in records {
+            let record: Value = read_json(&target.join(path)).unwrap();
+            assert_eq!(record, moved, "{path}");
+        }
+        for path in resources {
+            assert_eq!(fs::read(target.join(path)).unwrap(), bytes, "{path}");
+        }
     }
 
     #[test]

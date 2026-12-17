@@ -358,6 +358,12 @@ impl Application {
             return Ok(GlobalSettings::default());
         }
         let mut value: Value = read_json(&path)?;
+        if !value.is_object() {
+            return Err(CoreError::InvalidData(format!(
+                "设置文件 {} 的顶层必须是 JSON 对象。",
+                path.display()
+            )));
+        }
         if value.get("apiConfiguration").is_none_or(Value::is_null) {
             let endpoint = value.get("endpoint").and_then(Value::as_str).unwrap_or("");
             let model = value.get("model").and_then(Value::as_str).unwrap_or("");
@@ -859,6 +865,24 @@ mod tests {
     fn old_settings_use_the_platform_isolation_default() {
         let settings: GlobalSettings = serde_json::from_value(json!({"schemaVersion":2})).unwrap();
         assert_eq!(settings.isolate_llm_execution, cfg!(windows));
+    }
+
+    #[tokio::test]
+    async fn non_object_settings_return_an_error_without_overwriting_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let app = Application::open(root.path().into(), &crate::ToolPaths::new("missing"))
+            .await
+            .unwrap();
+        let path = root.path().join(SETTINGS_FILENAME);
+        for input in ["[]", "true", "42", r#""text""#, "null"] {
+            fs::write(&path, input).unwrap();
+            assert!(matches!(
+                app.settings().await,
+                Err(CoreError::InvalidData(message)) if message.contains(SETTINGS_FILENAME)
+            ));
+            assert!(app.save_concurrency(3).await.is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), input);
+        }
     }
 
     #[test]
