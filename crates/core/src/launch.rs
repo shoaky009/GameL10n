@@ -984,7 +984,7 @@ mod tests {
             source_directory: game,
             resource_files: vec![],
             source_hashes: Default::default(),
-            extraction: gamel10n_engines::protocol::ExtractionResult { units: vec![], warnings: vec![] },
+            extraction: gamel10n_engines::protocol::ExtractionResult { units: vec![], warnings: vec![] }.into(),
             adapter: None,
             probe: Some(serde_json::from_value(serde_json::json!({
                 "engineId":"fixture", "adapterId":"fixture", "adapterVersion":"1", "description":"fixture",

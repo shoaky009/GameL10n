@@ -132,6 +132,8 @@ print(json.dumps(out,ensure_ascii=False))
             let partial = values("partial");
             assert_ne!(partial[0], "name");
             assert_eq!(partial[1], "name");
+            assert_ne!(partial[2], "dialogue");
+            assert_eq!(partial[3], "dialogue");
             let full = values("changed");
             assert_ne!(full[0], full[1]);
             assert_ne!(full[2], full[3]);
@@ -183,7 +185,7 @@ async fn unchanged_build_opt_in_preserves_translation_checks_and_original_bytes(
  if stage=='original':
   assert translations==({{}} if {accepts} else source), translations
  elif stage=='partial':
-  assert len(translations)==2 and translations.keys()<=source.keys(), translations
+  assert translations.keys()=={{'0','2'}}, translations
   assert all(v!=source[k] for k,v in translations.items()), translations
  else:
   assert stage=='changed' and translations.keys()==source.keys(), translations

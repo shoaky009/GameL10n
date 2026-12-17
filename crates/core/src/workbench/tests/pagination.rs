@@ -452,6 +452,38 @@ async fn filtered_pages_keep_extraction_order_across_edits_and_index_recovery() 
 }
 
 #[tokio::test]
+async fn paused_adaptation_releases_the_baseline_and_preview_but_keeps_committed_pages() {
+    let (_root, app, id, _) = fixture().await;
+    let task = app.begin(&id, crate::task_op::ADAPT, "适配").await.unwrap();
+    let baseline = app.cached_analysis(&id).await.unwrap().unwrap();
+    let mut preview = baseline.extraction().clone();
+    preview.units.truncate(1);
+    app.publish_translation_preview(&id, Arc::new(preview))
+        .await;
+    let (analysis, workbench) = app.workbench(&id).await.unwrap();
+    assert_eq!(analysis.extraction().units.len(), 1);
+    let old = Arc::downgrade(&baseline);
+    let live = Arc::downgrade(&analysis);
+    let rows = Arc::downgrade(&workbench);
+    drop((baseline, analysis, workbench));
+
+    task.cancel();
+    app.finish(&id, crate::task_op::ADAPT, Err("已暂停".into()))
+        .await
+        .unwrap();
+    assert!(old.upgrade().is_none());
+    assert!(live.upgrade().is_none());
+    assert!(rows.upgrade().is_none());
+    let page = app
+        .workbench_page(&id, &Default::default(), 1, 1)
+        .await
+        .unwrap();
+    assert_eq!(page.total, 3);
+    assert_eq!(page.rows[0].text.as_deref(), Some("再见"));
+    assert!(app.resident_analysis(&id).await.is_none());
+}
+
+#[tokio::test]
 async fn browsing_retains_only_the_current_project_pages() {
     let (root, app, id, units) = fixture().await;
     app.workbench_page(&id, &WorkbenchFilter::default(), 0, 1)

@@ -539,7 +539,8 @@ mod tests {
                         shared_text_group: None,
                     }],
                     warnings: vec![],
-                },
+                }
+                .into(),
                 adapter: None,
                 probe: None,
             },

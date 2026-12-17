@@ -63,6 +63,8 @@ impl FontGlyphFeedback {
 /// Files outside this map still resolve in the game directory unless explicitly excluded.
 #[derive(Clone, Debug, Default)]
 pub struct AdaptationInputs {
+    /// Optional shared storage for an identical fresh extraction. This supplies no proof of validity.
+    pub baseline_extraction: std::sync::Weak<crate::protocol::ExtractionResult>,
     /// Project target language used when checking a declared fixed output encoding.
     pub target_language: Option<String>,
     /// Language used for optional font coverage advice before translations exist.

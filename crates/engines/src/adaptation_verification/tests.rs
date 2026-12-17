@@ -751,6 +751,62 @@ async fn only_full_resource_verification_exposes_original_text_for_translation()
 }
 
 #[tokio::test]
+async fn revalidation_shares_only_identical_live_previews_and_still_checks_the_writer() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, request, workspace, mut state) = fixture(root.path());
+    if !service.tools.python().is_file() {
+        return;
+    }
+    let token = CancellationToken::new();
+    let entry = workspace.join("src/adapter.py");
+    let original = fs::read_to_string(&entry).unwrap();
+    let failed = original.replace("passed=True", "passed=False");
+    let edited = original.replace("context='stable'", "context='edited'");
+    let warning = edited.replace(
+        "enumerate(data)], warnings=[]",
+        "enumerate(data)], warnings=['updated']",
+    );
+    let mut previews = Vec::new();
+    for (code, passed) in [
+        (original, true),
+        (failed, false),
+        (edited, true),
+        (warning, true),
+    ] {
+        fs::write(&entry, code).unwrap();
+        resources::invalidate(&mut state);
+        let preview = std::sync::OnceLock::new();
+        let observe = |event: EngineProgress| {
+            if let Some(input) = event.translation_preview {
+                preview.set(input).unwrap();
+            }
+        };
+        let report = test_adapter(
+            &service,
+            &request,
+            &workspace,
+            &mut state,
+            &arguments(),
+            &token,
+            Some(&observe),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report["passed"], passed, "{report}");
+        assert_eq!(report["reused"], false, "{report}");
+        previews.push(preview.into_inner().unwrap());
+    }
+    assert!(Arc::ptr_eq(&previews[0], &previews[1]));
+    assert!(!Arc::ptr_eq(&previews[1], &previews[2]));
+    assert_eq!(previews[2].units[0].context, "edited");
+    assert!(!Arc::ptr_eq(&previews[2], &previews[3]));
+    assert_eq!(previews[3].warnings, ["updated"]);
+    resources::invalidate(&mut state);
+    drop(previews);
+    assert!(state.last_preview.upgrade().is_none());
+}
+
+#[tokio::test]
 async fn verification_retains_only_reports_after_success_failure_and_cancellation() {
     for case in 0..4 {
         let root = tempfile::tempdir().unwrap();

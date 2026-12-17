@@ -348,7 +348,7 @@ impl Application {
         result: Result<String, String>,
         log_source: LogSource,
     ) -> Result<(), CoreError> {
-        let project_guard = self.lock_project(id).await?;
+        let project_guard = Arc::new(self.lock_project(id).await?);
         let _lifecycle = self.project_lifecycle.lock().await;
         let (cancelled, patch_failure_unit_ids) = self
             .tasks
@@ -399,12 +399,18 @@ impl Application {
         if let Some(entry) = self.tasks.lock().await.get_mut(id) {
             entry.clear_preview(&self.events);
             entry.active = None;
+            entry.engine_progress = None;
+            entry.translation_progress = None;
             entry.state = state.clone();
             entry.reusable_terminal = persisted.is_ok();
             entry.summary = Some(summary.clone());
         }
         let _ = self.events.send(AppEvent::TaskChanged(state.clone()));
-        persisted?;
+        if let Err(error) = persisted {
+            drop(_lifecycle);
+            self.release_idle_workbench(id).await;
+            return Err(error);
+        }
         let summary_result = async {
             let mut project = self.store.get(id).await?;
             self.save_task_summary(&mut project, summary).await
@@ -417,7 +423,6 @@ impl Application {
             log_source
         };
         self.log_task_message_from(id, &state.message, source).await;
-        drop(project_guard);
         if matches!(
             operation,
             task_op::RECOGNIZE
@@ -436,10 +441,15 @@ impl Application {
             } else {
                 crate::library::LibraryRefresh::Workbench
             };
-            if let Err(error) = self.sync_project_library_state(id, refresh).await {
+            if let Err(error) = self
+                .refresh_library(id, Arc::clone(&project_guard), None, refresh)
+                .await
+            {
                 self.report_task_warning(id, &format!("任务已结束，项目库状态暂未刷新：{error}"));
             }
         }
+        self.release_idle_workbench(id).await;
+        drop(project_guard);
         if let Some(error) = detail_error {
             self.report_task_warning(
                 id,

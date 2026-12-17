@@ -118,10 +118,11 @@ pub enum AppEvent {
     },
 }
 
-/// One committed extraction file, cached in memory after its first load.
+/// One committed extraction file. The in-memory form shares its immutable
+/// extraction with a matching verification and any live translation preview.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StoredAnalysis {
+pub struct StoredAnalysis<T = ExtractionResult> {
     pub schema_version: u32,
     /// An ordinary candidate's extraction awaiting intelligent coverage confirmation.
     #[serde(default)]
@@ -131,7 +132,7 @@ pub struct StoredAnalysis {
     pub source_directory: PathBuf,
     pub resource_files: Vec<String>,
     pub source_hashes: BTreeMap<String, String>,
-    pub extraction: ExtractionResult,
+    pub extraction: T,
     #[serde(
         default,
         deserialize_with = "gamel10n_engines::discovery::read_reference"
@@ -143,6 +144,8 @@ pub struct StoredAnalysis {
     pub fixed_output_encoding: Option<FixedOutputEncoding>,
 }
 
+pub(crate) type ResidentAnalysis = StoredAnalysis<Arc<ExtractionResult>>;
+
 #[derive(Debug)]
 pub struct TextPage {
     pub total: usize,
@@ -152,7 +155,7 @@ pub struct TextPage {
 
 pub(crate) enum CachedAnalysis {
     Native {
-        data: Box<StoredAnalysis>,
+        data: Box<ResidentAnalysis>,
         stamp: crate::project_migrations::Stamp,
         markers: BTreeMap<String, bool>,
     },

@@ -245,7 +245,7 @@ async fn repair_feedback_keeps_the_tested_build_and_its_installation() {
     );
 }
 
-fn baseline_analysis(project: &Path) -> StoredAnalysis {
+fn baseline_analysis(project: &Path) -> crate::application::ResidentAnalysis {
     let source = project.join("sources/baseline");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("data.bin"), b"original").unwrap();
@@ -257,10 +257,10 @@ fn baseline_analysis(project: &Path) -> StoredAnalysis {
         source_directory: source,
         resource_files: vec!["data.bin".into()],
         source_hashes: BTreeMap::from([("data.bin".into(), hash_text("original"))]),
-        extraction: gamel10n_engines::protocol::ExtractionResult {
+        extraction: Arc::new(gamel10n_engines::protocol::ExtractionResult {
             units: vec![],
             warnings: vec![],
-        },
+        }),
         adapter: None,
         probe: None,
     }
@@ -312,7 +312,9 @@ async fn legacy_snapshot_restores_the_native_worker_adapter_id() {
         }),
     )
     .unwrap();
-    let cache = Arc::new(CachedAnalysis::Legacy(saved.extraction));
+    let cache = Arc::new(CachedAnalysis::Legacy(Arc::unwrap_or_clone(
+        saved.extraction,
+    )));
     let (adapter, _, files, hashes, probe) = app
         .build_source(&project.id, &cache, &CancellationToken::new())
         .await
@@ -356,6 +358,10 @@ fn adaptation_inputs_prefer_baseline_and_exclude_installed_additions_and_backups
         baseline.source_directory.join("data.bin")
     );
     assert_eq!(inputs.hashes["data.bin"], hash_text("original"));
+    assert!(Arc::ptr_eq(
+        &inputs.baseline_extraction.upgrade().unwrap(),
+        &baseline.extraction
+    ));
     assert_eq!(
         inputs.file(&game, "other.bin").unwrap(),
         game.join("other.bin.bak")
@@ -864,7 +870,7 @@ async fn repaired_legacy_extraction_keeps_its_source_and_translations_after_rest
                 "text.json".into(),
                 hash_file(&source.join("text.json")).unwrap(),
             )]),
-            extraction,
+            extraction: Arc::new(extraction),
             adapter: Some(crate::ExtractionAdapter::capture(&adapter).unwrap()),
             probe: Some(probe.clone()),
         },
@@ -2733,6 +2739,8 @@ async fn pending_coverage_survives_api_failure_and_cancellation_then_small_game_
     let row = app.workbench_row(&project.id, "0").await.unwrap();
     assert_eq!(row.text.as_deref(), Some("已校对译文"));
     assert!(row.reviewed);
+    assert!(app.resident_analysis(&project.id).await.is_none());
+    assert!(!app.workbenches.lock().await.contains_key(&project.id));
     assert!(
         EngineCatalog::open(app.data_directory())
             .unwrap()
@@ -2978,7 +2986,12 @@ async fn verified_extraction_skips_reparsing_but_changed_sources_use_normal_chec
     // A saved/reloaded report cannot supply an in-memory verification proof.
     let saved: VerificationResult = serde_json::from_value(json!(&verified)).unwrap();
     assert!(saved.verified_extraction.is_none());
+    let hashes = verified.resource_hashes;
     let proof = verified.verified_extraction.unwrap();
+    let live = Arc::clone(&proof)
+        .into_matching_shared_extraction(&app.engine_service().unwrap(), &adapter, &hashes, &probe)
+        .unwrap()
+        .unwrap();
     let calls = entry.with_file_name("calls.log");
     let before = fs::read_to_string(&calls).unwrap();
     app.extract_adapter(
@@ -2994,16 +3007,9 @@ async fn verified_extraction_skips_reparsing_but_changed_sources_use_normal_chec
     .await
     .unwrap();
     assert_eq!(fs::read_to_string(&calls).unwrap(), before);
-    assert_eq!(
-        app.cached_analysis(&project.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .extraction()
-            .units[0]
-            .source_text,
-        "one"
-    );
+    let committed = app.cached_analysis(&project.id).await.unwrap().unwrap();
+    assert_eq!(committed.extraction().units[0].source_text, "one");
+    assert!(Arc::ptr_eq(&live, &committed.native().unwrap().extraction));
 
     let mut changed_probe = probe.clone();
     changed_probe

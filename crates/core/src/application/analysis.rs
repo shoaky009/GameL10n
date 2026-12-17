@@ -2,7 +2,8 @@
 
 use super::{
     ANALYSIS_SCHEMA_REFERENCE, ANALYSIS_SCHEMA_SNAPSHOT, AppEvent, Application, CachedAnalysis,
-    MAX_CACHE_BYTES, MAX_CACHED_PROJECTS, NATIVE_EXTRACTION_FILE, StoredAnalysis, TextPage,
+    MAX_CACHE_BYTES, MAX_CACHED_PROJECTS, NATIVE_EXTRACTION_FILE, ResidentAnalysis, StoredAnalysis,
+    TextPage,
 };
 use crate::{
     CancellationToken, CoreError, GameProject, MAX_PAGE_SIZE, patching::PATCHES_DIR,
@@ -24,7 +25,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
-impl StoredAnalysis {
+impl<T> StoredAnalysis<T> {
     pub(crate) fn resolve_adapter(
         &self,
         data: &Path,
@@ -76,7 +77,7 @@ pub(crate) fn load_analysis(
     if path.is_file() {
         let stamp = crate::project_migrations::stamp(&path)?;
         let mut markers = BTreeMap::new();
-        let mut native: StoredAnalysis = read_json(&path)?;
+        let mut native: ResidentAnalysis = read_json(&path)?;
         if !matches!(
             native.schema_version,
             ANALYSIS_SCHEMA_SNAPSHOT | ANALYSIS_SCHEMA_REFERENCE
@@ -99,8 +100,7 @@ pub(crate) fn load_analysis(
                 exists
             });
             if !excluded.is_empty() {
-                native
-                    .extraction
+                Arc::make_mut(&mut native.extraction)
                     .units
                     .retain(|unit| !excluded.contains(&unit.resource_path));
                 if native.extraction.units.is_empty() {
@@ -135,7 +135,7 @@ impl CachedAnalysis {
         }
     }
 
-    pub(crate) fn native(&self) -> Result<&StoredAnalysis, CoreError> {
+    pub(crate) fn native(&self) -> Result<&ResidentAnalysis, CoreError> {
         match self {
             Self::Native { data, .. } => Ok(data),
             Self::Preview(_) => Err(CoreError::InvalidData(
@@ -186,12 +186,15 @@ impl AnalysisCache {
         Some(result)
     }
 
+    fn remove(&mut self, id: &str) -> Option<Arc<CachedAnalysis>> {
+        let position = self.entries.iter().position(|(key, _, _)| key == id)?;
+        let (_, analysis, bytes) = self.entries.remove(position)?;
+        self.retained_bytes -= bytes;
+        Some(analysis)
+    }
+
     fn insert(&mut self, id: &str, analysis: Arc<CachedAnalysis>) {
-        if let Some(position) = self.entries.iter().position(|(key, _, _)| key == id)
-            && let Some((_, _, bytes)) = self.entries.remove(position)
-        {
-            self.retained_bytes -= bytes;
-        }
+        self.remove(id);
         let bytes = analysis.retained_bytes();
         self.retained_bytes += bytes;
         self.entries.push_back((id.into(), analysis, bytes));
@@ -433,7 +436,7 @@ impl Application {
     pub(crate) async fn commit_analysis(
         &self,
         id: &str,
-        mut stored: StoredAnalysis,
+        mut stored: ResidentAnalysis,
     ) -> Result<(), CoreError> {
         let count = stored.extraction.units.len();
         let _project = self.lock_project(id).await?;
@@ -445,7 +448,9 @@ impl Application {
         if let Some(warning) = &encoding_warning
             && !stored.extraction.warnings.contains(warning)
         {
-            stored.extraction.warnings.push(warning.clone());
+            Arc::make_mut(&mut stored.extraction)
+                .warnings
+                .push(warning.clone());
         }
         let probe = stored.probe.as_ref();
         project.extra.remove("materialsCleanup");
@@ -508,15 +513,26 @@ impl Application {
         Ok(())
     }
 
-    pub(crate) async fn invalidate_project_cache(&self, id: &str) {
-        let mut cache = self.analysis.lock().await;
-        if let Some(position) = cache.entries.iter().position(|(key, _, _)| key == id)
-            && let Some((_, _, bytes)) = cache.entries.remove(position)
-        {
-            cache.retained_bytes -= bytes;
+    // Recognition and preview translation may finish in either order. The
+    // last task hands browsing back to the committed pages under the project lock.
+    pub(super) async fn release_idle_workbench(&self, id: &str) {
+        if !self.live_workbench(id).await {
+            self.release_full_workbench(id).await;
         }
-        drop(cache);
-        self.workbenches.lock().await.remove(id);
+    }
+
+    async fn release_full_workbench(&self, id: &str) {
+        // Exclude in-flight cache fills and drop the large values outside both locks.
+        let _released = {
+            let mut analyses = self.analysis.lock().await;
+            let mut workbenches = self.workbenches.lock().await;
+            self.workbench_revision.fetch_add(1, Ordering::Relaxed);
+            (analyses.remove(id), workbenches.remove(id))
+        };
+    }
+
+    pub(crate) async fn invalidate_project_cache(&self, id: &str) {
+        self.release_full_workbench(id).await;
         self.invalidate_paged_workbench(id);
         self.tasks.lock().await.remove(id);
         self.review_tasks().remove(id);

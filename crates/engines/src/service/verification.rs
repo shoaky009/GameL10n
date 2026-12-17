@@ -213,7 +213,7 @@ impl EngineService {
         coverage: &Value,
         expected_source_hashes: Option<&BTreeMap<String, String>>,
         probe: Option<&ProbeResult>,
-        preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
+        preview: Option<&mut VerificationPreview<'_>>,
         cancellation: &CancellationToken,
         progress: ProgressCallback<'_>,
     ) -> Result<VerificationResult, EngineError> {
@@ -254,7 +254,7 @@ impl EngineService {
         glyph_repair: Option<&glyph_repair::GlyphRepair>,
         failed_build_translations: Option<&BTreeMap<String, String>>,
         target_language: Option<&str>,
-        preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
+        preview: Option<&mut VerificationPreview<'_>>,
         cancellation: &CancellationToken,
         progress: ProgressCallback<'_>,
     ) -> Result<VerificationResult, EngineError> {
@@ -332,7 +332,7 @@ impl EngineService {
         coverage: &Value,
         expected_source_hashes: Option<&BTreeMap<String, String>>,
         probe: Option<&ProbeResult>,
-        preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
+        preview: Option<&mut VerificationPreview<'_>>,
         glyph_repair: Option<&glyph_repair::GlyphRepair>,
         failed_build_translations: Option<&BTreeMap<String, String>>,
         target_language: Option<&str>,
@@ -590,7 +590,7 @@ impl Verification<'_> {
         &mut self,
         baseline: impl IntoIterator<Item = &'a TranslationUnit>,
         coverage: &Value,
-        preview: Option<&(dyn Fn(Arc<ExtractionResult>) + Send + Sync)>,
+        preview: Option<&mut VerificationPreview<'_>>,
         full_build_only: bool,
     ) -> Result<Arc<ExtractionResult>, EngineError> {
         EngineService::report(
@@ -599,7 +599,13 @@ impl Verification<'_> {
             "正在检查文本身份与已有译文可复用性。",
         );
         let (extracted, request) = self.extract_initial().await?;
-        let extracted = Arc::new(extracted);
+        // Share storage only after a fresh extraction, including order and warnings.
+        // The new writer must still pass every check against the current resources.
+        let extracted = preview
+            .as_ref()
+            .and_then(|preview| preview.previous.upgrade())
+            .filter(|previous| **previous == extracted)
+            .unwrap_or_else(|| Arc::new(extracted));
         let units = extracted.units.as_slice();
         self.check_extraction(units, coverage, baseline)?;
         let groups = SharedTextGroups::new(units)
@@ -646,14 +652,17 @@ impl Verification<'_> {
         }
         self.enter("repeated-extraction");
         self.check_repeat(units, &request).await?;
-        if let Some(publish) = preview {
-            publish(Arc::clone(&extracted));
+        if let Some(preview) = preview {
+            preview.previous = Arc::downgrade(&extracted);
+            (preview.publish)(Arc::clone(&extracted));
         }
-        let mut changed = BTreeMap::new();
         for stage in RoundtripStage::ALL {
             self.enter(stage.build_phase());
-            let mut translations =
-                roundtrip_translations(stage, self.probe, units, &groups, &mut changed)?;
+            let mut translations = match stage {
+                RoundtripStage::Original => original_roundtrip_translations(self.probe, units),
+                RoundtripStage::Partial => partial_roundtrip_translations(units, &groups)?,
+                RoundtripStage::Full => full_roundtrip_translations(units, &groups)?,
+            };
             include_glyph_translations(
                 &mut translations,
                 self.glyph_repair
@@ -757,6 +766,9 @@ impl Verification<'_> {
             .await?
             .extraction
             .ok_or_else(|| EngineError::Protocol("重复提取缺少结果。".into()))?;
+        if repeated.units == units {
+            return Ok(());
+        }
         let repeated: BTreeMap<_, _> = repeated
             .units
             .iter()
@@ -960,6 +972,7 @@ impl Verification<'_> {
         } else {
             None
         };
+        drop(reextracted);
         let validation = self
             .service
             .execute_with_hashes(
@@ -1170,6 +1183,12 @@ fn prepare_replay(
     Ok((stage, actual))
 }
 
+fn no_editable_text() -> EngineError {
+    EngineError::Rejected(
+        "所有提取文本均为保护标记或空白，无法生成有效测试译文；请提取可见文字。".into(),
+    )
+}
+
 fn full_roundtrip_translations(
     units: &[TranslationUnit],
     groups: &SharedTextGroups<'_>,
@@ -1186,9 +1205,7 @@ fn full_roundtrip_translations(
         })
         .collect();
     if !has_edit {
-        return Err(EngineError::Rejected(
-            "所有提取文本均为保护标记或空白，无法生成有效测试译文；请提取可见文字。".into(),
-        ));
+        return Err(no_editable_text());
     }
     groups
         .expand_translations(&mut translations)
@@ -1209,44 +1226,29 @@ fn original_roundtrip_translations(
         .collect()
 }
 
-fn roundtrip_translations(
-    stage: RoundtripStage,
-    probe: Option<&ProbeResult>,
+fn partial_roundtrip_translations(
     units: &[TranslationUnit],
     groups: &SharedTextGroups<'_>,
-    changed: &mut BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>, EngineError> {
-    Ok(match stage {
-        RoundtripStage::Original => original_roundtrip_translations(probe, units),
-        RoundtripStage::Partial => {
-            *changed = full_roundtrip_translations(units, groups)?;
-            let mutable: Vec<_> = units
-                .iter()
-                .enumerate()
-                .filter(|(index, unit)| {
-                    groups.canonical_index(*index) == *index
-                        && changed[&unit.id] != unit.source_text
-                })
-                .collect();
-            let mut partial = BTreeMap::new();
-            if let Some(&(index, unit)) = mutable.first() {
-                partial.insert(
-                    unit.id.clone(),
-                    gamel10n_translation::text::verification_text(unit, index, true),
-                );
-            }
-            if mutable.len() > 3 {
-                let (index, unit) = mutable[mutable.len() / 2];
-                partial.insert(
-                    unit.id.clone(),
-                    gamel10n_translation::text::verification_text(unit, index, true),
-                );
-            }
-            groups
-                .expand_translations(&mut partial)
-                .map_err(|error| EngineError::Rejected(error.to_string()))?;
-            partial
-        }
-        RoundtripStage::Full => std::mem::take(changed),
-    })
+    use gamel10n_translation::text::verification_text;
+
+    // Keep only candidate indices during the partial build and its readback.
+    let editable: Vec<_> = (0..units.len())
+        .filter(|&index| {
+            let unit = &units[index];
+            groups.canonical_index(index) == index
+                && verification_text(unit, index, false) != unit.source_text
+        })
+        .collect();
+    let first = *editable.first().ok_or_else(no_editable_text)?;
+    let middle = (editable.len() > 3).then(|| editable[editable.len() / 2]);
+    let mut partial = BTreeMap::new();
+    for index in std::iter::once(first).chain(middle) {
+        let unit = &units[index];
+        partial.insert(unit.id.clone(), verification_text(unit, index, true));
+    }
+    groups
+        .expand_translations(&mut partial)
+        .map_err(|error| EngineError::Rejected(error.to_string()))?;
+    Ok(partial)
 }

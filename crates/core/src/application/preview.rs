@@ -341,6 +341,7 @@ impl Application {
                 })
             }
         };
+        self.release_idle_workbench(id).await;
         self.log_task_message(id, &message).await;
         drop(project);
         if let Err(error) = self.clean_replaced_adapters().await {

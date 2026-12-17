@@ -10,7 +10,7 @@ publish.workspace = true
 gamel10n-translation.workspace = true
 gamel10n-engines.workspace = true
 uuid.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true

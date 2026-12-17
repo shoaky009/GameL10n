@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::{
     CoreError,
-    application::{NATIVE_EXTRACTION_FILE, StoredAnalysis},
+    application::{NATIVE_EXTRACTION_FILE, ResidentAnalysis},
     settings::project_settings_keys::{INDEXED_API_SETTINGS, RECOGNITION_GOAL},
     task_op,
 };
@@ -176,7 +176,7 @@ struct ProjectFile {
 struct ExtractionFile<'a> {
     extraction_commit_id: Uuid,
     #[serde(flatten)]
-    analysis: &'a StoredAnalysis,
+    analysis: &'a ResidentAnalysis,
 }
 
 fn read_project(path: &Path, repair: bool) -> Result<GameProject, FileError> {
@@ -331,8 +331,8 @@ impl ProjectStore {
         &self,
         previous: GameProject,
         project: &GameProject,
-        stored: StoredAnalysis,
-    ) -> Result<StoredAnalysis, CoreError> {
+        stored: ResidentAnalysis,
+    ) -> Result<ResidentAnalysis, CoreError> {
         self.ensure_writable().await?;
         let directory = self.directory(&project.id)?;
         let root = self.root.clone();
@@ -804,7 +804,7 @@ mod tests {
             next.extra.insert("adapterVersion".into(), json!("2"));
             let directory = store.directory(&previous.id).unwrap();
             let native = directory.join(NATIVE_EXTRACTION_FILE);
-            let stored = StoredAnalysis {
+            let stored = ResidentAnalysis {
                 schema_version: crate::application::ANALYSIS_SCHEMA_REFERENCE,
                 coverage_pending: false,
                 format: "fixture".into(),
@@ -820,7 +820,8 @@ mod tests {
                         .unwrap(),
                     ],
                     warnings: vec![],
-                },
+                }
+                .into(),
                 adapter: None,
                 probe: None,
                 fixed_output_encoding: None,
@@ -850,7 +851,7 @@ mod tests {
                 expected.extra["analysis"]
             );
             assert_eq!(reopened.get(&next.id).await.unwrap().extra, expected.extra);
-            let extraction: StoredAnalysis = read_json(&native).unwrap();
+            let extraction: crate::StoredAnalysis = read_json(&native).unwrap();
             assert_eq!(
                 extraction.extraction.units.len(),
                 expected.extra["analysis"]["unitCount"]

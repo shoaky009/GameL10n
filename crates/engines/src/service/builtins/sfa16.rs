@@ -50,7 +50,12 @@ fn prepare<'a>(
 
 static POLICY: VerificationPolicy = VerificationPolicy {
     // Re-extracted IDs depend on the decoded text and speaker in this adapter.
-    unit_key: |unit| format!("{}\n{}\n{}", unit.resource_path, unit.locator, unit.kind),
+    unit_key: |unit| {
+        Cow::Owned(format!(
+            "{}\n{}\n{}",
+            unit.resource_path, unit.locator, unit.kind
+        ))
+    },
     expected_text: |text, changed| {
         if changed {
             Cow::Owned(text.replace('・', "·").replace('♪', "～"))

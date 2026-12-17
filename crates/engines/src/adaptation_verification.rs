@@ -952,7 +952,12 @@ impl AdapterTest<'_, '_> {
                 )
                 .await?
         } else {
-            self.service
+            let mut preview = crate::service::VerificationPreview {
+                previous: state.last_preview.clone(),
+                publish: &publish_preview,
+            };
+            let result = self
+                .service
                 .verify_with_coverage_cleanup(
                     &self.package.handle,
                     source.directory(),
@@ -966,11 +971,13 @@ impl AdapterTest<'_, '_> {
                     failed_build_translations.as_deref(),
                     self.request.inputs.target_language.as_deref(),
                     (self.scope.trial.is_none() && complete && self.callback.is_some())
-                        .then_some(&publish_preview),
+                        .then_some(&mut preview),
                     self.cancellation,
                     Some(&forward),
                 )
-                .await?
+                .await?;
+            state.last_preview = preview.previous;
+            result
         };
         self.verification_ms = started.elapsed().as_millis();
         self.cacheable &= result.cacheable;

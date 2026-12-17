@@ -2,8 +2,8 @@
 
 use super::SOURCES_DIR;
 use crate::{
-    Application, CancellationToken, CoreError, StoredAnalysis,
-    application::{ANALYSIS_SCHEMA_REFERENCE, CachedAnalysis, resolve_relative},
+    Application, CancellationToken, CoreError,
+    application::{ANALYSIS_SCHEMA_REFERENCE, CachedAnalysis, ResidentAnalysis, resolve_relative},
     catalog::{EXTENSIONS_DIR, PACKAGES_DIR},
     logs::FileProgress,
     patching::PatchInstaller,
@@ -167,11 +167,14 @@ impl Application {
 pub(super) fn adaptation_inputs(
     project: &Path,
     game: &Path,
-    baseline: Option<&StoredAnalysis>,
+    baseline: Option<&ResidentAnalysis>,
     cancellation: &CancellationToken,
     progress: Option<FileProgress>,
 ) -> Result<AdaptationInputs, CoreError> {
-    let inputs = source_inputs(project, game, baseline, cancellation, progress)?;
+    let mut inputs = source_inputs(project, game, baseline, cancellation, progress)?;
+    if let Some(analysis) = baseline {
+        inputs.baseline_extraction = Arc::downgrade(&analysis.extraction);
+    }
     for (relative, expected) in baseline
         .into_iter()
         .flat_map(|baseline| &baseline.source_hashes)
@@ -192,7 +195,7 @@ pub(super) fn adaptation_inputs(
 pub(crate) fn source_inputs(
     project: &Path,
     game: &Path,
-    baseline: Option<&StoredAnalysis>,
+    baseline: Option<&ResidentAnalysis>,
     cancellation: &CancellationToken,
     progress: Option<FileProgress>,
 ) -> Result<AdaptationInputs, CoreError> {

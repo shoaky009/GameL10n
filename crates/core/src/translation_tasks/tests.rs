@@ -312,9 +312,9 @@ async fn preview_translation_resumes_its_original_input_and_preserves_recognitio
     use gamel10n_translation::storage::memory_key;
     let (root, app, id, _) = trial_fixture().await;
     let directory = app.project_directory(&id).unwrap();
-    let mut final_analysis: crate::StoredAnalysis =
+    let mut final_analysis: crate::application::ResidentAnalysis =
         read_json(&directory.join("extraction/native.json")).unwrap();
-    let mut early = final_analysis.extraction.clone();
+    let mut early = (*final_analysis.extraction).clone();
     let mut extra = early.units[1].clone();
     extra.id = "early-only".into();
     early.units.push(extra);
@@ -376,11 +376,12 @@ async fn preview_translation_resumes_its_original_input_and_preserves_recognitio
     assert!(!recognition.is_cancelled());
     drop(permit);
 
-    final_analysis.extraction.units[1].context = "another scene".into();
-    let mut added = final_analysis.extraction.units[1].clone();
+    let units = &mut Arc::make_mut(&mut final_analysis.extraction).units;
+    units[1].context = "another scene".into();
+    let mut added = units[1].clone();
     added.id = "later-only".into();
     added.source_text = "More".into();
-    final_analysis.extraction.units.push(added);
+    units.push(added);
     app.commit_analysis(&id, final_analysis).await.unwrap();
     app.finish(&id, "adapt", Ok("识别完成。".into()))
         .await
@@ -446,7 +447,7 @@ async fn recognition_can_commit_while_a_preview_request_is_in_flight() {
     profile.endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     app.save_api_profile(profile, None, false).await.unwrap();
 
-    let mut analysis: crate::StoredAnalysis = read_json(
+    let mut analysis: crate::application::ResidentAnalysis = read_json(
         &app.project_directory(&id)
             .unwrap()
             .join("extraction/native.json"),
@@ -454,9 +455,9 @@ async fn recognition_can_commit_while_a_preview_request_is_in_flight() {
     .unwrap();
     let mut same = analysis.extraction.units[1].clone();
     same.id = "same-input".into();
-    analysis.extraction.units.push(same);
+    Arc::make_mut(&mut analysis.extraction).units.push(same);
     let _task = app.begin(&id, "adapt", "识别资源").await.unwrap();
-    app.publish_translation_preview(&id, Arc::new(analysis.extraction.clone()))
+    app.publish_translation_preview(&id, Arc::clone(&analysis.extraction))
         .await;
 
     let host = app.clone();
@@ -469,12 +470,13 @@ async fn recognition_can_commit_while_a_preview_request_is_in_flight() {
         .unwrap();
     let mut request = [0; 4096];
     assert!(connection.read(&mut request).await.unwrap() > 0);
-    analysis.extraction.units[1].context = "another scene".into();
+    Arc::make_mut(&mut analysis.extraction).units[1].context = "another scene".into();
     app.commit_analysis(&id, analysis).await.unwrap();
     app.finish(&id, "adapt", Ok("识别完成。".into()))
         .await
         .unwrap();
     assert_eq!(app.task_state(&id).await.unwrap().operation, "translate");
+    assert!(app.resident_analysis(&id).await.is_some());
     assert!(matches!(
         app.begin(&id, "build", "生成补丁").await,
         Err(CoreError::ProjectBusy)
@@ -497,6 +499,8 @@ async fn recognition_can_commit_while_a_preview_request_is_in_flight() {
         .unwrap()
         .unwrap();
     assert_eq!((result.completed, result.failed), (3, 0));
+    assert!(app.resident_analysis(&id).await.is_none());
+    assert!(!app.workbenches.lock().await.contains_key(&id));
     assert_eq!(
         app.workbench_row(&id, "same-input")
             .await

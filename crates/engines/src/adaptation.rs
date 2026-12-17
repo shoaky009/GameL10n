@@ -434,6 +434,8 @@ pub(crate) struct Session {
     history_file: PathBuf,
     bindings: resources::ResourceBindings,
     coverage_retry: Option<verification::PreviousVerification>,
+    // A source edit invalidates verification, but a live workbench may still hold its preview.
+    last_preview: std::sync::Weak<crate::protocol::ExtractionResult>,
     sample_checks: automatic::SampleCheckMetrics,
     preparation_skips: Vec<Value>,
     reported_knowledge: BTreeSet<(String, String)>,
@@ -846,6 +848,7 @@ impl EngineService {
         }
         normalize_messages(&mut state.messages);
         flow::recover(&mut state, request, provider.identity(), blocker_reply)?;
+        state.last_preview = request.inputs.baseline_extraction.clone();
         // Older sessions first saved model messages after automatic preparation completed.
         let prepared_for_model = request.resume_session
             && session_store::has_history(&state)

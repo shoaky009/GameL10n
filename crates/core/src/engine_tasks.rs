@@ -1021,7 +1021,9 @@ impl Application {
         }
         let service = self.engine_service()?;
         let verified = verified_extraction
-            .map(|verified| verified.into_matching_extraction(&service, &adapter, &hashes, &probe))
+            .map(|verified| {
+                verified.into_matching_shared_extraction(&service, &adapter, &hashes, &probe)
+            })
             .transpose()?
             .flatten();
         let mut extraction = if let Some(extraction) = verified {
@@ -1040,10 +1042,13 @@ impl Application {
                     cancellation,
                 )
                 .await?
+                .into()
         };
         for warning in &probe.warnings {
             if !extraction.warnings.contains(warning) {
-                extraction.warnings.push(warning.clone());
+                Arc::make_mut(&mut extraction)
+                    .warnings
+                    .push(warning.clone());
             }
         }
         let count = extraction.units.len();

@@ -175,7 +175,7 @@ impl ProbeResult {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtractionResult {
     pub units: Vec<TranslationUnit>,

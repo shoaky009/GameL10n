@@ -92,6 +92,11 @@ pub(crate) struct ResolvedToolPaths {
 
 pub type ProgressCallback<'a> = Option<&'a (dyn Fn(EngineProgress) + Send + Sync)>;
 
+pub(crate) struct VerificationPreview<'a> {
+    pub previous: std::sync::Weak<ExtractionResult>,
+    pub publish: &'a (dyn Fn(Arc<ExtractionResult>) + Send + Sync),
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineProgress {
@@ -267,6 +272,19 @@ impl VerifiedExtraction {
         resource_hashes: &BTreeMap<String, String>,
         probe: &ProbeResult,
     ) -> Result<Option<ExtractionResult>, EngineError> {
+        Ok(self
+            .into_matching_shared_extraction(service, adapter, resource_hashes, probe)?
+            .map(Arc::unwrap_or_clone))
+    }
+
+    /// Checks the same input fingerprint and keeps the live preview's shared text storage.
+    pub fn into_matching_shared_extraction(
+        self: Arc<Self>,
+        service: &EngineService,
+        adapter: &AdapterHandle,
+        resource_hashes: &BTreeMap<String, String>,
+        probe: &ProbeResult,
+    ) -> Result<Option<Arc<ExtractionResult>>, EngineError> {
         if !self.matches(
             service,
             adapter,
@@ -276,9 +294,7 @@ impl VerifiedExtraction {
         )? {
             return Ok(None);
         }
-        Ok(Some(Arc::unwrap_or_clone(
-            Arc::unwrap_or_clone(self).extraction,
-        )))
+        Ok(Some(Arc::unwrap_or_clone(self).extraction))
     }
 }
 
