@@ -30,6 +30,70 @@ fn service(shared: PathBuf) -> EngineService {
 }
 
 #[tokio::test]
+async fn file_readback_preserves_the_same_verdict_and_diagnostics_as_stdout() {
+    let fixture = tempfile::tempdir().unwrap();
+    let service = service(fixture.path().join("shared"));
+    let game = fixture.path().join("source");
+    fs::create_dir(&game).unwrap();
+    let before = r#"["one","two","three","four"]"#;
+    fs::write(game.join("text.json"), before).unwrap();
+    for (change, passed) in [
+        ("pass", true),
+        ("units[-1], units[-2] = units[-2], units[-1]", true),
+        ("units[-1]['context'] = 'another context'", true),
+        ("units.pop()", false),
+        ("units.append(dict(units[-1], id='extra'))", false),
+        ("units[-1]['sourceText'] = 'wrong'", false),
+        ("units[-1]['sourceText'] = '  '", false),
+        ("units[-1]['id'] = units[-2]['id']", false),
+        ("units[-1]['protectedTokens'] = ['<missing>']", false),
+        ("units[-1]['speaker'] = 'different'", false),
+    ] {
+        let mut outcomes = Vec::new();
+        for output in [
+            "print(payload)",
+            "Path(r['responseFile']).write_text(payload, encoding='utf8')",
+        ] {
+            let run = tempfile::tempdir_in(fixture.path()).unwrap();
+            let entry = run.path().join("adapter.py");
+            let script = ADAPTER.replace(
+                "print(json.dumps(out,ensure_ascii=False))",
+                &format!(
+                    r#"if op == 'extract' and root.name != 'source':
+ units = out['extraction']['units']
+ {change}
+payload = json.dumps(out, ensure_ascii=False)
+{output}"#
+                ),
+            );
+            fs::write(&entry, script).unwrap();
+            let adapter = AdapterHandle::Python {
+                entry,
+                package_directory: None,
+                id: "fixture".into(),
+                version: "1".into(),
+            };
+            let result = service
+                .verify(
+                    &adapter,
+                    &game,
+                    &["text.json".into()],
+                    &run.path().join("verify"),
+                    &[],
+                    &CancellationToken::new(),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.passed, passed, "{change}, {output}: {result:?}");
+            outcomes.push((result.issues, result.diagnostics));
+        }
+        assert_eq!(outcomes[0], outcomes[1], "{change}");
+    }
+    assert_eq!(fs::read(game.join("text.json")).unwrap(), before.as_bytes());
+}
+
+#[tokio::test]
 async fn roundtrip_verification_respects_shared_text_fields() {
     let fixture = tempfile::tempdir().unwrap();
     let service = service(fixture.path().join("shared"));
@@ -576,12 +640,18 @@ if op=='probe':"#)
   (target/'text.json').write_text('[]',encoding='utf8')
  out['validation']={'passed':True,'issues':[],'runtimeStatus':'not-tested'}"#,
         );
-    for corrupt_output in [false, true] {
-        let case = fixture.path().join(if corrupt_output {
-            "mutating-validator"
-        } else {
-            "readonly-validator"
-        });
+    // Even an exact file readback must supply the full translated list to
+    // validators that requested it.
+    let file_script = script.replace(
+        "print(json.dumps(out,ensure_ascii=False))",
+        "Path(r['responseFile']).write_text(json.dumps(out,ensure_ascii=False),encoding='utf8')",
+    );
+    for (name, script, corrupt_output) in [
+        ("readonly-validator", &script, false),
+        ("mutating-validator", &script, true),
+        ("file-validator", &file_script, false),
+    ] {
+        let case = fixture.path().join(name);
         let game = case.join("game");
         fs::create_dir_all(&game).expect("fixture");
         fs::write(game.join("text.json"), r#"["one","two","three","four"]"#).expect("fixture");

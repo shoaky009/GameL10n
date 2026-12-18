@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     launch_companions,
     protocol::{BuildResult, OP_BUILD, VALIDATION_CONTEXT_VERSION},
+    python::readback::{ExpectedExtraction, Extracted},
 };
 use gamel10n_translation::SharedTextGroups;
 
@@ -173,7 +174,7 @@ impl EngineService {
             issue: None,
             cleanup_stage_outputs: false,
         };
-        let (extraction, _) = run.extract_initial().await?;
+        let (extraction, _) = run.extract_initial(None).await?;
         gamel10n_translation::validate_units(&extraction.units).map_err(|error| {
             EngineError::Incompatible {
                 stage: STAGE_EXTRACTION,
@@ -183,7 +184,7 @@ impl EngineService {
         let stage = RoundtripStage::Original;
         run.enter(stage.build_phase());
         let translations = original_roundtrip_translations(Some(probe), &extraction.units);
-        run.roundtrip(stage, &extraction.units, Arc::new(translations))
+        run.roundtrip(stage, &extraction, Arc::new(translations))
             .await?;
 
         let source = source.to_path_buf();
@@ -196,7 +197,7 @@ impl EngineService {
                 "适配器修改了原始资源；操作未被接受。".into(),
             ));
         }
-        Ok(extraction)
+        Ok(Arc::unwrap_or_clone(extraction))
     }
 
     #[expect(
@@ -556,7 +557,8 @@ impl Verification<'_> {
 
     async fn extract_initial(
         &mut self,
-    ) -> Result<(ExtractionResult, AdapterRequest), EngineError> {
+        preview: Option<&VerificationPreview<'_>>,
+    ) -> Result<(Arc<ExtractionResult>, AdapterRequest), EngineError> {
         let mut request = AdapterRequest::new(OP_EXTRACT, self.source_directory);
         request.resource_files = Some(self.resources.to_vec());
         if let Some(probe) = self.probe {
@@ -564,25 +566,39 @@ impl Verification<'_> {
         }
         let response = self
             .service
-            .execute_with_hashes(
+            .execute_checked(
                 self.adapter,
                 &request,
                 Some(self.before),
                 None,
+                preview
+                    .and_then(|p| p.previous.upgrade())
+                    .map(ExpectedExtraction::original),
                 self.cancellation,
             )
             .await?;
         self.result.accepts_validation_context = builtins::checks_resource_scope(self.adapter)
-            && response.validation_context_version == Some(VALIDATION_CONTEXT_VERSION);
-        let mut extracted = response
+            && response.header.validation_context_version == Some(VALIDATION_CONTEXT_VERSION);
+        let extracted = response
             .extraction
             .ok_or_else(|| EngineError::Incompatible {
                 stage: STAGE_EXTRACTION,
                 message: "适配器未返回提取结果。".into(),
             })?;
-        extracted
-            .units
-            .retain(|unit| !unit.source_text.trim().is_empty());
+        // Sharing requires a fresh extraction with identical order and warnings,
+        // including for adapters that return the response via stdout.
+        let extracted = match extracted {
+            Extracted::Matched(expected) => expected.original,
+            Extracted::Full(mut result) => {
+                result
+                    .units
+                    .retain(|unit| !unit.source_text.trim().is_empty());
+                preview
+                    .and_then(|p| p.previous.upgrade())
+                    .filter(|previous| **previous == result)
+                    .unwrap_or_else(|| Arc::new(result))
+            }
+        };
         Ok((extracted, request))
     }
 
@@ -598,14 +614,7 @@ impl Verification<'_> {
             "验收文本提取",
             "正在检查文本身份与已有译文可复用性。",
         );
-        let (extracted, request) = self.extract_initial().await?;
-        // Share storage only after a fresh extraction, including order and warnings.
-        // The new writer must still pass every check against the current resources.
-        let extracted = preview
-            .as_ref()
-            .and_then(|preview| preview.previous.upgrade())
-            .filter(|previous| **previous == extracted)
-            .unwrap_or_else(|| Arc::new(extracted));
+        let (extracted, request) = self.extract_initial(preview.as_deref()).await?;
         let units = extracted.units.as_slice();
         self.check_extraction(units, coverage, baseline)?;
         let groups = SharedTextGroups::new(units)
@@ -651,7 +660,7 @@ impl Verification<'_> {
             return Ok(extracted);
         }
         self.enter("repeated-extraction");
-        self.check_repeat(units, &request).await?;
+        self.check_repeat(&extracted, &request).await?;
         if let Some(preview) = preview {
             preview.previous = Arc::downgrade(&extracted);
             (preview.publish)(Arc::clone(&extracted));
@@ -681,7 +690,8 @@ impl Verification<'_> {
                     format!("正在复测失败补丁中的 {} 条真实译文。", translations.len()),
                 );
             }
-            self.roundtrip(stage, units, Arc::new(translations)).await?;
+            self.roundtrip(stage, &extracted, Arc::new(translations))
+                .await?;
             if self.replay_stage == Some(stage) {
                 self.result.diagnostics.push(format!(
                     "已通过失败补丁的 {} 条真实译文回填与回读验收。",
@@ -751,21 +761,26 @@ impl Verification<'_> {
 
     async fn check_repeat(
         &mut self,
-        units: &[TranslationUnit],
+        original: &Arc<ExtractionResult>,
         request: &AdapterRequest,
     ) -> Result<(), EngineError> {
-        let repeated = self
+        let Extracted::Full(repeated) = self
             .service
-            .execute_with_hashes(
+            .execute_checked(
                 self.adapter,
                 request,
                 Some(self.before),
                 None,
+                Some(ExpectedExtraction::original(Arc::clone(original))),
                 self.cancellation,
             )
             .await?
             .extraction
-            .ok_or_else(|| EngineError::Protocol("重复提取缺少结果。".into()))?;
+            .ok_or_else(|| EngineError::Protocol("重复提取缺少结果。".into()))?
+        else {
+            return Ok(());
+        };
+        let units = original.units.as_slice();
         if repeated.units == units {
             return Ok(());
         }
@@ -870,9 +885,10 @@ impl Verification<'_> {
     async fn roundtrip(
         &mut self,
         stage: RoundtripStage,
-        units: &[TranslationUnit],
+        original: &Arc<ExtractionResult>,
         translations: Arc<BTreeMap<String, String>>,
     ) -> Result<(), EngineError> {
+        let units = original.units.as_slice();
         EngineService::report(
             self.progress,
             "验收资源回填",
@@ -922,9 +938,17 @@ impl Verification<'_> {
         let output_hashes = (self.result.accepts_validation_context || overlay)
             .then(|| directory_hashes(&output))
             .transpose()?;
+        // Only the default Python policy compares literal IDs and translated
+        // text. Context-aware validators need the complete actual output list.
+        let expected = (matches!(self.adapter, AdapterHandle::Python { .. })
+            && !self.result.accepts_validation_context)
+            .then(|| ExpectedExtraction {
+                original: Arc::clone(original),
+                translations: Some(Arc::clone(&translations)),
+            });
         let reextracted = self
             .service
-            .execute_with_hashes(
+            .execute_checked(
                 self.adapter,
                 &extract,
                 if overlay {
@@ -937,17 +961,22 @@ impl Verification<'_> {
                 } else {
                     None
                 },
+                expected,
                 self.cancellation,
             )
             .await?
             .extraction
             .ok_or_else(|| stage.missing_result("缺少回填后的提取结果。"))?;
-        self.check_reextraction(stage, units, &translations, &reextracted, overlay)?;
+        if let Extracted::Full(actual) = &reextracted {
+            self.check_reextraction(stage, units, &translations, actual, overlay)?;
+        }
         self.enter(stage.validate_phase());
         let mut validate = build;
         validate.operation = OP_VALIDATE.into();
         built.set_output_context(&mut validate);
-        let validation_context = if self.result.accepts_validation_context {
+        let validation_context = if self.result.accepts_validation_context
+            && let Extracted::Full(actual) = &reextracted
+        {
             let temporary = tempfile::Builder::new()
                 .prefix("validation-context-")
                 .tempdir_in(self.directory)?;
@@ -961,7 +990,7 @@ impl Verification<'_> {
                     resource_files: self.resources,
                     output_files: &built.files,
                     original_units: units,
-                    output_units: &reextracted.units,
+                    output_units: &actual.units,
                 },
             )
             .map_err(|error| EngineError::Protocol(error.to_string()))?;

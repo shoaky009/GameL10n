@@ -21,6 +21,7 @@ use crate::{EngineError, protocol::PROTOCOL_VERSION};
 const DEFAULT_PROCESS_TIMEOUT: Duration = Duration::from_secs(300);
 const ISOLATION_SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
+type ResponseReader = std::io::Take<BufReader<std::fs::File>>;
 const DEFAULT_STDERR_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_STDERR_DIAGNOSTIC_CHARS: usize = 4000;
 const WINDOWS_ABNORMAL_EXIT_MIN: u32 = 0x8000_0000;
@@ -249,9 +250,11 @@ impl ToolProcess {
         request: &Req,
         cancellation: &CancellationToken,
     ) -> Result<Res, EngineError> {
-        self.execute_with_stderr(request, cancellation)
-            .await
-            .map(|(response, _)| response)
+        self.execute_with_stderr(request, cancellation, |reader| {
+            serde_json::from_reader(reader)
+        })
+        .await
+        .map(|(response, _)| response)
     }
 
     pub(crate) async fn execute_with_stderr<
@@ -261,6 +264,7 @@ impl ToolProcess {
         &self,
         request: &Req,
         cancellation: &CancellationToken,
+        decode_file: impl FnOnce(&mut ResponseReader) -> serde_json::Result<Res> + Send + 'static,
     ) -> Result<(Res, Vec<u8>), EngineError> {
         if cancellation.is_cancelled() {
             return Err(EngineError::Cancelled);
@@ -392,7 +396,11 @@ impl ToolProcess {
                     )));
                 }
                 if preserve_failure_response
-                    && let Some(value) = read_response::<serde_json::Value>(response_file).await?
+                    && let Some(value) =
+                        read_response::<serde_json::Value>(response_file, |reader| {
+                            serde_json::from_reader(reader)
+                        })
+                        .await?
                     && value.get("success").and_then(serde_json::Value::as_bool) == Some(false)
                 {
                     return Ok((serde_json::from_value(value)?, stderr));
@@ -416,7 +424,7 @@ impl ToolProcess {
                 }));
             }
             written?;
-            if let Some(response) = read_response(response_file).await? {
+            if let Some(response) = read_response(response_file, decode_file).await? {
                 return Ok((response, stderr));
             }
             Ok((serde_json::from_slice::<Res>(&stdout)?, stderr))
@@ -450,8 +458,9 @@ impl ToolProcess {
     }
 }
 
-async fn read_response<T: DeserializeOwned + Send + 'static>(
+async fn read_response<T: Send + 'static>(
     path: Option<PathBuf>,
+    decode: impl FnOnce(&mut ResponseReader) -> serde_json::Result<T> + Send + 'static,
 ) -> Result<Option<T>, EngineError> {
     let Some(path) = path else {
         return Ok(None);
@@ -474,7 +483,7 @@ async fn read_response<T: DeserializeOwned + Send + 'static>(
             )));
         }
         let mut reader = BufReader::new(file).take(MAX_RESPONSE_BYTES + 1);
-        let response = serde_json::from_reader(&mut reader)?;
+        let response = decode(&mut reader)?;
         if reader.limit() == 0 {
             return Err(EngineError::Protocol(format!(
                 "适配器文件响应超过 {max_mib} MiB。"

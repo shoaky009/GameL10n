@@ -18,7 +18,10 @@ use crate::{
         AdapterRequest, AdapterResponse, BuildMode, OP_EXTRACT, OP_PROBE, OP_VALIDATE,
         STAGE_EXTRACTION,
     },
-    python::PythonAdapter,
+    python::{
+        PythonAdapter,
+        readback::{ExpectedExtraction, Extracted, ReadResponse},
+    },
     vntextpatch::VnTextPatch,
 };
 
@@ -70,6 +73,27 @@ impl EngineService {
         expected_patch_hashes: Option<&BTreeMap<String, String>>,
         cancellation: &CancellationToken,
     ) -> Result<AdapterResponse, EngineError> {
+        self.execute_checked(
+            adapter,
+            request,
+            expected_source_hashes,
+            expected_patch_hashes,
+            None,
+            cancellation,
+        )
+        .await
+        .map(ReadResponse::into_response)
+    }
+
+    pub(super) async fn execute_checked(
+        &self,
+        adapter: &AdapterHandle,
+        request: &AdapterRequest,
+        expected_source_hashes: Option<&BTreeMap<String, String>>,
+        expected_patch_hashes: Option<&BTreeMap<String, String>>,
+        expected_extraction: Option<ExpectedExtraction>,
+        cancellation: &CancellationToken,
+    ) -> Result<ReadResponse, EngineError> {
         let mut request = request.clone();
         if let Some(output) = &request.output_directory {
             let source = request.source_directory.canonicalize()?;
@@ -164,6 +188,7 @@ impl EngineService {
                 VnTextPatch::new(&self.tools)
                     .execute(&request, cancellation)
                     .await
+                    .map(ReadResponse::from)
             }
             AdapterHandle::Python {
                 entry,
@@ -186,14 +211,17 @@ impl EngineService {
                 );
                 PythonAdapter::new(&self.tools, entry)?
                     .with_execution_isolation(self.isolate_execution)
-                    .execute_with_assets(self, &request, cancellation)
+                    .execute_with_assets(self, &request, expected_extraction, cancellation)
                     .await
             }
             bundled => {
                 let registration = bundled
                     .bundled_registration()
                     .ok_or_else(|| EngineError::Protocol("未登记的内置适配器。".into()))?;
-                registration.execute(self, &mut request, cancellation).await
+                registration
+                    .execute(self, &mut request, cancellation)
+                    .await
+                    .map(ReadResponse::from)
             }
         };
         if response
@@ -206,6 +234,7 @@ impl EngineService {
             request.operation == OP_VALIDATE
                 && response.as_ref().is_ok_and(|response| {
                     response
+                        .header
                         .validation
                         .as_ref()
                         .is_some_and(|validation| validation.passed && validation.issues.is_empty())
@@ -234,7 +263,8 @@ impl EngineService {
                 ));
             }
         }
-        let mut response = response?;
+        let mut result = response?;
+        let response = &mut result.header;
         if let Some(build) = response.build.as_mut()
             && let Some(record) = build.member_readback.take()
             && source_hashes.is_some()
@@ -291,8 +321,14 @@ impl EngineService {
                 }
             }
         }
-        if let Some(extraction) = &mut response.extraction {
-            validate_raw_units(&extraction.units, &request.source_directory)?;
+        if let Some(extraction) = &mut result.extraction {
+            // An exact readback has the same identity fields. The decoder also
+            // checked nonblank translated text and its declared protected tokens.
+            let units = match extraction {
+                Extracted::Full(result) => &result.units,
+                Extracted::Matched(expected) => &expected.original.units,
+            };
+            validate_raw_units(units, &request.source_directory)?;
             if builtins::checks_resource_scope(adapter) {
                 let allowed: BTreeSet<_> = if let Some(resources) = &request.resource_files {
                     resources
@@ -306,7 +342,7 @@ impl EngineService {
                         .map(|file| file.path.to_lowercase())
                         .collect()
                 };
-                for unit in &extraction.units {
+                for unit in units {
                     if unit.id.encode_utf16().count() > 512 {
                         return Err(EngineError::Incompatible {
                             stage: STAGE_EXTRACTION,
@@ -320,19 +356,17 @@ impl EngineService {
                         });
                     }
                 }
-                if !extraction
-                    .units
-                    .iter()
-                    .any(|unit| !unit.source_text.trim().is_empty())
-                {
+                if !units.iter().any(|unit| !unit.source_text.trim().is_empty()) {
                     return Err(EngineError::Incompatible {
                         stage: STAGE_EXTRACTION,
                         message: "适配器返回的提取记录为空或全部为纯空白，没有可翻译内容。".into(),
                     });
                 }
-                extraction
-                    .units
-                    .retain(|unit| !unit.source_text.trim().is_empty());
+                if let Extracted::Full(result) = extraction {
+                    result
+                        .units
+                        .retain(|unit| !unit.source_text.trim().is_empty());
+                }
             }
         }
         if let Some(validation) = &response.validation
@@ -429,7 +463,7 @@ impl EngineService {
                 }
             }
         }
-        Ok(response)
+        Ok(result)
     }
 
     /// Execute a developer request against an unpublished script using its supplied tool paths.

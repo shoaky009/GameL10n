@@ -12,6 +12,9 @@ use crate::{
     },
 };
 
+pub(crate) mod readback;
+use readback::{ExpectedExtraction, ReadResponse};
+
 pub(crate) const MAX_PYTHON_TIMEOUT_SECS: u64 = 600;
 pub(crate) const PYTHON_BASE_ARGS: [&str; 4] = ["-I", "-B", "-X", "utf8"];
 
@@ -101,8 +104,9 @@ impl PythonAdapter {
         request: &AdapterRequest,
         cancellation: &CancellationToken,
     ) -> Result<AdapterResponse, EngineError> {
-        self.run(request, &[], cancellation)
+        self.run(request, &[], None, cancellation)
             .await?
+            .into_response()
             .checked_for_operation(&request.operation)
     }
 
@@ -110,9 +114,11 @@ impl PythonAdapter {
         &self,
         service: &EngineService,
         request: &AdapterRequest,
+        expected: Option<ExpectedExtraction>,
         cancellation: &CancellationToken,
-    ) -> Result<AdapterResponse, EngineError> {
-        let response = self.run(request, &[], cancellation).await?;
+    ) -> Result<ReadResponse, EngineError> {
+        let mut result = self.run(request, &[], expected, cancellation).await?;
+        let response = &result.header;
         if response.protocol_version == PROTOCOL_VERSION
             && !response.success
             && response.error_kind.as_deref() == Some("dependency")
@@ -124,20 +130,19 @@ impl PythonAdapter {
             request.extra.entry("toolPaths".into()).or_default()["assets"] =
                 serde_json::json!(&assets);
             let read_paths: Vec<_> = assets.into_values().collect();
-            return self
-                .run(&request, &read_paths, cancellation)
-                .await?
-                .checked_for_operation(&request.operation);
+            result = self.run(&request, &read_paths, None, cancellation).await?;
         }
-        response.checked_for_operation(&request.operation)
+        result.header = result.header.checked_for_operation(&request.operation)?;
+        Ok(result)
     }
 
     async fn run(
         &self,
         request: &AdapterRequest,
         asset_paths: &[PathBuf],
+        expected: Option<ExpectedExtraction>,
         cancellation: &CancellationToken,
-    ) -> Result<AdapterResponse, EngineError> {
+    ) -> Result<ReadResponse, EngineError> {
         let directory = tempfile::tempdir()?;
         let response_file = directory.path().join("response.json");
         let mut request = request.clone();
@@ -223,10 +228,12 @@ impl PythonAdapter {
         let (mut response, stderr) = process
             .with_response_file(response_file)
             .with_failure_response()
-            .execute_with_stderr::<_, AdapterResponse>(&request, cancellation)
+            .execute_with_stderr(&request, cancellation, move |reader| {
+                ReadResponse::read(reader, expected)
+            })
             .await?;
         if matches!(request.operation.as_str(), OP_BUILD | OP_VALIDATE) {
-            retain_patch_failure_detail(&mut response, &stderr);
+            retain_patch_failure_detail(&mut response.header, &stderr);
         }
         Ok(response)
     }
