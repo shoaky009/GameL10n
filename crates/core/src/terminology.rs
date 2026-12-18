@@ -402,7 +402,7 @@ impl Application {
             return Err(CoreError::InvalidData("此项目正在提取术语。".into()));
         }
         let analysis = self
-            .workbench_analysis(id)
+            .workbench_snapshot(id)
             .await?
             .ok_or_else(|| CoreError::InvalidData("请先识别并提取游戏文本。".into()))?;
         let providers = self.translation_providers(id).await?;
@@ -651,7 +651,7 @@ mod tests {
         net::TcpListener,
     };
 
-    async fn mock_terminology_server(body: String) -> (String, tokio::task::JoinHandle<()>) {
+    async fn mock_terminology_api(app: &Application, body: String) -> tokio::task::JoinHandle<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = tokio::spawn(async move {
@@ -665,7 +665,23 @@ mod tests {
             );
             let _ = socket.write_all(response.as_bytes()).await;
         });
-        (format!("http://{addr}/v1"), handle)
+        let endpoint = format!("http://{addr}/v1");
+        app.save_api_profile(
+            ApiProfile {
+                id: "batch".into(),
+                name: "Batch API".into(),
+                endpoint,
+                model: "fast-model".into(),
+                protocol: "ChatCompletions".into(),
+                translation_format: "JsonBatch".into(),
+                ..Default::default()
+            },
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        handle
     }
 
     async fn fixture() -> (tempfile::TempDir, Application, String) {
@@ -885,6 +901,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("批量 JSON"));
+        assert!(app.resident_analysis(&id).await.is_none());
 
         // Configure JsonBatch translation API and an existing manual term.
         let body = json!({
@@ -900,22 +917,7 @@ mod tests {
             "usage": {"prompt_tokens": 120, "completion_tokens": 40}
         })
         .to_string();
-        let (endpoint, server) = mock_terminology_server(body).await;
-        app.save_api_profile(
-            ApiProfile {
-                id: "batch".into(),
-                name: "Batch API".into(),
-                endpoint,
-                model: "fast-model".into(),
-                protocol: "ChatCompletions".into(),
-                translation_format: "JsonBatch".into(),
-                ..Default::default()
-            },
-            None,
-            false,
-        )
-        .await
-        .unwrap();
+        let server = mock_terminology_api(&app, body).await;
         app.save_project_settings(
             &id,
             json!({
@@ -962,6 +964,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_extraction_neither_populates_nor_evicts_the_project_cache() {
+        let (_root, app, id) = fixture().await;
+        for warm in [false, true] {
+            let server = mock_terminology_api(
+                &app,
+                json!({"choices": [{"finish_reason": "length", "message": {"content": "{"}}]})
+                    .to_string(),
+            )
+            .await;
+            let cached = if warm {
+                app.cached_analysis(&id).await.unwrap()
+            } else {
+                None
+            };
+            let error = app
+                .extract_project_terminology(&id, &CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("长度上限"), "{error}");
+            server.await.unwrap();
+            assert_eq!(app.terminology_state(&id).unwrap().succeeded, Some(false));
+            let resident = app.resident_analysis(&id).await;
+            if warm {
+                assert!(Arc::ptr_eq(&cached.unwrap(), &resident.unwrap()));
+            } else {
+                assert!(resident.is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn extraction_uses_live_translation_preview_during_adaptation() {
         let root = tempfile::tempdir().unwrap();
         let game = root.path().join("game");
@@ -983,22 +1016,7 @@ mod tests {
             "usage": {"prompt_tokens": 80, "completion_tokens": 20}
         })
         .to_string();
-        let (endpoint, server) = mock_terminology_server(body).await;
-        app.save_api_profile(
-            ApiProfile {
-                id: "batch".into(),
-                name: "Batch API".into(),
-                endpoint,
-                model: "fast-model".into(),
-                protocol: "ChatCompletions".into(),
-                translation_format: "JsonBatch".into(),
-                ..Default::default()
-            },
-            None,
-            false,
-        )
-        .await
-        .unwrap();
+        let server = mock_terminology_api(&app, body).await;
         app.save_project_settings(&id, json!({ "translationProfileIds": ["batch"] }))
             .await
             .unwrap();
@@ -1194,6 +1212,8 @@ mod tests {
         started_b.await.unwrap();
         assert!(app.terminology_running(&id_a));
         assert!(app.terminology_running(&id_b));
+        assert!(app.resident_analysis(&id_a).await.is_none());
+        assert!(app.resident_analysis(&id_b).await.is_none());
 
         // Cancelling project B clears its task state without affecting project A.
         app.cancel_terminology_extraction(&id_b);
@@ -1204,6 +1224,7 @@ mod tests {
         ));
         assert!(!app.terminology_running(&id_b));
         assert!(app.terminology_state(&id_b).is_none());
+        assert!(app.resident_analysis(&id_b).await.is_none());
         assert!(app.terminology_running(&id_a));
 
         // Finishing project A retains pending candidates until explicitly dismissed.
@@ -1214,6 +1235,7 @@ mod tests {
         let ready = app.terminology_state(&id_a).unwrap();
         assert_eq!(ready.succeeded, Some(true));
         assert_eq!(ready.pending_candidate_count(), 1);
+        assert!(app.resident_analysis(&id_a).await.is_none());
         app.dismiss_terminology_extraction(&id_a);
         assert!(app.terminology_state(&id_a).is_none());
 

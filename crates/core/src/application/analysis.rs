@@ -209,6 +209,11 @@ impl AnalysisCache {
     }
 }
 
+enum Retention {
+    Cached,
+    TaskOnly,
+}
+
 impl Application {
     pub(crate) fn page_sources(&self) -> impl Fn(&str) -> PageSources + use<> {
         let analyses = Arc::clone(&self.analysis);
@@ -230,6 +235,14 @@ impl Application {
         &self,
         id: &str,
     ) -> Result<Option<Arc<CachedAnalysis>>, CoreError> {
+        self.committed_analysis(id, Retention::Cached).await
+    }
+
+    async fn committed_analysis(
+        &self,
+        id: &str,
+        retention: Retention,
+    ) -> Result<Option<Arc<CachedAnalysis>>, CoreError> {
         let revision = self.workbench_revision.load(Ordering::Relaxed);
         if let Some(cached) = self.resident_analysis(id).await {
             return Ok(Some(cached));
@@ -246,7 +259,9 @@ impl Application {
         if let Some(current) = cache.get(id) {
             return Ok(Some(current));
         }
-        if self.workbench_revision.load(Ordering::Relaxed) == revision {
+        if matches!(retention, Retention::Cached)
+            && self.workbench_revision.load(Ordering::Relaxed) == revision
+        {
             cache.insert(id, Arc::clone(&stored));
         }
         Ok(Some(stored))
@@ -262,6 +277,23 @@ impl Application {
         &self,
         id: &str,
     ) -> Result<Option<Arc<CachedAnalysis>>, CoreError> {
+        self.read_workbench_analysis(id, Retention::Cached).await
+    }
+
+    /// Share a live preview or resident analysis, but keep a cold load local
+    /// to the caller so a background read cannot pin the entire project.
+    pub(crate) async fn workbench_snapshot(
+        &self,
+        id: &str,
+    ) -> Result<Option<Arc<CachedAnalysis>>, CoreError> {
+        self.read_workbench_analysis(id, Retention::TaskOnly).await
+    }
+
+    async fn read_workbench_analysis(
+        &self,
+        id: &str,
+        retention: Retention,
+    ) -> Result<Option<Arc<CachedAnalysis>>, CoreError> {
         if let Some(preview) = self
             .tasks
             .lock()
@@ -271,7 +303,7 @@ impl Application {
         {
             return Ok(Some(preview));
         }
-        self.cached_analysis(id).await
+        self.committed_analysis(id, retention).await
     }
 
     pub async fn text_page(

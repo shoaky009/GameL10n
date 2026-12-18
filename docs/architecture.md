@@ -27,7 +27,7 @@ Core 管理项目状态和操作顺序。同一项目的资源修改串行执行
 
 智能适配重新验收时，若新提取的全部文本字段、顺序和警告与已有结果一致，验收和翻译预览共用这份数据。Python 适配器通过文件返回提取结果时，宿主可在读取时逐条比对原文或预期译文。完全吻合时省去第二份文本列表。若顺序、数量、内容或警告有差异，或适配器需要回读文本作为校验上下文，宿主仍保留完整结果。共享数据不会跳过原有的提取、回填、回读或资源校验步骤。[资源验收](../crates/engines/src/service/verification.rs)
 
-项目主任务和提前翻译都结束后，Core 释放该项目的全量提取结果和工作台缓存。浏览和校对优先读取已保存的分页数据。后续任务需要全部文本时再从项目文件加载。[提取缓存](../crates/core/src/application/analysis.rs) · [分页工作台](../crates/core/src/workbench/paged.rs)
+项目主任务和提前翻译都结束后，Core 释放该项目的全量提取结果和工作台缓存。浏览和校对优先读取已保存的分页数据。术语提取优先复用实时预览或已有原文缓存。需要从项目文件加载全量原文时，只有本次任务持有这份数据，待审核的候选术语可以独立保留。[提取缓存](../crates/core/src/application/analysis.rs) · [分页工作台](../crates/core/src/workbench/paged.rs) · [术语提取](../crates/core/src/terminology.rs)
 
 游戏项目的版本升级集中在 Core 的 `project_migrations` 模块。每个游戏独立记录已完成版本，新增升级步骤与对应的数据校验、恢复逻辑一同放在该目录。[项目迁移入口](../crates/core/src/project_migrations/mod.rs)
 
