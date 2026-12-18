@@ -27,6 +27,8 @@
 
 其他兼容服务填写其地址和模型名。完整地址须与所选协议对应。
 
+HTTPS 接口自动协商 HTTP/2 或 HTTP/1.1，明文 HTTP 接口使用 HTTP/1.1。HTTP/2 允许并发请求共用一条连接，每个请求仍单独占用并发名额。
+
 ### 本地专用翻译
 
 例如使用 llama.cpp 时可选 Chat Completions，地址填 `http://localhost:8080/v1`，模型填服务端提供的名称。服务无鉴权时可留空 API Key。
