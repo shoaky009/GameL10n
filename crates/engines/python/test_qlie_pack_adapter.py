@@ -91,6 +91,45 @@ class QliePackAdapterTest(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
 
+class ImoScripterTextTest(unittest.TestCase):
+    def test_group_name_keeps_identity_spacing_and_alias_across_edits(self):
+        for gap in ("", " ", "  ", "\t", "　", " \t　"):
+            with self.subTest(gap=gap):
+                identity = f"甲】{gap}【乙】【丙"
+                script = f"\t【{identity}】  \r\n％voice\r\n　挨拶\r\n\r\n"
+                record, = qlie_script.scan(script)
+                self.assertEqual(record.row(), {"name": identity, "message": "挨拶"})
+                self.assertEqual(script[record.speaker.start:record.speaker.end], identity)
+                self.assertEqual(qlie_script.patch(script, [record.row()]), script)
+                alias = f"一】{gap}【二】【三"
+                translated = [{"name": alias, "message": "你好"}]
+                patched = qlie_script.patch(script, translated)
+                self.assertEqual(patched, f"\t【{identity}＠{alias}】  \r\n％voice\r\n　你好\r\n\r\n")
+                self.assertEqual([r.row() for r in qlie_script.scan(patched)], translated)
+                single = qlie_script.patch(patched, [{"name": "众人", "message": "你好"}])
+                self.assertEqual(single, patched.replace("＠" + alias, "＠众人"))
+                self.assertEqual(qlie_script.scan(single)[0].row()["name"], "众人")
+
+    def test_invalid_name_delimiters_cannot_create_new_speakers(self):
+        for name in ("】 【乙", "甲】 【", "甲】 【　】 【乙", "甲】\n【乙", "甲】字【乙", "甲＠乙", "甲\ufdd3乙"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                qlie_script.patch("【甲】 【乙】\n挨拶\n", [{"name": name, "message": "好"}])
+        with self.assertRaises(ValueError):
+            qlie_script.patch("【甲】\n挨拶\n", [{"name": "甲】 【乙", "message": "好"}])
+        with self.assertRaises(ValueError):
+            qlie_script.scan("【甲】多余【乙】\n挨拶\n")
+
+    def test_image_position_call_preserves_the_sentence_and_control_bytes(self):
+        script = "【甲】\r\n挨拶\r\n\t\\sub,@@!View_SetupImagePos,self,bg01,0,720\r\n^sebgv,file:none\r\n\r\n"
+        original = [{"name": "甲", "message": "挨拶"}]
+        self.assertEqual([r.row() for r in qlie_script.scan(script)], original)
+        self.assertEqual(qlie_script.patch(script, original), script)
+        patched = qlie_script.patch(script, [{"name": "甲", "message": "你好"}])
+        self.assertEqual(patched, script.replace("挨拶", "你好"))
+        with self.assertRaisesRegex(ValueError, "control flow"):
+            qlie_script.scan(script.replace("View_SetupImagePos", "OtherSubroutine"))
+
+
 class QliePack31Test(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

@@ -4,8 +4,10 @@
 
 两个模板支持 ImoScripter（`FormatType=1`、`ReturnCode=[n]`）及早期 `Library/Avg`（`library/avg/setting.txt` 含 `DefaultFormat=Multi`、`scenario/*.s` 行式剧情脚本）两种已确认脚本配置，按同一启动目录下 `GameData` 的封包版本选择索引、密钥和回包实现。
 
-- `qlie-pack3-imos` 适用于 `FilePackVer3.0` 与 `HashVer1.3` / `HashVer1.4`（含 256 桶文件名哈希、桶位置、序号核验及 `PACKKEY` 链式签名校验）。模板用 EXE 的 `IconKeyImage` 和 `DLL/key.fkey` 读取每卷的内部密钥，按原字节保留匹配的 EXE 和转区配置。ImoScripter CP932 脚本同样保护 `[rb,正文,注音]` 标签（含 `[pc,...]` 内嵌注音）、忽略索引赋值辅助脚本并保留 `【甲】【乙】` 连写人名的原身份分隔；`Library/Avg` 方言保留 `【原身份＠译名】` 与 `[f,N]` 等非换行控制标签，并同步替换系统脚本中的 `\fn2` 字体名及默认配置字体。
+- `qlie-pack3-imos` 适用于 `FilePackVer3.0` 与 `HashVer1.3` / `HashVer1.4`（含 256 桶文件名哈希、桶位置、序号核验及 `PACKKEY` 链式签名校验）。模板用 EXE 的 `IconKeyImage` 和 `DLL/key.fkey` 读取每卷的内部密钥，按原字节保留匹配的 EXE 和转区配置。ImoScripter CP932 脚本同样保护 `[rb,正文,注音]` 标签（含 `[pc,...]` 内嵌注音），忽略索引赋值辅助脚本。`Library/Avg` 方言保留 `【原身份＠译名】` 与 `[f,N]` 等非换行控制标签，并同步替换系统脚本中的 `\fn2` 字体名及默认配置字体。
 - `qlie-pack31-imos` 适用于 `FilePackVer3.1`、`HashVer1.4`（含 `PACKHASH` 头部、256 桶文件名哈希/桶位置/序号核验与 `PACKKEY` 链式签名校验）和首项内置密钥布局。按成员识别脚本编码，UTF-16 保留字节序和 BOM，CP932 脚本可使用下述字形映射。`[rb,正文,注音]` 作为完整标签保护。
+
+两种封包的 ImoScripter 脚本都把 `【甲】【乙】`、`【甲】 【乙】` 等同一行的多人姓名作为一个字段。回填保留原身份和括号间的空格、全角空格或制表符，在 `＠` 后写入合称或分组译名。句中的 `\sub,@@!View_SetupImagePos,` 图像定位调用保留原样，不拆分对白。
 
 模板核对各卷的脚本配置，从索引中选出脚本和配置所需的卷。按原封包及成员路径区分同名脚本，提取对白、人名、选项及已识别的显示字段。回包保留成员顺序及查找表，验收会回读改写成员并校验其他成员的原字节。卷的覆盖顺序、系统文本、中文显示及排版需单独确认。
 

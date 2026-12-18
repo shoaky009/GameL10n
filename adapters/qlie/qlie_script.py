@@ -13,7 +13,11 @@ SCENARIO_TAG = re.compile(r"\[(?!n\])[^\[\]]+\]")
 RUBY_OPEN, RUBY_CLOSE, RUBY_COMMA = "\ufdd0", "\ufdd1", "\ufdd5"
 INDENT = "\ufdd2"
 NAME_JOIN = "\ufdd3\ufdd4"
-MULTI_NAME = re.compile(r"^([ \t]*【)([^【】\r\n]+(?:】【[^【】\r\n]+)+)(】)(?=[ \t]*\r?$)", re.M)
+NAME_SEPARATOR = re.compile(r"】[ \t　]*【")
+MULTI_NAME = re.compile(rf"^([ \t]*【)([^【】\r\n]+(?:{NAME_SEPARATOR.pattern}[^【】\r\n]+)+)(】)(?=[ \t　]*\r?$)", re.M)
+IMAGE_POSITION = re.compile(r"^([ \t]*)\\sub,(?=@@!View_SetupImagePos,)", re.M)
+SUB_MARK = "\ufdd7"
+MASKED_SUB = f"^{SUB_MARK}ub,"
 PC_TAIL = re.compile(r"^([ \t　]*(?:\[spd,0\])?\[pc,)([^\[\]\r\n]*)\]([、。！？…]+)(?=\r?$)", re.M)
 INDEX_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\[[0-9]+\]=[A-Za-z_]\w*", re.ASCII)
 
@@ -58,11 +62,17 @@ def mask_ruby(text):
     )
 
 
-def mask_multi_name(text):
-    if any(code in text for code in NAME_JOIN):
+def mask_name(name):
+    # Only the brackets are syntax. Keep every space and the original span offsets.
+    return NAME_SEPARATOR.sub(lambda m: NAME_JOIN[0] + m[0][1:-1] + NAME_JOIN[1], name)
+
+
+def mask_imos(text):
+    if any(code in text for code in NAME_JOIN + SUB_MARK):
         raise ValueError("ImoScripter 脚本文字包含保留码位")
-    # Preserve the exact two-character width so source offsets stay intact.
-    return MULTI_NAME.sub(lambda m: m[1] + m[2].replace("】【", NAME_JOIN) + m[3], text)
+    text = MULTI_NAME.sub(lambda m: m[1] + mask_name(m[2]) + m[3], mask_ruby(text))
+    # This image positioning call does not end a sentence. Keep other subroutine checks intact.
+    return IMAGE_POSITION.sub(rf"\1{MASKED_SUB}", text)
 
 
 def assignment_helper(script):
@@ -79,7 +89,7 @@ def scan(script, *, unicode_scripts=False, dialect="imos"):
     if assignment_helper(script):
         return ()
     script = PC_TAIL.sub(r"\1\2\3]", script)
-    masked = mask_multi_name(mask_ruby(script))
+    masked = mask_imos(script)
     records = qlie_imos.scan(masked)
     if masked == script:
         return records
@@ -148,26 +158,27 @@ def patch(script, rows, *, unicode_scripts=False, dialect="imos"):
     original = [record.row() for record in records]
     if original == rows:
         return script
-    if INDENT in script or any(INDENT in text or any(code in text for code in NAME_JOIN)
+    if INDENT in script or any(any(code in text for code in INDENT + NAME_JOIN + SUB_MARK)
                                for row in rows for text in row.values()):
-        raise ValueError("QLIE 脚本文字包含保留的缩进或姓名码位")
+        raise ValueError("QLIE 脚本文字包含保留码位")
     masked_rows = []
-    for before, after in zip(original, rows, strict=True):
+    for record, before, after in zip(records, original, rows, strict=True):
         if any(sorted(RUBY.findall(before[field])) != sorted(RUBY.findall(after[field])) for field in before):
             raise ValueError("QLIE 译文的注音标签发生变化")
         masked = {field: mask_ruby(text) for field, text in after.items()}
-        if "name" in masked and "】【" in before["name"]:
+        if "name" in masked and record.speaker and NAME_SEPARATOR.search(record.speaker.raw):
             name = masked["name"]
-            if "】【" in name and (name.startswith("】【") or name.endswith("】【") or "】【】【" in name):
+            if any(not part.strip() for part in NAME_SEPARATOR.split(name)):
                 raise ValueError("QLIE 多人名分隔符位置无效")
-            masked["name"] = name.replace("】【", NAME_JOIN)
+            masked["name"] = mask_name(name)
         # One full-width space determines the line role. Extra indentation belongs to the visible text.
         masked["message"] = re.sub(r"^　+", lambda m: INDENT * len(m[0]), masked["message"], flags=re.M)
         masked_rows.append(masked)
     normalized = PC_TAIL.sub(r"\1\2\3]", script)
-    result = qlie_imos.patch(mask_multi_name(mask_ruby(normalized)), masked_rows)
+    result = qlie_imos.patch(mask_imos(normalized), masked_rows)
     result = (result.replace(RUBY_OPEN, "[").replace(RUBY_CLOSE, "]")
-              .replace(RUBY_COMMA, ",").replace(NAME_JOIN, "】【"))
+              .replace(RUBY_COMMA, ",").replace(NAME_JOIN[0], "】").replace(NAME_JOIN[1], "【")
+              .replace(MASKED_SUB, "\\sub,"))
     if normalized == script and INDENT not in result:
         return result
     result = result.replace(INDENT, "　")
