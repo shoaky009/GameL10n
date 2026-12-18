@@ -16,7 +16,23 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.33.0";
+const VERSION: &str = "2.34.0";
+pub(super) const HOST_HELPER_PATH: &str = "tools/gamel10n_host.py";
+pub(super) const HOST_HELPER: &[u8] = include_bytes!("../../../adapters/components/gamel10n_host.py");
+
+// Only replace unmodified protocol bridges from earlier releases. A custom
+// bridge at the same path still needs the normal dependency conflict check.
+pub(super) fn previous_host_helper(sha256: &str) -> bool {
+    matches!(
+        sha256,
+        "92f4a14fdd03b8a523deb23ae79a0fa3708dc22e762b4760be0176c8c0c54378"
+            | "79e3bb2332f5a2fc5bac043a9aa14815f2eab8a15d6561354b783124843727b5"
+            | "02a22c8320d4b9d749465112aa5a84deeab7e79b9e076b3802c8ad7c3e957887"
+            | "67cc421ae1d564e279e5e186336c3e74c5666f6c5a7013bca597d348029fd736"
+            | "30eaca25e6003922a38685bf56a97516af61b7203aba14fa1d0d0c426d4d3ced"
+    )
+}
+
 const SLOW_STAGE_MS: u64 = 10_000;
 const USAGE: &str = "按 api 和 example 接入组件，有 probeCall 时可直接运行小样。work/ 下的探针用于分析，src/tools/ 下的组件供正式适配器复用。接入后仍需当前资源验收和游戏显示验证";
 #[path = "adaptation_components/attached_sources.rs"]
@@ -910,9 +926,7 @@ pub(super) fn source(name: &str) -> Result<&'static [u8], EngineError> {
         "bitmap_font_calibration.py" => Ok(include_bytes!(
             "../../../adapters/components/bitmap_font_calibration.py"
         )),
-        "gamel10n_host.py" => Ok(include_bytes!(
-            "../../../adapters/components/gamel10n_host.py"
-        )),
+        "gamel10n_host.py" => Ok(HOST_HELPER),
         "qlie_runtime_sample.py" => Ok(include_bytes!(
             "../../../adapters/qlie/qlie_runtime_sample.py"
         )),

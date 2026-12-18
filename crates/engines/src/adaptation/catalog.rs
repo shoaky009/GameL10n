@@ -3,7 +3,7 @@
 use super::{
     AdaptationRequest, ReleaseFile, Session, boolean, capability, components,
     copy::{PreparedCopy, preflight_unmodified},
-    file_error, flow, published_reuse, resources, save_session, text,
+    editor, file_error, flow, published_reuse, resources, save_session, text,
     workspace::{
         register_python, register_release, select_release, workspace_file, write_unmodified,
     },
@@ -15,7 +15,7 @@ use crate::{
     native_tools,
     service::{ENGINE_REFERENCE_PIN, ReferenceKind, read_engine_reference_pin},
 };
-use gamel10n_translation::files::{hash_text, read_json, write_json};
+use gamel10n_translation::files::{hash_file, hash_text, read_json, write_json};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
 
@@ -58,15 +58,21 @@ impl EngineService {
         } else {
             None
         };
-        if updated_runtime.is_none() && updated_catalog.is_none() {
+        let helper = resolve_relative(workspace, &workspace_file(components::HOST_HELPER_PATH))?;
+        let update_helper = helper.is_file()
+            && components::previous_host_helper(&hash_file(&helper).map_err(file_error)?);
+        if updated_runtime.is_none() && updated_catalog.is_none() && !update_helper {
             return Ok(false);
         }
         flow::reference_library_changed(state);
         if let Some(current) = updated_catalog {
             state.extra.insert("engineReference".into(), current);
         }
-        // Save invalidated verification before replacing the dependency receipt.
+        // Invalidate verification before replacing either workspace dependency.
         save_session(session_path, state).await?;
+        if update_helper {
+            editor::write_source_file(&helper, components::HOST_HELPER)?;
+        }
         if let (Some(pin), Some(current)) = (&mut pin, updated_runtime) {
             pin["reference"] = current;
             write_json(&path, pin).map_err(file_error)?;
@@ -267,8 +273,8 @@ impl EngineService {
         } else {
             None
         };
-        let helper_source = self.asset_root.join("adapters/components/gamel10n_host.py");
-        let helper_path = workspace.join("src/tools/gamel10n_host.py");
+        let helper_path =
+            resolve_relative(workspace, &workspace_file(components::HOST_HELPER_PATH))?;
         if let Some(existing) = &existing
             && (ReferenceKind::of(&existing["reference"])? != kind
                 || existing["pythonVersion"] != pin["pythonVersion"]
@@ -279,7 +285,7 @@ impl EngineService {
                 "当前源码使用另一类引擎库或 Python 依赖，请先核实原有依赖".into(),
             ));
         }
-        let helper = PreparedCopy::read(&helper_source, &helper_path)?;
+        let helper = PreparedCopy::bytes(components::HOST_HELPER, &helper_path)?;
         let mut selection = state.release_files.clone();
         for (path, purpose) in [
             (
@@ -287,7 +293,7 @@ impl EngineService {
                 "记录共享 Python 依赖与引擎工具验收版本。",
             ),
             (
-                "tools/gamel10n_host.py",
+                components::HOST_HELPER_PATH,
                 "调用宿主原生解析器的 Python 协议桥。",
             ),
         ]
@@ -431,6 +437,11 @@ impl EngineService {
                             self.reference_library(&reference)?;
                             pin["reference"] = reference;
                             PreparedCopy::bytes(serde_json::to_vec_pretty(&pin)?, &target)?
+                        } else if manifest.manifest_version == PYTHON_MANIFEST_VERSION
+                            && relative == components::HOST_HELPER_PATH
+                            && components::previous_host_helper(expected)
+                        {
+                            PreparedCopy::bytes(components::HOST_HELPER, &target)?
                         } else {
                             let copy = PreparedCopy::read(&original, &target)?;
                             if manifest.manifest_version == PYTHON_MANIFEST_VERSION

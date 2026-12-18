@@ -175,7 +175,7 @@ fn record_edit(state: &mut Session, relative: &str) {
     }
 }
 
-fn write_source_file(path: &Path, content: &[u8]) -> Result<(), EngineError> {
+pub(super) fn write_source_file(path: &Path, content: &[u8]) -> Result<(), EngineError> {
     let parent = path
         .parent()
         .ok_or_else(|| EngineError::Protocol("文件路径缺少目录。".into()))?;

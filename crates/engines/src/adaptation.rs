@@ -908,7 +908,7 @@ impl EngineService {
                 .refresh_workspace_reference(&workspace, &path, &mut state)
                 .await?;
         if reference_changed {
-            let message = "共享引擎参考库已更新，保留现有适配源码和会话，使用当前依赖重新验收";
+            let message = "共享适配依赖已更新，保留现有适配源码和会话，使用当前依赖重新验收";
             Self::report(progress, "更新适配工具依赖", message);
             diagnostics.push(message.into());
         }

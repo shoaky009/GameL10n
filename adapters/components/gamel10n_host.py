@@ -5,6 +5,9 @@ from pathlib import Path
 import subprocess
 
 
+_GLYPH_BATCH_SIZE = 4096
+
+
 def invoke(kind, request):
     paths = dict(request.get("toolPaths") or {})
     command = paths.get("hostCommand") or json.loads(os.environ.get("GAMEL10N_ADAPTER_HOST", "null"))
@@ -138,14 +141,45 @@ def validation_context(request):
     return dict(context, translations=translations)
 
 
+def _glyph_characters(texts):
+    # The planner reserves slots from both sets but assigns new ones only for output characters.
+    characters = set()
+    for text in texts:
+        if not isinstance(text, str):
+            return texts
+        characters.update(text)
+    return ["".join(sorted(characters))]
+
+
+def _encode_glyph_batches(payload, texts):
+    values = []
+    for start in range(0, len(texts), _GLYPH_BATCH_SIZE):
+        batch = texts[start:start + _GLYPH_BATCH_SIZE]
+        result = invoke("component", dict(payload, texts=batch))["result"]
+        encoded = result["values"]
+        if not isinstance(encoded, list) or len(encoded) != len(batch):
+            raise RuntimeError("字形编码返回的结果数量与输入文本数量不一致。")
+        values.extend(encoded)
+    return {"values": values}
+
+
 def component(operation, request=None, **parameters):
-    """Batch glyph work per call. Binary inputs/outputs use base64; glyph maps are slot -> Unicode."""
+    """Plan a single glyph map for the whole patch and encode complete texts in input order."""
     if operation == "render_glyphs" and os.name != "nt":
         from .glyph_rasterizer import run
         return run((request or {}).get("toolPaths"), operation, font=parameters.get("fontPath"),
                    face_index=parameters.get("faceIndex", 0), glyphs=parameters["glyphs"])
     payload = dict(request or {})
     payload.update(parameters, operation=operation)
+    if operation == "glyph_plan":
+        for key in ("texts", "preservedTexts"):
+            texts = payload.get(key)
+            if isinstance(texts, (list, tuple)) and len(texts) > _GLYPH_BATCH_SIZE:
+                payload[key] = _glyph_characters(texts)
+    elif operation == "glyph_encode":
+        texts = payload.get("texts")
+        if isinstance(texts, (list, tuple)) and len(texts) > _GLYPH_BATCH_SIZE:
+            return _encode_glyph_batches(payload, texts)
     return invoke("component", payload)["result"]
 
 

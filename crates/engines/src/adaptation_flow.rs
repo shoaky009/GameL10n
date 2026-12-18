@@ -250,7 +250,7 @@ pub(super) fn reference_library_changed(state: &mut Session) {
     state.extra.remove("checkedReferenceSources");
     dependency_changed(
         state,
-        "共享引擎参考库版本已更新，现有源码和会话可继续使用，发布前需用当前依赖重新验收",
+        "共享适配依赖已更新，现有源码和会话可继续使用，发布前需用当前依赖重新验收",
     );
 }
 

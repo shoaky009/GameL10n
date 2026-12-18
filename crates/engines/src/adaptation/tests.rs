@@ -135,6 +135,26 @@ async fn reference_upgrade_preserves_draft_and_requires_reverification() {
 }
 
 #[tokio::test]
+async fn reference_refresh_leaves_current_and_custom_protocol_helpers_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, _, workspace, mut state) = fixture(root.path());
+    let path = workspace.join(workspace_file(components::HOST_HELPER_PATH));
+    let session = workspace.join("session.json");
+    state.verified_fingerprint = Some("checked".into());
+    for bytes in [components::HOST_HELPER, b"# local changes"] {
+        fs::write(&path, bytes).unwrap();
+        assert!(
+            !service
+                .refresh_workspace_reference(&workspace, &session, &mut state)
+                .await
+                .unwrap()
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(state.verified_fingerprint.as_deref(), Some("checked"));
+    }
+}
+
+#[tokio::test]
 async fn reference_upgrade_updates_both_siglus_runtime_and_catalog() {
     let root = tempfile::tempdir().unwrap();
     let (service, _, workspace, mut state) = fixture(root.path());
