@@ -425,6 +425,19 @@ def read_scripts(install):
             yield path, entry.name, script, encoding, bom
 
 
+def script_rows(install, path, member, script, encoding):
+    """Pair editable rows with their decoded, externally visible fields."""
+    options = dict(unicode_scripts=install.layout.unicode_scripts, dialect=install.dialect)
+    for number, record in enumerate(script_format.scan(script, **options)):
+        row = decoded = record.row()
+        if encoding == "cp932":
+            if install.glyphs:
+                decoded = {field: value.translate(install.glyphs) for field, value in decoded.items()}
+            if install.bitmap_font and install.bitmap_font.rules:
+                decoded = {field: install.bitmap_font.decode(value) for field, value in decoded.items()}
+        yield record, row, text_units(path, member, number, record, decoded, **options)
+
+
 def scripts(install, sources, translations=None, mapping=None, faces=None, *, native_unicode=False, bitmap_chars=None):
     units, changes, used = [], {}, set()
     changed = 0
@@ -441,18 +454,14 @@ def scripts(install, sources, translations=None, mapping=None, faces=None, *, na
             modified = False
             if is_text_script(install, member):
                 rows = []
-                for number, record in enumerate(script_format.scan(script, **options)):
-                    row = record.row()
-                    decoded = {field: value.translate(install.glyphs) for field, value in row.items()} if cp932 and install.glyphs else row
-                    if cp932 and native_font and native_font.rules:
-                        decoded = {field: native_font.decode(value) for field, value in decoded.items()}
-                    for field, unit in text_units(path, member, number, record, decoded, **options):
+                for record, row, fields in script_rows(install, path, member, script, encoding):
+                    for field, unit in fields:
                         if translations is None:
                             units.append(unit)
                         elif unit["id"] in translations:
                             used.add(unit["id"])
                             replacement = translations[unit["id"]]
-                            if replacement != decoded[field]:
+                            if replacement != unit["sourceText"]:
                                 encoded = replacement.translate(reverse) if cp932 else replacement
                                 if cp932 and native_font and (bitmap_chars or native_font.rules) and bitmap.TOKEN.search(replacement):
                                     raise ValueError("译文含与 QLIE 外字标签冲突的字串")

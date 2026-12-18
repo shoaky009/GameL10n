@@ -12,26 +12,64 @@ from . import qlie_script
 from . import qlie_systemfont as font
 
 
-def trial_fields(install, samples, overlay):
+def script_entries(install):
+    return {(volume, entry.name): entry for volume, (_, index) in install.archives.items()
+            for entry in pack.script_members(index)}
+
+
+def read_script(install, entries, volume, member):
+    entry = entries.get((volume, member))
+    if entry is None:
+        raise ValueError(f"QLIE 试译脚本成员缺失：{volume}/{member}")
+    raw = install.read(volume, entry, pack.MAX_SCRIPT)
+    return qlie_script.decode(raw, unicode_scripts=install.layout.unicode_scripts)
+
+
+def syntax_issue(install, entries, volume, member):
+    script, _, _ = read_script(install, entries, volume, member)
+    try:
+        qlie_script.scan(script, unicode_scripts=install.layout.unicode_scripts, dialect=install.dialect)
+    except qlie_script.UnsupportedSyntax as error:
+        return error.reason
+    return None
+
+
+def trial_fields(install, samples, overlay, open_original, pending):
     """Read each referenced member once, without applying a patch's reverse map."""
     members = {}
     for sample in samples:
         member, row, field = json.loads(sample["locator"])
         members.setdefault((sample["resourcePath"], member), []).append((row, field, sample["expected"]))
-    entries = {(volume, entry.name): entry for volume, (_, index) in install.archives.items()
-               for entry in pack.script_members(index)}
-    for (volume, member), fields in members.items():
+    # Custom adapters may use opaque locators. Even without a field binding, check that
+    # the rebuilt volume still contains a decodable member with no new syntax failure.
+    for key in pending:
+        if not overlay or key[0] in overlay:
+            members.setdefault(key, [])
+    entries = script_entries(install)
+    original = None
+    for (source_volume, member), fields in members.items():
+        volume = source_volume
         if overlay:
             volumes = [path for path in overlay if (path, member) in entries]
             if len(volumes) != 1:
                 raise ValueError(f"QLIE 试译成员 {member} 在叠加卷中有 {len(volumes)} 个候选，需确认游戏实际加载的脚本")
             volume = volumes[0]
-        entry = entries.get((volume, member))
-        if entry is None:
-            raise ValueError(f"QLIE 试译脚本成员缺失：{volume}/{member}")
-        raw = install.read(volume, entry, pack.MAX_SCRIPT)
-        script, encoding, _ = qlie_script.decode(raw, unicode_scripts=install.layout.unicode_scripts)
-        records = qlie_script.scan(script, unicode_scripts=install.layout.unicode_scripts, dialect=install.dialect)
+        script, encoding, _ = read_script(install, entries, volume, member)
+        try:
+            records = qlie_script.scan(script, unicode_scripts=install.layout.unicode_scripts, dialect=install.dialect)
+        except qlie_script.UnsupportedSyntax as error:
+            # Template-based adapters retain their locators when the model extends the grammar.
+            # Read their originals lazily. Custom adapters already checked them in locate_samples.
+            key = source_volume, member
+            if open_original is not None:
+                if original is None:
+                    original = open_original()
+                    original_entries = script_entries(original)
+                if original.dialect == install.dialect:
+                    pending[key] = syntax_issue(original, original_entries, *key)
+            if pending.get(key) != error.reason:
+                raise
+            continue
         faces = set(font.FONT_COMMAND.findall(script))
         for row, field, expected in fields:
             if type(row) is not int or not 0 <= row < len(records) or field not in records[row].row():
@@ -39,20 +77,38 @@ def trial_fields(install, samples, overlay):
             yield records[row].row()[field], expected, faces, encoding
 
 
-def locate_samples(source, samples):
+def points_to_pending_member(sample, pending):
+    # A custom locator can be opaque, or it can retain the template's [member, row, field].
+    try:
+        locator = json.loads(sample["locator"])
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(locator, list) and len(locator) == 3 and isinstance(locator[0], str)
+            and (sample["resourcePath"], locator[0]) in pending)
+
+
+def locate_samples(source, samples, pending):
     # Other adapters can use their own IDs and locators. Bind them to original QLIE fields.
-    units, _ = pack.scripts(source, pack.read_scripts(source))
     by_text, by_locator = {}, {}
-    for unit in units:
-        path, text, locator = unit["resourcePath"], unit["sourceText"], unit["locator"]
-        by_text.setdefault((path, text), []).append(locator)
-        by_locator[path, locator] = text
+    for path, member, script, encoding, _ in pack.read_scripts(source):
+        if not pack.is_text_script(source, member):
+            continue
+        try:
+            for _, _, fields in pack.script_rows(source, path, member, script, encoding):
+                for _, unit in fields:
+                    text, locator = unit["sourceText"], unit["locator"]
+                    by_text.setdefault((path, text), []).append(locator)
+                    by_locator[path, locator] = text
+        except qlie_script.UnsupportedSyntax as error:
+            pending[path, member] = error.reason
     matched = []
     for sample in samples:
         path, text = sample["resourcePath"], sample["original"]
         if by_locator.get((path, sample["locator"])) == text:
             matched.append(sample)
         elif candidates := by_text.get((path, text)):
+            if pending and points_to_pending_member(sample, pending):
+                continue
             if len(candidates) != 1:
                 raise ValueError(f"QLIE 原文在 {path} 中有多个同文位置，试译需要可核对的卷、成员和字段位置")
             matched.append(dict(sample, locator=candidates[0]))
@@ -237,15 +293,17 @@ def verify(request):
     effective_files = [*request["resources"], *files] if overlay else files
     with Path(request["samplesFile"]).open(encoding="utf-8") as stream:
         samples = json.load(stream)
-    warnings = []
+    warnings, pending = [], {}
     with ExitStack() as stack:
-        source = None
+        def open_original():
+            return pack.locate(original, {}, request["resources"], stack, validate_tail=bool(request["template"]))
+
         source_archives = None
         unregistered_source = None
         source_font_slots = None
         if not request["template"]:
             try:
-                source = pack.locate(original, {}, request["resources"], stack, validate_tail=False)
+                source = open_original()
                 source_archives = set(source.archives)
                 unregistered_source = inspect_tails(source)
                 source_font_slots, _ = recognized_font_slots(source)
@@ -262,8 +320,8 @@ def verify(request):
                         warning=f"宿主未登记当前 QLIE 脚本方言或封包布局（{error}）；{detail}",
                     )
                 return dict(fonts=[], aliases={}, warnings=[])  # FilePack also carries other script formats.
-            samples = locate_samples(source, samples)
-            if not samples:
+            samples = locate_samples(source, samples, pending)
+            if not samples and not pending:
                 if has_launcher_artifacts(files):
                     return verify_unregistered_bundle(
                         root, request, files, effective_files,
@@ -293,7 +351,9 @@ def verify(request):
         if base and base | install.font_resources.selected_faces() != {font.UNICODE_FACE}:
             raise ValueError("QLIE 启动字体表与对白基础字体没有统一使用微软雅黑")
         aliases, script_faces, bitmap_chars = {}, set(), set()
-        for raw, expected, faces, encoding in trial_fields(install, samples, overlay):
+        for raw, expected, faces, encoding in trial_fields(
+            install, samples, overlay, open_original if request["template"] else None, pending,
+        ):
             if base and (not encoding.startswith("utf-16") or raw != expected
                          or {f for f in faces if not install.font_resources.is_ignored_face(f)} - {font.UNICODE_FACE}):
                 raise ValueError("QLIE 译文字段需要直接写入 UTF-16 剧本并使用统一的对白字体")
@@ -312,6 +372,14 @@ def verify(request):
                 if ord(slot) not in font.SLOTS or aliases.setdefault(slot, char) != char:
                     raise ValueError(f"QLIE 试译字符「{char}」在游戏脚本中读为 U+{ord(slot):04X}，缺少一致的解码或字形映射")
             script_faces.update(faces)
+        if pending:
+            (volume, member), reason = next(iter(pending.items()))
+            warnings.append(
+                f"宿主无法解析 {len(pending)} 个原版 QLIE 脚本的语法（{volume}/{member}：{reason}），"
+                "这些脚本的译文未独立回读，需实机确认。"
+            )
+            if aliases:
+                aliases = read_declared_aliases(root, effective_files, evidence="QLIE 字体启动补丁", script_aliases=aliases)
         if bitmap_chars:
             native = install.bitmap_font
             native.routes()
@@ -322,7 +390,7 @@ def verify(request):
                 if actual != expected and actual != bitmap.dialogue_mask(expected):
                     raise ValueError(f"QLIE 外字位图中的「{char}」与目标汉字的字形不一致")
         if not aliases:
-            if not request["template"] and has_launcher_artifacts(files):
+            if (not request["template"] or pending) and has_launcher_artifacts(files):
                 declared = read_declared_aliases(root, effective_files, evidence="QLIE 字体启动补丁")
                 fonts = verify_launcher_bundle(
                     root, request, files, effective_files,

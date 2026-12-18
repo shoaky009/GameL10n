@@ -22,6 +22,14 @@ PC_TAIL = re.compile(r"^([ \t　]*(?:\[spd,0\])?\[pc,)([^\[\]\r\n]*)\]([、。�
 INDEX_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\[[0-9]+\]=[A-Za-z_]\w*", re.ASCII)
 
 
+class UnsupportedSyntax(ValueError):
+    """A decoded script exceeds the reader's grammar, distinct from corrupt bytes or unsafe edits."""
+
+    def __init__(self, error):
+        super().__init__(str(error))
+        self.reason = error.reason if isinstance(error, qlie_imos.ScriptError) else str(error)
+
+
 @dataclass(frozen=True)
 class ScenarioRecord:
     field: object
@@ -85,12 +93,19 @@ def assignment_helper(script):
 
 def scan(script, *, unicode_scripts=False, dialect="imos"):
     if dialect == AVG_SCENARIO:
-        return tuple(ScenarioRecord(field) for field in qlie_legacy.qlie_fields(script))
+        try:
+            fields = qlie_legacy.qlie_fields(script)
+        except ValueError as error:
+            raise UnsupportedSyntax(error) from error
+        return tuple(ScenarioRecord(field) for field in fields)
     if assignment_helper(script):
         return ()
     script = PC_TAIL.sub(r"\1\2\3]", script)
     masked = mask_imos(script)
-    records = qlie_imos.scan(masked)
+    try:
+        records = qlie_imos.scan(masked)
+    except qlie_imos.ScriptError as error:
+        raise UnsupportedSyntax(error) from error
     if masked == script:
         return records
     return tuple(

@@ -143,6 +143,78 @@ class QliePack31Test(unittest.TestCase):
     def request(self, **fields):
         return dict(sourceDirectory=str(self.root), outputDirectory=str(self.output), **fields)
 
+    def display_request(self, source, patched):
+        files = ["GameData/story.pack", "GameData/system.pack"]
+        (self.output / "GameData").mkdir(exist_ok=True, parents=True)
+        samples = []
+        for member, (before, after) in source.items():
+            samples.append(dict(resourcePath=files[0], locator=json.dumps([member, 0, "message"], separators=(",", ":")),
+                                original=before.splitlines()[0], expected=after))
+        for root, scripts in ((self.root, {member: data[0] for member, data in source.items()}), (self.output, patched)):
+            (root / files[0]).write_bytes(make_pack31(
+                [(member, text.encode("utf-16")) for member, text in scripts.items()], EXTERNAL_KEY))
+        (self.output / files[1]).write_bytes((self.root / files[1]).read_bytes())
+        sample_file = self.output / "samples.json"
+        sample_file.write_text(json.dumps(samples), encoding="utf-8")
+        return dict(source=str(self.root), output=str(self.output), resources=files, files=files,
+                    samplesFile=str(sample_file), mode="replace", toolPaths={})
+
+    def test_display_unknown_source_syntax_leaves_only_that_member_pending(self):
+        # The same original text in a known member is not a substitute for an unreadable locator.
+        source = {"scenario/new.s": ("朝\n\\sub,@@!OtherCommand\n", "早"),
+                  "scenario/known.s": ("朝\n", "晨")}
+        patched = {"scenario/new.s": "早\n\\sub,@@!OtherCommand\n", "scenario/known.s": "晨\n"}
+        for template in (True, False):
+            with self.subTest(template=template):
+                request = self.display_request(source, patched)
+                result = qlie_display.verify(dict(request, template=template))
+                self.assertEqual(len(result["warnings"]), 1)
+                self.assertIn("scenario/new.s", result["warnings"][0])
+                self.assertIn("实机", result["warnings"][0])
+                request = self.display_request(source, {**patched, "scenario/known.s": "错\n"})
+                with self.assertRaisesRegex(ValueError, "试译字符"):
+                    qlie_display.verify(dict(request, template=template))
+
+    def test_display_rejects_syntax_damage_introduced_by_the_patch(self):
+        source = {"scenario/known.s": ("朝\n", "早")}
+        request = self.display_request(source, {"scenario/known.s": "早\n\\sub,@@!OtherCommand\n"})
+        for template in (True, False):
+            with self.subTest(template=template), self.assertRaisesRegex(ValueError, "control flow"):
+                qlie_display.verify(dict(request, template=template))
+
+    def test_display_unknown_syntax_does_not_excuse_damaged_members_or_font_files(self):
+        source = {"scenario/new.s": ("朝\n\\sub,@@!OtherCommand\n", "早")}
+        for patched, expected in (({"scenario/new.s": "早[bad]\n"}, "unrecognized"),
+                                  ({"scenario/other.s": "早\n"}, "脚本成员缺失")):
+            request = self.display_request(source, patched)
+            for template in (True, False):
+                with self.subTest(template=template, patched=patched), self.assertRaisesRegex(ValueError, expected):
+                    qlie_display.verify(dict(request, template=template))
+        request = self.display_request(source, {"scenario/new.s": "早\n\\sub,@@!OtherCommand\n"})
+        request["files"] = [*request["files"], qlie_systemfont.MAPPING]
+        mapping = self.output / qlie_systemfont.MAPPING
+        mapping.parent.mkdir()
+        mapping.write_bytes(b"{}")
+        for template in (True, False):
+            with self.subTest(template=template), self.assertRaisesRegex(ValueError, "缺少有效字形映射"):
+                qlie_display.verify(dict(request, template=template))
+
+    def test_display_verifies_spaced_group_alias_without_falling_back(self):
+        member = "scenario/story.s"
+        source = {member: ("【甲】  【乙】\r\n挨拶\r\n", "一】 【二")}
+        for alias in ("一】 【二", "一】【二"):
+            request = self.display_request(source, {member: f"【甲】  【乙＠{alias}】\r\n挨拶\r\n"})
+            sample = dict(resourcePath="GameData/story.pack", locator='["scenario/story.s",0,"name"]',
+                          original="甲】  【乙", expected="一】 【二")
+            Path(request["samplesFile"]).write_text(json.dumps([sample]), encoding="utf-8")
+            for template in (True, False):
+                with self.subTest(template=template, alias=alias):
+                    if alias == sample["expected"]:
+                        self.assertEqual(qlie_display.verify(dict(request, template=template))["warnings"], [])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "字段长度"):
+                            qlie_display.verify(dict(request, template=template))
+
     def test_unicode_rebuild_preserves_ruby_and_volume_identity(self):
         probe = qlie_pack_adapter.execute(self.request(operation="probe", resourceFiles=self.volumes))
         files = probe["probe"]["requiredFiles"]
