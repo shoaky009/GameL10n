@@ -272,6 +272,121 @@ fn clear_draft(ctx: &Context, id: &str) {
     }
 }
 
+async fn open_review_modal(
+    ctx: &Context,
+    host: &gamel10n_core::Application,
+    id: &str,
+    auto_open: bool,
+) {
+    if auto_open && !ctx.is_requested_project(id) {
+        return;
+    }
+    let Some(state) = host.terminology_state(id) else {
+        return;
+    };
+    if state.running {
+        return;
+    }
+    let id = id.to_owned();
+    if state.succeeded == Some(false) {
+        if auto_open {
+            return;
+        }
+        let message = state.message;
+        ctx.update(move |ui| {
+            let app = ui.global::<App>();
+            if app.get_project_id().as_str() != id {
+                return;
+            }
+            app.set_terminology_candidates(ModelRc::new(VecModel::default()));
+            app.set_terminology_selected_count(0);
+            app.set_terminology_extract_message(message.into());
+            app.set_terminology_extract_failed(true);
+            app.set_error("".into());
+            app.set_modal(modal::TERMINOLOGY_EXTRACT.into());
+        });
+        return;
+    }
+    let Some(extracted) = state.result.as_ref() else {
+        return;
+    };
+    if auto_open && extracted.candidates.is_empty() {
+        return;
+    }
+    let current_terms = host.open_project(&id).await.ok().map(|project| {
+        parse_terminology(
+            project
+                .settings
+                .get(project_settings_keys::TERMINOLOGY)
+                .unwrap_or(&Value::Null),
+        )
+    });
+    if !host
+        .terminology_state(&id)
+        .is_some_and(|current| !current.running && current.order == state.order)
+    {
+        return;
+    }
+    let draft = ctx
+        .session
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .terminology_drafts
+        .get(&id)
+        .filter(|draft| draft.order == state.order)
+        .cloned();
+    let message = format_modal_message(extracted);
+    let rows: Vec<TermCandidateRow> = extracted
+        .candidates
+        .iter()
+        .map(|item| {
+            let existing = match &current_terms {
+                Some(terms) => terms.get(&item.source).cloned(),
+                None => item.existing_target.clone(),
+            };
+            let (target, selected) = if let Some((draft_target, draft_selected)) = draft
+                .as_ref()
+                .and_then(|draft| draft.entries.get(&item.source))
+            {
+                (draft_target.clone(), *draft_selected)
+            } else {
+                (item.target.clone(), existing.is_none())
+            };
+            TermCandidateRow {
+                source: item.source.as_str().into(),
+                target: target.into(),
+                category: item.category.as_str().into(),
+                count: item.count as i32,
+                existing: existing.unwrap_or_default().into(),
+                selected,
+            }
+        })
+        .collect();
+    let selected_count = rows.iter().filter(|row| row.selected).count() as i32;
+    let order = state.order;
+    let session = ctx.session.clone();
+    ctx.update(move |ui| {
+        let app = ui.global::<App>();
+        let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
+        if app.get_project_id().as_str() != id
+            || (auto_open
+                && (app.get_page() != page::PROJECT
+                    || !app.get_modal().is_empty()
+                    || session.requested_project != id))
+        {
+            return;
+        }
+        apply_state(&app, Some(&state));
+        session.terminology_open_review = Some((id, order));
+        app.set_terminology_candidates(ModelRc::new(VecModel::from(rows)));
+        app.set_terminology_selected_count(selected_count);
+        app.set_terminology_extract_message(message.into());
+        app.set_terminology_extract_failed(false);
+        app.set_error("".into());
+        app.set_modal(modal::TERMINOLOGY_EXTRACT.into());
+    });
+}
+
 pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool, CoreError> {
     match action {
         "terminology-extract-cancel" => {
@@ -282,115 +397,33 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
         "terminology-extract" => {
             clear_draft(ctx, &input.project_id);
             let host = ctx.app().await;
-            if let Err(error) = host
+            match host
                 .extract_project_terminology(&input.project_id, &CancellationToken::new())
                 .await
             {
-                if matches!(
-                    &error,
-                    CoreError::Engine(gamel10n_engines::EngineError::Cancelled)
-                ) {
-                    return Ok(true);
+                Ok(_) => {
+                    open_review_modal(ctx, &host, &input.project_id, true).await;
                 }
-                let message = error.to_string();
-                let recorded = host.terminology_state(&input.project_id).is_some_and(|s| {
-                    !s.running && s.succeeded == Some(false) && s.message == message
-                });
-                if !recorded {
-                    return Err(error);
+                Err(error) => {
+                    if matches!(
+                        &error,
+                        CoreError::Engine(gamel10n_engines::EngineError::Cancelled)
+                    ) {
+                        return Ok(true);
+                    }
+                    let message = error.to_string();
+                    let recorded = host.terminology_state(&input.project_id).is_some_and(|s| {
+                        !s.running && s.succeeded == Some(false) && s.message == message
+                    });
+                    if !recorded {
+                        return Err(error);
+                    }
                 }
             }
         }
         "terminology-review" => {
             let host = ctx.app().await;
-            let Some(state) = host.terminology_state(&input.project_id) else {
-                return Ok(true);
-            };
-            if state.running {
-                return Ok(true);
-            }
-            let id = input.project_id.clone();
-            if state.succeeded == Some(false) {
-                let message = state.message;
-                ctx.update(move |ui| {
-                    let app = ui.global::<App>();
-                    if app.get_project_id().as_str() != id {
-                        return;
-                    }
-                    app.set_terminology_candidates(ModelRc::new(VecModel::default()));
-                    app.set_terminology_selected_count(0);
-                    app.set_terminology_extract_message(message.into());
-                    app.set_terminology_extract_failed(true);
-                    app.set_error("".into());
-                    app.set_modal(modal::TERMINOLOGY_EXTRACT.into());
-                });
-                return Ok(true);
-            }
-            let Some(extracted) = state.result else {
-                return Ok(true);
-            };
-            let current_terms = host.open_project(&id).await.ok().map(|project| {
-                parse_terminology(
-                    project
-                        .settings
-                        .get(project_settings_keys::TERMINOLOGY)
-                        .unwrap_or(&Value::Null),
-                )
-            });
-            let draft = ctx
-                .session
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .terminology_drafts
-                .get(&id)
-                .filter(|draft| draft.order == state.order)
-                .cloned();
-            let message = format_modal_message(&extracted);
-            let rows: Vec<TermCandidateRow> = extracted
-                .candidates
-                .into_iter()
-                .map(|item| {
-                    let existing = match &current_terms {
-                        Some(terms) => terms.get(&item.source).cloned(),
-                        None => item.existing_target,
-                    };
-                    let (target, selected) = if let Some((draft_target, draft_selected)) = draft
-                        .as_ref()
-                        .and_then(|draft| draft.entries.get(&item.source))
-                    {
-                        (draft_target.clone(), *draft_selected)
-                    } else {
-                        (item.target, existing.is_none())
-                    };
-                    TermCandidateRow {
-                        source: item.source.into(),
-                        target: target.into(),
-                        category: item.category.into(),
-                        count: item.count as i32,
-                        existing: existing.unwrap_or_default().into(),
-                        selected,
-                    }
-                })
-                .collect();
-            let selected_count = rows.iter().filter(|row| row.selected).count() as i32;
-            let order = state.order;
-            let session = ctx.session.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_project_id().as_str() != id {
-                    return;
-                }
-                session
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .terminology_open_review = Some((id, order));
-                app.set_terminology_candidates(ModelRc::new(VecModel::from(rows)));
-                app.set_terminology_selected_count(selected_count);
-                app.set_terminology_extract_message(message.into());
-                app.set_terminology_extract_failed(false);
-                app.set_error("".into());
-                app.set_modal(modal::TERMINOLOGY_EXTRACT.into());
-            });
+            open_review_modal(ctx, &host, &input.project_id, false).await;
         }
         "terminology-dismiss" => {
             clear_draft(ctx, &input.project_id);

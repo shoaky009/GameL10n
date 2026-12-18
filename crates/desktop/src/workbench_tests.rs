@@ -1448,28 +1448,82 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
             let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
             let (started_tx, started_rx) = oneshot::channel();
             let (release_tx, release_rx) = oneshot::channel();
+            let (auto_done_tx, auto_done_rx) = oneshot::channel();
+            let (global_started_tx, global_started_rx) = oneshot::channel();
+            let (global_release_tx, global_release_rx) = oneshot::channel();
+            let (modal_started_tx, modal_started_rx) = oneshot::channel();
+            let (modal_release_tx, modal_release_rx) = oneshot::channel();
             let server = tokio::spawn(async move {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut buf = vec![0u8; 65536];
-                let _ = socket.read(&mut buf).await;
-                let _ = started_tx.send(());
-                let _ = release_rx.await;
-                let body = serde_json::json!({
-                    "choices": [{
-                        "finish_reason": "stop",
-                        "message": {
-                            "content": r#"{"terms":[{"source":"Source","target":"原文","category":"term"},{"source":"line","target":"台词","category":"term"}]}"#
-                        }
-                    }],
-                    "usage": {"prompt_tokens": 110, "completion_tokens": 35}
-                })
-                .to_string();
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = socket.write_all(response.as_bytes()).await;
+                let respond = |content: &str| {
+                    let body = serde_json::json!({
+                        "choices": [{
+                            "finish_reason": "stop",
+                            "message": { "content": content }
+                        }],
+                        "usage": {"prompt_tokens": 110, "completion_tokens": 35}
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                };
+                // 1. Background completion while viewing another project.
+                {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut buf = vec![0u8; 65536];
+                    let _ = socket.read(&mut buf).await;
+                    let _ = started_tx.send(());
+                    let _ = release_rx.await;
+                    let response = respond(
+                        r#"{"terms":[{"source":"Source","target":"原文","category":"term"},{"source":"line","target":"台词","category":"term"}]}"#,
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }
+                // 2. Active project completion auto-opens candidate review modal.
+                {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut buf = vec![0u8; 65536];
+                    let _ = socket.read(&mut buf).await;
+                    let response = respond(
+                        r#"{"terms":[{"source":"Source","target":"来源","category":"term"},{"source":"001","target":"零零一","category":"term"}]}"#,
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = auto_done_tx.send(());
+                }
+                // 3. Completion while on a global page does not open modal.
+                {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut buf = vec![0u8; 65536];
+                    let _ = socket.read(&mut buf).await;
+                    let _ = global_started_tx.send(());
+                    let _ = global_release_rx.await;
+                    let response = respond(
+                        r#"{"terms":[{"source":"Source","target":"来源","category":"term"}]}"#,
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }
+                // 4. Completion while another modal is open does not overwrite it.
+                {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut buf = vec![0u8; 65536];
+                    let _ = socket.read(&mut buf).await;
+                    let _ = modal_started_tx.send(());
+                    let _ = modal_release_rx.await;
+                    let response = respond(
+                        r#"{"terms":[{"source":"Source","target":"来源","category":"term"}]}"#,
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }
+                // 5. Empty candidate result on active project does not auto-open modal.
+                {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut buf = vec![0u8; 65536];
+                    let _ = socket.read(&mut buf).await;
+                    let response = respond(r#"{"terms":[]}"#);
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }
             });
             host.save_api_profile(
                 ApiProfile {
@@ -1527,7 +1581,6 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
             // Finishing extraction while viewing another project does not steal focus.
             let _ = release_tx.send(());
             wait_for_actions(&ui, &ctx, "background terminology extract").await;
-            server.await.unwrap();
             tokio::time::timeout(Duration::from_secs(5), async {
                 while !app.get_projects().iter().any(|row| {
                     row.id.as_str() == project.id
@@ -1585,6 +1638,87 @@ fn project_actions_keep_settings_selection_and_saved_edits_in_sync_across_tabs()
                     .unwrap_or("")
                     .contains(&format!("{edited_source}=自定义译名"))
             );
+
+            // Finishing extraction while staying on the active project auto-opens the review modal.
+            invoke_action(&ui, &ctx, "terminology-extract", "").await;
+            auto_done_rx.await.unwrap();
+            assert_eq!(app.get_modal().as_str(), "terminology-extract");
+            assert_eq!(app.get_terminology_ready_count(), 2);
+            assert_eq!(app.get_terminology_candidates().row_count(), 2);
+            let mut auto_edited = app.get_terminology_candidates().row_data(0).unwrap();
+            auto_edited.target = "自动弹窗草稿".into();
+            app.get_terminology_candidates().set_row_data(0, auto_edited);
+            app.invoke_action("terminology-draft-save".into(), "".into());
+            app.set_modal("".into());
+            invoke_action(&ui, &ctx, "terminology-review", "").await;
+            assert_eq!(
+                app.get_terminology_candidates()
+                    .row_data(0)
+                    .unwrap()
+                    .target
+                    .as_str(),
+                "自动弹窗草稿"
+            );
+            app.set_modal("".into());
+            invoke_action(&ui, &ctx, "terminology-dismiss", "").await;
+
+            // Finishing extraction while on a global page does not pop up the project's review modal.
+            app.invoke_action("terminology-extract".into(), "".into());
+            global_started_rx.await.unwrap();
+            app.invoke_action("navigate".into(), "apis".into());
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while app.get_page() != crate::ui_contract::page::APIS {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let _ = global_release_tx.send(());
+            wait_for_actions(&ui, &ctx, "terminology extract on global page").await;
+            assert!(app.get_modal().is_empty());
+            invoke_action(&ui, &ctx, "project", &project.id).await;
+            assert!(app.get_modal().is_empty());
+            assert_eq!(app.get_terminology_ready_count(), 1);
+            invoke_action(&ui, &ctx, "terminology-dismiss", "").await;
+
+            // Finishing extraction while another modal is open must not overwrite that modal.
+            app.invoke_action("terminology-extract".into(), "".into());
+            modal_started_rx.await.unwrap();
+            app.invoke_action("add-term-dialog".into(), "".into());
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while app.get_modal().as_str() != "add-term" {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let _ = modal_release_tx.send(());
+            wait_for_actions(&ui, &ctx, "terminology extract while modal open").await;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while app.get_terminology_ready_count() != 1 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(app.get_modal().as_str(), "add-term");
+            app.set_modal("".into());
+            invoke_action(&ui, &ctx, "terminology-dismiss", "").await;
+
+            // Finishing extraction with zero candidates on the active project stays in the taskbar notice.
+            invoke_action(&ui, &ctx, "terminology-extract", "").await;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !app.get_terminology_extract_message().contains("未提取到") {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(app.get_modal().is_empty());
+            assert_eq!(app.get_terminology_ready_count(), 0);
+            invoke_action(&ui, &ctx, "terminology-dismiss", "").await;
+
+            server.await.unwrap();
             invoke_action(&ui, &ctx, "project", &other_project.id).await;
         }
 
