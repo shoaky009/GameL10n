@@ -1134,6 +1134,8 @@ async fn full_and_selected_runs_keep_failed_texts_and_continue_later_batches() {
             ),
             (200, reply("你好")),
             (200, reply("再见")),
+            // Automatic second single-item attempt for the format-invalid unit still fails, then stops.
+            (200, reply("你好依然缺占位符")),
         ]);
         let engine = TranslationEngine::new(directory.path().into(), None);
         let mut progress = Vec::new();
@@ -1181,7 +1183,16 @@ async fn full_and_selected_runs_keep_failed_texts_and_continue_later_batches() {
                 "{mode}: {id}"
             );
         }
-        assert_eq!(server.1.try_iter().count(), 3, "{mode}");
+        let requests: Vec<_> = server.1.try_iter().collect();
+        assert_eq!(requests.len(), 4, "{mode}");
+        let feedback_payload: Value =
+            serde_json::from_str(requests[3]["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert!(
+            feedback_payload["meta"]["0"]["feedback"]
+                .as_array()
+                .is_some_and(|entries| !entries.is_empty()),
+            "{mode}: automatic second single-item attempt should include validation feedback"
+        );
         server.2.join().unwrap();
         if options.retranslation_id.is_some() {
             let edits = TranslationEdits::load(directory.path()).unwrap();
@@ -2498,4 +2509,396 @@ fn rate_tracker_tracks_recent_window_and_ignores_short_spikes() {
         .units_per_second(start + Duration::from_secs(110))
         .unwrap();
     assert!((slowed - (50.0 / 90.0)).abs() < 1e-6);
+}
+
+fn mock_dynamic<F>(handler: F) -> (String, std::sync::mpsc::Receiver<Value>, std::thread::JoinHandle<()>)
+where
+    F: FnMut(usize, &Value) -> Option<(u16, Value)> + Send + 'static,
+{
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut handler = handler;
+    let handle = std::thread::spawn(move || {
+        let mut index = 0usize;
+        while let Ok((mut stream, _)) = listener.accept() {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 4096];
+            let mut expected = None;
+            loop {
+                let size = stream.read(&mut buffer).unwrap();
+                assert!(size > 0);
+                request.extend_from_slice(&buffer[..size]);
+                if expected.is_none()
+                    && let Some(start) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n")
+                {
+                    let headers = String::from_utf8_lossy(&request[..start]);
+                    let size = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|value| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap();
+                    expected = Some((start + 4, size));
+                }
+                if let Some((start, size)) = expected
+                    && request.len() >= start + size
+                {
+                    let parsed: Value =
+                        serde_json::from_slice(&request[start..start + size]).unwrap();
+                    let Some((status, body)) = handler(index, &parsed) else {
+                        return;
+                    };
+                    sender.send(parsed).unwrap();
+                    let body = body.to_string();
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nRetry-After: 0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                    index += 1;
+                    break;
+                }
+            }
+        }
+    });
+    (format!("http://{address}/v1"), receiver, handle)
+}
+
+#[tokio::test]
+async fn auto_recovery_shrinks_whole_batch_refusal_to_rescue_clean_rows_and_stops_at_single_refusal() {
+    let refusal =
+        json!({"choices":[{"finish_reason":"stop","message":{"refusal":"Content is restricted"}}]});
+    let (endpoint, rx, _server) = mock_dynamic(move |_index, req| {
+        let payload: Value =
+            serde_json::from_str(req["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let items = payload["items"].as_object().unwrap();
+        if items.values().any(|value| value.as_str() == Some("FORBIDDEN")) {
+            return Some((200, refusal.clone()));
+        }
+        let mut out = serde_json::Map::new();
+        for (k, v) in items {
+            out.insert(k.clone(), Value::String(format!("zh:{}", v.as_str().unwrap())));
+        }
+        Some((200, chat_reply(&Value::Object(out).to_string())))
+    });
+    let units: Vec<_> = (0..8)
+        .map(|i| {
+            let source = if i == 5 { "FORBIDDEN" } else { &format!("line-{i}") };
+            unit(&format!("u{i}"), source)
+        })
+        .collect();
+    let directory = tempfile::tempdir().unwrap();
+    let provider = local_provider(endpoint);
+    let result = TranslationEngine::new(directory.path().into(), None)
+        .run(
+            &units,
+            std::slice::from_ref(&provider),
+            &TranslationPolicy::default(),
+            &TranslationOptions {
+                batch_size: 8,
+                ..Default::default()
+            },
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+    assert_eq!((result.completed, result.failed), (7, 1));
+    assert!(!result.translations.contains_key("u5"));
+    for i in (0..8).filter(|&i| i != 5) {
+        assert_eq!(result.translations[&format!("u{i}")], format!("zh:line-{i}"));
+    }
+    let requests: Vec<_> = rx.try_iter().collect();
+    let sizes: Vec<usize> = requests
+        .iter()
+        .map(|req| {
+            let payload: Value =
+                serde_json::from_str(req["messages"][1]["content"].as_str().unwrap()).unwrap();
+            payload["items"].as_object().unwrap().len()
+        })
+        .collect();
+    // 8 -> 2 (4 batches: 3 pass, 1 fails) -> 1 (2 single-item requests: 1 passes, 1 refuses and stops immediately).
+    assert_eq!(sizes, [8, 2, 2, 2, 2, 1, 1]);
+    let single_refusal_requests = requests
+        .iter()
+        .filter(|req| {
+            let payload: Value =
+                serde_json::from_str(req["messages"][1]["content"].as_str().unwrap()).unwrap();
+            let items = payload["items"].as_object().unwrap();
+            items.len() == 1 && items.get("0").and_then(Value::as_str) == Some("FORBIDDEN")
+        })
+        .count();
+    assert_eq!(
+        single_refusal_requests, 1,
+        "explicit single-item refusal across all active providers must not be retried"
+    );
+}
+
+#[tokio::test]
+async fn auto_recovery_gives_last_single_item_second_attempt_with_feedback_despite_zero_progress() {
+    // Subcase A: Last remaining unit fails validation on attempt 1 (0 progress), succeeds on attempt 2 with feedback.
+    let server = mock_sequence(vec![
+        (200, chat_reply(r#"{"0":"你好"}"#)),
+        (200, chat_reply(r#"{"0":"你好{v0_0}"}"#)),
+    ]);
+    let directory = tempfile::tempdir().unwrap();
+    let provider = local_provider(server.0);
+    let result = TranslationEngine::new(directory.path().into(), None)
+        .run(
+            &[unit("only", "Hello [name]")],
+            std::slice::from_ref(&provider),
+            &TranslationPolicy::default(),
+            &TranslationOptions {
+                batch_size: 1,
+                ..Default::default()
+            },
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!((result.completed, result.failed), (1, 0));
+    assert_eq!(result.translations["only"], "你好[name]");
+    assert_eq!(provider.request_count(), 2);
+    let requests: Vec<_> = server.1.try_iter().collect();
+    let second_payload: Value =
+        serde_json::from_str(requests[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert!(
+        second_payload["meta"]["0"]["feedback"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    );
+    server.2.join().unwrap();
+
+    // Subcase B: Single unit fails with unusable JSON twice, stops cleanly after exactly 2 attempts.
+    let broken = mock_sequence(vec![
+        (200, chat_reply("{not-json")),
+        (200, chat_reply("{still-not-json")),
+    ]);
+    let directory = tempfile::tempdir().unwrap();
+    let provider = local_provider(broken.0);
+    let result = TranslationEngine::new(directory.path().into(), None)
+        .run(
+            &[unit("only", "Hello")],
+            std::slice::from_ref(&provider),
+            &TranslationPolicy::default(),
+            &TranslationOptions {
+                batch_size: 1,
+                ..Default::default()
+            },
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!((result.completed, result.failed), (0, 1));
+    assert_eq!(provider.request_count(), 2);
+    broken.2.join().unwrap();
+}
+
+#[tokio::test]
+async fn auto_recovery_keeps_original_batch_size_on_rate_limit_and_stops_on_zero_progress() {
+    let units: Vec<_> = (0..4)
+        .map(|i| unit(&format!("u{i}"), &format!("source-{i}")))
+        .collect();
+
+    // Subcase A: 429 exhausts Pass 1 (6 attempts), then delayed Network recovery Pass 2 succeeds at full batch size 4.
+    let mut replies: Vec<(u16, Value)> = (0..6)
+        .map(|_| (429, json!({"error":"rate limited"})))
+        .collect();
+    replies.push((
+        200,
+        chat_reply(r#"{"0":"译0","1":"译1","2":"译2","3":"译3"}"#),
+    ));
+    let server = mock_sequence(replies);
+    let directory = tempfile::tempdir().unwrap();
+    let provider = local_provider(server.0);
+    let result = TranslationEngine::new(directory.path().into(), None)
+        .with_test_delays(Duration::from_millis(1), Duration::from_millis(10))
+        .run(
+            &units,
+            std::slice::from_ref(&provider),
+            &TranslationPolicy::default(),
+            &TranslationOptions {
+                batch_size: 4,
+                retry_uncertain_requests: false,
+                ..Default::default()
+            },
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!((result.completed, result.failed), (4, 0));
+    assert_eq!(provider.request_count(), 7);
+    for req in server.1.try_iter() {
+        let payload: Value =
+            serde_json::from_str(req["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            payload["items"].as_object().unwrap().len(),
+            4,
+            "rate-limit recovery must preserve the original batch size"
+        );
+    }
+    server.2.join().unwrap();
+
+    // Subcase B: Persistent 429 stops after 1 zero-progress network recovery pass (6 + 6 = 12 requests) without shrinking.
+    let persistent: Vec<(u16, Value)> = (0..12)
+        .map(|_| (429, json!({"error":"rate limited"})))
+        .collect();
+    let server = mock_sequence(persistent);
+    let directory = tempfile::tempdir().unwrap();
+    let provider = local_provider(server.0);
+    let result = TranslationEngine::new(directory.path().into(), None)
+        .with_test_delays(Duration::from_millis(1), Duration::from_millis(10))
+        .run(
+            &units,
+            std::slice::from_ref(&provider),
+            &TranslationPolicy::default(),
+            &TranslationOptions {
+                batch_size: 4,
+                retry_uncertain_requests: false,
+                ..Default::default()
+            },
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!((result.completed, result.failed), (0, 4));
+    assert_eq!(provider.request_count(), 12);
+    for req in server.1.try_iter() {
+        let payload: Value =
+            serde_json::from_str(req["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["items"].as_object().unwrap().len(), 4);
+    }
+    server.2.join().unwrap();
+}
+
+#[tokio::test]
+async fn auto_recovery_respects_retry_uncertain_requests_policy_for_server_errors() {
+    let units: Vec<_> = (0..4)
+        .map(|i| unit(&format!("u{i}"), &format!("source-{i}")))
+        .collect();
+
+    // retry_uncertain_requests = false: 503 marks outcome_unknown, so Pass 1 (6 attempts) stops with no recovery pass.
+    let server = mock_sequence((0..6).map(|_| (503, json!({"error":"unavailable"}))).collect());
+    let directory = tempfile::tempdir().unwrap();
+    let provider = local_provider(server.0);
+    let result = TranslationEngine::new(directory.path().into(), None)
+        .with_test_delays(Duration::from_millis(1), Duration::from_millis(10))
+        .run(
+            &units,
+            std::slice::from_ref(&provider),
+            &TranslationPolicy::default(),
+            &TranslationOptions {
+                batch_size: 4,
+                retry_uncertain_requests: false,
+                ..Default::default()
+            },
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!((result.completed, result.failed), (0, 4));
+    assert_eq!(provider.request_count(), 6);
+    server.2.join().unwrap();
+
+    // retry_uncertain_requests = true: retries at full batch size 4 after cooldown and succeeds.
+    let mut replies: Vec<(u16, Value)> = (0..6)
+        .map(|_| (503, json!({"error":"unavailable"})))
+        .collect();
+    replies.push((
+        200,
+        chat_reply(r#"{"0":"译0","1":"译1","2":"译2","3":"译3"}"#),
+    ));
+    let server = mock_sequence(replies);
+    let directory = tempfile::tempdir().unwrap();
+    let provider = local_provider(server.0);
+    let result = TranslationEngine::new(directory.path().into(), None)
+        .with_test_delays(Duration::from_millis(1), Duration::from_millis(10))
+        .run(
+            &units,
+            std::slice::from_ref(&provider),
+            &TranslationPolicy::default(),
+            &TranslationOptions {
+                batch_size: 4,
+                retry_uncertain_requests: true,
+                ..Default::default()
+            },
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!((result.completed, result.failed), (4, 0));
+    assert_eq!(provider.request_count(), 7);
+    for req in server.1.try_iter() {
+        let payload: Value =
+            serde_json::from_str(req["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["items"].as_object().unwrap().len(), 4);
+    }
+    server.2.join().unwrap();
+}
+
+#[tokio::test]
+async fn auto_recovery_cancels_cleanly_during_network_cooldown_and_skips_candidate_only() {
+    // Cancelling during the network recovery cooldown returns Cancelled without sending a 7th request.
+    let server = mock_sequence((0..6).map(|_| (429, json!({"error":"busy"}))).collect());
+    let directory = tempfile::tempdir().unwrap();
+    let provider = local_provider(server.0);
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    let result = TranslationEngine::new(directory.path().into(), None)
+        .with_test_delays(Duration::from_millis(1), Duration::from_secs(10))
+        .run(
+            &[unit("u0", "hello"), unit("u1", "world")],
+            std::slice::from_ref(&provider),
+            &TranslationPolicy::default(),
+            &TranslationOptions {
+                batch_size: 2,
+                ..Default::default()
+            },
+            &cancel,
+            move |progress| {
+                if progress.stage == "等待补跑" {
+                    trigger.cancel();
+                }
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(ExecutionError::Cancelled)));
+    assert_eq!(provider.request_count(), 6);
+    server.2.join().unwrap();
+
+    // candidate_only must NOT auto-retry validation failures.
+    let server = mock_once(200, chat_reply(r#"{"0":"缺少占位符"}"#));
+    let directory = tempfile::tempdir().unwrap();
+    let provider = local_provider(server.0);
+    let result = TranslationEngine::new(directory.path().into(), None)
+        .run(
+            &[unit("u0", "Hello [name]")],
+            std::slice::from_ref(&provider),
+            &TranslationPolicy::default(),
+            &TranslationOptions {
+                candidate_only: true,
+                ..Default::default()
+            },
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await;
+    assert!(result.is_err());
+    assert_eq!(provider.request_count(), 1);
+    server.2.join().unwrap();
 }

@@ -36,6 +36,9 @@ pub const ISSUE_REQUEST_OUTCOME_UNKNOWN: &str = "request-outcome-unknown";
 
 const MAX_BATCH_RETRIES: usize = 5;
 const RETRY_DELAY_SECS: u64 = 10;
+const NETWORK_RECOVERY_DELAY_SECS: u64 = 15;
+const MAX_SINGLE_ITEM_ATTEMPTS: usize = 2;
+const MAX_NETWORK_RECOVERY_PASSES: usize = 10;
 /// Legacy response diagnostics that can be discarded after a run.
 pub const LEGACY_RESPONSES_DIR: &str = "responses";
 const LEGACY_REQUEST_SUFFIX: &str = ".request.json";
@@ -216,6 +219,10 @@ fn cancelled(cancellation: &CancellationToken) -> Result<(), ExecutionError> {
 pub struct TranslationEngine {
     directory: PathBuf,
     legacy_memory: Option<PathBuf>,
+    #[cfg(test)]
+    retry_delay_override: Option<Duration>,
+    #[cfg(test)]
+    network_recovery_delay_override: Option<Duration>,
 }
 
 /// The host saves the ID with a resumable task and passes it again on each continuation.
@@ -226,9 +233,105 @@ pub struct TranslationTask<'a> {
     pub options: &'a TranslationOptions,
 }
 type Batch<'a> = Vec<Vec<&'a TranslationUnit>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BatchFailureKind {
+    Terminal,
+    Content { batch_size: usize },
+    Network,
+    Uncertain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecoveryKind {
+    Network,
+    Content { failed_batch_size: usize },
+    Terminal,
+}
+
+#[derive(Default)]
+struct RecoveryTracker {
+    pending: HashMap<String, RecoveryKind>,
+    terminal_units: HashSet<String>,
+    single_item_attempts: HashMap<String, usize>,
+    last_network_failure: Option<tokio::time::Instant>,
+    network_stopped: bool,
+    network_passes: usize,
+}
+
+impl RecoveryTracker {
+    fn record_success(&mut self, memory_key: &str) {
+        self.pending.remove(memory_key);
+    }
+
+    fn record_failure(
+        &mut self,
+        memory_key: &str,
+        kind: BatchFailureKind,
+        all_active_refused: bool,
+        retry_uncertain: bool,
+    ) {
+        if all_active_refused {
+            self.pending
+                .insert(memory_key.to_owned(), RecoveryKind::Terminal);
+            return;
+        }
+        let next = match kind {
+            BatchFailureKind::Terminal => RecoveryKind::Terminal,
+            BatchFailureKind::Uncertain if !retry_uncertain => RecoveryKind::Terminal,
+            BatchFailureKind::Uncertain | BatchFailureKind::Network => {
+                self.last_network_failure = Some(tokio::time::Instant::now());
+                RecoveryKind::Network
+            }
+            BatchFailureKind::Content { batch_size } => {
+                if batch_size <= 1 {
+                    let attempts = self
+                        .single_item_attempts
+                        .entry(memory_key.to_owned())
+                        .or_insert(0);
+                    *attempts += 1;
+                    if *attempts >= MAX_SINGLE_ITEM_ATTEMPTS {
+                        RecoveryKind::Terminal
+                    } else {
+                        RecoveryKind::Content {
+                            failed_batch_size: 1,
+                        }
+                    }
+                } else {
+                    let effective = match self.pending.get(memory_key) {
+                        Some(RecoveryKind::Content { failed_batch_size }) => {
+                            (*failed_batch_size).min(batch_size)
+                        }
+                        _ => batch_size,
+                    };
+                    RecoveryKind::Content {
+                        failed_batch_size: effective,
+                    }
+                }
+            }
+        };
+        self.pending.insert(memory_key.to_owned(), next);
+    }
+}
+
+enum RecoveryLane {
+    Content { batch_limit: usize },
+    Network,
+}
+
+struct RecoveryPass<'a> {
+    lane: RecoveryLane,
+    groups: Batch<'a>,
+}
+
+fn shrink_batch_size(size: usize) -> usize {
+    if size <= 4 { 1 } else { size / 4 }
+}
+
 struct TranslationRun<'a, F> {
     engine: &'a TranslationEngine,
     providers: &'a [OpenAiProvider],
+    refusal_scopes: Vec<String>,
     policy: &'a Arc<PreparedPolicy>,
     options: &'a TranslationOptions,
     cancellation: &'a CancellationToken,
@@ -236,6 +339,7 @@ struct TranslationRun<'a, F> {
     journal_path: PathBuf,
     completed: CompletedTranslations,
     failed: BTreeSet<String>,
+    recovery: RecoveryTracker,
     cache_hits: usize,
     usage: TokenUsage,
     total: usize,
@@ -305,6 +409,7 @@ struct CommittedResponse {
     // Receipt settlement follows the paid result, even when a draft overrides the visible text.
     settled_keys: HashSet<String>,
     effective: BTreeMap<String, String>,
+    draft_failed: HashSet<String>,
 }
 
 struct CommitOptions {
@@ -375,7 +480,34 @@ impl TranslationEngine {
         Self {
             directory,
             legacy_memory,
+            #[cfg(test)]
+            retry_delay_override: None,
+            #[cfg(test)]
+            network_recovery_delay_override: None,
         }
+    }
+
+    #[cfg(test)]
+    fn with_test_delays(mut self, retry: Duration, network_recovery: Duration) -> Self {
+        self.retry_delay_override = Some(retry);
+        self.network_recovery_delay_override = Some(network_recovery);
+        self
+    }
+
+    fn retry_delay(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(delay) = self.retry_delay_override {
+            return delay;
+        }
+        Duration::from_secs(RETRY_DELAY_SECS)
+    }
+
+    fn network_recovery_delay(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(delay) = self.network_recovery_delay_override {
+            return delay;
+        }
+        Duration::from_secs(NETWORK_RECOVERY_DELAY_SECS)
     }
 
     /// Starts an independent task. Use `run_task` with a saved ID to resume refusal routing.
@@ -440,9 +572,12 @@ impl TranslationEngine {
             issues: load_issues(&self.directory),
         };
         let prepared = Arc::new(policy.clone().prepare(units.len()));
+        // Row refusals survive regrouping on resume and belong to one provider and operation.
+        let refusal_scopes = batches::provider_refusal_scopes(providers, options);
         let mut run = TranslationRun {
             engine: self,
             providers,
+            refusal_scopes,
             policy: &prepared,
             options,
             cancellation,
@@ -450,6 +585,7 @@ impl TranslationEngine {
             journal_path,
             completed: CompletedTranslations::new(&self.directory, options.collect_translations)?,
             failed: BTreeSet::new(),
+            recovery: RecoveryTracker::default(),
             cache_hits: 0,
             usage: TokenUsage::default(),
             total: units.len(),
@@ -491,7 +627,9 @@ impl TranslationEngine {
             format!("已加载 {} 条历史译文。", run.cache_hits),
         );
 
-        state = run.execute_batches(groups, &edit_store, state).await?;
+        state = run
+            .execute_with_recovery(&units, groups, &edit_store, state)
+            .await?;
         run.resolve_manual_edits(&units, &edit_store, &mut state.issues)?;
         tokio::task::spawn_blocking(move || edit_store.compact())
             .await
@@ -579,16 +717,19 @@ impl TranslationEngine {
                             !options.candidate_only
                                 && (ordinary || edit.retranslation_id == options.retranslation_id)
                         });
-                let (text, validation) = if let Some(edit) = saved_edit {
-                    (&edit.text, text::validate(unit, &edit.text))
+                let (text, validation, from_saved_edit) = if let Some(edit) = saved_edit {
+                    (&edit.text, text::validate(unit, &edit.text), true)
                 } else if let Some(text) = response_text {
-                    (text, validation)
+                    (text, validation, false)
                 } else {
                     continue;
                 };
                 issues.retain(|issue| issue.unit_id.as_deref() != Some(&unit.id));
                 if !validation.is_empty() {
                     issues.extend(record_validation_issues(validation, &key));
+                    if from_saved_edit {
+                        committed.draft_failed.insert(unit.id.clone());
+                    }
                     continue;
                 }
                 if !ordinary && saved_edit.is_none() {
@@ -766,12 +907,230 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             self.cache_hits += 1;
         } else {
             self.failed.insert(unit.id.clone());
+            self.recovery.terminal_units.insert(unit.id.clone());
             issues.extend(record_validation_issues(
                 validation,
                 &self.policy.memory_key(unit),
             ));
         }
         Ok(())
+    }
+
+    fn all_providers_disabled(&self) -> bool {
+        self.provider_states.iter().all(|state| state.disabled)
+    }
+
+    fn all_active_providers_refused(&self, memory_key: &str) -> bool {
+        let mut active = 0usize;
+        for (index, state) in self.provider_states.iter().enumerate() {
+            if state.disabled {
+                continue;
+            }
+            active += 1;
+            let scope = &self.refusal_scopes[index];
+            if !self
+                .journal
+                .refused_units
+                .get(scope)
+                .is_some_and(|keys| keys.contains(memory_key))
+            {
+                return false;
+            }
+        }
+        active > 0
+    }
+
+    fn next_recovery_pass<'a>(&self, units: &[&'a TranslationUnit]) -> Option<RecoveryPass<'a>> {
+        let mut content_entries: Vec<(usize, String, &'a TranslationUnit)> = Vec::new();
+        let mut network_entries: Vec<(String, &'a TranslationUnit)> = Vec::new();
+
+        for &unit in units {
+            if !self.failed.contains(&unit.id) || self.recovery.terminal_units.contains(&unit.id) {
+                continue;
+            }
+            let key = self.policy.memory_key(unit);
+            if self.all_active_providers_refused(&key) {
+                continue;
+            }
+            match self.recovery.pending.get(&key).copied() {
+                Some(RecoveryKind::Content { failed_batch_size }) => {
+                    if failed_batch_size <= 1
+                        && self
+                            .recovery
+                            .single_item_attempts
+                            .get(&key)
+                            .copied()
+                            .unwrap_or(0)
+                            >= MAX_SINGLE_ITEM_ATTEMPTS
+                    {
+                        continue;
+                    }
+                    let target = shrink_batch_size(failed_batch_size).min(self.options.batch_size);
+                    content_entries.push((target, key, unit));
+                }
+                Some(RecoveryKind::Network) if !self.recovery.network_stopped => {
+                    network_entries.push((key, unit));
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(batch_limit) = content_entries.iter().map(|(target, _, _)| *target).max() {
+            let mut groups: Batch<'a> = Vec::new();
+            let mut by_key: HashMap<String, usize> = HashMap::new();
+            for (target, key, unit) in content_entries {
+                if target != batch_limit {
+                    continue;
+                }
+                let index = *by_key.entry(key).or_insert_with(|| {
+                    let index = groups.len();
+                    groups.push(Vec::new());
+                    index
+                });
+                groups[index].push(unit);
+            }
+            if !groups.is_empty() {
+                return Some(RecoveryPass {
+                    lane: RecoveryLane::Content { batch_limit },
+                    groups,
+                });
+            }
+        }
+
+        if !network_entries.is_empty() {
+            let mut groups: Batch<'a> = Vec::new();
+            let mut by_key: HashMap<String, usize> = HashMap::new();
+            for (key, unit) in network_entries {
+                let index = *by_key.entry(key).or_insert_with(|| {
+                    let index = groups.len();
+                    groups.push(Vec::new());
+                    index
+                });
+                groups[index].push(unit);
+            }
+            if !groups.is_empty() {
+                return Some(RecoveryPass {
+                    lane: RecoveryLane::Network,
+                    groups,
+                });
+            }
+        }
+
+        None
+    }
+
+    async fn execute_with_recovery(
+        &mut self,
+        units: &[&TranslationUnit],
+        initial_groups: Batch<'_>,
+        edit_store: &EditStore,
+        mut state: CommitState,
+    ) -> Result<CommitState, ExecutionError> {
+        state = self
+            .execute_batches(initial_groups, self.options.batch_size, edit_store, state)
+            .await?;
+        if self.options.candidate_only || self.failed.is_empty() {
+            return Ok(state);
+        }
+
+        let mut round = 1usize;
+        loop {
+            cancelled(self.cancellation)?;
+            if self.failed.is_empty() || self.all_providers_disabled() {
+                break;
+            }
+            self.resolve_manual_edits(units, edit_store, &mut state.issues)?;
+            if self.failed.is_empty() {
+                break;
+            }
+            let Some(pass) = self.next_recovery_pass(units) else {
+                break;
+            };
+            round += 1;
+            let pass_unit_count: usize = pass.groups.iter().map(Vec::len).sum();
+            let before_completed = self.completed.len();
+
+            match pass.lane {
+                RecoveryLane::Content { batch_limit } => {
+                    let effective_limit = batch_limit.min(pass.groups.len());
+                    let mode_label = if effective_limit <= 1 {
+                        "逐条纠错".to_owned()
+                    } else {
+                        format!("缩批至每批 {effective_limit} 条")
+                    };
+                    self.emit(
+                        STAGE_TRANSLATING,
+                        format!(
+                            "开始自动补跑失败文本（第 {round} 轮，{mode_label}，待处理 {pass_unit_count} 条）。"
+                        ),
+                    );
+                    state = self
+                        .execute_batches(pass.groups, effective_limit, edit_store, state)
+                        .await?;
+                }
+                RecoveryLane::Network => {
+                    let batch_limit = self.options.batch_size;
+                    if let Some(last_failure) = self.recovery.last_network_failure {
+                        let cooldown = self.engine.network_recovery_delay();
+                        if let Some(remaining) = cooldown.checked_sub(last_failure.elapsed())
+                            && !remaining.is_zero()
+                        {
+                            let secs = remaining.as_secs().max(1);
+                            self.emit(
+                                "等待补跑",
+                                format!(
+                                    "等待 {secs} 秒后自动补跑网络失败文本（保持每批 {batch_limit} 条，待处理 {pass_unit_count} 条）。"
+                                ),
+                            );
+                            tokio::select! {
+                                biased;
+                                _ = self.cancellation.cancelled() => return Err(ExecutionError::Cancelled),
+                                _ = tokio::time::sleep(remaining) => {}
+                            }
+                        }
+                    }
+                    self.recovery.network_passes += 1;
+                    self.emit(
+                        STAGE_TRANSLATING,
+                        format!(
+                            "开始自动补跑网络失败文本（第 {round} 轮，保持每批 {batch_limit} 条，待处理 {pass_unit_count} 条）。"
+                        ),
+                    );
+                    let network_keys: HashSet<String> = pass
+                        .groups
+                        .iter()
+                        .map(|group| self.policy.memory_key(group[0]))
+                        .collect();
+                    state = self
+                        .execute_batches(pass.groups, batch_limit, edit_store, state)
+                        .await?;
+                    let progressed = self.completed.len() > before_completed
+                        || network_keys.iter().any(|key| {
+                            !matches!(self.recovery.pending.get(key), Some(RecoveryKind::Network))
+                        });
+                    if !progressed || self.recovery.network_passes >= MAX_NETWORK_RECOVERY_PASSES {
+                        self.recovery.network_stopped = true;
+                        if !progressed && !self.failed.is_empty() {
+                            self.emit(
+                                STAGE_TRANSLATING,
+                                "网络失败文本补跑无新进展，停止继续重试网络失败批次。".into(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if round > 1 && !self.failed.is_empty() {
+            self.emit(
+                STAGE_TRANSLATING,
+                format!(
+                    "自动补跑结束，仍有 {} 条文本无法自动通过，可在工作台筛选“翻译失败”检查。",
+                    self.failed.len()
+                ),
+            );
+        }
+        Ok(state)
     }
 
     fn resolve_manual_edits(

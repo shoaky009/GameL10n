@@ -267,6 +267,9 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
             }
         });
         if !blocked.is_empty() {
+            for unit in &blocked {
+                self.recovery.terminal_units.insert(unit.id.clone());
+            }
             mark_failed(
                 &blocked,
                 policy,
