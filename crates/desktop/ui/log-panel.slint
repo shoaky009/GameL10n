@@ -3,13 +3,14 @@ import { App, Theme, LogMatch, Caption, ReportText, Divider, IconButton, ActionB
 
 export component LogPanel inherits VerticalLayout {
     in-out property <bool> expanded: true;
+    in property <length> body-height: 136px;
     in property <int> search-request;
     private property <string> project-key: App.project-id;
     in-out property <bool> search-open;
     private property <LogMatch> match-result;
     private property <bool> revealing-match;
 
-    spacing: root.expanded ? 6px : 0px;
+    spacing: root.expanded ? 4px : 0px;
     vertical-stretch: 0;
 
     function find-match(index: int, reveal: bool) {
@@ -54,7 +55,7 @@ export component LogPanel inherits VerticalLayout {
     }
 
     Divider {}
-    HorizontalLayout { spacing: 8px; padding-top: 4px; height: 32px;
+    HorizontalLayout { spacing: 8px; padding-top: 2px; height: 30px;
         ActionButton {
             text: root.expanded ? "收起日志" : "项目日志";
             icon: root.expanded ? "chevron-down" : "chevron-up";
@@ -86,7 +87,7 @@ export component LogPanel inherits VerticalLayout {
     }
     Rectangle {
         visible: root.expanded;
-        height: root.expanded ? (root.search-open ? 172px : 136px) : 0px;
+        height: root.expanded ? (root.search-open ? root.body-height + 36px : root.body-height) : 0px;
         background: Theme.surface; border-color: Theme.line; border-width: root.expanded ? 1px : 0px; border-radius: 5px;
         VerticalLayout { spacing: 0px;
             Rectangle {
@@ -138,7 +139,7 @@ export component LogPanel inherits VerticalLayout {
                 property <bool> follow-tail: true;
                 vertical-stretch: 1;
                 content-width: self.visible-width;
-                content-height: max(self.visible-height, log-content.height + 20px);
+                content-height: max(self.visible-height, log-content.height + 16px);
                 horizontal-scrollbar-policy: always-off;
                 function scroll-to-end() { self.content-y = min(0px, self.visible-height - self.content-height); }
                 init => { self.scroll-to-end(); }
@@ -151,7 +152,7 @@ export component LogPanel inherits VerticalLayout {
                 changed content-height => { if self.follow-tail { self.scroll-to-end(); } }
                 changed visible-height => { if self.follow-tail { self.scroll-to-end(); } }
                 log-content := ReportText {
-                    x: 12px; y: 10px; width: logs.visible-width - 32px; height: self.preferred-height;
+                    x: 12px; y: 8px; width: logs.visible-width - 32px; height: self.preferred-height;
                     text: App.log-text; color: Theme.secondary; font-size: 13px; line-height-factor: 1.25; wrap: word-wrap;
                     horizontal-alignment: left; vertical-alignment: top;
                     accessible-label: "项目日志";

@@ -335,7 +335,7 @@ fn render_desktop_preview_fixtures() {
         for (width, height) in [(1120, 720), (1420, 900)] {
             capture(&format!("workbench-unselected{suffix}"), width, height);
             if width == 1120 {
-                click(565.0, 172.0);
+                click(565.0, 144.0);
                 assert_eq!(app.get_modal(), "install");
                 capture(&format!("workbench-install{suffix}"), width, height);
                 app.set_modal("".into());
@@ -363,8 +363,9 @@ fn render_desktop_preview_fixtures() {
             exact: "输入 12,400 · 输出 2,100 · 缓存 8,200".into(),
         });
         app.set_progress(0.5);
+        capture(&format!("workbench-running{suffix}"), 1280, 760);
         capture(&format!("workbench-running{suffix}"), 1120, 720);
-        click(1052.0, 492.0);
+        click(1078.0, 517.0);
         capture(&format!("workbench-task-details{suffix}"), 1120, 720);
         ui.window()
             .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
@@ -377,7 +378,7 @@ fn render_desktop_preview_fixtures() {
             1120,
             720,
         );
-        click(1052.0, 370.0);
+        click(1078.0, 446.0);
         app.set_tab(0);
         app.set_recognition_running(true);
         app.set_adaptation_running(true);

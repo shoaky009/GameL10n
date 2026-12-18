@@ -16,8 +16,19 @@ component MainContent inherits FocusScope {
     private property <string> add-game-label: App.can-add-app-bundle ? "添加游戏（文件夹或 .app）" : "添加游戏目录";
     private property <bool> logs-expanded: true;
     private property <bool> log-panel-visible: App.page == 0 && App.project-id != "";
+    private property <bool> show-task-feedback: App.busy || App.review-running || App.terminology-extracting || (App.project-id != "" && (App.terminology-ready-count > 0 || App.terminology-extract-message != "")) || App.activity != "" || App.error != "" || App.recognition-failure-message != "";
     private property <bool> log-search-open;
     private property <int> log-search-request;
+    private property <length> viewport-height: 900px;
+    out property <length> project-viewport-height;
+    out property <length> project-content-height;
+    private property <length> log-body-height: clamp(
+        root.viewport-height - (root.show-task-feedback ? 640px : 580px) - (root.log-search-open ? 36px : 0px),
+        84px,
+        136px
+    );
+    init => { self.viewport-height = self.height; }
+    changed height => { self.viewport-height = self.height; }
     changed log-panel-visible => { if !root.log-panel-visible { root.log-search-open = false; } }
     capture-key-pressed(event) => {
         if root.log-panel-visible && App.modal == "" {
@@ -198,17 +209,23 @@ component MainContent inherits FocusScope {
                 NavigationButton { text: "关于"; icon: "info"; selected: App.page == 4; clicked => { App.action("navigate", "about"); } }
             }
         }
-        VerticalLayout { spacing: 10px;
+        VerticalLayout { spacing: 8px;
             if App.page == 0: project-area := ScrollView {
                 vertical-stretch: 1;
                 horizontal-scrollbar-policy: always-off;
                 content-width: self.visible-width;
                 content-height: max(self.visible-height, project-content.min-height);
+                init => {
+                    root.project-viewport-height = self.visible-height;
+                    root.project-content-height = self.content-height;
+                }
+                changed visible-height => { root.project-viewport-height = self.visible-height; }
+                changed content-height => { root.project-content-height = self.content-height; }
                 private property <string> project-key: App.project-id;
                 private property <int> tab-key: App.tab;
                 changed project-key => { self.content-y = 0px; }
                 changed tab-key => { self.content-y = 0px; }
-                project-content := VerticalLayout { width: project-area.visible-width; height: project-area.content-height; spacing: 10px;
+                project-content := VerticalLayout { width: project-area.visible-width; height: project-area.content-height; spacing: 8px;
                 if App.project-id == "": VerticalLayout { vertical-stretch: 1; alignment: center;
                     HorizontalLayout { alignment: center;
                         Card { width: min(500px, project-area.visible-width - 48px);
@@ -232,7 +249,7 @@ component MainContent inherits FocusScope {
                         }
                     }
                 }
-                if App.project-id != "": VerticalLayout { spacing: 10px;
+                if App.project-id != "": VerticalLayout { spacing: 8px;
                     VerticalLayout { spacing: 4px;
                         HorizontalLayout { spacing: 8px;
                             Heading { text: App.project-name; font-size: 22px; wrap: no-wrap; overflow: elide; min-width: 0px; max-width: max(80px, parent.width - (App.project-archived ? 120px : 44px)); horizontal-stretch: 0; vertical-alignment: center; }
@@ -248,8 +265,7 @@ component MainContent inherits FocusScope {
                             }
                             Rectangle { horizontal-stretch: 1; min-width: 0px; }
                         }
-                        ReportText { text: App.project-path; color: Theme.muted; font-size: 12px; height: 18px; wrap: no-wrap; }
-                        project-actions := HorizontalLayout { spacing: 6px; padding-top: 2px;
+                        project-actions := HorizontalLayout { spacing: 6px;
                             ActionButton {
                                 text: "启动游戏"; icon: "play";
                                 primary: App.has-launch-path && App.project-completed && !App.busy && !App.patch-installed-adapter-outdated;
@@ -291,7 +307,18 @@ component MainContent inherits FocusScope {
                                     clicked => { App.action("project-archive", ""); }
                                 }
                             }
-                            Rectangle { horizontal-stretch: 1; }
+                            if App.project-path != "": VerticalLayout { alignment: center; horizontal-stretch: 0; padding-left: 2px; padding-right: 2px;
+                                Rectangle { width: 1px; height: 14px; background: Theme.line; }
+                            }
+                            if App.project-path != "": Rectangle { horizontal-stretch: 1; min-width: 0px; clip: true;
+                                Tooltip { text: @markdown("\{App.project-path}"); }
+                                ReportText {
+                                    x: 0px; y: (parent.height - self.height) / 2; width: parent.width; height: 18px;
+                                    text: App.project-path; color: Theme.muted; font-size: 12px;
+                                    single-line: true; wrap: no-wrap; vertical-alignment: center;
+                                }
+                            }
+                            if App.project-path == "": Rectangle { horizontal-stretch: 1; }
                         }
                     }
                     VerticalLayout { spacing: 0px;
@@ -387,9 +414,10 @@ component MainContent inherits FocusScope {
                 }
             }
             if App.page == 4: About {}
-            if App.busy || App.review-running || App.terminology-extracting || (App.project-id != "" && (App.terminology-ready-count > 0 || App.terminology-extract-message != "")) || App.activity != "" || App.error != "" || App.recognition-failure-message != "": TaskFeedback {}
+            if root.show-task-feedback: TaskFeedback {}
             if root.log-panel-visible: LogPanel {
                 expanded <=> root.logs-expanded;
+                body-height: root.log-body-height;
                 search-open <=> root.log-search-open;
                 search-request: root.log-search-request;
             }
@@ -401,6 +429,8 @@ export component MainWindow inherits Window {
     title: "GameL10n"; preferred-width: 1420px; preferred-height: 900px; min-width: 1120px; min-height: 720px;
     icon: @image-url("../assets/GameL10n.png");
     in property <string> interface-font;
+    out property <length> project-viewport-height: main-content.project-viewport-height;
+    out property <length> project-content-height: main-content.project-content-height;
     default-font-family: root.interface-font; default-font-size: 14px; background: Theme.background;
     forward-focus: main-content;
     main-content := MainContent { width: parent.width; height: parent.height; }

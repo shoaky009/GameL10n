@@ -86,7 +86,7 @@ component RunningTask inherits VerticalLayout {
     if root.expanded: VerticalLayout { spacing: 4px; padding-top: 2px;
         if root.api != "" && root.provider-progress == "": Caption { text: "API：" + root.api; }
         if root.usage.text != "": TokenCaption { value: root.usage; }
-        ScrollView { height: root.provider-progress == "" ? 64px : min(138px, details.preferred-height + 4px); horizontal-scrollbar-policy: always-off; content-width: self.visible-width;
+        ScrollView { height: min(root.provider-progress == "" ? 64px : 138px, details.preferred-height + 4px); horizontal-scrollbar-policy: always-off; content-width: self.visible-width;
             details := VerticalLayout { alignment: start; spacing: 4px;
                 if root.provider-progress != "": ReportText { text: root.provider-progress; }
                 ReportText { text: root.message; }

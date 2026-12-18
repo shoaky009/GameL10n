@@ -82,6 +82,109 @@ fn workbench_gives_extra_window_height_to_content_instead_of_page_controls() {
     }
 }
 
+#[test]
+fn compact_window_keeps_workbench_pagination_and_editor_above_task_feedback_and_logs() {
+    use crate::view::TextRow;
+    use i_slint_backend_testing::ElementHandle;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = MainWindow::new().unwrap();
+    let app = ui.global::<App>();
+    app.set_ready(true);
+    app.set_project_id("fixture".into());
+    app.set_page(0);
+    app.set_tab(1);
+    app.set_project_name("测试项目".into());
+    app.set_project_path("D:\\Games\\Test".into());
+    app.set_counts("35190 条 · 已译 16421 · 已校对 0 · 格式问题 0 · 翻译失败 1114".into());
+    app.set_has_saved_text(true);
+    app.set_texts(slint::ModelRc::new(slint::VecModel::from(vec![
+        TextRow {
+            id: "line-1".into(),
+            location: "GameData/data6.pack · [\"scenario\\\\y01-01.s\",37,\"name\"]".into(),
+            source: "直人".into(),
+            translation: "直人".into(),
+            metadata: "角色名".into(),
+            origin: 1,
+            ..Default::default()
+        },
+        TextRow {
+            id: "line-2".into(),
+            location: "GameData/data6.pack · [\"scenario\\\\y01-01.s\",38,\"message\"]".into(),
+            source: "「し、しぃーっ！　せ、先輩、師匠の前ですぞっ……」".into(),
+            translation: "「嘘、嘘！师、师兄，师父还在这儿呢……」".into(),
+            metadata: "对白 / 旁白".into(),
+            origin: 1,
+            ..Default::default()
+        },
+    ])));
+    app.set_text_total(35190);
+    app.set_shown(100);
+    app.set_editor_id("line-1".into());
+    app.set_editor_source("アイキャッチ".into());
+    app.set_editor_text("转场插图".into());
+    app.set_editor_origin(1);
+    app.set_editor_status("已保存".into());
+    app.set_log_text(
+        "[23:44:56] 已完成 16321 / 35190 条文本\n[23:44:58] 正在翻译 50 条新文本".into(),
+    );
+    ui.show().unwrap();
+
+    for (label, busy, activity, review) in [
+        ("idle", false, "", false),
+        ("translating", true, "", false),
+        ("translating-with-activity", true, "正在翻译所选文本 · 12 / 24", false),
+        ("translating-and-reviewing", true, "", true),
+    ] {
+        app.set_busy(busy);
+        app.set_task_operation(if busy { "translate" } else { "" }.into());
+        app.set_status(if busy { "正在翻译" } else { "文本可试译" }.into());
+        app.set_task_rate(if busy { "3,001 条/分" } else { "" }.into());
+        app.set_progress(if busy { 0.46 } else { 0.0 });
+        app.set_activity(activity.into());
+        app.set_review_running(review);
+        for (width, height) in [(1120, 720), (1280, 760), (1420, 900)] {
+            ui.window()
+                .set_size(slint::PhysicalSize::new(width, height));
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+            let viewport = ui.get_project_viewport_height();
+            let content = ui.get_project_content_height();
+            assert!(
+                viewport > 0.0 && content <= viewport + 1.0,
+                "project area overflowed at {width}x{height} ({label}): content={content} > viewport={viewport}"
+            );
+            let list_viewport = app.get_text_list_viewport_height();
+            assert!(
+                list_viewport >= app.get_text_row_height(),
+                "text list should show at least one full row at {width}x{height} ({label}): list_viewport={list_viewport}, row_height={}",
+                app.get_text_row_height()
+            );
+            if busy && option_env!("SLINT_EMIT_DEBUG_INFO").is_some() {
+                let next_page = ElementHandle::find_by_accessible_label(&ui, "下一页")
+                    .next()
+                    .expect("next-page button");
+                let confirm_btn = ElementHandle::find_by_accessible_label(&ui, "确认并下一条")
+                    .next()
+                    .expect("confirm-and-next button");
+                let stop_btn = ElementHandle::find_by_accessible_label(&ui, "暂停翻译")
+                    .next()
+                    .expect("pause-translation button");
+                let task_top = stop_btn.absolute_position().y;
+                assert!(
+                    next_page.absolute_position().y + next_page.size().height <= task_top,
+                    "pagination button overlapped TaskFeedback at {width}x{height} ({label}): paging_bottom={}, task_top={task_top}",
+                    next_page.absolute_position().y + next_page.size().height
+                );
+                assert!(
+                    confirm_btn.absolute_position().y + confirm_btn.size().height <= task_top,
+                    "confirm button overlapped TaskFeedback at {width}x{height} ({label}): confirm_bottom={}, task_top={task_top}",
+                    confirm_btn.absolute_position().y + confirm_btn.size().height
+                );
+            }
+        }
+    }
+}
+
 async fn invoke_action(ui: &MainWindow, ctx: &Context, action: &str, argument: &str) {
     ui.global::<App>()
         .invoke_action(action.into(), argument.into());
