@@ -1,11 +1,11 @@
 //! Resolves reusable adapters, knowledge sources and their pinned runtime references.
 
 use super::{
-    AdaptationRequest, ReleaseFile, Session, boolean, capability, components, file_error, flow,
-    published_reuse, resources, save_session, text,
+    AdaptationRequest, ReleaseFile, Session, boolean, capability, components,
+    copy::{PreparedCopy, preflight_unmodified},
+    file_error, flow, published_reuse, resources, save_session, text,
     workspace::{
-        copy_unmodified, preflight_unmodified, register_python, register_release, select_release,
-        workspace_file, write_unmodified,
+        register_python, register_release, select_release, workspace_file, write_unmodified,
     },
 };
 use crate::{
@@ -17,12 +17,7 @@ use crate::{
 };
 use gamel10n_translation::files::{hash_text, read_json, write_json};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeSet,
-    fs::{self, OpenOptions},
-    io::Write,
-    path::Path,
-};
+use std::{collections::BTreeSet, fs, path::Path};
 
 fn same_reference(previous: &Value, current: &Value) -> bool {
     previous["revision"] == current["revision"]
@@ -273,7 +268,6 @@ impl EngineService {
             None
         };
         let helper_source = self.asset_root.join("adapters/components/gamel10n_host.py");
-        let helper_content = fs::read(&helper_source)?;
         let helper_path = workspace.join("src/tools/gamel10n_host.py");
         if let Some(existing) = &existing
             && (ReferenceKind::of(&existing["reference"])? != kind
@@ -285,7 +279,7 @@ impl EngineService {
                 "当前源码使用另一类引擎库或 Python 依赖，请先核实原有依赖".into(),
             ));
         }
-        preflight_unmodified(&helper_path, &helper_content)?;
+        let helper = PreparedCopy::read(&helper_source, &helper_path)?;
         let mut selection = state.release_files.clone();
         for (path, purpose) in [
             (
@@ -321,7 +315,7 @@ impl EngineService {
         if let Some(native_pin) = &new_native_pin {
             write_json(&native_pin_path, native_pin).map_err(file_error)?;
         }
-        copy_unmodified(&helper_source, &helper_path)?;
+        helper.write(&helper_path)?;
         state.release_files = selection;
         Ok(
             json!({"success":true,"dependency":pin,"nativeTools":uses_native,"helper":"tools/gamel10n_host.py","usage":"Import shared Python modules from python.engines or python.archives. For the NativeAOT parser or components, declare nativeTools=true and call parser(request, format) or component from tools.gamel10n_host."}),
@@ -416,7 +410,7 @@ impl EngineService {
                     }
                 }
                 let mut files = Vec::new();
-                for relative in manifest.package_files.keys() {
+                for (relative, expected) in &manifest.package_files {
                     if relative.starts_with("src/") || relative.starts_with("tools/") {
                         let target = if manifest.manifest_version == PYTHON_MANIFEST_VERSION {
                             resolve_relative(workspace, &workspace_file(relative))?
@@ -436,25 +430,23 @@ impl EngineService {
                             )?)?;
                             self.reference_library(&reference)?;
                             pin["reference"] = reference;
-                            serde_json::to_vec_pretty(&pin)?
+                            PreparedCopy::bytes(serde_json::to_vec_pretty(&pin)?, &target)?
                         } else {
-                            fs::read(original)?
+                            let copy = PreparedCopy::read(&original, &target)?;
+                            if manifest.manifest_version == PYTHON_MANIFEST_VERSION
+                                && copy.sha256() != *expected
+                            {
+                                return Err(EngineError::Rejected(format!(
+                                    "适配器文件已变化，请恢复原发布包：{relative}"
+                                )));
+                            }
+                            copy
                         };
-                        preflight_unmodified(&target, &content)?;
                         files.push((target, content));
                     }
                 }
                 for (target, content) in files {
-                    if !target.exists() {
-                        if let Some(parent) = target.parent() {
-                            fs::create_dir_all(parent)?;
-                        }
-                        OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .open(target)?
-                            .write_all(&content)?;
-                    }
+                    content.write(&target)?;
                 }
                 if manifest.manifest_version == PYTHON_MANIFEST_VERSION {
                     if let Some(selection) = manifest.metadata.get("releaseFiles") {

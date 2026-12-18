@@ -1,7 +1,7 @@
 //! Bounded source inspection and selective reference copies of published adapters.
 use super::{
-    AdaptationRequest, Session, capability, number, optional_text, readback_page, strings, text,
-    workspace::preflight_unmodified,
+    AdaptationRequest, Session, capability, copy::PreparedCopy, number, optional_text,
+    readback_page, strings, text,
 };
 use crate::{
     CancellationToken, EngineError, PackageManifest,
@@ -11,13 +11,13 @@ use gamel10n_translation::files::hash_bytes;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    fs::{self, File},
+    io::Read,
     path::Path,
 };
 
-const MAX_SOURCE_BYTES: usize = 1024 * 1024;
-const MAX_COPY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
+const MAX_COPY_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(super) fn sampled_recipes(request: &AdaptationRequest<'_>, state: &Session) -> Vec<Value> {
     let mut samples: BTreeMap<String, Vec<&str>> = BTreeMap::new();
@@ -120,32 +120,29 @@ fn find<'a>(
     ))
 }
 
-fn read_registered(
+fn registered_file<'a>(
     directory: &Path,
-    manifest: &PackageManifest,
+    manifest: &'a PackageManifest,
     relative: &str,
-    maximum: usize,
-) -> Result<Vec<u8>, EngineError> {
+    maximum: u64,
+) -> Result<(File, u64, &'a str), EngineError> {
     let path = resolve_relative(directory, relative)?;
     let expected = manifest
         .package_files
         .get(relative)
         .ok_or_else(|| EngineError::Rejected("只能读取或复制发布清单中登记的文件。".into()))?;
-    let mut content = Vec::new();
-    File::open(path)?
-        .take(maximum as u64 + 1)
-        .read_to_end(&mut content)?;
-    if content.len() > maximum {
+    let file = File::open(path)?;
+    let size = file.metadata()?.len();
+    if size > maximum {
         return Err(EngineError::Rejected(format!(
             "所选文件超出本次读取或复制的大小限制：{relative}"
         )));
     }
-    if hash_bytes(&content) != *expected {
-        return Err(EngineError::Rejected(format!(
-            "适配器文件已变化，请恢复原发布包：{relative}"
-        )));
-    }
-    Ok(content)
+    Ok((file, size, expected))
+}
+
+fn changed_file(relative: &str) -> EngineError {
+    EngineError::Rejected(format!("适配器文件已变化，请恢复原发布包：{relative}"))
 }
 
 pub(super) fn inspect(request: &AdaptationRequest<'_>, args: &Value) -> Result<Value, EngineError> {
@@ -155,7 +152,13 @@ pub(super) fn inspect(request: &AdaptationRequest<'_>, args: &Value) -> Result<V
             .as_str()
             .ok_or_else(|| EngineError::Protocol("path 必须为字符串。".into()))?
             .replace('\\', "/");
-        let bytes = read_registered(directory, &manifest, &relative, MAX_SOURCE_BYTES)?;
+        let (file, size, expected) =
+            registered_file(directory, &manifest, &relative, MAX_SOURCE_BYTES)?;
+        let mut bytes = Vec::with_capacity(size as usize);
+        file.take(size + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != size || hash_bytes(&bytes) != expected {
+            return Err(changed_file(&relative));
+        }
         let content = std::str::from_utf8(&bytes)
             .ok()
             .filter(|content| !content.contains('\0'))
@@ -231,31 +234,23 @@ pub(super) fn copy_selected(
         if !seen.insert(relative.to_lowercase()) {
             return Err(EngineError::Protocol("所选发布文件不能重复。".into()));
         }
-        let content = read_registered(directory, &manifest, &relative, remaining)?;
-        remaining -= content.len();
+        let (file, size, expected) = registered_file(directory, &manifest, &relative, remaining)?;
+        remaining -= size;
         let path = resolve_relative(&target, &relative)?;
-        preflight_unmodified(&path, &content)?;
-        files.push((relative, path, content));
+        let copy = PreparedCopy::from_file(file, size, &path)?;
+        if copy.sha256() != expected {
+            return Err(changed_file(&relative));
+        }
+        files.push((relative, path, size, copy));
     }
     // Check every selected input and conflict before creating reference files.
     let mut copied = Vec::new();
-    for (relative, path, content) in files {
+    for (relative, path, size, copy) in files {
         if cancellation.is_cancelled() {
             return Err(EngineError::Cancelled);
         }
-        if !path.exists() {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(path)?
-                .write_all(&content)?;
-        }
-        copied.push(
-            json!({"source":relative,"path":format!("{prefix}/{relative}"),"bytes":content.len()}),
-        );
+        copy.write(&path)?;
+        copied.push(json!({"source":relative,"path":format!("{prefix}/{relative}"),"bytes":size}));
     }
     Ok(json!({
         "success":true,"id":manifest.id,"version":manifest.version,"referenceOnly":true,"files":copied,

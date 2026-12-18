@@ -165,44 +165,6 @@ pub(super) fn select_release(
     Ok(())
 }
 
-pub(super) fn copy_unmodified(source: &Path, destination: &Path) -> Result<(), EngineError> {
-    let content = fs::read(source)?;
-    if destination.is_file() {
-        if fs::read(destination)? != content {
-            return Err(EngineError::Rejected(format!(
-                "目标已有不同内容，请先检查现有实现：{}",
-                destination.display()
-            )));
-        }
-        return Ok(());
-    }
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(destination, content)?;
-    Ok(())
-}
-
-pub(super) fn preflight_unmodified(path: &Path, content: &[u8]) -> Result<(), EngineError> {
-    if path.is_dir() || (path.is_file() && fs::read(path)? != content) {
-        return Err(EngineError::Rejected(format!(
-            "目标已有不同内容，请先检查现有实现：{}",
-            path.display()
-        )));
-    }
-    let mut parent = path.parent();
-    while let Some(directory) = parent {
-        if directory.is_file() {
-            return Err(EngineError::Rejected(format!(
-                "目标目录被文件占用：{}",
-                directory.display()
-            )));
-        }
-        parent = directory.parent();
-    }
-    Ok(())
-}
-
 pub(super) fn write_unmodified(path: &Path, content: &str) -> Result<(), EngineError> {
     if path.is_file() && fs::read(path)? != content.as_bytes() {
         return Err(EngineError::Rejected(

@@ -30,6 +30,7 @@ use crate::{
 
 mod builtins;
 mod catalog;
+mod copy;
 mod dispatch;
 mod publication;
 mod readback;

@@ -425,6 +425,12 @@ impl Application {
         self.log_task_message_from(id, &state.message, source).await;
         if matches!(
             operation,
+            task_op::RECOGNIZE | task_op::ADAPT | task_op::EXTRACT
+        ) {
+            self.release_unindexed_workbench(id).await;
+        }
+        if matches!(
+            operation,
             task_op::RECOGNIZE
                 | task_op::ADAPT
                 | task_op::EXTRACT

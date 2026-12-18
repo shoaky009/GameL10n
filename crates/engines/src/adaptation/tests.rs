@@ -1119,6 +1119,51 @@ fn published_reuse_fixture(root: &Path) -> PathBuf {
 }
 
 #[tokio::test]
+async fn large_reference_files_keep_the_batch_limit_and_preflight_all_destinations() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, mut request, workspace, mut state) = fixture(root.path());
+    let package = published_reuse_fixture(root.path());
+    request.package_directories.push(package.clone());
+    fs::create_dir(package.join("tools")).unwrap();
+    let font = "tools/unselected-font.otf";
+    let bytes = vec![7; 1024 * 1024 + 3];
+    fs::write(package.join(font), &bytes).unwrap();
+    let path = package.join("package.json");
+    let mut manifest: Value = read_json(&path).unwrap();
+    manifest["packageFiles"][font] = json!(hash_file(&package.join(font)).unwrap());
+    write_json(&path, &manifest).unwrap();
+    let cancellation = CancellationToken::new();
+    let mut args = json!({"id":"engine.reuse-fixture","version":"1","files":[font, "src/text.py"]});
+    let module = package.join("src/text.py");
+    let original = fs::read(&module).unwrap();
+    fs::File::create(&module)
+        .unwrap()
+        .set_len(31 * 1024 * 1024)
+        .unwrap();
+    let error = service
+        .copy_adapter(&request, &workspace, &mut state, &args, &cancellation)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("大小限制"));
+    assert!(!workspace.join("work/adapter-references").exists());
+    fs::write(&module, original).unwrap();
+    let result = service
+        .copy_adapter(&request, &workspace, &mut state, &args, &cancellation)
+        .await
+        .unwrap();
+    assert_eq!(result["files"][0]["bytes"], bytes.len());
+    let target = workspace.join(result["files"][0]["path"].as_str().unwrap());
+    assert_eq!(fs::read(&target).unwrap(), bytes);
+    args["files"] = json!([font]);
+    service
+        .copy_adapter(&request, &workspace, &mut state, &args, &cancellation)
+        .await
+        .unwrap();
+    assert_eq!(state.release_files.len(), 1);
+    assert_eq!(state.release_files[0].path, "src/adapter.py");
+}
+
+#[tokio::test]
 async fn published_reference_copy_checks_selection_before_writing_and_preserves_edits() {
     let root = tempfile::tempdir().expect("fixture");
     let (service, mut request, workspace, mut state) = fixture(root.path());

@@ -513,6 +513,19 @@ impl Application {
         Ok(())
     }
 
+    // A fresh extraction lacks the disk stamp and resource markers required by
+    // the page builder. Release it before the library refresh loads its own copy.
+    pub(super) async fn release_unindexed_workbench(&self, id: &str) {
+        if !self.live_workbench(id).await
+            && matches!(
+                self.resident_analysis(id).await.as_deref(),
+                Some(CachedAnalysis::Native { stamp: None, .. })
+            )
+        {
+            self.release_full_workbench(id).await;
+        }
+    }
+
     // Recognition and preview translation may finish in either order. The
     // last task hands browsing back to the committed pages under the project lock.
     pub(super) async fn release_idle_workbench(&self, id: &str) {

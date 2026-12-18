@@ -2,8 +2,9 @@
 
 use super::{
     MAX_TRIAL_FILES, MAX_TRIAL_SAMPLE_BYTES, ReleaseFile, Session, automatic, boolean, components,
+    copy::copy_unmodified,
     file_error, resources, strings, text,
-    workspace::{copy_unmodified, register_python, register_release, write_unmodified},
+    workspace::{register_python, register_release, write_unmodified},
 };
 use crate::{
     CancellationToken, EngineError, EngineService,

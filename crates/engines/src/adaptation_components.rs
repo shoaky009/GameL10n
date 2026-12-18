@@ -1,5 +1,7 @@
 //! Reusable adapter component metadata and the component-specific source whitelist.
-use super::{ReleaseFile, Session, select_release, strings, text, workspace_file};
+use super::{
+    ReleaseFile, Session, copy::PreparedCopy, select_release, strings, text, workspace_file,
+};
 use crate::{
     CancellationToken, EngineError, EngineService, discovery::resolve_relative, native_tools,
 };
@@ -10,7 +12,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
-    io::{Read, Write},
+    io::Read,
     path::Path,
 };
 
@@ -1060,14 +1062,15 @@ pub(super) async fn copy_selected(
         if cancellation.is_cancelled() {
             return Err(EngineError::Cancelled);
         }
-        let bytes = fs::read(&path)?;
+        let relative = format!("src/tools/{name}");
+        let copy = PreparedCopy::read(&path, &resolve_relative(workspace, &relative)?)?;
         if pins
             .get(&name)
-            .is_none_or(|pin| pin.sha256 != hash_bytes(&bytes))
+            .is_none_or(|pin| pin.sha256 != copy.sha256())
         {
             return Err(EngineError::Rejected(format!("素材缓存内容已变化：{name}")));
         }
-        files.push((format!("src/tools/{name}"), bytes));
+        files.push((relative, copy));
     }
     let license = format!("src/tools/{}", bundle.license);
     copy_files(service, workspace, state, args, files, Some(&license))
@@ -1078,7 +1081,7 @@ fn copy_files(
     workspace: &Path,
     state: &mut Session,
     args: &Value,
-    mut files: Vec<(String, Vec<u8>)>,
+    mut files: Vec<(String, PreparedCopy)>,
     source_license: Option<&str>,
 ) -> Result<Value, EngineError> {
     let ids = strings(args, "ids")?;
@@ -1093,12 +1096,14 @@ fn copy_files(
             selected.push(find(&components, &id)?);
         }
     }
+    let root = fs::canonicalize(workspace)?;
     let mut destinations = BTreeSet::new();
     for component in &selected {
         for file in &component.files {
             if !destinations.insert(file.path.to_lowercase()) {
                 continue;
             }
+            let target = resolve_relative(&root, &file.path)?;
             let content = if file.binary {
                 let path = service
                     .tools
@@ -1111,9 +1116,9 @@ fn copy_files(
                         file.name
                     )));
                 }
-                fs::read(path)?
+                PreparedCopy::read(&path, &target)?
             } else {
-                source(&file.name)?.to_vec()
+                PreparedCopy::bytes(source(&file.name)?, &target)?
             };
             files.push((file.path.clone(), content));
         }
@@ -1124,20 +1129,17 @@ fn copy_files(
             for (name, content) in sources.files {
                 let path = workspace_file(&format!("{}/{name}", sources.directory));
                 if destinations.insert(path.to_lowercase()) {
-                    files.push((path, content.to_vec()));
+                    let target = resolve_relative(&root, &path)?;
+                    files.push((path, PreparedCopy::bytes(*content, &target)?));
                 }
             }
         }
     }
-    let root = fs::canonicalize(workspace)?;
     if !args["preparedAsset"].is_null() {
-        files.push(prepared_asset(
-            &root,
-            text(args, "preparedAsset")?,
-            &selected,
-        )?);
+        let (path, bytes) = prepared_asset(&root, text(args, "preparedAsset")?, &selected)?;
+        let target = resolve_relative(&root, &path)?;
+        files.push((path, PreparedCopy::bytes(bytes, &target)?));
     }
-    let mut reused = BTreeSet::new();
     let mut selection = state.release_files.clone();
     let new_native_pin = if selected.iter().any(|component| component.native_tools) {
         let path = resolve_relative(&root, &super::workspace_file(native_tools::PIN_PATH))?;
@@ -1160,30 +1162,7 @@ fn copy_files(
     } else {
         None
     };
-    for (relative, content) in &files {
-        let path = resolve_relative(&root, relative)?;
-        if path.is_dir() {
-            return Err(EngineError::Rejected(format!(
-                "组件目标已是目录：{relative}"
-            )));
-        }
-        let mut parent = path.parent();
-        while let Some(directory) = parent.filter(|directory| directory.starts_with(&root)) {
-            if directory.is_file() {
-                return Err(EngineError::Rejected(format!(
-                    "组件目录被文件占用：{relative}"
-                )));
-            }
-            parent = directory.parent();
-        }
-        if path.is_file() {
-            if fs::read(&path)? != *content {
-                return Err(EngineError::Rejected(format!(
-                    "组件文件已有不同内容，本次未写入文件：{relative}。请先检查已有实现，保留必要修改。"
-                )));
-            }
-            reused.insert(relative.clone());
-        }
+    for (relative, _) in &files {
         if !relative.starts_with("src/") || relative.ends_with(".cs") {
             continue;
         }
@@ -1213,19 +1192,16 @@ fn copy_files(
             },
         )?;
     }
-    for (relative, content) in &files {
-        if reused.contains(relative) {
-            continue;
+    let mut details = Vec::new();
+    for (relative, copy) in files {
+        if !is_release_source(&relative) {
+            details.push(json!({
+                "path": relative,
+                "reused": matches!(copy, PreparedCopy::Reused(_)),
+                "sha256": copy.sha256(),
+            }));
         }
-        let path = resolve_relative(&root, relative)?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?
-            .write_all(content)?;
+        copy.write(&resolve_relative(&root, &relative)?)?;
     }
     if let Some((path, pin)) = new_native_pin {
         write_json(&path, &pin).map_err(super::file_error)?;
@@ -1233,9 +1209,7 @@ fn copy_files(
     state.release_files = selection;
     let mut result = json!({
         "components":selected.iter().map(|component|describe(component,service)).collect::<Vec<_>>(),
-        "files":files.iter().filter(|(relative,_)| !is_release_source(relative))
-            .map(|(relative,content)|json!({"path":relative,"reused":reused.contains(relative),"sha256":hash_bytes(content)}))
-            .collect::<Vec<_>>()
+        "files":details
     });
     let selected_ids: Vec<_> = selected
         .iter()

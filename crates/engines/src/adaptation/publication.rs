@@ -1,9 +1,10 @@
 //! Tracks coverage evidence and publishes the package that passed verification.
 
 use super::{
-    AdaptationRequest, SMALL_EXTRACTION_THRESHOLD, Session, capability, file_error, first_chars,
-    text, verification,
-    workspace::{copy_unmodified, verification_context, workspace_fingerprint},
+    AdaptationRequest, SMALL_EXTRACTION_THRESHOLD, Session, capability,
+    copy::copy_unmodified,
+    file_error, first_chars, text, verification,
+    workspace::{verification_context, workspace_fingerprint},
 };
 use crate::{
     CancellationToken, EngineError, EngineService,
