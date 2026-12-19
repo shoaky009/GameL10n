@@ -2685,14 +2685,13 @@ async fn capacity_boundary_keeps_repair_requirements_latest_batch_and_archive_re
 async fn truncated_output_recovers_and_summary_only_responses_use_the_token_budget() {
     let root = tempfile::tempdir().unwrap();
     let (service, mut request, workspace, mut state) = fixture(root.path());
-    request.limits.maximum_tokens = 4 * RESPONSE_TOKENS;
+    request.limits.maximum_tokens = 3 * RESPONSE_TOKENS;
     state
         .extra
         .insert("preferredOutputTokens".into(), json!(20_000));
     let (provider, server) = model(
         [
             summary_response("length"),
-            summary_response("stop"),
             summary_response("stop"),
             summary_response("stop"),
         ]
@@ -2714,11 +2713,11 @@ async fn truncated_output_recovers_and_summary_only_responses_use_the_token_budg
     .await
     .unwrap();
     assert_eq!(result.0, AdaptationStatus::BudgetExhausted);
-    assert_eq!(state.usage.input_tokens, 4 * (RESPONSE_TOKENS - 20));
-    assert_eq!(state.usage.output_tokens, 80);
-    assert_eq!(state.usage.cached_tokens, Some(200));
-    assert_eq!(state.total_turns, 3);
-    assert_eq!(state.api_requests(), 4);
+    assert_eq!(state.usage.input_tokens, 3 * (RESPONSE_TOKENS - 20));
+    assert_eq!(state.usage.output_tokens, 60);
+    assert_eq!(state.usage.cached_tokens, Some(150));
+    assert_eq!(state.total_turns, 2);
+    assert_eq!(state.api_requests(), 3);
     assert!(!state.api_requests_estimated());
     assert_eq!(state.progress_note["kind"], "exploring");
     let requests = server.join().unwrap();
@@ -3304,4 +3303,130 @@ async fn resuming_with_different_model_after_first_turn_failure_rebuilds_invento
     .unwrap();
     assert_eq!(session.extra["modelPreparationComplete"], json!(true));
     assert!(session_store::base(&session) > 0);
+}
+
+#[tokio::test]
+async fn consecutive_no_tool_responses_stop_adaptation_before_burning_turns() {
+    let root = tempfile::tempdir().unwrap();
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let service = EngineService::new(&assets, crate::ToolPaths::development())
+        .with_shared_directory(root.path().join("shared"));
+    if !service.tools.python().is_file() {
+        return;
+    }
+    let game = root.path().join("game");
+    fs::create_dir_all(&game).unwrap();
+    fs::write(game.join("data.bin"), b"opaque").unwrap();
+    let request = AdaptationRequest {
+        game_id: "fixture".into(),
+        game_directory: game,
+        inputs: AdaptationInputs::default(),
+        project_directory: root.path().join("project"),
+        package_directory: root.path().join("extensions"),
+        package_directories: vec![],
+        reference_package_directories: vec![],
+        indexed_packages: Default::default(),
+        user_instruction: String::new(),
+        objective: "Develop".into(),
+        improve_existing: false,
+        require_model_analysis: true,
+        resume_session: false,
+        reuse_failures: vec![],
+        builtin_probes: vec![],
+        discovery_inventory: None,
+        limits: AdaptationLimits::default(),
+        baseline_units: &[],
+    };
+    let refusal = |text: &str| {
+        json!({
+            "id": "refusal",
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": text}
+            }],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 30}
+        })
+    };
+    let (provider, server) = model(vec![
+        refusal("该资源受保护，我无法协助恢复。"),
+        refusal("仍无法协助处理该受保护资源。"),
+        refusal("无法继续处理受保护封包，请提供未加密脚本。"),
+    ]);
+    let completed = service
+        .adapt(&request, &provider, &CancellationToken::new(), None)
+        .await
+        .unwrap();
+    assert_eq!(completed.status, AdaptationStatus::Failed);
+    let failure = completed.failure.as_ref().expect("expected failure detail");
+    assert_eq!(failure.category, AdaptationFailureCategory::Api);
+    assert_eq!(failure.code, "model-no-tool-calls", "{failure:?}");
+    assert!(failure.message.contains("连续 3 轮"), "{}", failure.message);
+    assert!(
+        failure.message.contains("无法继续处理受保护封包"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(completed.next_action, failure.next_action);
+    assert!(completed.blocker.is_null());
+    assert_eq!(server.join().unwrap().len(), 3);
+
+    let session = load_session(
+        &request
+            .project_directory
+            .join("adaptation/current/session.json"),
+    )
+    .unwrap();
+    assert_eq!(session.last_status, AdaptationStatus::Failed);
+    assert_eq!(session.total_turns, 3);
+    // Final turn must not append another continuation prompt after tripping the circuit breaker.
+    assert_eq!(
+        session.messages.last().and_then(|message| message["role"].as_str()),
+        Some("assistant")
+    );
+}
+
+#[tokio::test]
+async fn tool_call_resets_consecutive_no_tool_counter() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, request, workspace, mut state) = fixture(root.path());
+    let (provider, server) = model(vec![
+        summary_response("stop"),
+        summary_response("stop"),
+        tool_response(
+            "prog-1",
+            "report_progress",
+            json!({"kind":"exploring","message":"检查目录结构"}),
+        ),
+        summary_response("stop"),
+        summary_response("stop"),
+        input_required_response("blocker-1"),
+    ]);
+    let trace = std::sync::Mutex::new(Vec::new());
+    let (status, _, _) = run(
+        &service,
+        &request,
+        &provider,
+        &workspace,
+        &workspace.join("session.json"),
+        &mut state,
+        "继续".into(),
+        &CancellationToken::new(),
+        None,
+        &|event| {
+            trace.lock().unwrap().push(event);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, AdaptationStatus::WaitingForUser);
+    assert!(state.run_failure.is_none());
+    assert_eq!(server.join().unwrap().len(), 6);
+    assert!(
+        !trace
+            .into_inner()
+            .unwrap()
+            .iter()
+            .any(|event| event["operation"] == "no-tool-circuit-breaker")
+    );
 }

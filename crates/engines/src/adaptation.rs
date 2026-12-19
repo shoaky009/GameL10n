@@ -442,6 +442,7 @@ pub(crate) struct Session {
     sample_checks: automatic::SampleCheckMetrics,
     preparation_skips: Vec<Value>,
     reported_knowledge: BTreeSet<(String, String)>,
+    run_failure: Option<AdaptationFailure>,
 }
 
 impl From<SessionRecord> for Session {
@@ -1207,6 +1208,7 @@ impl EngineService {
             .extra
             .insert("modelPreparationComplete".into(), json!(true));
         save_session(&path, &mut state).await?;
+        state.run_failure = None;
         let run = flow::run(
             self,
             request,
@@ -1223,6 +1225,11 @@ impl EngineService {
         let mut completed = match run {
             Ok((status, summary, adapter)) => {
                 let mut completed = result(&mut state, status, &summary, diagnostics);
+                if let Some(failure) = state.run_failure.take() {
+                    state.next_action.clone_from(&failure.next_action);
+                    completed.next_action.clone_from(&failure.next_action);
+                    completed.failure = Some(failure);
+                }
                 completed.adapter = adapter;
                 completed
             }

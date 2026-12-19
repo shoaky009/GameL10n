@@ -9,6 +9,7 @@ use std::{fmt::Write as _, time::Duration};
 
 const MAX_TURN_RETRIES: u8 = 2;
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_CONSECUTIVE_NO_TOOL_TURNS: u8 = 3;
 const PROGRESS_REVIEW_TURN_INTERVAL: u32 = 24;
 
 fn turn_retry(error: &ProviderError, attempt: u8) -> Option<(&'static str, Duration)> {
@@ -951,6 +952,7 @@ pub(super) async fn run(
         initial_usage,
         recovering_output: false,
         turn_retries: 0,
+        consecutive_no_tool_turns: 0,
         next_retry: None,
     };
     loop {
@@ -996,6 +998,7 @@ struct AdaptationRun<'a, 'r, T> {
     initial_usage: u64,
     recovering_output: bool,
     turn_retries: u8,
+    consecutive_no_tool_turns: u8,
     next_retry: Option<(&'static str, String, Duration)>,
 }
 
@@ -1433,6 +1436,7 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
             }),
             response.stream_timing.as_ref(),
         )?;
+        let last_reply = response.text.trim().to_owned();
         self.store_response(state, response).await?;
         if state
             .usage
@@ -1447,6 +1451,23 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
             )));
         }
         if state.pending_calls.is_empty() {
+            self.consecutive_no_tool_turns = self.consecutive_no_tool_turns.saturating_add(1);
+            if self.consecutive_no_tool_turns >= MAX_CONSECUTIVE_NO_TOOL_TURNS {
+                (self.trace)(json!({
+                    "operation": "no-tool-circuit-breaker",
+                    "turn": state.total_turns,
+                    "consecutiveNoToolTurns": self.consecutive_no_tool_turns,
+                }))?;
+                state.run_failure = Some(AdaptationFailure::no_tool_calls(
+                    self.consecutive_no_tool_turns,
+                    &last_reply,
+                ));
+                return Ok(Some((
+                    AdaptationStatus::Failed,
+                    "智能适配已停止：模型连续多轮未调用工具，当前源码和调查记录已保留。".into(),
+                    None,
+                )));
+            }
             let objective = objective_context(&state.objective);
             let guidance = if state.verified_package.is_some() {
                 "完整资源验收已通过。若当前目标已完成，请直接 finish；在 summary 披露已知覆盖遗漏和仍需用户验证的运行效果。\
@@ -1459,6 +1480,8 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
                  如果确实需要用户提供资料或操作，或调查后已确认无法支持，请单独调用 report_blocker，\
                  说明已尝试的方案、具体卡点和可执行的下一步。"
             ));
+        } else {
+            self.consecutive_no_tool_turns = 0;
         }
         Ok(None)
     }

@@ -26,6 +26,22 @@ pub struct AdaptationFailure {
 }
 
 impl AdaptationFailure {
+    pub(super) fn no_tool_calls(consecutive_turns: u8, last_reply: &str) -> Self {
+        let preview = compact_reply_preview(last_reply, 240);
+        let message = if preview.is_empty() {
+            format!("模型连续 {consecutive_turns} 轮未调用任何工具，已自动停止。")
+        } else {
+            format!("模型连续 {consecutive_turns} 轮仅返回文本、未调用任何工具，已自动停止。最近回复：{preview}")
+        };
+        Self {
+            category: AdaptationFailureCategory::Api,
+            code: "model-no-tool-calls".into(),
+            message,
+            next_action: "请查看日志中的模型回复；若为模型拒答或不支持当前工具调用，请更换分析 API 或模型后点击“继续智能识别”或“重新识别”。".into(),
+            http_status: None,
+        }
+    }
+
     pub(super) fn from_error(error: &EngineError) -> Self {
         use AdaptationFailureCategory as Category;
         let (category, code, message, action, http_status) = match error {
@@ -144,10 +160,58 @@ impl AdaptationFailure {
     }
 }
 
+fn compact_reply_preview(text: &str, limit: usize) -> String {
+    let mut compact = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    for part in text.split_whitespace() {
+        let separator = usize::from(!compact.is_empty());
+        if count + separator >= limit {
+            truncated = true;
+            break;
+        }
+        if separator == 1 {
+            compact.push(' ');
+            count += 1;
+        }
+        for ch in part.chars() {
+            if count >= limit {
+                truncated = true;
+                break;
+            }
+            compact.push(ch);
+            count += 1;
+        }
+        if truncated {
+            break;
+        }
+    }
+    if truncated {
+        compact.push('…');
+    }
+    compact
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gamel10n_translation::provider::{ProviderDiagnostic, ProviderError};
+
+    #[test]
+    fn no_tool_calls_failure_includes_compact_reply_preview() {
+        let failure = AdaptationFailure::no_tool_calls(
+            3,
+            "第一行拒答说明\n\n第二行详情   补充",
+        );
+        assert_eq!(failure.category, AdaptationFailureCategory::Api);
+        assert_eq!(failure.code, "model-no-tool-calls");
+        assert!(failure.message.contains("连续 3 轮"));
+        assert!(failure.message.contains("第一行拒答说明 第二行详情 补充"));
+        assert!(failure.next_action.contains("更换分析 API 或模型"));
+
+        let empty = AdaptationFailure::no_tool_calls(3, "   \n  ");
+        assert!(!empty.message.contains("最近回复"));
+    }
 
     #[test]
     fn isolation_failure_keeps_the_reason_and_concise_settings_guidance() {
