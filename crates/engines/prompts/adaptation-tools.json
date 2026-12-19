@@ -280,7 +280,7 @@
       "type": "function",
       "function": {
         "name": "read_file",
-        "description": "Read a bounded file slice. root=game uses original production inputs; installed reads currently installed bytes for diagnostics. encoding: hex, utf8, cp932, cp936, utf16le, utf16be. Source/JSON and workspace work/*.txt/.log/.csv reports default to utf8; unknown game resources default to hex. Use search_text byteOffsets for targeted reads instead of rereading whole files. Returns the encoding used.",
+        "description": "Read a bounded file slice. root=game uses original production inputs; installed reads currently installed bytes for diagnostics. encoding: hex, utf8, cp932, cp936, utf16le, utf16be. Source/JSON and workspace work/*.txt/.log/.csv reports default to utf8; unknown game resources default to hex. Use search_text byteOffsets for targeted reads instead of rereading whole files; slices <=16384 bytes stay inline while larger results are summarized for read_tool_result. Returns the encoding used.",
         "parameters": {
           "type": "object",
           "properties": {

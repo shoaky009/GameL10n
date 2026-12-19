@@ -1002,6 +1002,24 @@ struct AdaptationRun<'a, 'r, T> {
     next_retry: Option<(&'static str, String, Duration)>,
 }
 
+const VISIBLE_HISTORY_COMPACT_BYTES: usize = 192 * 1024;
+const COMPACT_MIN_GROWTH_BYTES: usize = 80 * 1024;
+const VISIBLE_HISTORY_HARD_CAP_BYTES: usize = 288 * 1024;
+
+pub(super) fn visible_compact_limit(state: &Session) -> usize {
+    let segment_start = session_store::base(state) + state.history_start;
+    let baseline = state
+        .extra
+        .get("segmentBaseline")
+        .filter(|entry| entry["segmentStart"].as_u64() == Some(segment_start as u64))
+        .and_then(|entry| entry["visibleBytes"].as_u64())
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .unwrap_or(0);
+    VISIBLE_HISTORY_COMPACT_BYTES
+        .max(baseline.saturating_add(COMPACT_MIN_GROWTH_BYTES))
+        .min(VISIBLE_HISTORY_HARD_CAP_BYTES)
+}
+
 impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
     async fn pending_tools(&self, state: &mut Session) -> Result<Option<RunOutcome>, EngineError> {
         let sequential = sequential(&state.pending_calls);
@@ -1265,7 +1283,7 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
         let retained = context.retained_bytes;
         // Full process output remains in the archive. Its omitted bytes need no extra compaction.
         let checkpoint_bytes = retained.saturating_sub(context.replay.process_bytes_saved);
-        if visible <= 192 * 1024 && checkpoint_bytes <= 768 * 1024 {
+        if visible <= visible_compact_limit(state) && checkpoint_bytes <= 768 * 1024 {
             return Ok(context);
         }
 
@@ -1275,7 +1293,16 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
         (self.trace)(
             json!({"operation":"history-compacted","turn":state.total_turns,"reason":"history-size","visibleHistoryBytes":visible,"retainedHistoryBytes":retained,"checkpointHistoryBytes":checkpoint_bytes,"historyStart":state.history_start}),
         )?;
-        decision::build(state, self.workspace, disabled)
+        let rebuilt = decision::build(state, self.workspace, disabled)?;
+        let new_segment_start = session_store::base(state) + state.history_start;
+        state.extra.insert(
+            "segmentBaseline".into(),
+            json!({
+                "segmentStart": new_segment_start,
+                "visibleBytes": rebuilt.visible_bytes,
+            }),
+        );
+        Ok(rebuilt)
     }
 
     async fn model_turn(&mut self, state: &mut Session) -> Result<Option<RunOutcome>, EngineError> {

@@ -3169,6 +3169,38 @@ fn request_prefix_distinguishes_shortened_history_from_a_new_segment() {
 }
 
 #[test]
+fn visible_compact_limit_grants_growth_headroom_up_to_hard_cap() {
+    let mut state = Session::default();
+    assert_eq!(visible_compact_limit(&state), 192 * 1024);
+
+    // Normal baseline (70 KiB) stays at 192 KiB.
+    state.history_start = 12;
+    state.extra.insert(
+        "segmentBaseline".into(),
+        json!({"segmentStart": 12, "visibleBytes": 70 * 1024}),
+    );
+    assert_eq!(visible_compact_limit(&state), 192 * 1024);
+
+    // Heavy baseline (135 KiB) gets 80 KiB growth headroom -> 215 KiB instead of thrashing at 192 KiB.
+    state.extra.insert(
+        "segmentBaseline".into(),
+        json!({"segmentStart": 12, "visibleBytes": 135 * 1024}),
+    );
+    assert_eq!(visible_compact_limit(&state), 215 * 1024);
+
+    // Extreme baseline is still capped at 288 KiB.
+    state.extra.insert(
+        "segmentBaseline".into(),
+        json!({"segmentStart": 12, "visibleBytes": 240 * 1024}),
+    );
+    assert_eq!(visible_compact_limit(&state), 288 * 1024);
+
+    // Stale baseline from another segment is ignored.
+    state.history_start = 24;
+    assert_eq!(visible_compact_limit(&state), 192 * 1024);
+}
+
+#[test]
 fn continuation_after_model_switch_keeps_inventory_and_prior_progress_guidance() {
     let root = tempfile::tempdir().unwrap();
     let game = root.path().join("game");

@@ -154,16 +154,32 @@ pub(crate) fn preview_messages<'a>(
     Cow::Owned(request)
 }
 
+const DEFAULT_OMIT_BYTES: usize = 8192;
+const READ_INSPECT_OMIT_BYTES: usize = 24 * 1024;
+
+fn omit_limit(tool_name: Option<&str>) -> usize {
+    match tool_name {
+        Some(
+            "read_file"
+            | "inspect_pe_code"
+            | "inspect_engine_reference"
+            | "inspect_adapter_source"
+            | "inspect_engine_knowledge"
+            | "inspect_builtin_adapter",
+        ) => READ_INSPECT_OMIT_BYTES,
+        _ => DEFAULT_OMIT_BYTES,
+    }
+}
+
 pub(super) fn for_request(history: &[Value]) -> Replay {
-    let mut retrieved = BTreeSet::new();
+    let mut call_names = BTreeMap::new();
     let mut seen = BTreeMap::new();
+    let mut seen_retrieved = BTreeMap::new();
     let mut omitted = 0;
     let mut process_bytes_saved = 0;
     let messages = preview_messages(history, history.len(), |message| {
         for (id, name) in calls(message) {
-            if name == "read_tool_result" {
-                retrieved.insert(id);
-            }
+            call_names.insert(id, name);
         }
         if message["role"] != "tool" {
             return None;
@@ -172,7 +188,32 @@ pub(super) fn for_request(history: &[Value]) -> Replay {
             .as_str()
             .or_else(|| message["toolCallId"].as_str())?;
         let original = message["content"].as_str()?;
-        if retrieved.contains(id) {
+        let tool_name = call_names.get(id).copied();
+        if tool_name == Some("read_tool_result") {
+            let fingerprint = (original.len() > 2048).then(|| hash_text(original));
+            let previous = fingerprint
+                .as_ref()
+                .and_then(|key| seen_retrieved.get(key))
+                .copied();
+            if let Some(key) = fingerprint {
+                seen_retrieved.entry(key).or_insert(id);
+            }
+            if let Some(previous) = previous {
+                let parsed = serde_json::from_str(original).unwrap_or(Value::Null);
+                let success = successful(&parsed);
+                let summary = json!({
+                    "success": success,
+                    "previousResultOmitted": true,
+                    "toolCallId": id,
+                    "originalCharacters": original.chars().count(),
+                    "identicalTo": previous,
+                    "preview": first_chars(original, 1536),
+                    "tail": last_chars(original, 512),
+                    "readBack": "Exact repeat of the earlier identicalTo result; use that result or read_tool_result to retrieve the retained original without rerunning the operation.",
+                });
+                omitted += 1;
+                return Some(summary.to_string());
+            }
             return None;
         }
         let parsed = serde_json::from_str(original).unwrap_or(Value::Null);
@@ -182,7 +223,8 @@ pub(super) fn for_request(history: &[Value]) -> Replay {
         process_bytes_saved += original.len().saturating_sub(preview.len());
         let fingerprint = (original.len() > 2048).then(|| hash_text(original));
         let previous = fingerprint.as_ref().and_then(|key| seen.get(key));
-        let preview = if (success && preview.len() > 8192 && !reported) || previous.is_some() {
+        let limit = omit_limit(tool_name);
+        let preview = if (success && preview.len() > limit && !reported) || previous.is_some() {
             let read_back = if previous.is_some() {
                 "Exact repeat of the earlier identicalTo result; use that result or read_tool_result to retrieve the retained original without rerunning the operation."
             } else {
@@ -293,6 +335,12 @@ pub(super) fn failures(history: &[Value], start: usize, base: usize) -> Vec<Valu
                 .entry("success")
                 .or_insert(Value::Bool(true));
             if successful(&result) {
+                return None;
+            }
+            if result["error"]
+                .as_str()
+                .is_some_and(|error| error.starts_with("本批未执行："))
+            {
                 return None;
             }
             let (tool, call_index) = calls.get(id)?;
@@ -615,5 +663,58 @@ mod tests {
                 .unwrap()
                 .contains("source mismatch")
         );
+    }
+
+    #[test]
+    fn explicit_read_and_disassembly_tools_stay_inline_up_to_24kib_and_dedup_readback() {
+        let medium = json!({"success": true, "content": "x".repeat(16_000)}).to_string();
+        let huge = json!({"success": true, "content": "y".repeat(26_000)}).to_string();
+        let other = json!({"success": true, "content": "z".repeat(10_000)}).to_string();
+        let page = json!({"success": true, "content": "p".repeat(12_000)}).to_string();
+        let history = vec![
+            json!({"role":"assistant","tool_calls":[
+                {"id":"rf-med","function":{"name":"read_file","arguments":"{}"}},
+                {"id":"pe-med","function":{"name":"inspect_pe_code","arguments":"{}"}},
+                {"id":"rf-huge","function":{"name":"read_file","arguments":"{}"}},
+                {"id":"list-big","function":{"name":"list_adapters","arguments":"{}"}},
+            ]}),
+            json!({"role":"tool","tool_call_id":"rf-med","content":medium}),
+            json!({"role":"tool","tool_call_id":"pe-med","content":json!({"success":true,"ranges":"a".repeat(18_000)}).to_string()}),
+            json!({"role":"tool","tool_call_id":"rf-huge","content":huge}),
+            json!({"role":"tool","tool_call_id":"list-big","content":other}),
+            json!({"role":"assistant","tool_calls":[
+                {"id":"rtr-1","function":{"name":"read_tool_result","arguments":"{}"}},
+                {"id":"rtr-2","function":{"name":"read_tool_result","arguments":"{}"}},
+            ]}),
+            json!({"role":"tool","tool_call_id":"rtr-1","content":page}),
+            json!({"role":"tool","tool_call_id":"rtr-2","content":page}),
+        ];
+
+        let replay = for_request(&history);
+        // rf-med (16KB) and pe-med (18KB) stay inline; rf-huge (26KB), list-big (10KB), and duplicate rtr-2 are omitted.
+        assert_eq!(replay.messages[1], history[1]);
+        assert_eq!(replay.messages[2], history[2]);
+        assert!(replay.messages[3]["content"].as_str().unwrap().contains("previousResultOmitted"));
+        assert!(replay.messages[4]["content"].as_str().unwrap().contains("previousResultOmitted"));
+        assert_eq!(replay.messages[6], history[6]);
+        let dup: Value = serde_json::from_str(replay.messages[7]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(dup["previousResultOmitted"], true);
+        assert_eq!(dup["identicalTo"], "rtr-1");
+        assert_eq!(replay.omitted, 3);
+    }
+
+    #[test]
+    fn failures_skip_tool_batch_order_rejections_and_keep_real_errors() {
+        let history = vec![
+            json!({"role":"assistant","tool_calls":[
+                {"id":"real","function":{"name":"run_engine_python","arguments":"{}"}},
+                {"id":"batch","function":{"name":"read_file","arguments":"{}"}},
+            ]}),
+            json!({"role":"tool","tool_call_id":"real","content":json!({"success":false,"error":"Adler-32 mismatch"}).to_string()}),
+            json!({"role":"tool","tool_call_id":"batch","content":json!({"success":false,"error":"本批未执行：工具顺序不符合批次规则。"}).to_string()}),
+        ];
+        let entries = failures(&history, 0, 0);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["toolCallId"], "real");
     }
 }

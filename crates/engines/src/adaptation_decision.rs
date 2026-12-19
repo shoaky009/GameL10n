@@ -444,6 +444,7 @@ pub(super) fn record(state: &mut Session, call: &ToolCall, args: &Value) {
             | "read_session_history"
             | "read_file"
             | "list_files"
+            | "search_text"
             | "finish"
     ) {
         return;
@@ -1337,10 +1338,10 @@ mod tests {
         for index in 0..60 {
             let browse = ToolCall {
                 id: format!("read-{index}"),
-                name: if index % 2 == 0 {
-                    "read_file"
-                } else {
-                    "list_files"
+                name: match index % 3 {
+                    0 => "read_file",
+                    1 => "list_files",
+                    _ => "search_text",
                 }
                 .into(),
                 arguments: "{}".into(),
