@@ -1972,3 +1972,130 @@ packed = zlib.compress(pe)
             .contains("inspect_pe_imports")
     );
 }
+
+#[tokio::test]
+async fn inspect_archives_enriches_standard_protected_xp3_and_cxdec_tpm_data_without_hnfn() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let service = EngineService::new(&repo, crate::ToolPaths::development())
+        .with_shared_directory(root.path().join("shared"))
+        .with_execution_isolation(false);
+    if !service.tools.python().is_file() {
+        return;
+    }
+    let game = root.path().join("game");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&game).unwrap();
+    fs::create_dir_all(&workspace).unwrap();
+    let request = AdaptationRequest {
+        game_id: "kirikiri-plain-cx-test".into(),
+        game_directory: game.clone(),
+        inputs: AdaptationInputs::default(),
+        project_directory: root.path().join("project"),
+        package_directory: root.path().join("packages"),
+        package_directories: vec![],
+        reference_package_directories: vec![],
+        indexed_packages: Default::default(),
+        user_instruction: String::new(),
+        objective: "Develop".into(),
+        improve_existing: false,
+        require_model_analysis: true,
+        resume_session: false,
+        reuse_failures: vec![],
+        builtin_probes: vec![],
+        discovery_inventory: None,
+        limits: AdaptationLimits::default(),
+        baseline_units: &[],
+    };
+    let mut state = Session::default();
+
+    let builder = r#"import pathlib, struct, sys, zlib
+repo = pathlib.Path(sys.argv[1])
+game = pathlib.Path(sys.argv[2])
+sys.path.insert(0, str(repo / "crates/engines/python"))
+import test_xp3_cx_hnfn as helper
+
+# Protected XP3 with NO hnfn records (hnfn_names=()), containing .scn and font files.
+data_xp3 = helper.build_hnfn_xp3([
+    ("scn/chap01.scn", (), b"encrypted-scn-a" * 20, 0x80000000, None),
+    ("scn/chap02.scn", (), b"encrypted-scn-b" * 35, 0x80000000, None),
+    ("font/embfontlist.tjs", (), b"fontlist", 0x80000000, None),
+    ("font/main.otf", (), b"OTTOfontdata", 0x80000000, None),
+])
+(game / "data.xp3").write_bytes(data_xp3)
+
+params = (
+    bytes((6, 1, 4, 7, 2, 5, 0, 3))
+    + bytes((2, 3, 4, 1, 0, 5))
+    + bytes((2, 1, 0))
+    + bytes((0x00,))
+    + struct.pack("<HH", 0x19F, 0x113)
+)
+table = bytes(range(256)) * 16
+kv = b"--data--PARAMS\0" + struct.pack("<H", len(params)) + params + b"TABLE\0" + struct.pack("<H", len(table)) + table + b"\0"
+pe = helper.synthetic_pe_with_export("cxdec.tpm.dll", ["V2Link"], b"TVPSetXP3ArchiveExtractionFilter\0" + kv)
+packed = zlib.compress(pe)
+(game / "game.exe").write_bytes(b"MZ" + b"\0" * 1022 + struct.pack("<II", len(pe), len(packed)) + packed)
+"#;
+    assert!(
+        std::process::Command::new(service.tools.python())
+            .args(["-I", "-X", "utf8", "-c", builder])
+            .arg(&repo)
+            .arg(&request.game_directory)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let cancellation = CancellationToken::new();
+    state.extra.insert(
+        "builtinDiscovery".into(),
+        crate::adaptation_context::inspect_builtin_discovery(
+            &request.game_directory,
+            &cancellation,
+        )
+        .unwrap(),
+    );
+    let inventory = Inventory::scan(&request.game_directory).unwrap();
+    inspect_archives(
+        &service,
+        &request,
+        &inventory,
+        &workspace,
+        &mut state,
+        &cancellation,
+    )
+    .await
+    .unwrap();
+
+    let trials = state.extra["automaticArchiveTrials"].as_array().unwrap();
+    assert_eq!(trials.len(), 2, "{trials:?}");
+
+    let data_report = trials
+        .iter()
+        .find(|item| item["archive"] == "data.xp3")
+        .expect("data.xp3 report");
+    assert_eq!(data_report["hnfnInspection"]["hnfnCount"], 0);
+    assert_eq!(data_report["hnfnInspection"]["hasScn"], true);
+    assert_eq!(data_report["hnfnInspection"]["hasFonts"], true);
+
+    let cx = trials
+        .iter()
+        .find(|item| item["status"] == "cx-binary-scan")
+        .expect("cx-binary-scan report");
+    assert_eq!(
+        cx["recommendedComponents"],
+        json!(["xp3-hnfn-scn", "sfnt-patch-font"])
+    );
+    let next_action = cx["nextAction"].as_str().unwrap();
+    assert!(next_action.contains("require_hnfn=False"), "{next_action}");
+    assert!(
+        next_action.contains("scheme_from_cxdec_tpm_pe"),
+        "{next_action}"
+    );
+    let tpm = &cx["executables"][0]["embeddedPe"][0]["cxdecTpmData"];
+    assert_eq!(tpm["hasValidParams"], true);
+    assert_eq!(tpm["hasControlTable"], true);
+    assert_eq!(tpm["mask"], "0x19f");
+    assert_eq!(tpm["offset"], "0x113");
+}

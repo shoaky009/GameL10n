@@ -465,6 +465,79 @@ class Xp3CxTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not found|mismatch"):
                 xp3_cx.find_embedded_pe(host, expected_sha256="0" * 64, offset=item["offset"])
 
+    def test_cxdec_tpm_params_mt19937_dual_table_and_scan_binary(self):
+        # Standard MT19937 (mt19937ar.c) reference vectors for seed=5489.
+        mt = xp3_cx.mt19937_random(5489)
+        self.assertEqual([mt(), mt(), mt()], [3499211612, 581869302, 3890346734])
+
+        # Build a standard cxdec.tpm `--data--` KV block: PARAMS (22 B) + TABLE (4 KiB or 8 KiB).
+        def build_kv(params_bytes, table_bytes):
+            return (
+                b"--data--"
+                + b"PARAMS\0"
+                + struct.pack("<H", len(params_bytes))
+                + params_bytes
+                + b"TABLE\0"
+                + struct.pack("<H", len(table_bytes))
+                + table_bytes
+                + b"\0"
+            )
+
+        even_slots = bytes((6, 1, 4, 7, 2, 5, 0, 3))
+        odd_slots = bytes((2, 3, 4, 1, 0, 5))
+        prolog_slots = bytes((2, 1, 0))
+        table_a = struct.pack("<1024I", *(((i * 2654435761) ^ 0x13579BDF) & 0xFFFFFFFF for i in range(1024)))
+        table_b = struct.pack("<1024I", *(((i * 2246822519) ^ 0x2468ACE0) & 0xFFFFFFFF for i in range(1024)))
+
+        # 1) LCG mode + 4 KiB table inside embedded PE scanned via scan_cx_binary.
+        params_lcg = even_slots + odd_slots + prolog_slots + bytes((0x00,)) + struct.pack("<HH", 0x19F, 0x113)
+        dll_lcg = synthetic_pe_with_export(
+            "cxdec.tpm.dll",
+            ["V2Link", "V2Unlink"],
+            extra_bytes=b"TVPSetXP3ArchiveExtractionFilter\0" + build_kv(params_lcg, table_a),
+        )
+        packed = zlib.compress(dll_lcg)
+        host = b"MZ" + b"\0" * 64 + struct.pack("<II", len(dll_lcg), len(packed)) + packed
+        report = xp3_cx.scan_cx_binary(host)
+        self.assertEqual(report["embeddedPeCount"], 1)
+        tpm_meta = report["embeddedPe"][0]["cxdecTpmData"]
+        self.assertTrue(tpm_meta["hasValidParams"])
+        self.assertTrue(tpm_meta["hasControlTable"])
+        self.assertFalse(tpm_meta["useMt19937"])
+        self.assertEqual(tpm_meta["tableMode"], 1)
+        self.assertEqual(tpm_meta["mask"], "0x19f")
+        self.assertEqual(tpm_meta["offset"], "0x113")
+
+        scheme_lcg = xp3_cx.scheme_from_cxdec_tpm_pe(dll_lcg)
+        # Verify explicit inverted slot orders match scheme_from_cxdec_tpm_pe bit-for-bit.
+        manual_prog = xp3_cx.CxProgram(
+            table_a,
+            prolog_order=("table", "arg", "imm"),
+            odd_branch_order=("shl", "mul", "add", "sub_second_first", "sub_first_second", "shr"),
+            even_branch_order=("add_sub_imm", "neg", "bit_swap", "table", "inc", "xor_imm", "not", "dec"),
+        )
+        for key in (0, 1, 0xEB89FA1C, 0xC434245E):
+            self.assertEqual(scheme_lcg.execute_xcode(key), manual_prog.execute(key))
+
+        # 2) MT19937 + 8 KiB dual-table XOR mode (flags = 0x81: bit 7 MT19937, bit 0 tableMode=2).
+        params_mt = even_slots + odd_slots + prolog_slots + bytes((0x81,)) + struct.pack("<HH", 0x1FF, 0x80)
+        dll_mt = synthetic_pe_with_export("cxdec.tpm.dll", ["V2Link"], extra_bytes=build_kv(params_mt, table_a + table_b))
+        scheme_mt = xp3_cx.scheme_from_cxdec_tpm_pe(dll_mt)
+        xored = bytes(a ^ b for a, b in zip(table_a, table_b))
+        manual_mt = xp3_cx.CxProgram(
+            xored,
+            prolog_order=("table", "arg", "imm"),
+            odd_branch_order=("shl", "mul", "add", "sub_second_first", "sub_first_second", "shr"),
+            even_branch_order=("add_sub_imm", "neg", "bit_swap", "table", "inc", "xor_imm", "not", "dec"),
+            prng_factory=xp3_cx.mt19937_random,
+        )
+        for key in (0x12345678, 0xCAFEBABE):
+            self.assertEqual(scheme_mt.execute_xcode(key), manual_mt.execute(key))
+            self.assertNotEqual(scheme_mt.execute_xcode(key), manual_prog.execute(key))
+        plain = b"PSB\0" + b"mt19937-dual-table-roundtrip" * 40
+        adler = zlib.adler32(plain) & 0xFFFFFFFF
+        self.assertEqual(scheme_mt.decode_checked(scheme_mt.transform(plain, adler), adler), plain)
+
     def test_probe_embedded_pe_respects_64k_header_and_chunks_probe_ranges(self):
         embedded_dll = synthetic_pe_with_export("cxdec_tpm.dll", ["V2Link"])
         packed = zlib.compress(embedded_dll)
@@ -926,6 +999,181 @@ class Xp3HnfnScnRuntimeTest(unittest.TestCase):
             self.assertFalse(val_fail["validation"]["passed"])
             self.assertEqual(val_fail["validation"]["issues"][0]["code"], "text-mismatch")
             self.assertEqual(val_fail["validation"]["issues"][0]["unitId"], adult_unit["id"])
+
+    def test_hnfn_scn_adapter_supports_standard_protected_xp3_without_hnfn(self):
+        psb_fn = runpy.run_path(
+            str(ROOT / "crates/engines/tests/fixtures/kirikiri_scn_fixture.py")
+        )["psb"]
+        scene_plain = psb_fn(
+            {
+                "scenes": [
+                    {
+                        "title": "第一章",
+                        "texts": [
+                            [
+                                "咲良",
+                                [[None, "標準保護テスト", 7, "標準保護テスト", "標準保護テスト"]],
+                                None,
+                                None,
+                                None,
+                            ]
+                        ],
+                    }
+                ]
+            }
+        )
+        params = (
+            bytes((6, 1, 4, 7, 2, 5, 0, 3))
+            + bytes((2, 3, 4, 1, 0, 5))
+            + bytes((2, 1, 0))
+            + bytes((0x00,))
+            + struct.pack("<HH", 0x19F, 0x113)
+        )
+        table = struct.pack("<1024I", *(((i * 1103515245) ^ 0x5A5A5A5A) & 0xFFFFFFFF for i in range(1024)))
+        kv = (
+            b"--data--PARAMS\0"
+            + struct.pack("<H", len(params))
+            + params
+            + b"TABLE\0"
+            + struct.pack("<H", len(table))
+            + table
+            + b"\0"
+        )
+        embedded_dll = synthetic_pe_with_export("cxdec.tpm.dll", ["V2Link"], extra_bytes=kv)
+        packed_dll = zlib.compress(embedded_dll)
+        plugin_sha = hashlib.sha256(embedded_dll).hexdigest()
+        exe_prefix = b"MZ" + b"\0" * (70000 - 2)
+        plugin_offset = len(exe_prefix)
+        exe_bytes = exe_prefix + packed_dll
+
+        scheme = xp3_cx.scheme_from_cxdec_tpm_pe(embedded_dll)
+        adler = zlib.adler32(scene_plain) & 0xFFFFFFFF
+        cipher = scheme.transform(scene_plain, adler)
+        # Standard protected XP3 with NO hnfn records (hnfn_names=()).
+        data_xp3 = build_hnfn_xp3([("scn/chap01.txt.scn", (), cipher, 0x80000000, adler)])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_dir = root / "game"
+            src_dir.mkdir()
+            (src_dir / "game.exe").write_bytes(exe_bytes)
+            (src_dir / "data.xp3").write_bytes(data_xp3)
+
+            def open_scheme(exe_path):
+                pe, _ = xp3_cx.find_embedded_pe(
+                    Path(exe_path).read_bytes(),
+                    expected_sha256=plugin_sha,
+                    offset=plugin_offset,
+                )
+                return xp3_cx.scheme_from_cxdec_tpm_pe(pe)
+
+            def run_probe(adapter):
+                probe_dir = root / f"probe_{adapter.require_hnfn}"
+                probe_dir.mkdir(exist_ok=True)
+                probe_files = []
+                for name in ("game.exe", "data.xp3"):
+                    raw = (src_dir / name).read_bytes()
+                    (probe_dir / name).write_bytes(raw[:65536])
+                    probe_files.append(dict(path=name, length=len(raw), headerBytes=min(65536, len(raw))))
+                ranges = []
+                for step in range(4):
+                    resp = adapter.probe(
+                        dict(
+                            protocolVersion=1,
+                            operation="probe",
+                            sourceDirectory=str(probe_dir),
+                            probeFiles=probe_files,
+                            probeRanges=ranges,
+                            probeReadLimits=dict(maxTotalRanges=64, maxSingleReadBytes=1 << 20, maxTotalReadBytes=8 << 20),
+                        )
+                    )
+                    if "probe" in resp:
+                        return resp["probe"]
+                    for idx_r, rr in enumerate(resp["probeReads"]):
+                        blob = (src_dir / rr["path"]).read_bytes()[rr["offset"] : rr["offset"] + rr["length"]]
+                        rf = probe_dir / f"r_{step}_{idx_r}.bin"
+                        rf.write_bytes(blob)
+                        ranges.append(dict(path=rr["path"], offset=rr["offset"], length=len(blob), dataPath=str(rf)))
+                self.fail("probe did not finish")
+
+            # Default require_hnfn=True rejects non-hnfn archive.
+            strict = xp3_hnfn_scn.HnfnScnAdapter(
+                engine_id="kirikiri-cx-scn-strict",
+                adapter_id="engine.kirikiri-cx-scn-strict",
+                adapter_version="1",
+                description="strict hnfn",
+                plugin_offset=plugin_offset,
+                plugin_packed_bytes=len(packed_dll),
+                plugin_sha256=plugin_sha,
+                open_scheme=open_scheme,
+            )
+            self.assertIsNone(run_probe(strict))
+
+            # Opt-in require_hnfn=False + update_checksum=True probes, extracts, builds, and validates.
+            adapter = xp3_hnfn_scn.HnfnScnAdapter(
+                engine_id="kirikiri-cx-scn-plain",
+                adapter_id="engine.kirikiri-cx-scn-plain",
+                adapter_version="1",
+                description="non-hnfn filtered xp3 scn",
+                plugin_offset=plugin_offset,
+                plugin_packed_bytes=len(packed_dll),
+                plugin_sha256=plugin_sha,
+                open_scheme=open_scheme,
+                require_hnfn=False,
+                update_checksum=True,
+            )
+            probe = run_probe(adapter)
+            self.assertIsNotNone(probe)
+            self.assertEqual(probe["requiredFiles"], ["data.xp3", "game.exe"])
+
+            units = adapter.extract(
+                dict(
+                    protocolVersion=1,
+                    operation="extract",
+                    sourceDirectory=str(src_dir),
+                    resourceFiles=probe["requiredFiles"],
+                    buildHints=probe["buildHints"],
+                )
+            )["extraction"]["units"]
+            self.assertGreaterEqual(len(units), 1)
+            line_unit = next(u for u in units if u["sourceText"] == "標準保護テスト")
+
+            out_trans = root / "out_trans"
+            trans = {line_unit["id"]: "标准保护测试"}
+            built = adapter.build(
+                dict(
+                    protocolVersion=1,
+                    operation="build",
+                    sourceDirectory=str(src_dir),
+                    outputDirectory=str(out_trans),
+                    resourceFiles=probe["requiredFiles"],
+                    buildHints=probe["buildHints"],
+                    translations=trans,
+                )
+            )
+            self.assertEqual(built["build"]["files"], ["data.xp3", "game.exe"])
+            # With update_checksum=True, rebuilt member passes strict Adler-32 verification!
+            with (out_trans / "data.xp3").open("rb") as f:
+                rebuilt_idx = xp3_hnfn.read_index(f, retain_records=False)
+                self.assertEqual(rebuilt_idx.hnfn_count, 0)
+                m = rebuilt_idx.members[0]
+                self.assertNotEqual(m.adler32, adler)
+                plain_rebuilt = xp3_hnfn.read_member(f, m, scheme, verify_adler=True)
+                self.assertTrue(plain_rebuilt.startswith(b"PSB\0"))
+
+            val = adapter.validate(
+                dict(
+                    protocolVersion=1,
+                    operation="validate",
+                    sourceDirectory=str(src_dir),
+                    outputDirectory=str(out_trans),
+                    resourceFiles=probe["requiredFiles"],
+                    outputFiles=built["build"]["files"],
+                    buildHints=probe["buildHints"],
+                    translations=trans,
+                )
+            )
+            self.assertTrue(val["validation"]["passed"], val)
 
 
 if __name__ == "__main__":

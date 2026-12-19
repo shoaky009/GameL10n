@@ -395,7 +395,7 @@ def load_translations(request):
 
 
 class HnfnScnAdapter:
-    """Parameterized CLI v1 adapter runtime for hnfn XP3 + filtered PSB SCN games."""
+    """Parameterized CLI v1 adapter runtime for filtered XP3 (hnfn or standard) + PSB SCN games."""
 
     def __init__(
         self,
@@ -418,6 +418,7 @@ class HnfnScnAdapter:
         uses_target_language=False,
         update_checksum=False,
         verify_unchanged_exe=True,
+        require_hnfn=True,
     ):
         if probe_executable is None and (
             plugin_offset is None or plugin_packed_bytes is None or not plugin_sha256
@@ -443,6 +444,7 @@ class HnfnScnAdapter:
         self.uses_target_language = bool(uses_target_language)
         self.update_checksum = bool(update_checksum)
         self.verify_unchanged_exe = bool(verify_unchanged_exe)
+        self.require_hnfn = bool(require_hnfn)
 
     def _probe_files(self, request):
         files = request.get("probeFiles")
@@ -585,7 +587,7 @@ class HnfnScnAdapter:
                         reads.append(item)
                 continue
             index = payload
-            if index.hnfn_count <= 0:
+            if self.require_hnfn and index.hnfn_count <= 0:
                 continue
             if xp3_hnfn.find_members(index, list(self.scene_patterns)):
                 matched_archives.append(rel)

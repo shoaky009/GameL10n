@@ -37,6 +37,7 @@ MAX_SCAN_BINARY = 64 << 20
 MAX_UNPACKED_PE = 8 << 20
 CONTROL_MARKER = b" Encryption control block"
 INVERTED_CONTROL_MARKER = bytes(b ^ 0xFF for b in CONTROL_MARKER)
+CXDEC_TPM_DATA_MARKER = b"--data--"
 LCG_MULTIPLIER_LE = struct.pack("<I", 1103515245)
 ZLIB_HEADERS = (b"\x78\x9c", b"\x78\xda", b"\x78\x01", b"\x78\x5e")
 _XOR_TABLES = tuple(bytes(i ^ k for i in range(256)) for k in range(256))
@@ -66,6 +67,26 @@ EVEN_OPS = {
     "add_sub_imm": 7,
     "imm": 7,
 }
+# Slot order of standard Kirikiri cxdec.tpm `--data--` PARAMS (compared via `rem == params[slot]`).
+CXDEC_TPM_EVEN_SLOTS = (
+    "not",
+    "neg",
+    "inc",
+    "dec",
+    "bit_swap",
+    "xor_imm",
+    "add_sub_imm",
+    "table",
+)
+CXDEC_TPM_ODD_SLOTS = (
+    "add",
+    "sub_second_first",
+    "sub_first_second",
+    "mul",
+    "shl",
+    "shr",
+)
+CXDEC_TPM_PROLOG_SLOTS = ("imm", "arg", "table")
 
 
 class _CodeOverflow(Exception):
@@ -99,6 +120,192 @@ def lcg_random(seed):
         return (state ^ (old << 16) ^ (old >> 16)) & MASK32
 
     return next_word
+
+
+def mt19937_random(seed):
+    """Standard 32-bit MT19937 (init_genrand / genrand_int32) word generator."""
+    mt = [0] * 624
+    mt[0] = seed & MASK32
+    for i in range(1, 624):
+        prev = mt[i - 1]
+        mt[i] = (1812433253 * (prev ^ (prev >> 30)) + i) & MASK32
+    index = 624
+
+    def twist():
+        nonlocal index
+        for i in range(624):
+            y = (mt[i] & 0x80000000) | (mt[(i + 1) % 624] & 0x7FFFFFFF)
+            nxt = mt[(i + 397) % 624] ^ (y >> 1)
+            if y & 1:
+                nxt ^= 0x9908B0DF
+            mt[i] = nxt & MASK32
+        index = 0
+
+    def next_word():
+        nonlocal index
+        if index >= 624:
+            twist()
+        y = mt[index]
+        index += 1
+        y ^= y >> 11
+        y ^= (y << 7) & 0x9D2C5680
+        y ^= (y << 15) & 0xEFC60000
+        y ^= y >> 18
+        return y & MASK32
+
+    return next_word
+
+
+def invert_branch_order(slot_values, slot_ops, label="branch_order"):
+    """Convert a native `rem == params[slot]` byte table into a `CxProgram` `rem -> op` tuple."""
+    values = tuple(slot_values)
+    ops = tuple(slot_ops)
+    expected = len(ops)
+    if len(values) != expected:
+        raise ValueError(f"{label} length mismatch: expected {expected}, got {len(values)}")
+    result = [None] * expected
+    for slot_idx, rem in enumerate(values):
+        if type(rem) is not int or not 0 <= rem < expected or result[rem] is not None:
+            raise ValueError(f"{label} must be a permutation of 0..{expected - 1}")
+        result[rem] = ops[slot_idx]
+    return tuple(result)
+
+
+def parse_cxdec_tpm_params(params):
+    """Decode standard Kirikiri cxdec.tpm `--data--` PARAMS (18 or 22 bytes).
+
+    Layout:
+      params[0:8]   -> even branch compare targets (not, neg, inc, dec, bit_swap, xor_imm, add_sub_imm, table)
+      params[8:14]  -> odd branch compare targets  (add, sub_second_first, sub_first_second, mul, shl, shr)
+      params[14:17] -> prolog compare targets      (imm, arg, table)
+      params[17]    -> bit 7 selects MT19937 PRNG (0=LCG, 1=MT19937); bit 0 selects dual-table XOR mode (1 or 2)
+      params[18:22] -> optional u16 LE mask and u16 LE offset
+    """
+    if not isinstance(params, (bytes, bytearray, memoryview)):
+        raise TypeError("cxdec.tpm PARAMS must be bytes-like")
+    raw = bytes(params)
+    if len(raw) < 18:
+        raise ValueError("cxdec.tpm PARAMS must be at least 18 bytes")
+    flags = raw[17]
+    mask = struct.unpack_from("<H", raw, 18)[0] if len(raw) >= 22 else None
+    offset = struct.unpack_from("<H", raw, 20)[0] if len(raw) >= 22 else None
+    return dict(
+        length=len(raw),
+        evenOrder=invert_branch_order(raw[0:8], CXDEC_TPM_EVEN_SLOTS, "even_slots"),
+        oddOrder=invert_branch_order(raw[8:14], CXDEC_TPM_ODD_SLOTS, "odd_slots"),
+        prologOrder=invert_branch_order(raw[14:17], CXDEC_TPM_PROLOG_SLOTS, "prolog_slots"),
+        flags=flags,
+        useMt19937=bool(flags & 0x80),
+        tableMode=(flags & 1) + 1,
+        mask=mask,
+        offset=offset,
+    )
+
+
+def resolve_cxdec_tpm_table(table_bytes, *, table_mode=1):
+    """Return the active 4096-byte control table from a 4 KiB or 8 KiB cxdec.tpm TABLE blob."""
+    if not isinstance(table_bytes, (bytes, bytearray, memoryview)):
+        raise TypeError("cxdec.tpm TABLE must be bytes-like")
+    raw = bytes(table_bytes)
+    if len(raw) < 4096:
+        raise ValueError("cxdec.tpm TABLE must be at least 4096 bytes")
+    if len(raw) >= 8192 and table_mode == 2:
+        return bytes(a ^ b for a, b in zip(raw[:4096], raw[4096:8192]))
+    return raw[:4096]
+
+
+def extract_cxdec_tpm_data(data):
+    """Locate and parse a standard Kirikiri cxdec.tpm `--data--` KV resource block.
+
+    Returns None when no valid `--data--` block with PARAMS/TABLE is found.
+    """
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError("binary data must be bytes-like")
+    raw = bytes(data)
+    pos = 0
+    while True:
+        found = raw.find(CXDEC_TPM_DATA_MARKER, pos)
+        if found < 0:
+            return None
+        pos = found + len(CXDEC_TPM_DATA_MARKER)
+        cursor = pos
+        entries = {}
+        entry_meta = {}
+        total_val_bytes = 0
+        valid = True
+        for _ in range(16):
+            if cursor >= len(raw):
+                valid = False
+                break
+            nul = raw.find(b"\0", cursor, min(len(raw), cursor + 65))
+            if nul < 0:
+                valid = False
+                break
+            if nul == cursor:
+                break
+            key_bytes = raw[cursor:nul]
+            if not all(32 <= b < 127 for b in key_bytes):
+                valid = False
+                break
+            if nul + 3 > len(raw):
+                valid = False
+                break
+            val_len = struct.unpack_from("<H", raw, nul + 1)[0]
+            val_off = nul + 3
+            if val_off + val_len > len(raw) or total_val_bytes + val_len > (128 << 10):
+                valid = False
+                break
+            key = key_bytes.decode("ascii")
+            entries[key] = raw[val_off : val_off + val_len]
+            entry_meta[key] = dict(offset=val_off, offsetHex=f"0x{val_off:x}", length=val_len)
+            total_val_bytes += val_len
+            cursor = val_off + val_len
+        if not valid or not ({"PARAMS", "TABLE"} & entries.keys()):
+            continue
+        parsed_params = None
+        if "PARAMS" in entries:
+            try:
+                parsed_params = parse_cxdec_tpm_params(entries["PARAMS"])
+            except ValueError:
+                parsed_params = None
+        table_bytes = entries.get("TABLE")
+        effective_table = None
+        if table_bytes is not None and len(table_bytes) >= 4096:
+            mode = parsed_params["tableMode"] if parsed_params is not None else 1
+            effective_table = resolve_cxdec_tpm_table(table_bytes, table_mode=mode)
+        return dict(
+            markerOffset=found,
+            markerOffsetHex=f"0x{found:x}",
+            entries=entry_meta,
+            paramsBytes=entries.get("PARAMS"),
+            tableBytes=table_bytes,
+            parsedParams=parsed_params,
+            effectiveTable=effective_table,
+        )
+
+
+def _summarize_cxdec_tpm_data(data):
+    extracted = extract_cxdec_tpm_data(data)
+    if extracted is None:
+        return None
+    summary = dict(
+        markerOffset=extracted["markerOffset"],
+        markerOffsetHex=extracted["markerOffsetHex"],
+        entries=extracted["entries"],
+    )
+    parsed = extracted["parsedParams"]
+    if parsed is not None:
+        summary["hasValidParams"] = True
+        summary["useMt19937"] = parsed["useMt19937"]
+        summary["tableMode"] = parsed["tableMode"]
+        summary["flags"] = f"0x{parsed['flags']:02x}"
+        if parsed["mask"] is not None:
+            summary["mask"] = f"0x{parsed['mask']:x}"
+            summary["offset"] = f"0x{parsed['offset']:x}"
+    else:
+        summary["hasValidParams"] = False
+    summary["hasControlTable"] = extracted["effectiveTable"] is not None
+    return summary
 
 
 def cx_transform(data, entry_hash, mask, offset, execute_xcode, *, second_key=None):
@@ -147,13 +354,32 @@ class CxProgram:
 
     control_block may be 1024 uint32 integers or 4096 raw little-endian bytes.
     Set invert_control=True when loading a bitwise-complemented control table.
-    Branch orders accept either GARbro integer IDs or readable operation names:
+    Branch orders map remainder -> operation (`order[rnd() % N]`) and accept either
+    GARbro integer IDs or readable operation names:
       prolog_order:     0='imm', 1='arg', 2='table'
       odd_branch_order: 0='shr', 1='shl', 2='add', 3='sub_first_second',
                         4='mul', 5='sub_second_first'
       even_branch_order: 0='not', 1='dec', 2='neg', 3='inc', 4='table',
                          5='bit_swap', 6='xor_imm', 7='add_sub_imm'
+    Note: native plugins that compare `rem == params[slot]` store the inverse
+    permutation in their own slot order; use `invert_branch_order` or
+    `CxProgram.from_cxdec_tpm_params` instead of passing raw compare bytes directly.
     """
+
+    @classmethod
+    def from_cxdec_tpm_params(cls, table_bytes, params_bytes, *, table_mode=None, **kwargs):
+        """Construct a CxProgram from standard cxdec.tpm `--data--` TABLE and PARAMS blobs."""
+        parsed = parse_cxdec_tpm_params(params_bytes)
+        mode = parsed["tableMode"] if table_mode is None else table_mode
+        control = resolve_cxdec_tpm_table(table_bytes, table_mode=mode)
+        kwargs.setdefault("prng_factory", mt19937_random if parsed["useMt19937"] else lcg_random)
+        return cls(
+            control,
+            prolog_order=parsed["prologOrder"],
+            odd_branch_order=parsed["oddOrder"],
+            even_branch_order=parsed["evenOrder"],
+            **kwargs,
+        )
 
     def __init__(
         self,
@@ -327,6 +553,42 @@ class CxScheme:
         return plain
 
 
+def scheme_from_cxdec_tpm_pe(
+    pe_bytes,
+    *,
+    mask=None,
+    offset=None,
+    second_key=None,
+    table_mode=None,
+    **program_kwargs,
+):
+    """Build a CxScheme directly from a standard cxdec.tpm PE containing `--data--` PARAMS/TABLE.
+
+    Callers must still verify the resulting scheme on real protected archive members
+    against plaintext Adler-32 (and format checks such as PSB\\0 / SceneText).
+    """
+    extracted = extract_cxdec_tpm_data(pe_bytes)
+    if (
+        extracted is None
+        or extracted["paramsBytes"] is None
+        or extracted["tableBytes"] is None
+        or extracted["parsedParams"] is None
+    ):
+        raise ValueError("PE image does not contain valid cxdec.tpm --data-- PARAMS and TABLE")
+    parsed = extracted["parsedParams"]
+    resolved_mask = parsed["mask"] if mask is None else mask
+    resolved_offset = parsed["offset"] if offset is None else offset
+    if resolved_mask is None or resolved_offset is None:
+        raise ValueError("cxdec.tpm PARAMS omits mask/offset; supply them explicitly")
+    program = CxProgram.from_cxdec_tpm_params(
+        extracted["tableBytes"],
+        extracted["paramsBytes"],
+        table_mode=table_mode,
+        **program_kwargs,
+    )
+    return CxScheme(resolved_mask, resolved_offset, program, second_key=second_key)
+
+
 def verify_members(
     samples,
     transform_fn,
@@ -471,7 +733,7 @@ def _parse_pe_summary(pe):
                         if sym:
                             exports.append(sym)
     arch = "x64" if is_pe32_plus else ("x86" if magic == 0x10B else f"0x{machine:x}")
-    return dict(
+    summary = dict(
         architecture=arch,
         dllName=dll_name,
         exports=exports[:16],
@@ -482,6 +744,10 @@ def _parse_pe_summary(pe):
         invertedControlMarkerOffsets=_find_all(pe, INVERTED_CONTROL_MARKER, 4),
         lcgOffsets=_find_all(pe, LCG_MULTIPLIER_LE, 8),
     )
+    tpm_data = _summarize_cxdec_tpm_data(pe)
+    if tpm_data is not None:
+        summary["cxdecTpmData"] = tpm_data
+    return summary
 
 
 def scan_cx_binary(data, *, max_blobs=16, max_unpacked=MAX_UNPACKED_PE):
@@ -541,7 +807,7 @@ def scan_cx_binary(data, *, max_blobs=16, max_unpacked=MAX_UNPACKED_PE):
                 )
             )
     embedded.sort(key=lambda item: item["offset"])
-    return dict(
+    report = dict(
         protocolVersion=1,
         operation="scan_binary",
         success=True,
@@ -552,6 +818,10 @@ def scan_cx_binary(data, *, max_blobs=16, max_unpacked=MAX_UNPACKED_PE):
         embeddedPeCount=len(embedded),
         embeddedPe=embedded,
     )
+    tpm_data = _summarize_cxdec_tpm_data(raw)
+    if tpm_data is not None:
+        report["cxdecTpmData"] = tpm_data
+    return report
 
 
 def decompress_embedded_pe(

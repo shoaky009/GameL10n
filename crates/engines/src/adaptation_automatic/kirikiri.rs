@@ -182,6 +182,9 @@ fn compact_cx_scan(executable: &str, raw: &Value) -> Value {
             if let Some(offsets) = compact_offsets(&item["lcgOffsets"], 4) {
                 compact["lcgOffsets"] = json!(offsets);
             }
+            if item["cxdecTpmData"].is_object() {
+                compact["cxdecTpmData"] = item["cxdecTpmData"].clone();
+            }
             if item["prefixHeader"].is_object() {
                 compact["prefixHeader"] = item["prefixHeader"].clone();
             }
@@ -194,6 +197,9 @@ fn compact_cx_scan(executable: &str, raw: &Value) -> Value {
         "embeddedPeCount": raw["embeddedPeCount"],
         "embeddedPe": embedded,
     });
+    if raw["cxdecTpmData"].is_object() {
+        entry["cxdecTpmData"] = raw["cxdecTpmData"].clone();
+    }
     if let Some(offsets) = compact_offsets(&raw["controlMarkerOffsets"], 4) {
         entry["controlMarkerOffsets"] = json!(offsets);
     }
@@ -210,7 +216,12 @@ fn compact_cx_scan(executable: &str, raw: &Value) -> Value {
     entry
 }
 
-fn has_cx_hits(executables: &[Value]) -> (bool, bool) {
+fn has_valid_tpm_data(value: &Value) -> bool {
+    value["cxdecTpmData"]["hasValidParams"] == true
+        && value["cxdecTpmData"]["hasControlTable"] == true
+}
+
+fn has_cx_hits(executables: &[Value]) -> (bool, bool, bool) {
     let embedded = executables
         .iter()
         .any(|item| item["embeddedPeCount"].as_u64().is_some_and(|n| n > 0));
@@ -222,7 +233,13 @@ fn has_cx_hits(executables: &[Value]) -> (bool, bool) {
                 .as_array()
                 .is_some_and(|v| !v.is_empty())
     });
-    (embedded, raw_markers)
+    let tpm_data = executables.iter().any(|item| {
+        has_valid_tpm_data(item)
+            || item["embeddedPe"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(has_valid_tpm_data))
+    });
+    (embedded, raw_markers, tpm_data)
 }
 
 fn cx_recommendations(
@@ -231,15 +248,32 @@ fn cx_recommendations(
     has_fonts: bool,
     has_embedded_pe: bool,
     has_raw_markers: bool,
+    has_cxdec_tpm_data: bool,
 ) -> (Vec<&'static str>, String) {
-    if has_hnfn && has_scn && (has_embedded_pe || has_raw_markers) {
+    let has_any_cx = has_embedded_pe || has_raw_markers || has_cxdec_tpm_data;
+    if has_scn && has_any_cx {
         let mut ids = vec!["xp3-hnfn-scn"];
         if has_fonts {
             ids.push("sfnt-patch-font");
         }
-        let mut action = String::from(
-            "已检出带 hnfn 索引的受保护 XP3（含 .scn）与 CxDec/内嵌 PE 线索。先复制 xp3-hnfn-scn（含 xp3_cx、xp3_hnfn、kirikiri_scn_text、kirikiri_scn_parallel、validation_units 及可复用的 HnfnScnAdapter 运行时），并用 use_engine_reference 固定共享库；用 xp3_cx.py extract_embedded_pe 解出内嵌 PE 到 work/ 后经 inspect_pe_code 确认 CxProgram/CxScheme 参数，在至少 2 个不同长度的 .scn 上通过 verify_scn_filter（Adler-32 + PSB\\0 + SceneText）后再接入 src/adapter.py。",
-        );
+        let mut action = if has_hnfn {
+            String::from(
+                "已检出带 hnfn 索引的受保护 XP3（含 .scn）与 CxDec/内嵌 PE 线索。先复制 xp3-hnfn-scn（含 xp3_cx、xp3_hnfn、kirikiri_scn_text、kirikiri_scn_parallel、validation_units 及可复用的 HnfnScnAdapter 运行时），并用 use_engine_reference 固定共享库；",
+            )
+        } else {
+            String::from(
+                "已检出受保护 XP3（无 hnfn，含 .scn）与 CxDec/内嵌 PE 线索。先复制 xp3-hnfn-scn（HnfnScnAdapter 支持 require_hnfn=False；无 hnfn 映射时可结合校验规则选用 update_checksum=True），并用 use_engine_reference 固定共享库；",
+            )
+        };
+        if has_cxdec_tpm_data {
+            action.push_str(
+                "已检出标准 cxdec.tpm `--data--`（PARAMS/TABLE）块，优先直接用 find_embedded_pe + scheme_from_cxdec_tpm_pe 在至少 2 个不同长度的 .scn 上跑 verify_scn_filter（Adler-32 + PSB\\0 + SceneText）；通过即可接入 src/adapter.py，仅当核验不通过或存在定制钩子时再 extract_embedded_pe + inspect_pe_code 排查。",
+            );
+        } else {
+            action.push_str(
+                "用 xp3_cx.py extract_embedded_pe 解出内嵌 PE 到 work/ 后经 inspect_pe_code 确认 CxProgram/CxScheme 参数，在至少 2 个不同长度的 .scn 上通过 verify_scn_filter（Adler-32 + PSB\\0 + SceneText）后再接入 src/adapter.py。",
+            );
+        }
         if has_fonts {
             action.push_str(
                 " 封包内含字体文件或字体清单，确认过滤器后可用 inspect_font_members 核对对白字体简体覆盖，缺字时按需接入 sfnt-patch-font（仅译文构建修改，保持原文逐字节一致）。",
@@ -253,6 +287,12 @@ fn cx_recommendations(
     }
     if has_scn {
         ids.push("kirikiri-scn-text");
+    }
+    if has_cxdec_tpm_data {
+        return (
+            ids,
+            "已检出受保护 XP3 与标准 cxdec.tpm `--data--`（PARAMS/TABLE）线索。复制推荐组件后优先用 find_embedded_pe + scheme_from_cxdec_tpm_pe 在至少 2 个真实受保护成员上核验明文 Adler-32；未通过时再 extract_embedded_pe + inspect_pe_code 确认变体差异。".into(),
+        );
     }
     if has_embedded_pe || has_raw_markers {
         return (
@@ -277,14 +317,14 @@ async fn enrich(
     let budget = Budget::new(cancellation, COMPONENT_PROBE_TIMEOUT);
     let token = &budget.token;
 
-    // 1. Enrich hnfn-indexed XP3 archives with real UTF-16LE extension/script/font summaries.
+    // 1. Enrich hnfn-indexed or protected XP3 archives with real UTF-16LE extension/script/font summaries.
     for report in reports.iter_mut() {
         if token.is_cancelled() {
             break;
         }
         if report["format"] != FORMAT
             || report["status"] != "index-inspected"
-            || !has_hnfn_tag(report)
+            || !(has_hnfn_tag(report) || has_protected_entries(report))
         {
             continue;
         }
@@ -435,13 +475,15 @@ async fn enrich(
                             && cx_scan_source_identity(&executables, has_hnfn, has_scn, has_fonts)
                                 .is_ok_and(|current| current == identity)
                         {
-                            let (has_embedded_pe, has_raw_markers) = has_cx_hits(&scanned);
+                            let (has_embedded_pe, has_raw_markers, has_cxdec_tpm_data) =
+                                has_cx_hits(&scanned);
                             let (rec_ids, next_action) = cx_recommendations(
                                 has_hnfn,
                                 has_scn,
                                 has_fonts,
                                 has_embedded_pe,
                                 has_raw_markers,
+                                has_cxdec_tpm_data,
                             );
                             cx_report = Some(json!({
                                 "format": FORMAT,

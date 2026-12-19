@@ -52,9 +52,9 @@
 
 带 `hnfn` 顶层名称记录的 XP3 可用 `xp3-hnfn` 按真实路径和 `info` 别名检索成员、在 `probe` 中按范围读取索引，并按稳定的 `File` 记录号执行过滤读写与追加式重建，保留原有辅助记录、子块与未改成员；默认保留原 `adlr`（适配以原校验作为 `hnfn` 与过滤键的封包），也支持在无哈希碰撞时更新唯一 `adlr`。[hnfn 读写接口](../../adapters/kirikiri/xp3_hnfn.py)
 
-参数化 CxDec 变体可用 `xp3-cx` 复用对称分段与双稀疏字节变换（`cx_transform`）及标准 `CxProgram` 表达式求值，支持传入自定义控制表、分支序、PRNG 或独立回调；同时提供 `scan_binary` / `extract_embedded_pe` / `find_embedded_pe` 与面向 CLI v1 探测范围的 `probe_embedded_pe`，定位并校验明文/反码 Cx 标志与内嵌 zlib 压缩 PE 插件。所有参数须由目标程序确认并在多个真实成员上核对明文 Adler-32。[CxDec 组件接口](../../adapters/kirikiri/xp3_cx.py)
+参数化 CxDec 变体可用 `xp3-cx` 复用对称分段与双稀疏字节变换（`cx_transform`）及标准 `CxProgram` 表达式求值，支持 LCG/MT19937、自定义控制表与分支序、标准 `cxdec.tpm` `--data--`（`PARAMS`/`TABLE`）解析（`extract_cxdec_tpm_data` / `CxProgram.from_cxdec_tpm_params` / `scheme_from_cxdec_tpm_pe`）或独立回调；同时提供 `scan_binary` / `extract_embedded_pe` / `find_embedded_pe` 与面向 CLI v1 探测范围的 `probe_embedded_pe`，定位并校验明文/反码 Cx 标志、标准 `--data--` 参数块与内嵌 zlib 压缩 PE 插件。所有参数须由目标程序确认并在多个真实成员上核对明文 Adler-32。[CxDec 组件接口](../../adapters/kirikiri/xp3_cx.py)
 
-`hnfn` 过滤 XP3 配合 PSB `.scn` 时，可用 `xp3-hnfn-scn` 复用完整的 CLI v1 适配器运行时（`HnfnScnAdapter` + `run_cli`）、并行提取/重建工作函数、三项过滤验证门槛（`verify_scn_filter`：明文 Adler-32、`PSB\0` 与 `SceneText`）及内置字体成员只读检查（`inspect_font_members`）。适配器只需提供经核验的过滤器构造与插件匹配条件，并可按需挂接仅在译文构建路径生效的字体或辅助成员编辑回调。[hnfn SCN 运行时](../../adapters/kirikiri/xp3_hnfn_scn.py)
+过滤 XP3（带 `hnfn` 或通过 `require_hnfn=False` 处理无 `hnfn` 的受保护封包）配合 PSB `.scn` 时，可用 `xp3-hnfn-scn` 复用完整的 CLI v1 适配器运行时（`HnfnScnAdapter` + `run_cli`）、并行提取/重建工作函数、三项过滤验证门槛（`verify_scn_filter`：明文 Adler-32、`PSB\0` 与 `SceneText`）及内置字体成员只读检查（`inspect_font_members`）。适配器只需提供经核验的过滤器构造与插件匹配条件，并可按需挂接仅在译文构建路径生效的字体或辅助成员编辑回调。[hnfn SCN 运行时](../../adapters/kirikiri/xp3_hnfn_scn.py)
 
 带 `yuz:` 名称段、使用随附 RiddleCxCrypt 配置的 XP3 可用 `xp3-yuz-cx` 读取具名 SCN。适配器提供已确认的卷加载顺序和提取函数后，`patch_scene_volumes` 可按本次译文定位并追加受影响的场景，回读译文和保留字段，核对原封包字节、索引和名称表。位置失效时返回完整处理路径。涉及同卷内的字体或其他资源改写时，由适配器统一重建和校验该卷。[场景读取接口](../../adapters/kirikiri/xp3_yuz.py) · [局部回填接口](../../adapters/kirikiri/xp3_yuz_patch.py)
 
