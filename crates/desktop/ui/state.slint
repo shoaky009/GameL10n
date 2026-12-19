@@ -655,7 +655,6 @@ export component IconButton inherits Rectangle {
     accessible-label: root.tooltip;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
-    if root.tooltip != "": Tooltip { text: @markdown("\{root.tooltip}"); }
     Icon {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
@@ -680,6 +679,8 @@ export component IconButton inherits Rectangle {
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { keyboard.focus(); root.clicked(); }
     }
+    // Placed after TouchArea so front-to-back pointer traversal lets TooltipArea observe hover first.
+    if root.tooltip != "": Tooltip { text: @markdown("\{root.tooltip}"); }
 }
 
 export component ActionButton inherits Rectangle {
@@ -718,7 +719,6 @@ export component ActionButton inherits Rectangle {
     accessible-label: root.text != "" ? root.text : root.tooltip;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
-    if root.tooltip != "": Tooltip { text: @markdown("\{root.tooltip}"); }
     content := HorizontalLayout {
         padding-left: root.compact ? 9px : 12px;
         padding-right: root.compact ? 9px : 12px;
@@ -763,9 +763,11 @@ export component ActionButton inherits Rectangle {
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { keyboard.focus(); root.clicked(); }
     }
+    if root.tooltip != "": Tooltip { text: @markdown("\{root.tooltip}"); }
 }
 component LinkControl inherits Rectangle {
     in property <bool> enabled: true;
+    in property <string> tooltip;
     out property <bool> highlighted: root.enabled && (hit-target.has-hover || keyboard.has-focus);
     callback clicked;
     min-width: 0px;
@@ -795,6 +797,7 @@ component LinkControl inherits Rectangle {
             return reject;
         }
     }
+    if root.tooltip != "": Tooltip { text: @markdown("\{root.tooltip}"); }
 }
 export component Link inherits LinkControl {
     in property <string> text;
@@ -882,11 +885,11 @@ export component CopyButton inherits LinkControl {
     callback copy(string);
     private property <bool> copied;
     accessible-label: root.label;
+    tooltip: root.copied ? "已复制" : root.label;
     enabled: root.value != "";
     width: 24px; height: 24px;
     border-radius: 4px;
     background: root.highlighted ? Theme.hover : transparent;
-    Tooltip { text: root.copied ? @markdown("已复制") : @markdown("\{root.label}"); }
     Icon {
         x: 5px; y: 5px; size: 14px; stroke-width: 1.9px;
         name: root.copied ? "check" : "copy";

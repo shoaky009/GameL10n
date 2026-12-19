@@ -810,3 +810,105 @@ fn log_search_keyboard_navigation_tracks_live_log_and_closes_on_project_change()
         "project change must close search"
     );
 }
+
+#[test]
+fn icon_action_and_copy_buttons_show_tooltips_on_hover_without_blocking_clicks() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::{
+        LogicalPosition,
+        platform::{PointerEventButton, WindowEvent},
+    };
+    use std::cell::RefCell;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = MainWindow::new().unwrap();
+    let app = ui.global::<App>();
+    let actions = Rc::new(RefCell::new(Vec::<String>::new()));
+    let recorded = actions.clone();
+    app.on_action(move |name, _| {
+        recorded.borrow_mut().push(name.to_string());
+    });
+    app.set_ready(true);
+    app.set_page(crate::ui_contract::page::PROJECT);
+    app.set_tab(crate::ui_contract::project_tab::WORKBENCH);
+    app.set_project_id("fixture".into());
+    app.set_project_name("测试项目".into());
+    app.set_project_files_path("D:\\Data\\games\\fixture".into());
+    app.set_project_path("D:\\Games\\fixture".into());
+    ui.show().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1420, 900));
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+
+    if option_env!("SLINT_EMIT_DEBUG_INFO").is_none() {
+        return;
+    }
+
+    let center_of = |label: &str| {
+        let elem = ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap_or_else(|| panic!("expected element with accessible label `{label}`"));
+        let pos = elem.absolute_position();
+        let size = elem.size();
+        LogicalPosition::new(pos.x + size.width / 2.0, pos.y + size.height / 2.0)
+    };
+    let active_tooltips = || ElementHandle::find_by_element_id(&ui, "ToolTipImpl::root").count();
+    let hover = |pos: LogicalPosition| {
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: pos });
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
+    };
+    let clear_hover = || {
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(1.0, 1.0),
+        });
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+    };
+
+    assert_eq!(active_tooltips(), 0);
+
+    // 1. Enabled IconButton shows tooltip on hover and still handles clicks.
+    let pin = center_of("置顶到列表上方");
+    hover(pin);
+    assert!(
+        active_tooltips() >= 1,
+        "IconButton tooltip must appear after hover delay"
+    );
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: pin,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: pin,
+        button: PointerEventButton::Left,
+    });
+    assert!(
+        actions.borrow().iter().any(|name| name == "project-pin"),
+        "TooltipArea must not swallow IconButton clicks"
+    );
+    clear_hover();
+    assert_eq!(active_tooltips(), 0, "tooltip must hide when pointer leaves");
+
+    // 2. CopyButton shows tooltip on hover.
+    hover(center_of("复制项目文件路径"));
+    assert!(
+        active_tooltips() >= 1,
+        "CopyButton tooltip must appear after hover delay"
+    );
+    clear_hover();
+
+    // 3. ActionButton with tooltip shows tooltip on hover.
+    hover(center_of("项目文件"));
+    assert!(
+        active_tooltips() >= 1,
+        "ActionButton tooltip must appear after hover delay"
+    );
+    clear_hover();
+
+    // 4. Disabled IconButton still shows its tooltip so users understand what it does.
+    hover(center_of("清除全部搜索与筛选条件"));
+    assert!(
+        active_tooltips() >= 1,
+        "disabled IconButton tooltip must still appear on hover"
+    );
+    clear_hover();
+}

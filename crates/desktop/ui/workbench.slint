@@ -51,7 +51,6 @@ component ContextLocateButton inherits Rectangle {
     accessible-label: "查看上下文";
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
-    if root.tooltip != "": Tooltip { text: @markdown("\{root.tooltip}"); }
     content := HorizontalLayout {
         padding-left: 5px;
         padding-right: 5px;
@@ -80,6 +79,7 @@ component ContextLocateButton inherits Rectangle {
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { keyboard.focus(); root.clicked(); }
     }
+    if root.tooltip != "": Tooltip { text: @markdown("\{root.tooltip}"); }
 }
 
 export component Workbench inherits FocusScope {

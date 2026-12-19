@@ -22,8 +22,6 @@ component SearchableSelect inherits Rectangle {
     accessible-role: combobox;
     accessible-label: root.selected-label;
 
-    Tooltip { text: @markdown("\{root.selected-label}"); }
-
     trigger-hit := TouchArea {
         mouse-cursor: pointer;
         clicked => {
@@ -31,6 +29,7 @@ component SearchableSelect inherits Rectangle {
             root.search("");
             popup.show();
         }
+        Tooltip { text: @markdown("\{root.selected-label}"); }
     }
 
     HorizontalLayout {
@@ -121,7 +120,6 @@ component SearchableSelect inherits Rectangle {
                         background: item.key == root.selected-key ? Theme.tint
                             : item-hit.has-hover ? Theme.hover
                             : transparent;
-                        Tooltip { text: @markdown("\{item.label}"); }
                         item-hit := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
@@ -129,6 +127,7 @@ component SearchableSelect inherits Rectangle {
                                 popup.close();
                             }
                         }
+                        Tooltip { text: @markdown("\{item.label}"); }
                         HorizontalLayout { padding-left: 8px; padding-right: 8px; spacing: 6px;
                             VerticalLayout { width: 14px; alignment: center; horizontal-stretch: 0;
                                 if item.key == root.selected-key: Icon { name: "check"; size: 13px; tint: Theme.accent; }

@@ -1,4 +1,4 @@
-import { LineEdit, CheckBox, ComboBox, SpinBox, ScrollView, ListView } from "std-widgets.slint";
+import { Palette, LineEdit, CheckBox, ComboBox, SpinBox, ScrollView, ListView } from "std-widgets.slint";
 import { App, Theme, Icon, Card, Badge, StatusDot, Label, Caption, Heading, SectionHeading, ReportText, Divider, ProjectRow, TextRow, NamedRow, EngineRow, TermRow, TokenDisplay, CleanupRow, NavigationButton, TabItem, IconButton, ActionButton, Link, HelpButton, CopyButton, ClipboardBuffer, ListPanel, SelectableListRow } from "state.slint";
 import { ProjectSettings, GlobalApis } from "settings.slint";
 import { Workbench } from "workbench.slint";
@@ -311,11 +311,16 @@ component MainContent inherits FocusScope {
                                 Rectangle { width: 1px; height: 14px; background: Theme.line; }
                             }
                             if App.project-path != "": Rectangle { horizontal-stretch: 1; min-width: 0px; clip: true;
-                                Tooltip { text: @markdown("\{App.project-path}"); }
                                 ReportText {
                                     x: 0px; y: (parent.height - self.height) / 2; width: parent.width; height: 18px;
                                     text: App.project-path; color: Theme.muted; font-size: 12px;
                                     single-line: true; wrap: no-wrap; vertical-alignment: center;
+                                }
+                                Tooltip {
+                                    VerticalLayout {
+                                        padding-left: 9px; padding-right: 9px; padding-top: 6px; padding-bottom: 6px;
+                                        Text { text: App.project-path; font-size: 13px; color: Palette.foreground; }
+                                    }
                                 }
                             }
                             if App.project-path == "": Rectangle { horizontal-stretch: 1; }
