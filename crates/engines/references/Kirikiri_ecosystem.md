@@ -14,9 +14,11 @@ KAGEX3 的模板包含成组的 `KAGEnv*.tjs`，配套的 `KAGParserEx.dll` 加�
 
 ## 受保护 XP3 与内嵌过滤插件定位
 
-部分商业 KiriKiri 游戏使用带 `hnfn` 辅助名称记录的受保护 XP3（`infoFlags` 含 `0x80000000`），其 `File/info` 内常为 MD5 别名，且可能存在哈希碰撞或保护用 `startup.tjs` 同名条目。可直接复用 `xp3-hnfn` 组件按真实路径检索成员并按稳定的 `record_id` 做追加式回填，原样保留未改记录与索引顺序。
+部分商业 KiriKiri 游戏使用带 `hnfn` 辅助名称记录的受保护 XP3（`infoFlags` 含 `0x80000000`），其 `File/info` 内常为 MD5 别名，且可能存在哈希碰撞或保护用 `startup.tjs` 同名条目。自动准备阶段会对含 `hnfn` 的 XP3 补充真实扩展名、内置字体与不同长度脚本样本摘要，并在检出受保护 XP3 时自动扫描同目录非辅助 EXE 的 Cx 控制块与内嵌 zlib PE；后续可直接复用 `xp3-hnfn` 按真实路径检索成员并按稳定的 `record_id` 做追加式回填，原样保留未改记录与索引顺序。
 
-加密过滤器（常见为 CxDec / `cxdec_tpm.dll` 或定制 `.tpm` 插件）常常不以明文形式出现在磁盘 DLL 中，也不会在主程序里直接出现 `TVPSetXP3ArchiveExtractionFilter` 的静态调用点，而是以压缩或混淆载荷内嵌在主程序内，启动时经内存 PE 加载器解压后通过 `V2Link` 调用引擎内部函数表注册回调。因此遇到明文扫描未命中时，不要长时间对密文做字节暴力猜测或下载大型外部方案库：先用 `xp3-cx` 的 `scan_binary` 检查明文/反码标志及内嵌 zlib PE 插件；若仍未直接命中，则通过 `inspect_pe_imports` 定位 `VirtualAlloc` / `VirtualProtect` / `LoadLibrary` 候选点，用 `inspect_pe_code` 反汇编并**向上追查直接调用者**以定位内存加载器与加密载荷。取得控制表与分支参数后，可复用 `xp3-cx` 的 `CxProgram` / `CxScheme` / `cx_transform`（或接入自定义 `execute_xcode`），并在至少两个真实受保护成员上核对明文 Adler-32 后再接入回填。
+加密过滤器（常见为 CxDec / `cxdec_tpm.dll` 或定制 `.tpm` 插件）常常不以明文形式出现在磁盘 DLL 中，也不会在主程序里直接出现 `TVPSetXP3ArchiveExtractionFilter` 的静态调用点，而是以压缩或混淆载荷内嵌在主程序内，启动时经内存 PE 加载器解压后通过 `V2Link` 调用引擎内部函数表注册回调。因此遇到明文扫描未命中时，不要长时间对密文做字节暴力猜测或下载大型外部方案库：先复用自动准备结果或 `xp3-cx` 的 `scan_binary` 检查明文/反码标志及内嵌 zlib PE 插件；若仍未直接命中，则通过 `inspect_pe_imports` 定位 `VirtualAlloc` / `VirtualProtect` / `LoadLibrary` 候选点，用 `inspect_pe_code` 反汇编并**向上追查直接调用者**以定位内存加载器与加密载荷。取得控制表与分支参数后，可复用 `xp3-cx` 的 `CxProgram` / `CxScheme` / `cx_transform`（或接入自定义 `execute_xcode`）。
+
+对于 `hnfn` 过滤 XP3 + PSB `.scn` 组合，可直接复制 `xp3-hnfn-scn` 组件（连同 `xp3_hnfn`、`xp3_cx`、`kirikiri_scn_text`、`kirikiri_scn_parallel` 与 `validation_units`）并用 `use_engine_reference` 固定共享库：先通过 `verify_scn_filter` 在至少 2 个不同长度的受保护 `.scn` 上同时核对明文 Adler-32、`PSB\0` 文件头与 `SceneText` 提取，再用 `inspect_font_members` 核对 `embfontlist.tjs` 及内置 `.otf`/`.ttf` 的简体覆盖，最后在 `src/adapter.py` 中以 `HnfnScnAdapter` + `run_cli` 接入 `probeReads`/`probeRanges`、多卷 `.scn` 并行提取与 `validation_context` 复提校验，必要时通过 `extra_archive_edits` 仅在译文构建路径接入 `sfnt-patch-font`。
 
 ## KrkrzExtract 运行记录
 

@@ -193,6 +193,7 @@ pub(crate) struct ArchiveIndexInspection {
     pub(crate) signature: &'static [u8],
     pub(crate) component: &'static str,
     pub(crate) entry: &'static str,
+    pub(crate) max_archives: usize,
 }
 
 const ARCHIVE_INDEX_INSPECTIONS: &[ArchiveIndexInspection] = &[ArchiveIndexInspection {
@@ -200,6 +201,7 @@ const ARCHIVE_INDEX_INSPECTIONS: &[ArchiveIndexInspection] = &[ArchiveIndexInspe
     signature: b"XP3\r\n \n\x1a\x8bg\x01",
     component: "xp3-member-index",
     entry: "xp3_member_index.py",
+    max_archives: 8,
 }];
 
 pub(crate) fn archive_index_inspection(format: &str) -> Option<&'static ArchiveIndexInspection> {

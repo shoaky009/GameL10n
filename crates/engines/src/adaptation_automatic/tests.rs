@@ -1809,3 +1809,166 @@ pathlib.Path(sys.argv[1]).write_bytes(body)
     assert_eq!(state.usage.input_tokens, 0);
     assert_eq!(state.usage.output_tokens, 0);
 }
+
+#[tokio::test]
+async fn protected_hnfn_xp3_preparation_enriches_scripts_fonts_and_embedded_cx_pe() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, request, workspace, mut state) = fixture(root.path(), "KirikiriKs", "data.xp3");
+    if !service.tools.python().is_file() {
+        return;
+    }
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let builder = r#"import pathlib, struct, sys, zlib
+sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "crates/engines/python"))
+import test_xp3_cx_hnfn as helper
+
+game = pathlib.Path(sys.argv[2])
+data_xp3 = helper.build_hnfn_xp3([
+    ("md5_a", ["scn/ch01.txt.scn"], b"short-encrypted", 0x80000000, None),
+    ("md5_b", ["scn/ch02.txt.scn"], b"longer-encrypted-scene-body", 0x80000000, None),
+    ("md5_e", ["font/embfontlist.tjs"], b"embfontlist", 0x80000000, None),
+    ("md5_f", ["font/main.otf"], b"OTTOfont", 0x80000000, None),
+])
+adult_xp3 = helper.build_hnfn_xp3([
+    ("md5_ad", ["scn/bonus.txt.scn"], b"adult-scene-body", 0x80000000, None),
+])
+bgm_xp3 = helper.build_hnfn_xp3([
+    ("md5_bgm", ["bgm/track01.ogg"], b"OggS0000", 0x80000000, None),
+])
+cg_xp3 = helper.build_hnfn_xp3([
+    ("md5_cg", ["cg/ev01.png"], b"\x89PNG0000", 0x80000000, None),
+])
+(game / "data.xp3").write_bytes(data_xp3)
+(game / "adult.xp3").write_bytes(adult_xp3)
+(game / "bgm.xp3").write_bytes(bgm_xp3)
+(game / "cg.xp3").write_bytes(cg_xp3)
+
+pe = helper.synthetic_pe_with_export("cxdec_tpm.dll", ["V2Link"], b"TVPSetXP3ArchiveExtractionFilter\0")
+packed = zlib.compress(pe)
+(game / "game.exe").write_bytes(b"MZ" + b"\0" * 1022 + struct.pack("<II", len(pe), len(packed)) + packed)
+(game / "unins000.exe").write_bytes(b"MZ" + b"\0" * 256)
+"#;
+    assert!(
+        std::process::Command::new(service.tools.python())
+            .args(["-I", "-X", "utf8", "-c", builder])
+            .arg(&repo)
+            .arg(&request.game_directory)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let cancellation = CancellationToken::new();
+    state.extra.insert(
+        "builtinDiscovery".into(),
+        crate::adaptation_context::inspect_builtin_discovery(
+            &request.game_directory,
+            &cancellation,
+        )
+        .unwrap(),
+    );
+    let inventory = Inventory::scan(&request.game_directory).unwrap();
+    inspect_archives(
+        &service,
+        &request,
+        &inventory,
+        &workspace,
+        &mut state,
+        &cancellation,
+    )
+    .await
+    .unwrap();
+
+    let trials = state.extra["automaticArchiveTrials"].as_array().unwrap();
+    // 4 XP3 index inspections + 1 cx-binary-scan followup (all 4 XP3s inspected, > 3 old cap).
+    assert_eq!(trials.len(), 5, "{trials:?}");
+
+    // Script-bearing archives (adult.xp3, data.xp3) and cx-binary-scan precede media-only archives.
+    let cx_pos = trials
+        .iter()
+        .position(|item| item["status"] == "cx-binary-scan")
+        .expect("cx-binary-scan report");
+    let bgm_pos = trials
+        .iter()
+        .position(|item| item["archive"] == "bgm.xp3")
+        .expect("bgm.xp3 report");
+    let data_pos = trials
+        .iter()
+        .position(|item| item["archive"] == "data.xp3")
+        .expect("data.xp3 report");
+    assert!(data_pos < cx_pos && cx_pos < bgm_pos, "{trials:?}");
+
+    let data_report = &trials[data_pos];
+    assert_eq!(data_report["hnfnInspection"]["hasScn"], true);
+    assert_eq!(data_report["hnfnInspection"]["hasFonts"], true);
+    assert_eq!(
+        data_report["hnfnInspection"]["fontMembers"],
+        json!(["font/embfontlist.tjs", "font/main.otf"])
+    );
+    assert_eq!(
+        data_report["hnfnInspection"]["scriptSamples"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let cx = &trials[cx_pos];
+    assert_eq!(cx["followup"], true);
+    assert_eq!(
+        cx["recommendedComponents"],
+        json!(["xp3-hnfn-scn", "sfnt-patch-font"])
+    );
+    let scanned_exes = cx["executables"].as_array().unwrap();
+    assert_eq!(scanned_exes.len(), 1);
+    assert_eq!(scanned_exes[0]["executable"], "game.exe");
+    assert_eq!(scanned_exes[0]["embeddedPeCount"], 1);
+    assert_eq!(scanned_exes[0]["embeddedPe"][0]["dllName"], "cxdec_tpm.dll");
+    assert_eq!(scanned_exes[0]["embeddedPe"][0]["hasV2Link"], true);
+
+    // Unchanged resume reuses cached hnfnInspection and cx-binary-scan without invoking Python.
+    let saved_snapshot = state.extra["automaticArchiveTrials"].clone();
+    let without_python = EngineService::new(
+        &repo,
+        crate::ToolPaths::new(root.path().join("missing-tools")),
+    );
+    inspect_archives(
+        &without_python,
+        &request,
+        &inventory,
+        &workspace,
+        &mut state,
+        &cancellation,
+    )
+    .await
+    .unwrap();
+    assert_eq!(state.extra["automaticArchiveTrials"], saved_snapshot);
+
+    // Replacing game.exe with a plain binary lacking embedded PE yields a negative cx-binary-scan
+    // pointing straight to inspect_pe_imports instead of repeating plaintext scans.
+    fs::write(request.game_directory.join("game.exe"), b"MZplain-exe-no-cx").unwrap();
+    let inventory = Inventory::scan(&request.game_directory).unwrap();
+    inspect_archives(
+        &service,
+        &request,
+        &inventory,
+        &workspace,
+        &mut state,
+        &cancellation,
+    )
+    .await
+    .unwrap();
+    let cx_neg = state.extra["automaticArchiveTrials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["status"] == "cx-binary-scan")
+        .expect("negative cx-binary-scan");
+    assert_eq!(cx_neg["executables"][0]["embeddedPeCount"], 0);
+    assert!(
+        cx_neg["nextAction"]
+            .as_str()
+            .unwrap()
+            .contains("inspect_pe_imports")
+    );
+}

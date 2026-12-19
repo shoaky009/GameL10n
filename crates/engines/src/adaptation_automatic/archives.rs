@@ -1,8 +1,8 @@
 //! Prepares archive index evidence and bounded sample trials for automatic adaptation.
 
 use super::{
-    ARCHIVE_ERROR_PREVIEW_CHARS, ARCHIVE_PREPARATIONS, Budget, MAX_AUTOMATIC_TRIALS_PER_PASS,
-    extension, limit, preparation_skip, reject,
+    ARCHIVE_ERROR_PREVIEW_CHARS, ARCHIVE_INDEX_FOLLOWUPS, ARCHIVE_PREPARATIONS, Budget,
+    MAX_AUTOMATIC_TRIALS_PER_PASS, extension, limit, preparation_skip, reject,
     samples::{checked_hash, try_cached_sample, try_component_sample},
     template_trials_disabled,
 };
@@ -88,6 +88,7 @@ pub(super) async fn inspect_archive_samples(
     cancellation: &CancellationToken,
 ) -> Result<Vec<Value>, EngineError> {
     let first_preparation = state.total_turns == 0 && state.pending_calls.is_empty();
+    let mut saved_followups = Vec::new();
     let mut reports =
         if let Some(Value::Array(mut saved)) = state.extra.remove("automaticArchiveTrials") {
             saved.retain(|report| {
@@ -101,6 +102,10 @@ pub(super) async fn inspect_archive_samples(
                     .iter()
                     .any(|preparation| report["format"] == preparation.format)
                 {
+                    return false;
+                }
+                if report["followup"] == true {
+                    saved_followups.push(report.clone());
                     return false;
                 }
                 if report.get("inspectionComponent").is_none() {
@@ -128,6 +133,16 @@ pub(super) async fn inspect_archive_samples(
         } else {
             Vec::new()
         };
+    let mut existing_index_counts = BTreeMap::<String, usize>::new();
+    for report in &reports {
+        if let Some(format) = report["format"].as_str()
+            && crate::adaptation_assets::archive_index_inspection(format).is_some()
+            && report.get("indexInspection").is_some()
+        {
+            *existing_index_counts.entry(format.to_owned()).or_insert(0) += 1;
+        }
+    }
+    let mut non_index_count = 0usize;
     let archives: Vec<_> =
         crate::adaptation_context::archive_samples(&state.record.extra["builtinDiscovery"])
             .into_iter()
@@ -159,7 +174,24 @@ pub(super) async fn inspect_archive_samples(
                 ));
                 false
             })
-            .take(MAX_AUTOMATIC_TRIALS_PER_PASS)
+            .filter(|(format, _, _)| {
+                if let Some(inspection) = crate::adaptation_assets::archive_index_inspection(format) {
+                    let count = existing_index_counts
+                        .entry(inspection.format.to_owned())
+                        .or_insert(0);
+                    if *count >= inspection.max_archives {
+                        return false;
+                    }
+                    *count += 1;
+                    true
+                } else {
+                    if non_index_count >= MAX_AUTOMATIC_TRIALS_PER_PASS {
+                        return false;
+                    }
+                    non_index_count += 1;
+                    true
+                }
+            })
             .map(|(format, archive, index)| {
                 (
                     format.to_owned(),
@@ -168,12 +200,10 @@ pub(super) async fn inspect_archive_samples(
                 )
             })
             .collect();
-    if archives.is_empty() {
-        return Ok(reports);
-    }
-    let budget = Budget::new(cancellation, COMPONENT_PROBE_TIMEOUT);
-    let token = &budget.token;
-    for (format, archive, index) in archives {
+    if !archives.is_empty() {
+        let budget = Budget::new(cancellation, COMPONENT_PROBE_TIMEOUT);
+        let token = &budget.token;
+        for (format, archive, index) in archives {
         let format = format.as_str();
         let sample_spec = crate::adaptation_assets::archive_sample_spec(format);
         let result = async {
@@ -351,6 +381,24 @@ pub(super) async fn inspect_archive_samples(
         reports.push(report);
         if token.is_cancelled() {
             break;
+        }
+        }
+    }
+    for followup in ARCHIVE_INDEX_FOLLOWUPS {
+        if reports
+            .iter()
+            .any(|report| report["format"] == followup.format)
+            && !archive_trial_disabled(service, followup.format)
+        {
+            (followup.inspect)(
+                service,
+                request,
+                inventory,
+                &mut reports,
+                &saved_followups,
+                cancellation,
+            )
+            .await?;
         }
     }
     Ok(reports)

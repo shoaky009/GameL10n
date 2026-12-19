@@ -5,6 +5,8 @@ use std::time::Duration;
 
 #[path = "adaptation_automatic/archives.rs"]
 mod archives;
+#[path = "adaptation_automatic/kirikiri.rs"]
+mod kirikiri;
 #[path = "adaptation_automatic/qlie.rs"]
 mod qlie;
 #[path = "adaptation_automatic/samples.rs"]
@@ -163,6 +165,25 @@ struct ArchivePreparation {
 // Preparations refresh family trials on continuation. Bounded member sampling
 // runs before model analysis, while registered index checks can also refresh.
 const ARCHIVE_PREPARATIONS: &[ArchivePreparation] = &[qlie::PREPARATION];
+
+type ArchiveIndexFollowupFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), EngineError>> + Send + 'a>>;
+
+type ArchiveIndexFollowupFn = for<'a, 'request> fn(
+    &'a EngineService,
+    &'a AdaptationRequest<'request>,
+    &'a Inventory,
+    &'a mut Vec<Value>,
+    &'a [Value],
+    &'a CancellationToken,
+) -> ArchiveIndexFollowupFuture<'a>;
+
+struct ArchiveIndexFollowup {
+    format: &'static str,
+    inspect: ArchiveIndexFollowupFn,
+}
+
+const ARCHIVE_INDEX_FOLLOWUPS: &[ArchiveIndexFollowup] = &[kirikiri::FOLLOWUP];
 
 type ProbeValidation = Box<dyn Fn(&Value, &mut Value) -> Result<(), EngineError> + Send>;
 

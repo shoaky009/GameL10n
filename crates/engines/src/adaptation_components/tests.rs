@@ -267,6 +267,7 @@ fn component_catalog_returns_unique_ids_and_preserves_search_fields() {
             "xp3-smil",
             "xp3-hnfn",
             "xp3-cx",
+            "xp3-hnfn-scn",
             "xp3-yuz-cx",
             "xp3-sen-readback",
             "xp3-hxv4-scn",
@@ -282,6 +283,28 @@ fn component_catalog_returns_unique_ids_and_preserves_search_fields() {
     assert_eq!(
         related[2]["inspectCall"],
         json!({"tool":"inspect_adapter_component","arguments":{"id":"xp3-adler"}})
+    );
+    let hnfn_desc = inspect(&service, &json!({"id":"xp3-hnfn"}), &CancellationToken::new())
+        .expect("xp3-hnfn");
+    assert!(
+        hnfn_desc["recommendedComponents"]
+            .as_array()
+            .expect("recommendations")
+            .iter()
+            .any(|item| item["id"] == "xp3-hnfn-scn")
+    );
+    let scn_runtime = inspect(
+        &service,
+        &json!({"id":"xp3-hnfn-scn"}),
+        &CancellationToken::new(),
+    )
+    .expect("xp3-hnfn-scn");
+    assert_eq!(scn_runtime["files"].as_array().expect("files").len(), 8);
+    assert!(
+        scn_runtime["api"]
+            .as_str()
+            .expect("api")
+            .contains("HnfnScnAdapter")
     );
 }
 

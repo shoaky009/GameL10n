@@ -684,43 +684,91 @@ pub(super) async fn check_sample(
         .await
 }
 
+pub(super) async fn run_python_component_script(
+    service: &EngineService,
+    component_id: &str,
+    entry_name: &str,
+    request: &Value,
+    cancellation: &CancellationToken,
+) -> Result<Value, EngineError> {
+    let directory = tempfile::Builder::new().prefix("component-run-").tempdir()?;
+    for (name, content) in python_component_sources(component_id, entry_name)? {
+        fs::write(directory.path().join(name), content)?;
+    }
+    let entry = directory.path().join(entry_name);
+    let driver = "import pathlib,runpy,sys;sys.path.insert(0,str(pathlib.Path(sys.argv[1]).parent));runpy.run_path(sys.argv[1],run_name='__main__')";
+    crate::ToolProcess::new(service.tools.python())
+        .with_arguments(
+            crate::python::PYTHON_BASE_ARGS
+                .into_iter()
+                .map(OsString::from)
+                .chain([
+                    OsString::from("-c"),
+                    OsString::from(driver),
+                    entry.into_os_string(),
+                ]),
+        )
+        .with_timeout(super::COMPONENT_PROBE_TIMEOUT)
+        .with_maximum_output_bytes(64 * 1024)
+        .with_failure_response()
+        .execute(request, cancellation)
+        .await
+}
+
 pub(super) async fn inspect_archive_index(
     service: &EngineService,
     inspection: &crate::adaptation_assets::ArchiveIndexInspection,
     archive: &Path,
     cancellation: &CancellationToken,
 ) -> Result<Value, EngineError> {
-    let directory = tempfile::Builder::new().prefix("archive-index-").tempdir()?;
-    for (name, content) in archive_index_sources(inspection)? {
-        fs::write(directory.path().join(name), content)?;
-    }
-    let entry = directory.path().join(inspection.entry);
-    let driver = "import pathlib,runpy,sys;sys.path.insert(0,str(pathlib.Path(sys.argv[1]).parent));runpy.run_path(sys.argv[1],run_name='__main__')";
-    crate::ToolProcess::new(service.tools.python())
-        .with_arguments(crate::python::PYTHON_BASE_ARGS.into_iter().map(OsString::from).chain([
-            OsString::from("-c"), OsString::from(driver), entry.into_os_string(),
-        ]))
-        .with_timeout(super::COMPONENT_PROBE_TIMEOUT)
-        .with_maximum_output_bytes(64 * 1024)
-        .with_failure_response()
-        .execute(&json!({"operation":"inspect_index","input":archive}), cancellation)
-        .await
+    run_python_component_script(
+        service,
+        inspection.component,
+        inspection.entry,
+        &json!({"operation": "inspect_index", "input": archive}),
+        cancellation,
+    )
+    .await
 }
 
-fn archive_index_sources(inspection: &crate::adaptation_assets::ArchiveIndexInspection) -> Result<Vec<(String, &'static [u8])>, EngineError> {
-    let component = catalog()?.into_iter().find(|component| component.id == inspection.component)
-        .ok_or_else(|| EngineError::Protocol("未登记索引检查组件。".into()))?;
-    let sources = component.files.into_iter().filter(|file| !file.binary && file.name.ends_with(".py"))
+fn python_component_sources(
+    component_id: &str,
+    entry_name: &str,
+) -> Result<Vec<(String, &'static [u8])>, EngineError> {
+    let component = catalog()?
+        .into_iter()
+        .find(|component| component.id == component_id)
+        .ok_or_else(|| EngineError::Protocol(format!("未登记组件：{component_id}。")))?;
+    let sources = component
+        .files
+        .into_iter()
+        .filter(|file| !file.binary && file.name.ends_with(".py"))
         .map(|file| Ok((file.name.clone(), source(&file.name)?)))
         .collect::<Result<Vec<_>, EngineError>>()?;
-    if !sources.iter().any(|(name, _)| name == inspection.entry) {
-        return Err(EngineError::Protocol("索引检查入口未登记为组件源码。".into()));
+    if !sources.iter().any(|(name, _)| name == entry_name) {
+        return Err(EngineError::Protocol(format!(
+            "组件入口未登记为源码：{component_id}/{entry_name}。"
+        )));
     }
     Ok(sources)
 }
 
-pub(super) fn archive_index_version(inspection: &crate::adaptation_assets::ArchiveIndexInspection) -> Result<Value, EngineError> {
-    Ok(json!(archive_index_sources(inspection)?.into_iter().map(|(name, bytes)| (name, hash_bytes(bytes))).collect::<BTreeMap<_, _>>()))
+pub(super) fn component_sources_version(
+    component_id: &str,
+    entry_name: &str,
+) -> Result<Value, EngineError> {
+    Ok(json!(
+        python_component_sources(component_id, entry_name)?
+            .into_iter()
+            .map(|(name, bytes)| (name, hash_bytes(bytes)))
+            .collect::<BTreeMap<_, _>>()
+    ))
+}
+
+pub(super) fn archive_index_version(
+    inspection: &crate::adaptation_assets::ArchiveIndexInspection,
+) -> Result<Value, EngineError> {
+    component_sources_version(inspection.component, inspection.entry)
 }
 
 fn describe(component: &Component, service: &EngineService) -> Value {
@@ -829,6 +877,9 @@ pub(super) fn source(name: &str) -> Result<&'static [u8], EngineError> {
         )),
         "xp3_cx.py" => Ok(include_bytes!(
             "../../../adapters/kirikiri/xp3_cx.py"
+        )),
+        "xp3_hnfn_scn.py" => Ok(include_bytes!(
+            "../../../adapters/kirikiri/xp3_hnfn_scn.py"
         )),
         "xp3_yuz.py" => Ok(include_bytes!(
             "../../../adapters/kirikiri/xp3_yuz.py"

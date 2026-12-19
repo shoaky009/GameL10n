@@ -1,16 +1,47 @@
-"""Tests for generic xp3-hnfn index/append rebuild and parameterized xp3-cx primitives."""
+"""Tests for generic xp3-hnfn index/append rebuild, xp3-cx primitives, and xp3-hnfn-scn runtime."""
+import hashlib
 import io
+import json
 from pathlib import Path
+import runpy
 import struct
 import sys
 import tempfile
 import unittest
+import zipfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "adapters/kirikiri"))
+sys.path.insert(0, str(ROOT / "adapters/components"))
 import xp3_cx
 import xp3_hnfn
+
+
+def _load_reference_library():
+    candidates = []
+    current = ROOT / "target/runtime/engine-tools/current.json"
+    if current.is_file():
+        meta = json.loads(current.read_text("utf-8"))
+        rev = meta.get("revision")
+        if rev:
+            candidates.append(current.parent / "references" / rev / "library.zip")
+    candidates.append(ROOT / "crates/engines/tests/fixtures/kirikiri-scn-reference-442ae2f.zip")
+    for zip_path in candidates:
+        if not zip_path.is_file():
+            continue
+        with zipfile.ZipFile(zip_path) as zf:
+            if "python/engines/kirikiri_scn.py" not in zf.namelist():
+                continue
+        if str(zip_path) not in sys.path:
+            sys.path.insert(0, str(zip_path))
+        return True
+    return False
+
+
+HAS_REFERENCE_LIBRARY = _load_reference_library()
+if HAS_REFERENCE_LIBRARY:
+    import xp3_hnfn_scn
 
 
 def chunk(tag, body):
@@ -216,10 +247,87 @@ class Xp3HnfnTest(unittest.TestCase):
         self.assertEqual(insp["entries"], 3)
         self.assertEqual(insp["hnfnCount"], 3)
         self.assertEqual(dict((e["ext"], e["count"]) for e in insp["topExtensions"]), {".scn": 2, ".ks": 1})
+        self.assertTrue(insp["hasScn"])
+        self.assertTrue(insp["hasKs"])
+        self.assertFalse(insp["hasFonts"])
+        self.assertEqual(len(insp["scriptSamples"]), 2)
 
         listed = xp3_hnfn.list_members_report(io.BytesIO(archive), ["*.scn"])
         self.assertEqual(listed["matched"], 2)
         self.assertEqual([m["names"][0] for m in listed["members"]], ["scn/a.scn", "scn/b.scn"])
+
+    def test_read_member_write_filtered_archive_and_probe_index(self):
+        control = tuple(((i * 2654435761) ^ 0x5A5AA5A5) & 0xFFFFFFFF for i in range(1024))
+        scheme = xp3_cx.CxScheme(0xFF, 0x40, xp3_cx.CxProgram(control))
+        plain_a = b"PSB\0" + b"alpha-scene-payload" * 30
+        plain_b = b"PSB\0" + b"beta-longer-scene-payload" * 60
+        adler_a = zlib.adler32(plain_a) & 0xFFFFFFFF
+        adler_b = zlib.adler32(plain_b) & 0xFFFFFFFF
+        archive = build_hnfn_xp3(
+            [
+                ("md5_a", ["scn/a.scn"], scheme.transform(plain_a, adler_a), 0x80000000, adler_a),
+                ("md5_b", ["scn/b.scn"], scheme.transform(plain_b, adler_b), 0x80000000, adler_b),
+                ("md5_f", ["font/embfontlist.tjs"], b"embfontlist", 0, None),
+                ("md5_o", ["font/main.otf"], b"OTTOfontdata", 0, None),
+            ]
+        )
+        insp = xp3_hnfn.inspect_archive(io.BytesIO(archive))
+        self.assertTrue(insp["hasFonts"])
+        self.assertEqual(insp["fontMembers"], ["font/embfontlist.tjs", "font/main.otf"])
+        self.assertEqual(len({s["rawSize"] for s in insp["scriptSamples"]}), 2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "data.xp3"
+            out_same = root / "same.xp3"
+            out_mod = root / "mod.xp3"
+            src.write_bytes(archive)
+
+            with src.open("rb") as stream:
+                index = xp3_hnfn.read_index(stream)
+                scn_a = xp3_hnfn.find_members(index, ["scn/a.scn"])[0]
+                scn_b = xp3_hnfn.find_members(index, ["scn/b.scn"])[0]
+                self.assertEqual(xp3_hnfn.read_member(stream, scn_a, scheme), plain_a)
+                self.assertEqual(xp3_hnfn.read_member(stream, scn_b, scheme), plain_b)
+
+            # Empty edits produce strictly byte-identical copy.
+            xp3_hnfn.write_filtered_archive(src, out_same, index, {}, scheme)
+            self.assertEqual(out_same.read_bytes(), archive)
+
+            # Filtered edit preserves original adlr and untouched members.
+            edited_a = b"PSB\0" + b"TRANSLATED-ALPHA" * 40
+            xp3_hnfn.write_filtered_archive(src, out_mod, index, {scn_a.record_id: edited_a}, scheme)
+            with out_mod.open("rb") as stream:
+                new_index = xp3_hnfn.read_index(stream)
+                new_a = new_index.by_record_id[scn_a.record_id]
+                self.assertEqual(new_a.adler32, adler_a)
+                self.assertEqual(
+                    xp3_hnfn.read_member(stream, new_a, scheme, verify_adler=False), edited_a
+                )
+                self.assertEqual(
+                    xp3_hnfn.read_member(stream, new_index.by_record_id[scn_b.record_id], scheme),
+                    plain_b,
+                )
+
+            # Probe index with 64-byte header -> requests index range -> parses cleanly.
+            probe_dir = root / "probe"
+            probe_dir.mkdir()
+            head_len = 64
+            (probe_dir / "data.xp3").write_bytes(archive[:head_len])
+            file_info = dict(path="data.xp3", length=len(archive), headerBytes=head_len)
+            req = dict(sourceDirectory=str(probe_dir), probeFiles=[file_info], probeRanges=[])
+            status, payload = xp3_hnfn.probe_index(req, file_info)
+            self.assertEqual(status, "read")
+            self.assertEqual(len(payload), 1)
+            ranges = []
+            for idx_num, item in enumerate(payload):
+                rpath = root / f"range-{idx_num}.bin"
+                rpath.write_bytes(archive[item["offset"] : item["offset"] + item["length"]])
+                ranges.append(dict(item, dataPath=str(rpath)))
+            req["probeRanges"] = ranges
+            status2, parsed = xp3_hnfn.probe_index(req, file_info)
+            self.assertEqual(status2, "index")
+            self.assertEqual(parsed.hnfn_count, 4)
 
     def test_md5_aliased_kirikiri_png_security_stub_is_preserved_not_rejected(self):
         # Simulate Kirikiri v2 XP3 with PNG protection notice at offset 40 and MD5-aliased stub.
@@ -344,6 +452,480 @@ class Xp3CxTest(unittest.TestCase):
             # Refuses to overwrite existing output file.
             with self.assertRaises(FileExistsError):
                 xp3_cx.extract_embedded_pe(host_path, item["offset"], out_path)
+
+            # In-memory find_embedded_pe & sha256 verification.
+            pe_bytes, meta = xp3_cx.find_embedded_pe(
+                host, expected_sha256=item["sha256"], offset=item["offset"]
+            )
+            self.assertEqual(pe_bytes, embedded_dll)
+            self.assertEqual(meta["dllName"], "cxdec_tpm.dll")
+            # Wrong offset still falls back to scanning when expected_sha256 is supplied.
+            pe_bytes2, _ = xp3_cx.find_embedded_pe(host, expected_sha256=item["sha256"], offset=0)
+            self.assertEqual(pe_bytes2, embedded_dll)
+            with self.assertRaisesRegex(ValueError, "not found|mismatch"):
+                xp3_cx.find_embedded_pe(host, expected_sha256="0" * 64, offset=item["offset"])
+
+    def test_probe_embedded_pe_respects_64k_header_and_chunks_probe_ranges(self):
+        embedded_dll = synthetic_pe_with_export("cxdec_tpm.dll", ["V2Link"])
+        packed = zlib.compress(embedded_dll)
+        plugin_sha = hashlib.sha256(embedded_dll).hexdigest()
+        # Place embedded PE past the 64 KiB header window inside a valid MZ binary.
+        prefix = b"MZ" + b"\0" * (70000 - 2)
+        exe_bytes = prefix + packed + b"END"
+        offset = len(prefix)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            probe_dir = root / "probe"
+            probe_dir.mkdir()
+            (probe_dir / "game.exe").write_bytes(exe_bytes[:65536])
+            (probe_dir / "other.exe").write_bytes(b"MZ" + b"\0" * 65534)
+
+            req = dict(
+                sourceDirectory=str(probe_dir),
+                probeFiles=[
+                    dict(path="game.exe", length=len(exe_bytes), headerBytes=65536),
+                    dict(path="other.exe", length=len(exe_bytes), headerBytes=65536),
+                ],
+                probeRanges=[],
+            )
+            r0 = xp3_cx.probe_embedded_pe(
+                req, offset=offset, packed_bytes=len(packed), expected_sha256=plugin_sha
+            )
+            self.assertEqual(r0["status"], "read")
+            self.assertEqual(len(r0["probeReads"]), 2)
+
+            # Supply ranges to Round 1.
+            ranges = []
+            for i, read in enumerate(r0["probeReads"]):
+                src_data = exe_bytes if read["path"] == "game.exe" else b"MZ" + b"\0" * len(exe_bytes)
+                rpath = root / f"r{i}.bin"
+                rpath.write_bytes(src_data[read["offset"] : read["offset"] + read["length"]])
+                ranges.append(dict(read, dataPath=str(rpath)))
+            req["probeRanges"] = ranges
+            r1 = xp3_cx.probe_embedded_pe(
+                req, offset=offset, packed_bytes=len(packed), expected_sha256=plugin_sha
+            )
+            self.assertEqual(r1["status"], "matched")
+            self.assertEqual(r1["path"], "game.exe")
+            self.assertEqual(r1["pe"], embedded_dll)
+
+            # Wrong expected_sha256 returns unmatched once ranges are present.
+            r_miss = xp3_cx.probe_embedded_pe(
+                req, offset=offset, packed_bytes=len(packed), expected_sha256="f" * 64
+            )
+            self.assertEqual(r_miss["status"], "unmatched")
+
+    def test_verify_members_extended_gates(self):
+        control = tuple(((i * 1103515245) ^ 0x12345678) & 0xFFFFFFFF for i in range(1024))
+        scheme = xp3_cx.CxScheme(0xFF, 0x20, xp3_cx.CxProgram(control))
+        p1 = b"PSB\0" + b"short-scene"
+        p2 = b"PSB\0" + b"longer-scene-payload"
+        p3 = b"PSB\0" + b"same1-scene"  # same length as p1
+        s1 = (scheme.transform(p1, zlib.adler32(p1) & 0xFFFFFFFF), zlib.adler32(p1) & 0xFFFFFFFF)
+        s2 = (scheme.transform(p2, zlib.adler32(p2) & 0xFFFFFFFF), zlib.adler32(p2) & 0xFFFFFFFF)
+        s3 = (scheme.transform(p3, zlib.adler32(p3) & 0xFFFFFFFF), zlib.adler32(p3) & 0xFFFFFFFF)
+
+        ok = xp3_cx.verify_members(
+            [s1, s2],
+            scheme.transform,
+            require_distinct_lengths=True,
+            expected_magic=b"PSB\0",
+            check_plaintext=lambda plain: b"scene" in plain,
+        )
+        self.assertTrue(ok["passed"])
+        self.assertEqual(ok["distinctLengths"], 2)
+
+        same_len = xp3_cx.verify_members(
+            [s1, s3], scheme.transform, require_distinct_lengths=True, expected_magic=b"PSB\0"
+        )
+        self.assertFalse(same_len["passed"])
+        self.assertEqual(same_len["reason"], "insufficient_distinct_lengths")
+
+        bad_magic = xp3_cx.verify_members([s1, s2], scheme.transform, expected_magic=b"TJS2")
+        self.assertFalse(bad_magic["passed"])
+        self.assertEqual(bad_magic["reason"], "magic_mismatch")
+
+
+@unittest.skipUnless(HAS_REFERENCE_LIBRARY, "GalTransl reference library zip not prepared")
+class Xp3HnfnScnRuntimeTest(unittest.TestCase):
+    def _build_fixture(self, root):
+        psb_fn = runpy.run_path(
+            str(ROOT / "crates/engines/tests/fixtures/kirikiri_scn_fixture.py")
+        )["psb"]
+        control = tuple(((i * 2654435761) ^ 0x336699CC) & 0xFFFFFFFF for i in range(1024))
+        control_bytes = struct.pack("<1024I", *control)
+        embedded_dll = synthetic_pe_with_export(
+            "cxdec_tpm.dll",
+            ["V2Link", "V2Unlink"],
+            extra_bytes=b" Encryption control block" + control_bytes,
+        )
+        packed_dll = zlib.compress(embedded_dll)
+        plugin_sha = hashlib.sha256(embedded_dll).hexdigest()
+        exe_prefix = b"MZ" + b"\0" * (70000 - 2)
+        exe_bytes = exe_prefix + packed_dll + b"EXE_TAIL"
+        plugin_offset = len(exe_prefix)
+        ctrl_off = embedded_dll.index(b" Encryption control block") + len(b" Encryption control block")
+
+        scheme = xp3_cx.CxScheme(0x1FF, 0x80, xp3_cx.CxProgram(control))
+
+        def enc(plain):
+            adler = zlib.adler32(plain) & 0xFFFFFFFF
+            return scheme.transform(plain, adler), adler
+
+        scn1 = psb_fn(
+            {
+                "scenes": [
+                    {
+                        "title": "第一章",
+                        "texts": [
+                            ["hero", [[None, "おはよう\\n世界", 6, "おはよう世界", "おはよう世界"]], None, None, None]
+                        ],
+                    }
+                ]
+            }
+        )
+        scn2 = psb_fn(
+            {
+                "scenes": [
+                    {
+                        "title": "第二章・長文確認",
+                        "texts": [
+                            ["heroine", [[None, "こんにちは、とても長い台詞です。", 16, "こんにちは、とても長い台詞です。", "こんにちは、とても長い台詞です。"]], None, None, None],
+                            ["hero", [[None, "はい。", 3, "はい。", "はい。"]], None, None, None],
+                        ],
+                    }
+                ]
+            }
+        )
+        non_scene_psb = psb_fn({"metadata": "not-a-scene"})
+        scn_adult = psb_fn(
+            {
+                "scenes": [
+                    {
+                        "texts": [
+                            ["heroine", [[None, "追加シーンの台詞", 8, "追加シーンの台詞", "追加シーンの台詞"]], None, None, None]
+                        ]
+                    }
+                ]
+            }
+        )
+
+        s1_c, s1_a = enc(scn1)
+        s2_c, s2_a = enc(scn2)
+        ns_c, ns_a = enc(non_scene_psb)
+        sa_c, sa_a = enc(scn_adult)
+        emb_c, emb_a = enc('addFont("font/main.otf");\n'.encode("utf-16le"))
+        otf_c, otf_a = enc(b"OTTOdummyfont")
+
+        data_xp3 = build_hnfn_xp3(
+            [
+                ("md5_s1", ["scn/ch01.txt.scn"], s1_c, 0x80000000, s1_a),
+                ("md5_s2", ["scn/ch02.txt.scn"], s2_c, 0x80000000, s2_a),
+                ("md5_ns", ["scn/meta.scn"], ns_c, 0x80000000, ns_a),
+                ("md5_ks", ["system/ui.ks"], b"[cm]\nui", 0, None),
+                ("md5_emb", ["font/embfontlist.tjs"], emb_c, 0x80000000, emb_a),
+                ("md5_otf", ["font/main.otf"], otf_c, 0x80000000, otf_a),
+            ]
+        )
+        adult_xp3 = build_hnfn_xp3(
+            [("md5_ad", ["scn/bonus.txt.scn"], sa_c, 0x80000000, sa_a)]
+        )
+        bgm_xp3 = build_hnfn_xp3([("md5_bgm", ["bgm/theme.ogg"], b"OggS1234", 0, None)])
+
+        src_dir = root / "game"
+        src_dir.mkdir()
+        (src_dir / "game.exe").write_bytes(exe_bytes)
+        (src_dir / "game.exe.le.config").write_bytes(b"<LEConfig/>")
+        (src_dir / "data.xp3").write_bytes(data_xp3)
+        (src_dir / "adult.xp3").write_bytes(adult_xp3)
+        (src_dir / "bgm.xp3").write_bytes(bgm_xp3)
+
+        def open_scheme(executable):
+            pe, _ = xp3_cx.find_embedded_pe(
+                Path(executable).read_bytes(),
+                expected_sha256=plugin_sha,
+                offset=plugin_offset,
+            )
+            block = pe[ctrl_off : ctrl_off + 4096]
+            return xp3_cx.CxScheme(0x1FF, 0x80, xp3_cx.CxProgram(block))
+
+        return dict(
+            src_dir=src_dir,
+            plugin_offset=plugin_offset,
+            plugin_packed_bytes=len(packed_dll),
+            plugin_sha=plugin_sha,
+            open_scheme=open_scheme,
+            scheme=scheme,
+        )
+
+    def test_verify_gate_font_inspect_and_full_cli_v1_lifecycle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fx = self._build_fixture(root)
+            src_dir = fx["src_dir"]
+
+            # 1. Verification gate passes on 2 distinct-length .scn members and fails on bad scheme.
+            gate = xp3_hnfn_scn.verify_scn_filter(src_dir / "data.xp3", fx["scheme"])
+            self.assertTrue(gate["passed"], gate)
+            self.assertEqual(gate["verified"], 2)
+            self.assertEqual(gate["distinctLengths"], 2)
+
+            bad_gate = xp3_hnfn_scn.verify_scn_filter(
+                src_dir / "data.xp3", lambda raw, _adler: raw
+            )
+            self.assertFalse(bad_gate["passed"])
+            self.assertEqual(bad_gate["reason"], "adler32_mismatch")
+
+            # 2. Font inspection decrypts embfontlist.tjs and .otf member metadata.
+            fonts = xp3_hnfn_scn.inspect_font_members(src_dir / "data.xp3", fx["scheme"])
+            self.assertEqual(fonts["configCount"], 1)
+            self.assertEqual(fonts["fontCount"], 1)
+            self.assertIn("font/main.otf", fonts["configs"][0]["preview"])
+
+            font_hook_calls = []
+
+            def extra_edits(volume, index, _scheme, is_translated, _req):
+                font_hook_calls.append((volume, is_translated))
+                if is_translated and volume == "data.xp3":
+                    otf = xp3_hnfn.find_members(index, ["font/main.otf"])[0]
+                    return {otf.record_id: b"OTTOpatchedsc"}
+                return {}
+
+            adapter = xp3_hnfn_scn.HnfnScnAdapter(
+                engine_id="kirikiri-hnfn-cx-test",
+                adapter_id="engine.kirikiri-hnfn-cx-test",
+                adapter_version="1",
+                description="Test hnfn CxDec SCN adapter",
+                plugin_offset=fx["plugin_offset"],
+                plugin_packed_bytes=fx["plugin_packed_bytes"],
+                plugin_sha256=fx["plugin_sha"],
+                open_scheme=fx["open_scheme"],
+                extra_archive_edits=extra_edits,
+            )
+
+            # 3. Bounded multi-round probe using only 64 KiB initial headers + probeRanges.
+            probe_dir = root / "probe_heads"
+            probe_dir.mkdir()
+            candidates = ["adult.xp3", "bgm.xp3", "data.xp3", "game.exe", "game.exe.le.config"]
+            probe_files = []
+            for rel in candidates:
+                raw = (src_dir / rel).read_bytes()
+                head = raw[:65536]
+                (probe_dir / rel).write_bytes(head)
+                probe_files.append(dict(path=rel, length=len(raw), headerBytes=len(head)))
+
+            probe_req = dict(
+                protocolVersion=1,
+                operation="probe",
+                sourceDirectory=str(probe_dir),
+                resourceFiles=candidates,
+                probeFiles=probe_files,
+                probeRanges=[],
+            )
+            range_counter = 0
+            probe_resp = None
+            for _round in range(4):
+                probe_resp = xp3_hnfn_scn.run_with_validation_context(probe_req, adapter.dispatch)
+                if "probeReads" not in probe_resp:
+                    break
+                for item in probe_resp["probeReads"]:
+                    data = (src_dir / item["path"]).read_bytes()[
+                        item["offset"] : item["offset"] + item["length"]
+                    ]
+                    rpath = root / f"pr_{range_counter}.bin"
+                    range_counter += 1
+                    rpath.write_bytes(data)
+                    probe_req["probeRanges"].append(dict(item, dataPath=str(rpath)))
+            self.assertIsNotNone(probe_resp["probe"])
+            probe = probe_resp["probe"]
+            self.assertEqual(
+                probe["requiredFiles"],
+                ["adult.xp3", "data.xp3", "game.exe", "game.exe.le.config"],
+            )
+            self.assertEqual(
+                probe["buildHints"],
+                {"executable": "game.exe", "acceptsUnchangedBuild": True},
+            )
+
+            # 4. Extract returns validationContextVersion=1, stable record_id IDs, and protectedTokens.
+            extract_req = dict(
+                protocolVersion=1,
+                operation="extract",
+                sourceDirectory=str(src_dir),
+                resourceFiles=probe["requiredFiles"],
+                buildHints=probe["buildHints"],
+            )
+            ext_resp = xp3_hnfn_scn.run_with_validation_context(extract_req, adapter.dispatch)
+            self.assertEqual(ext_resp["validationContextVersion"], 1)
+            units = ext_resp["extraction"]["units"]
+            self.assertEqual(len(units), 6)  # 2 titles + 3 dialogues in data.xp3 + 1 dialogue in adult.xp3
+            line_with_nl = next(u for u in units if "\\n" in u["sourceText"])
+            self.assertEqual(line_with_nl["protectedTokens"], ["\\n"])
+            self.assertTrue(line_with_nl["id"].startswith("data.xp3:record:"))
+            self.assertTrue(line_with_nl["locator"].startswith("record:"))
+            self.assertEqual(line_with_nl["context"], "scn/ch01.txt.scn")
+
+            # 5. Unchanged build is strictly byte-identical and keeps font member untouched.
+            out_orig = root / "out_orig"
+            orig_build = adapter.dispatch(
+                dict(
+                    protocolVersion=1,
+                    operation="build",
+                    sourceDirectory=str(src_dir),
+                    outputDirectory=str(out_orig),
+                    resourceFiles=probe["requiredFiles"],
+                    buildHints=probe["buildHints"],
+                    translations={},
+                )
+            )
+            self.assertEqual(orig_build["build"]["mode"], "replace")
+            for rel in probe["requiredFiles"]:
+                self.assertEqual((out_orig / rel).read_bytes(), (src_dir / rel).read_bytes())
+
+            # 6. Translated build via translationsFile edits both volumes + translated-only font hook.
+            out_trans = root / "out_trans"
+            adult_unit = next(u for u in units if u["resourcePath"] == "adult.xp3")
+            trans_map = {
+                line_with_nl["id"]: "早安\\n世界",
+                adult_unit["id"]: "追加场景台词",
+            }
+            trans_file = root / "translations.json"
+            trans_file.write_text(json.dumps(trans_map, ensure_ascii=False), encoding="utf-8")
+            trans_build = adapter.dispatch(
+                dict(
+                    protocolVersion=1,
+                    operation="build",
+                    sourceDirectory=str(src_dir),
+                    outputDirectory=str(out_trans),
+                    resourceFiles=probe["requiredFiles"],
+                    buildHints=probe["buildHints"],
+                    translationsFile=str(trans_file),
+                )
+            )
+            self.assertEqual(trans_build["build"]["files"], probe["requiredFiles"])
+            # Font hook applied only on translated build.
+            with (out_trans / "data.xp3").open("rb") as stream:
+                idx = xp3_hnfn.read_index(stream, retain_records=False)
+                otf = xp3_hnfn.find_members(idx, ["font/main.otf"])[0]
+                self.assertEqual(
+                    xp3_hnfn.read_member(stream, otf, fx["scheme"], verify_adler=False),
+                    b"OTTOpatchedsc",
+                )
+
+            # Unknown unit ID raises error containing unitId=...
+            with self.assertRaisesRegex(ValueError, "unitId="):
+                adapter.dispatch(
+                    dict(
+                        protocolVersion=1,
+                        operation="build",
+                        sourceDirectory=str(src_dir),
+                        outputDirectory=str(root / "out_bad"),
+                        resourceFiles=probe["requiredFiles"],
+                        buildHints=probe["buildHints"],
+                        translations={"data.xp3:record:999999/scenes/0": "bad"},
+                    )
+                )
+
+            # 7. Validate works both standalone (context=None) and via validation_context.
+            val_standalone = xp3_hnfn_scn.run_with_validation_context(
+                dict(
+                    protocolVersion=1,
+                    operation="validate",
+                    sourceDirectory=str(src_dir),
+                    outputDirectory=str(out_trans),
+                    resourceFiles=probe["requiredFiles"],
+                    outputFiles=trans_build["build"]["files"],
+                    buildMode="replace",
+                    buildHints=probe["buildHints"],
+                    translationsFile=str(trans_file),
+                ),
+                adapter.dispatch,
+            )
+            self.assertTrue(val_standalone["validation"]["passed"], val_standalone)
+            self.assertEqual(val_standalone["validation"]["runtimeStatus"], "not-tested")
+
+            after_units = adapter.extract(
+                dict(
+                    protocolVersion=1,
+                    operation="extract",
+                    sourceDirectory=str(out_trans),
+                    resourceFiles=probe["requiredFiles"],
+                    buildHints=probe["buildHints"],
+                )
+            )["extraction"]["units"]
+            ctx_file = root / "val_ctx.json"
+            ctx_file.write_text(
+                json.dumps(
+                    dict(
+                        schemaVersion=1,
+                        sourceDirectory=str(src_dir),
+                        outputDirectory=str(out_trans),
+                        resourceFiles=probe["requiredFiles"],
+                        outputFiles=trans_build["build"]["files"],
+                        originalUnits=units,
+                        outputUnits=after_units,
+                    ),
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            val_ctx = xp3_hnfn_scn.run_with_validation_context(
+                dict(
+                    protocolVersion=1,
+                    operation="validate",
+                    sourceDirectory=str(src_dir),
+                    outputDirectory=str(out_trans),
+                    resourceFiles=probe["requiredFiles"],
+                    outputFiles=trans_build["build"]["files"],
+                    buildMode="replace",
+                    buildHints=probe["buildHints"],
+                    translationsFile=str(trans_file),
+                    validationContextFile=str(ctx_file),
+                ),
+                adapter.dispatch,
+            )
+            self.assertTrue(val_ctx["validation"]["passed"], val_ctx)
+            self.assertEqual(val_ctx["validation"]["runtimeStatus"], "not-tested")
+
+            # Tampered outputUnits fails validation with structured unitId issue.
+            bad_units = [
+                dict(u, sourceText="错误译文") if u["id"] == adult_unit["id"] else u
+                for u in after_units
+            ]
+            ctx_file.write_text(
+                json.dumps(
+                    dict(
+                        schemaVersion=1,
+                        sourceDirectory=str(src_dir),
+                        outputDirectory=str(out_trans),
+                        resourceFiles=probe["requiredFiles"],
+                        outputFiles=trans_build["build"]["files"],
+                        originalUnits=units,
+                        outputUnits=bad_units,
+                    ),
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            val_fail = xp3_hnfn_scn.run_with_validation_context(
+                dict(
+                    protocolVersion=1,
+                    operation="validate",
+                    sourceDirectory=str(src_dir),
+                    outputDirectory=str(out_trans),
+                    resourceFiles=probe["requiredFiles"],
+                    outputFiles=trans_build["build"]["files"],
+                    buildMode="replace",
+                    buildHints=probe["buildHints"],
+                    translationsFile=str(trans_file),
+                    validationContextFile=str(ctx_file),
+                ),
+                adapter.dispatch,
+            )
+            self.assertFalse(val_fail["validation"]["passed"])
+            self.assertEqual(val_fail["validation"]["issues"][0]["code"], "text-mismatch")
+            self.assertEqual(val_fail["validation"]["issues"][0]["unitId"], adult_unit["id"])
 
 
 if __name__ == "__main__":

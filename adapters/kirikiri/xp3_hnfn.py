@@ -258,6 +258,188 @@ def read_raw_member(stream, member, *, max_size=MAX_MEMBER):
     return data
 
 
+def _apply_transform(transform, data, adler32):
+    if transform is None:
+        return bytes(data)
+    fn = transform.transform if hasattr(transform, "transform") else transform
+    return bytes(fn(data, adler32))
+
+
+def read_member(stream, member, transform=None, *, verify_adler=True, max_size=MAX_MEMBER):
+    """Read and optionally decrypt one member, verifying plaintext Adler-32 by default."""
+    raw = read_raw_member(stream, member, max_size=max_size)
+    plain = _apply_transform(transform, raw, member.adler32) if member.protected else raw
+    if verify_adler and (zlib.adler32(plain) & 0xFFFFFFFF) != member.adler32:
+        raise ValueError(
+            f"XP3 member Adler-32 mismatch for record {member.record_id} ({member.display_name})"
+        )
+    return plain
+
+
+def write_filtered_archive(
+    source,
+    destination,
+    index,
+    edits,
+    transform=None,
+    *,
+    update_checksum=False,
+):
+    """Encrypt edited plaintexts and append-rebuild an hnfn XP3 archive.
+
+    edits maps record_id -> plaintext bytes. When edits is empty, copies source
+    to destination byte for byte. Protected members are transformed with their
+    original member.adler32 (when update_checksum=False) or new plaintext
+    Adler-32 (when update_checksum=True).
+    """
+    if not edits:
+        rebuild_append(source, destination, index, {}, update_checksum=update_checksum)
+        return
+    unknown = set(edits) - index.by_record_id.keys()
+    if unknown:
+        raise ValueError(f"unknown XP3 record_id: {sorted(unknown)[:4]}")
+    changes = {}
+    for record_id, plain in edits.items():
+        member = index.by_record_id[record_id]
+        if member.stub:
+            raise ValueError("cannot replace XP3 security stub record")
+        if not isinstance(plain, (bytes, bytearray)):
+            raise TypeError("edited member plaintext must be bytes")
+        plain_bytes = bytes(plain)
+        if update_checksum:
+            new_adler = zlib.adler32(plain_bytes) & 0xFFFFFFFF
+            filtered = (
+                _apply_transform(transform, plain_bytes, new_adler)
+                if member.protected
+                else plain_bytes
+            )
+            changes[record_id] = (filtered, new_adler)
+        else:
+            filtered = (
+                _apply_transform(transform, plain_bytes, member.adler32)
+                if member.protected
+                else plain_bytes
+            )
+            changes[record_id] = filtered
+    rebuild_append(source, destination, index, changes, update_checksum=update_checksum)
+
+
+class MissingProbeRange(Exception):
+    """Raised when reading an XP3 index during probe requires an unfetched byte range."""
+
+    def __init__(self, path, offset, length):
+        super().__init__(f"missing probe range {path}@{offset}+{length}")
+        self.path = path
+        self.offset = offset
+        self.length = length
+
+
+def _safe_relative_path(root, relative):
+    normalized = relative.replace("\\", "/")
+    if (
+        ":" in normalized
+        or normalized.startswith("/")
+        or any(part in ("", ".", "..") for part in normalized.split("/"))
+    ):
+        raise ValueError("invalid relative resource path")
+    base = Path(root).resolve()
+    target = (base / normalized).resolve()
+    if not target.is_relative_to(base):
+        raise ValueError("resource path escapes sourceDirectory")
+    return target
+
+
+class ProbeReader:
+    """File-like read-only stream backed by CLI v1 probe header + probeRanges."""
+
+    def __init__(self, request, file_info, *, max_single_read=1 << 20):
+        self.path = file_info["path"]
+        self.size = int(file_info["length"])
+        self.position = 0
+        self.max_single_read = max(4096, min(1 << 20, int(max_single_read)))
+        self.ranges = []
+        header_bytes = int(file_info.get("headerBytes", 0))
+        head_file = _safe_relative_path(request["sourceDirectory"], self.path)
+        if header_bytes > 0 or request.get("probeFiles") is None:
+            self.ranges.append((0, head_file.read_bytes()))
+        for part in request.get("probeRanges") or ():
+            if part.get("path") == self.path:
+                self.ranges.append((int(part["offset"]), Path(part["dataPath"]).read_bytes()))
+        self.ranges.sort(key=lambda item: item[0])
+
+    def tell(self):
+        return self.position
+
+    def seek(self, offset, whence=0):
+        if whence == 0:
+            self.position = offset
+        elif whence == 1:
+            self.position += offset
+        elif whence == 2:
+            self.position = self.size + offset
+        else:
+            raise ValueError("invalid seek whence")
+        return self.position
+
+    def read(self, count=-1):
+        if self.position < 0:
+            raise ValueError("invalid XP3 read offset")
+        if self.position >= self.size:
+            return b""
+        want = self.size - self.position if count < 0 else min(count, self.size - self.position)
+        out = bytearray()
+        while len(out) < want:
+            block = next(
+                ((start, data) for start, data in self.ranges if start <= self.position < start + len(data)),
+                None,
+            )
+            if block is None:
+                following = min(
+                    (start for start, _ in self.ranges if start > self.position),
+                    default=self.size,
+                )
+                remaining_to_eof = following - self.position
+                # When seeking to an XP3 index near EOF, request the whole tail (up to max_single_read)
+                # so the header and compressed index arrive in one round when possible.
+                if want <= 32 and remaining_to_eof <= self.max_single_read:
+                    request_len = remaining_to_eof
+                else:
+                    request_len = min(
+                        8 << 20,
+                        remaining_to_eof,
+                        max(65536, want - len(out)),
+                    )
+                raise MissingProbeRange(self.path, self.position, request_len)
+            start, data = block
+            rel = self.position - start
+            take = min(want - len(out), len(data) - rel)
+            out.extend(data[rel : rel + take])
+            self.position += take
+        return bytes(out)
+
+
+def probe_index(request, file_info, *, retain_records=False, max_single_read=1 << 20):
+    """Read an hnfn XP3 index from CLI v1 probeFiles/probeRanges without touching the full archive.
+
+    Returns ("index", Index) when all needed bytes are available, or
+    ("read", [{"path": ..., "offset": ..., "length": ...}, ...]) when more
+    probeReads are needed. Raises ValueError/struct.error/zlib.error if invalid.
+    """
+    reader = ProbeReader(request, file_info, max_single_read=max_single_read)
+    try:
+        return "index", read_index(reader, retain_records=retain_records)
+    except MissingProbeRange as missing:
+        reads = []
+        pos = missing.offset
+        remain = missing.length
+        while remain > 0:
+            step = min(remain, reader.max_single_read)
+            reads.append(dict(path=missing.path, offset=pos, length=step))
+            pos += step
+            remain -= step
+        return "read", reads
+
+
 def rebuild_append(source, destination, index, changes, *, update_checksum=False):
     """Append replacement filtered member bytes while preserving all original records.
 
@@ -353,17 +535,81 @@ def rebuild_append(source, destination, index, changes, *, update_checksum=False
         stream.write(struct.pack("<Q", index_at))
 
 
+_FONT_PATTERNS = ("*.otf", "*.ttf", "*.ttc", "*.otc", "*.tft", "*embfont*", "*font*.tjs")
+_SCRIPT_EXT_PRIORITY = (".scn", ".ks", ".tjs")
+
+
+def _pick_distinct_length_samples(candidates, limit=3):
+    """Pick bounded script samples favoring distinct non-zero sizes for filter verification."""
+    non_empty = [m for m in candidates if m.raw_size > 0]
+    if not non_empty:
+        return []
+    non_empty.sort(key=lambda m: (not m.protected, m.raw_size, m.record_id))
+    chosen = []
+    seen_sizes = set()
+    # Pick smallest, median, and a larger distinct-length candidate when available.
+    ordered_indices = [0]
+    if len(non_empty) >= 2:
+        ordered_indices.append(len(non_empty) // 2)
+    if len(non_empty) >= 3:
+        ordered_indices.append(len(non_empty) - 1)
+    for idx in ordered_indices:
+        member = non_empty[idx]
+        if member.raw_size not in seen_sizes and len(chosen) < limit:
+            chosen.append(member)
+            seen_sizes.add(member.raw_size)
+    if len(chosen) < limit:
+        for member in non_empty:
+            if member not in chosen and member.raw_size not in seen_sizes:
+                chosen.append(member)
+                seen_sizes.add(member.raw_size)
+                if len(chosen) >= limit:
+                    break
+    if len(chosen) < limit:
+        for member in non_empty:
+            if member not in chosen:
+                chosen.append(member)
+                if len(chosen) >= limit:
+                    break
+    return [
+        dict(
+            recordId=m.record_id,
+            displayName=m.display_name,
+            rawSize=m.raw_size,
+            protected=m.protected,
+            adler32=f"{m.adler32:08x}",
+        )
+        for m in chosen
+    ]
+
+
 def inspect_archive(stream):
     index = read_index(stream, retain_records=False)
     extensions = Counter()
+    font_members = []
+    scripts_by_ext = {ext: [] for ext in _SCRIPT_EXT_PRIORITY}
     for member in index.members:
         if member.stub:
             continue
         names = member.names or (member.alias,)
+        matched_script_ext = None
         for name in names:
+            lower = name.casefold()
             ext = Path(name).suffix.lower() or "(none)"
             extensions[ext] += 1
+            if matched_script_ext is None and ext in scripts_by_ext:
+                matched_script_ext = ext
+            if len(font_members) < 16 and any(fnmatchcase(lower, pat) for pat in _FONT_PATTERNS):
+                if name not in font_members:
+                    font_members.append(name)
+        if matched_script_ext is not None:
+            scripts_by_ext[matched_script_ext].append(member)
     top_exts = [dict(ext=ext, count=count) for ext, count in extensions.most_common(16)]
+    script_samples = []
+    for ext in _SCRIPT_EXT_PRIORITY:
+        if scripts_by_ext[ext]:
+            script_samples = _pick_distinct_length_samples(scripts_by_ext[ext], limit=3)
+            break
     return dict(
         protocolVersion=1,
         operation="inspect",
@@ -374,6 +620,12 @@ def inspect_archive(stream):
         stubEntries=sum(m.stub for m in index.members),
         collisions=index.collisions,
         topExtensions=top_exts,
+        hasScn=bool(scripts_by_ext[".scn"]),
+        hasKs=bool(scripts_by_ext[".ks"]),
+        hasTjs=bool(scripts_by_ext[".tjs"]),
+        hasFonts=bool(font_members),
+        fontMembers=font_members,
+        scriptSamples=script_samples,
     )
 
 

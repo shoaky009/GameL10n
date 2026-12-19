@@ -1595,6 +1595,204 @@ else:
 }
 
 #[tokio::test]
+async fn copied_xp3_hnfn_scn_component_passes_full_host_test_adapter() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, request, workspace, mut state) = fixture(root.path());
+    let service = service.with_execution_isolation(false);
+    if !service.tools.python().is_file() || service.current_reference().is_err() {
+        return;
+    }
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let builder = r#"import hashlib, json, pathlib, runpy, struct, sys, zlib
+repo = pathlib.Path(sys.argv[1])
+game = pathlib.Path(sys.argv[2])
+sys.path.insert(0, str(repo / "crates/engines/python"))
+sys.path.insert(0, str(repo / "adapters/kirikiri"))
+import test_xp3_cx_hnfn as helper
+import xp3_cx
+
+psb_fn = runpy.run_path(str(repo / "crates/engines/tests/fixtures/kirikiri_scn_fixture.py"))["psb"]
+control = tuple(((i * 2654435761) ^ 0x336699CC) & 0xFFFFFFFF for i in range(1024))
+control_bytes = struct.pack("<1024I", *control)
+embedded_dll = helper.synthetic_pe_with_export(
+    "cxdec_tpm.dll", ["V2Link"], extra_bytes=b" Encryption control block" + control_bytes
+)
+packed_dll = zlib.compress(embedded_dll)
+plugin_sha = hashlib.sha256(embedded_dll).hexdigest()
+
+# Build a minimal valid PE32 image with an executable .text section, then place the
+# compressed embedded plugin past the 64 KiB initial probe header window.
+dos = bytearray(0x80)
+dos[:2] = b"MZ"
+struct.pack_into("<I", dos, 0x3C, 0x80)
+pe_hdr = b"PE\0\0" + struct.pack("<HHIIIHH", 0x014C, 1, 0, 0, 0, 224, 0x0102)
+opt = bytearray(224)
+struct.pack_into("<H", opt, 0, 0x10B)       # PE32
+struct.pack_into("<I", opt, 16, 0x1000)     # AddressOfEntryPoint
+struct.pack_into("<I", opt, 28, 0x00400000) # ImageBase
+struct.pack_into("<I", opt, 32, 0x1000)     # SectionAlignment
+struct.pack_into("<I", opt, 36, 0x200)      # FileAlignment
+struct.pack_into("<I", opt, 56, 0x2000)     # SizeOfImage
+struct.pack_into("<I", opt, 60, 0x200)      # SizeOfHeaders
+struct.pack_into("<H", opt, 68, 2)          # Subsystem (Windows GUI)
+struct.pack_into("<I", opt, 92, 16)         # NumberOfRvaAndSizes
+sec = bytearray(40)
+sec[:5] = b".text"
+struct.pack_into("<IIII", sec, 8, 0x200, 0x1000, 0x200, 0x200)
+struct.pack_into("<I", sec, 36, 0x60000020) # CODE | EXECUTE | READ
+exe_prefix = bytearray(dos + pe_hdr + opt + sec)
+exe_prefix.extend(bytes(0x200 - len(exe_prefix)))
+exe_prefix.append(0xC3)                     # ret at entry point
+exe_prefix.extend(bytes(70000 - len(exe_prefix)))
+exe_bytes = bytes(exe_prefix) + packed_dll + b"TAIL"
+plugin_offset = len(exe_prefix)
+ctrl_off = embedded_dll.index(b" Encryption control block") + len(b" Encryption control block")
+
+scheme = xp3_cx.CxScheme(0x1FF, 0x80, xp3_cx.CxProgram(control))
+def enc(plain):
+    adler = zlib.adler32(plain) & 0xFFFFFFFF
+    return scheme.transform(plain, adler), adler
+
+scn1 = psb_fn({"scenes": [{"title": "第一章", "texts": [["hero", [[None, "おはよう\\n世界", 6, "おはよう世界", "おはよう世界"]], None, None, None]]}]})
+scn2 = psb_fn({"scenes": [{"title": "第二章", "texts": [["heroine", [[None, "こんにちは世界。", 8, "こんにちは世界。", "こんにちは世界。"]], None, None, None]]}]})
+scn_adult = psb_fn({"scenes": [{"texts": [["heroine", [[None, "追加シーン。", 6, "追加シーン。", "追加シーン。"]], None, None, None]]}]})
+
+s1_c, s1_a = enc(scn1)
+s2_c, s2_a = enc(scn2)
+sa_c, sa_a = enc(scn_adult)
+(game / "game.exe").write_bytes(exe_bytes)
+(game / "game.exe.le.config").write_bytes(b"<LEConfig/>")
+(game / "data.xp3").write_bytes(helper.build_hnfn_xp3([
+    ("md5_1", ["scn/ch01.txt.scn"], s1_c, 0x80000000, s1_a),
+    ("md5_2", ["scn/ch02.txt.scn"], s2_c, 0x80000000, s2_a),
+]))
+(game / "adult.xp3").write_bytes(helper.build_hnfn_xp3([
+    ("md5_3", ["scn/bonus.txt.scn"], sa_c, 0x80000000, sa_a),
+]))
+(game / "bgm.xp3").write_bytes(helper.build_hnfn_xp3([
+    ("md5_4", ["bgm/theme.ogg"], b"OggS1234", 0, None),
+]))
+print(json.dumps({"offset": plugin_offset, "packed": len(packed_dll), "sha": plugin_sha, "ctrlOff": ctrl_off}))
+"#;
+    let output = std::process::Command::new(service.tools.python())
+        .args(["-I", "-X", "utf8", "-c", builder])
+        .arg(&repo)
+        .arg(&request.game_directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let params: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let cancellation = CancellationToken::new();
+
+    // 1. Copy xp3-hnfn-scn component and pin shared engine reference.
+    components::copy(
+        &service,
+        &workspace,
+        &mut state,
+        &json!({"ids": ["xp3-hnfn-scn"]}),
+    )
+    .unwrap();
+    service
+        .bind_reference(&workspace, &mut state, None, false, &cancellation)
+        .unwrap();
+
+    // 2. Stage candidate game files.
+    service
+        .adaptation_tool(
+            &request,
+            &workspace,
+            &mut state,
+            "stage_resources",
+            &json!({"files": ["game.exe", "game.exe.le.config", "data.xp3", "adult.xp3", "bgm.xp3"]}),
+            &cancellation,
+            None,
+        )
+        .await
+        .unwrap();
+
+    // 3. Write thin game-specific adapter.py delegating to tools.xp3_hnfn_scn.
+    let adapter_code = format!(
+        r#"from pathlib import Path
+from tools.xp3_cx import CxProgram, CxScheme, find_embedded_pe
+from tools.xp3_hnfn_scn import HnfnScnAdapter, run_cli
+
+PLUGIN_OFFSET = {offset}
+PLUGIN_PACKED = {packed}
+PLUGIN_SHA256 = {sha:?}
+CTRL_OFFSET = {ctrl}
+
+
+def open_scheme(executable):
+    pe, _ = find_embedded_pe(
+        Path(executable).read_bytes(),
+        expected_sha256=PLUGIN_SHA256,
+        offset=PLUGIN_OFFSET,
+    )
+    return CxScheme(0x1FF, 0x80, CxProgram(pe[CTRL_OFFSET : CTRL_OFFSET + 4096]))
+
+
+ADAPTER = HnfnScnAdapter(
+    engine_id="kirikiri-hnfn-cx-scn-test",
+    adapter_id="engine.kirikiri-hnfn-cx-scn-test",
+    adapter_version="1",
+    description="KiriKiri hnfn CxDec PSB SCN test adapter",
+    plugin_offset=PLUGIN_OFFSET,
+    plugin_packed_bytes=PLUGIN_PACKED,
+    plugin_sha256=PLUGIN_SHA256,
+    open_scheme=open_scheme,
+)
+
+if __name__ == "__main__":
+    raise SystemExit(run_cli(ADAPTER))
+"#,
+        offset = params["offset"].as_u64().unwrap(),
+        packed = params["packed"].as_u64().unwrap(),
+        sha = params["sha"].as_str().unwrap(),
+        ctrl = params["ctrlOff"].as_u64().unwrap(),
+    );
+    service
+        .adaptation_tool(
+            &request,
+            &workspace,
+            &mut state,
+            "write_file",
+            &json!({"path": "src/adapter.py", "content": adapter_code}),
+            &cancellation,
+            None,
+        )
+        .await
+        .unwrap();
+
+    // 4. Full host test_adapter verification (probeReads -> extract -> original roundtrip ->
+    //    partial Chinese build/re-extract -> full Chinese build/re-extract -> validation_context).
+    let tested = service
+        .test_adapter(
+            &request,
+            &workspace,
+            &mut state,
+            &json!({
+                "kind": "engine",
+                "key": "kirikiri-hnfn-cx-scn-test",
+                "name": "KiriKiri hnfn CxDec PSB SCN",
+                "resourcePatterns": ["*.xp3", "*.exe", "*.exe.le.config"],
+                "coverageSamples": [
+                    {"resourcePath": "data.xp3", "locator": "record:1/scenes/0/texts/0/1/0/1", "sourceText": "おはよう\\n世界"}
+                ]
+            }),
+            &cancellation,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(tested["passed"], true, "{tested}");
+    assert_eq!(tested["units"], 5, "{tested}");
+}
+
+#[tokio::test]
 async fn downloaded_tools_preserve_local_changes_and_register_source_provenance() {
     let root = tempfile::tempdir().expect("fixture");
     let (service, request, workspace, mut state) = fixture(root.path());

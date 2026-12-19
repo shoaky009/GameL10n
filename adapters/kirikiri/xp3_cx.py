@@ -327,15 +327,79 @@ class CxScheme:
         return plain
 
 
-def verify_members(samples, transform_fn, *, min_members=2):
-    """Verify a candidate filter on (raw_bytes, adler32) pairs via plaintext Adler-32."""
+def verify_members(
+    samples,
+    transform_fn,
+    *,
+    min_members=2,
+    require_distinct_lengths=False,
+    expected_magic=None,
+    check_plaintext=None,
+):
+    """Verify a candidate filter on (raw_bytes, adler32) pairs via plaintext Adler-32.
+
+    Optional gates can also require distinct member lengths, a leading magic
+    prefix (such as b'PSB\\0'), and a plaintext callback (such as SceneText).
+    """
+    extended = (
+        require_distinct_lengths
+        or expected_magic is not None
+        or check_plaintext is not None
+    )
+    if expected_magic is not None and not isinstance(expected_magic, (bytes, bytearray)):
+        raise TypeError("expected_magic must be bytes")
     verified = 0
+    lengths = set()
     for raw_data, expected_adler in samples:
         plain = transform_fn(raw_data, expected_adler)
         if (zlib.adler32(plain) & MASK32) != (expected_adler & MASK32):
-            return dict(passed=False, verified=verified, expected=f"{expected_adler:08x}")
+            result = dict(passed=False, verified=verified, expected=f"{expected_adler:08x}")
+            if extended:
+                result["reason"] = "adler32_mismatch"
+                result["distinctLengths"] = len(lengths)
+            return result
+        if expected_magic is not None and not plain.startswith(expected_magic):
+            return dict(
+                passed=False,
+                verified=verified,
+                expected=f"{expected_adler:08x}",
+                reason="magic_mismatch",
+                distinctLengths=len(lengths),
+            )
+        if check_plaintext is not None:
+            try:
+                ok = check_plaintext(plain)
+            except Exception as error:
+                return dict(
+                    passed=False,
+                    verified=verified,
+                    expected=f"{expected_adler:08x}",
+                    reason=f"check_plaintext_error: {error}",
+                    distinctLengths=len(lengths),
+                )
+            if ok is False:
+                return dict(
+                    passed=False,
+                    verified=verified,
+                    expected=f"{expected_adler:08x}",
+                    reason="check_plaintext_rejected",
+                    distinctLengths=len(lengths),
+                )
         verified += 1
-    return dict(passed=verified >= min_members, verified=verified)
+        lengths.add(len(plain))
+    passed = verified >= min_members and (
+        not require_distinct_lengths or len(lengths) >= min_members
+    )
+    if not extended:
+        return dict(passed=passed, verified=verified)
+    result = dict(passed=passed, verified=verified, distinctLengths=len(lengths))
+    if not passed:
+        result["reason"] = (
+            "insufficient_distinct_lengths"
+            if verified >= min_members
+            else "insufficient_members"
+        )
+    return result
 
 
 def _find_all(data, needle, limit=16):
@@ -490,18 +554,25 @@ def scan_cx_binary(data, *, max_blobs=16, max_unpacked=MAX_UNPACKED_PE):
     )
 
 
-def extract_embedded_pe(source_path, offset, output_path, *, max_unpacked=MAX_UNPACKED_PE):
-    """Decompress one verified embedded zlib PE stream to a new file."""
-    source_path, output_path = Path(source_path), Path(output_path)
-    if source_path.resolve() == output_path.resolve():
-        raise ValueError("output path must differ from source binary")
-    raw = source_path.read_bytes()
-    if len(raw) > MAX_SCAN_BINARY:
-        raise ValueError("binary exceeds 64 MiB scan budget")
-    if type(offset) is not int or not 0 <= offset < len(raw):
+def decompress_embedded_pe(
+    data,
+    offset=0,
+    *,
+    expected_sha256=None,
+    max_unpacked=MAX_UNPACKED_PE,
+):
+    """Decompress and validate one embedded zlib PE image in memory.
+
+    Returns (pe_bytes, metadata_dict). When expected_sha256 is supplied, verifies
+    an exact lowercase SHA-256 match to prevent misidentifying unrelated games.
+    """
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError("binary data must be bytes-like")
+    if type(offset) is not int or not 0 <= offset < len(data):
         raise ValueError("embedded PE offset out of range")
+    view = memoryview(data)
     dec = zlib.decompressobj()
-    tail = memoryview(raw)[offset:]
+    tail = view[offset:]
     pe = dec.decompress(tail, max_unpacked + 1)
     if len(pe) > max_unpacked or not dec.eof:
         raise ValueError("zlib stream truncated or exceeds unpacked PE budget")
@@ -509,6 +580,243 @@ def extract_embedded_pe(source_path, offset, output_path, *, max_unpacked=MAX_UN
     if summary is None:
         raise ValueError("decompressed payload is not a valid PE image")
     packed_len = len(tail) - len(dec.unused_data)
+    digest = hashlib.sha256(pe).hexdigest()
+    if expected_sha256 is not None:
+        if not isinstance(expected_sha256, str) or digest != expected_sha256.strip().lower():
+            raise ValueError("embedded PE sha256 mismatch")
+    meta = dict(
+        offset=offset,
+        offsetHex=f"0x{offset:x}",
+        packedBytes=packed_len,
+        unpackedBytes=len(pe),
+        sha256=digest,
+        **summary,
+    )
+    return pe, meta
+
+
+def find_embedded_pe(
+    data,
+    *,
+    expected_sha256=None,
+    offset=None,
+    max_blobs=16,
+    max_unpacked=MAX_UNPACKED_PE,
+):
+    """Locate, verify, and decompress an embedded zlib PE plugin in memory.
+
+    When offset is provided, attempts O(1) decompression at that offset first;
+    if expected_sha256 is also given and offset does not match, falls back to
+    scan_cx_binary to find a matching embedded PE elsewhere in data.
+    """
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError("binary data must be bytes-like")
+    if len(data) > MAX_SCAN_BINARY:
+        raise ValueError("binary exceeds 64 MiB scan budget")
+    target_hash = expected_sha256.strip().lower() if isinstance(expected_sha256, str) else None
+    if offset is not None:
+        try:
+            return decompress_embedded_pe(
+                data, offset, expected_sha256=target_hash, max_unpacked=max_unpacked
+            )
+        except (ValueError, zlib.error):
+            if target_hash is None:
+                raise
+    report = scan_cx_binary(data, max_blobs=max_blobs, max_unpacked=max_unpacked)
+    candidates = report["embeddedPe"]
+    if target_hash is not None:
+        candidates = [item for item in candidates if item["sha256"] == target_hash]
+    if not candidates:
+        raise ValueError("matching embedded PE not found")
+    if len(candidates) > 1 and target_hash is None:
+        raise ValueError("multiple embedded PE images found; specify expected_sha256 or offset")
+    return decompress_embedded_pe(
+        data, candidates[0]["offset"], expected_sha256=target_hash, max_unpacked=max_unpacked
+    )
+
+
+def _safe_relative_path(root, relative):
+    normalized = relative.replace("\\", "/")
+    if (
+        ":" in normalized
+        or normalized.startswith("/")
+        or any(part in ("", ".", "..") for part in normalized.split("/"))
+    ):
+        raise ValueError("invalid relative resource path")
+    base = Path(root).resolve()
+    target = (base / normalized).resolve()
+    if not target.is_relative_to(base):
+        raise ValueError("resource path escapes sourceDirectory")
+    return target
+
+
+def _probe_limits(request):
+    limits = request.get("probeReadLimits") or {}
+    max_ranges = int(limits.get("maxTotalRanges") or limits.get("maxRanges") or 64)
+    max_single = int(limits.get("maxSingleReadBytes") or limits.get("maxRangeBytes") or (1 << 20))
+    max_total = int(limits.get("maxTotalReadBytes") or limits.get("maxTotalBytes") or (8 << 20))
+    return max(1, max_ranges), max(4096, min(1 << 20, max_single)), max(4096, max_total)
+
+
+def _assemble_probe_slice(request, path, header_bytes, offset, length):
+    """Assemble [offset, offset + length) from initial header + cumulative probeRanges.
+
+    Returns (bytes_or_none, missing_chunks) where missing_chunks is a list of
+    (chunk_offset, chunk_length) intervals not yet covered.
+    """
+    end = offset + length
+    blocks = []
+    if header_bytes > 0:
+        head_end = min(header_bytes, end)
+        if head_end > offset:
+            head_path = _safe_relative_path(request["sourceDirectory"], path)
+            blocks.append((0, head_path.read_bytes()))
+    for item in request.get("probeRanges") or ():
+        if item.get("path") != path:
+            continue
+        r_off = int(item["offset"])
+        r_len = int(item["length"])
+        if r_off < end and r_off + r_len > offset:
+            data = Path(item["dataPath"]).read_bytes()
+            blocks.append((r_off, data))
+    blocks.sort(key=lambda pair: pair[0])
+
+    out = bytearray()
+    missing = []
+    cursor = offset
+    for start, data in blocks:
+        stop = start + len(data)
+        if stop <= cursor:
+            continue
+        if start > cursor:
+            missing.append((cursor, min(start, end) - cursor))
+            cursor = min(start, end)
+            if cursor >= end:
+                break
+        if start <= cursor < stop:
+            take_end = min(stop, end)
+            if not missing:
+                out.extend(data[cursor - start : take_end - start])
+            cursor = take_end
+            if cursor >= end:
+                break
+    if cursor < end:
+        missing.append((cursor, end - cursor))
+    if missing:
+        return None, missing
+    return bytes(out), []
+
+
+def probe_embedded_pe(
+    request,
+    *,
+    offset,
+    packed_bytes,
+    expected_sha256,
+    extensions=(".exe",),
+    max_unpacked=MAX_UNPACKED_PE,
+):
+    """Match an embedded zlib PE plugin strictly within CLI v1 probe range budgets.
+
+    Returns:
+      {"status": "matched", "path": rel_path, "pe": pe_bytes, "metadata": meta}
+      {"status": "read", "probeReads": [{"path": ..., "offset": ..., "length": ...}, ...]}
+      {"status": "unmatched"}
+    """
+    if type(offset) is not int or offset < 0 or type(packed_bytes) is not int or packed_bytes <= 0:
+        raise ValueError("offset must be >= 0 and packed_bytes must be > 0")
+    if not isinstance(expected_sha256, str) or len(expected_sha256.strip()) != 64:
+        raise ValueError("expected_sha256 must be a 64-char hex digest")
+    exts = tuple(ext.lower() for ext in extensions)
+    probe_files = request.get("probeFiles")
+    if probe_files is None:
+        source_dir = Path(request["sourceDirectory"])
+        candidates = request.get("resourceFiles") or []
+        probe_files = []
+        for rel in candidates:
+            full = _safe_relative_path(source_dir, rel)
+            if full.is_file():
+                size = full.stat().st_size
+                probe_files.append(dict(path=rel, length=size, headerBytes=size))
+    existing_ranges = request.get("probeRanges") or ()
+    max_ranges, max_single, max_total = _probe_limits(request)
+    used_ranges = len(existing_ranges)
+    used_bytes = sum(int(item.get("length", 0)) for item in existing_ranges)
+    seen = {
+        (item["path"], int(item["offset"]), int(item["length"]))
+        for item in existing_ranges
+    }
+
+    reads = []
+    for entry in probe_files:
+        path = entry["path"]
+        if not path.lower().endswith(exts):
+            continue
+        length = int(entry["length"])
+        header_bytes = int(entry.get("headerBytes", 0))
+        if length < offset + packed_bytes or header_bytes < 2:
+            continue
+        head_file = _safe_relative_path(request["sourceDirectory"], path)
+        try:
+            with head_file.open("rb") as stream:
+                if stream.read(2) != b"MZ":
+                    continue
+        except OSError:
+            continue
+        payload, missing = _assemble_probe_slice(request, path, header_bytes, offset, packed_bytes)
+        if missing:
+            for chunk_off, chunk_len in missing:
+                pos = chunk_off
+                remain = chunk_len
+                while remain > 0:
+                    step = min(remain, max_single)
+                    key = (path, pos, step)
+                    if (
+                        key not in seen
+                        and used_ranges + len(reads) < max_ranges
+                        and used_bytes + step <= max_total
+                    ):
+                        seen.add(key)
+                        used_bytes += step
+                        reads.append(dict(path=path, offset=pos, length=step))
+                    pos += step
+                    remain -= step
+            continue
+        try:
+            pe, meta = decompress_embedded_pe(
+                payload,
+                0,
+                expected_sha256=expected_sha256,
+                max_unpacked=max_unpacked,
+            )
+            meta["offset"] = offset
+            meta["offsetHex"] = f"0x{offset:x}"
+            return dict(status="matched", path=path, pe=pe, metadata=meta)
+        except (ValueError, zlib.error):
+            continue
+    if reads:
+        return dict(status="read", probeReads=reads)
+    return dict(status="unmatched")
+
+
+def extract_embedded_pe(
+    source_path,
+    offset,
+    output_path,
+    *,
+    expected_sha256=None,
+    max_unpacked=MAX_UNPACKED_PE,
+):
+    """Decompress one verified embedded zlib PE stream to a new file."""
+    source_path, output_path = Path(source_path), Path(output_path)
+    if source_path.resolve() == output_path.resolve():
+        raise ValueError("output path must differ from source binary")
+    raw = source_path.read_bytes()
+    if len(raw) > MAX_SCAN_BINARY:
+        raise ValueError("binary exceeds 64 MiB scan budget")
+    pe, meta = decompress_embedded_pe(
+        raw, offset, expected_sha256=expected_sha256, max_unpacked=max_unpacked
+    )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("xb") as stream:
         stream.write(pe)
@@ -516,13 +824,8 @@ def extract_embedded_pe(source_path, offset, output_path, *, max_unpacked=MAX_UN
         protocolVersion=1,
         operation="extract_embedded_pe",
         success=True,
-        offset=offset,
-        offsetHex=f"0x{offset:x}",
-        packedBytes=packed_len,
-        unpackedBytes=len(pe),
         outputFile=str(output_path),
-        sha256=hashlib.sha256(pe).hexdigest(),
-        **summary,
+        **meta,
     )
 
 
@@ -545,7 +848,12 @@ def main():
         else:
             raw_off = request["offset"]
             offset = int(raw_off, 0) if isinstance(raw_off, str) else raw_off
-            result = extract_embedded_pe(request["input"], offset, request["output"])
+            result = extract_embedded_pe(
+                request["input"],
+                offset,
+                request["output"],
+                expected_sha256=request.get("expectedSha256"),
+            )
     except (OSError, ValueError, TypeError, KeyError, struct.error, zlib.error) as error:
         result = dict(protocolVersion=1, operation=operation, success=False, reason=str(error)[:400])
     print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))

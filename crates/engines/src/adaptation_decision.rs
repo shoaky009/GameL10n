@@ -640,7 +640,7 @@ fn snapshot(
             "builtinTrials":crate::adaptation_context::builtin_trial_summaries(state),
             "workspaceSamples":state.extra.get("workspaceSamples").map(|v|bounded(v,DECISION_STANDARD_BLOCK_CHARS)),
             "automaticTrials":state.extra.get("automaticTrials").map(|v| bounded(v,DECISION_STANDARD_BLOCK_CHARS)),
-            "automaticArchiveTrials":state.extra.get("automaticArchiveTrials").map(|v| bounded(v,7000)),
+            "automaticArchiveTrials":state.extra.get("automaticArchiveTrials").map(|v| bounded(v,10000)),
             "publishedReuse":state.extra.get("publishedReuse").map(|v| bounded(v,DECISION_STANDARD_BLOCK_CHARS)),
             "automaticTemplate":state.extra.get("automaticTemplate").map(|v| bounded(v,DECISION_STANDARD_BLOCK_CHARS)),
             "successfulProbes":probes,
