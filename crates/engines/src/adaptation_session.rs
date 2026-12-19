@@ -9,6 +9,7 @@ use gamel10n_translation::files::{FileError, JsonLines, append_bytes};
 pub struct AdaptationSessionSummary {
     #[serde(deserialize_with = "deserialize_session_status")]
     last_status: Option<AdaptationStatus>,
+    stopped_by_user: bool,
     objective: Value,
     pub user_instruction: String,
     pub repair_issue: Option<RepairIssue>,
@@ -17,7 +18,11 @@ pub struct AdaptationSessionSummary {
 
 impl AdaptationSessionSummary {
     pub fn waiting_for_user(&self) -> bool {
-        self.last_status == Some(AdaptationStatus::WaitingForUser)
+        self.last_status == Some(AdaptationStatus::WaitingForUser) && !self.stopped_by_user
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stopped_by_user
     }
 
     pub fn completed(&self) -> bool {
@@ -40,6 +45,27 @@ pub fn read_session_summary(project: &Path) -> Result<Option<AdaptationSessionSu
         }
         Err(error) => Err(error),
     }
+}
+
+/// Marks a paused or waiting adaptation session as stopped without removing workspace files or history.
+pub fn mark_session_stopped(project: &Path) -> Result<bool, EngineError> {
+    let path = project.join(ADAPTATION_SESSION_PATH);
+    let mut value: Value = match read_json(&path) {
+        Ok(saved) => saved,
+        Err(FileError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(false);
+        }
+        Err(error) => return Err(file_error(error)),
+    };
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| EngineError::Protocol("适配会话必须是 JSON 对象。".into()))?;
+    object.insert("lastStatus".into(), json!(AdaptationStatus::Cancelled));
+    object.insert("stoppedByUser".into(), json!(true));
+    object.remove("blocker");
+    object.remove("nextAction");
+    write_json(&path, &value).map_err(file_error)?;
+    Ok(true)
 }
 
 /// Objective selection can recover from a missing or damaged legacy snapshot.
@@ -235,11 +261,39 @@ mod tests {
             Some(AdaptationObjective::Repair)
         );
         assert_eq!(summary.user_instruction, "Check missing text");
-        assert_eq!(
-            summary.repair_patch.as_ref().unwrap()["patchId"],
-            "previous"
-        );
+        assert_eq!(summary.repair_patch.as_ref().unwrap()["patchId"], "previous");
         assert!(!summary.completed());
+    }
+
+    #[test]
+    fn mark_session_stopped_clears_blocker_and_preserves_history_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(ADAPTATION_SESSION_PATH);
+        write_json(
+            &path,
+            &json!({
+                "lastStatus": "WaitingForUser",
+                "userInstruction": "Check encrypted scripts",
+                "blocker": {"kind": "needs_input", "question": {"type": "text", "prompt": "有未加密脚本吗？"}},
+                "nextAction": "提供未加密脚本",
+                "historyStorage": {"bytes": 42, "count": 1, "base": 0},
+                "customField": "retained"
+            }),
+        )
+        .unwrap();
+        assert!(read_session_summary(root.path()).unwrap().unwrap().waiting_for_user());
+        assert!(mark_session_stopped(root.path()).unwrap());
+        let summary = read_session_summary(root.path()).unwrap().unwrap();
+        assert!(summary.stopped());
+        assert!(!summary.waiting_for_user());
+        assert!(!summary.completed());
+        let raw: Value = read_json(&path).unwrap();
+        assert_eq!(raw["lastStatus"], "Cancelled");
+        assert_eq!(raw["stoppedByUser"], true);
+        assert!(raw.get("blocker").is_none());
+        assert!(raw.get("nextAction").is_none());
+        assert_eq!(raw["historyStorage"]["bytes"], 42);
+        assert_eq!(raw["customField"], "retained");
     }
 
     #[tokio::test]

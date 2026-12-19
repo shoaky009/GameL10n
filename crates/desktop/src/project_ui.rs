@@ -72,6 +72,20 @@ pub fn handle<'a>(
                 .await?;
             Ok(true)
         })
+    } else if action == "stop-adaptation" {
+        Box::pin(async move {
+            if ctx
+                .app()
+                .await
+                .stop_adaptation_session(&input.project_id)
+                .await?
+            {
+                refresh_project(ctx, &input.project_id, false).await?;
+                crate::log_ui::refresh(ctx, &input.project_id).await?;
+                refresh_projects(ctx, &input.project_query).await?;
+            }
+            Ok(true)
+        })
     } else if action == "run-project-adapter" {
         Box::pin(async move {
             let (adapter_id, version) = input

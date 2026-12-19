@@ -288,6 +288,9 @@ pub(crate) fn resumable_adaptation(
     let Some(saved) = read_session_summary(directory)? else {
         return Ok(None);
     };
+    if saved.stopped() {
+        return Ok(None);
+    }
     let unfinished = !saved.completed()
         || previous_task
             .is_some_and(|task| task.operation == task_op::ADAPT && task.succeeded != Some(true));

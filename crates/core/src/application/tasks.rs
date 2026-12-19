@@ -511,11 +511,75 @@ impl Application {
             if path.is_file() {
                 let result: serde_json::Value = read_json(&path)?;
                 summary["adaptationStatus"] = result["status"].clone();
+                if result["stoppedByUser"].as_bool() == Some(true) {
+                    summary["stoppedByUser"] = serde_json::json!(true);
+                }
                 summary["pendingCoverageCount"] =
                     serde_json::json!(result["pendingCoverage"].as_array().map_or(0, Vec::len));
             }
         }
         Ok(summary)
+    }
+
+    /// Persists a manually stopped adaptation session state while the caller holds project and lifecycle locks.
+    pub(crate) async fn commit_stopped_adaptation_state(
+        &self,
+        id: &str,
+        message: &str,
+    ) -> Result<(), CoreError> {
+        let state = TaskState {
+            project_id: id.into(),
+            operation: task_op::ADAPT.into(),
+            running: false,
+            message: message.into(),
+            succeeded: Some(true),
+            patch_failure_unit_ids: Vec::new(),
+        };
+        let mut summary = self
+            .completed_task_summary(&state)
+            .unwrap_or_else(|_| task_summary(&state));
+        summary["adaptationStatus"] = serde_json::json!("Cancelled");
+        summary["stoppedByUser"] = serde_json::json!(true);
+        let path = self.store.directory(id)?.join(TASK_STATE_FILENAME);
+        let saved = StoredTaskState {
+            state: state.clone(),
+            task_summary: Some(summary.clone()),
+        };
+        tokio::task::spawn_blocking(move || write_json(&path, &saved)).await??;
+        {
+            let mut tasks = self.tasks.lock().await;
+            if let Some(entry) = tasks.get_mut(id) {
+                entry.auto_install_after_adaptation = false;
+                entry.preview_translation_target = None;
+                entry.engine_progress = None;
+                entry.state = state.clone();
+                entry.reusable_terminal = true;
+                entry.summary = Some(summary.clone());
+            } else {
+                tasks.insert(
+                    id.into(),
+                    TaskEntry {
+                        preview: None,
+                        translation: None,
+                        preview_translation_target: None,
+                        auto_install_after_adaptation: false,
+                        translation_progress: None,
+                        engine_progress: None,
+                        state: state.clone(),
+                        writes_review_evidence: false,
+                        active: None,
+                        reusable_terminal: true,
+                        summary: Some(summary.clone()),
+                        cancellation: CancellationToken::new(),
+                        order: 0,
+                    },
+                );
+            }
+        }
+        let _ = self.events.send(AppEvent::TaskChanged(state));
+        let mut project = self.store.get(id).await?;
+        self.save_task_summary(&mut project, summary).await?;
+        Ok(())
     }
 
     pub(crate) async fn log_task_message(&self, id: &str, message: &str) {

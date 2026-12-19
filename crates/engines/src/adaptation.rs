@@ -72,7 +72,9 @@ mod workflow;
 pub use decision::visit_repair_reports;
 pub use failure::{AdaptationFailure, AdaptationFailureCategory};
 pub use resources::{AdaptationInputs, FontGlyphFeedback, GlyphSymptom};
-pub use session_store::{AdaptationSessionSummary, read_session_objective, read_session_summary};
+pub use session_store::{
+    AdaptationSessionSummary, mark_session_stopped, read_session_objective, read_session_summary,
+};
 
 pub(crate) use dispatch::definition;
 pub(crate) use history::preview_messages;

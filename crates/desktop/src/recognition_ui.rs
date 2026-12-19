@@ -20,6 +20,18 @@ mod adaptation_status {
     pub const FAILED: &str = "Failed";
     pub const UNAVAILABLE: &str = "Unavailable";
     pub const INCOMPLETE: &str = "Incomplete";
+    pub const STOPPED: &str = "Stopped";
+}
+
+fn effective_adaptation_status<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    let status = value.get(field).and_then(Value::as_str);
+    if status == Some(adaptation_status::CANCELLED)
+        && value.get("stoppedByUser").and_then(Value::as_bool) == Some(true)
+    {
+        Some(adaptation_status::STOPPED)
+    } else {
+        status
+    }
 }
 
 pub fn concise_text(text: &str) -> String {
@@ -159,7 +171,7 @@ fn saved_project_status(state: Option<&TaskState>, extra: &BTreeMap<String, Valu
     {
         return task_state_status(
             state,
-            saved.get("adaptationStatus").and_then(Value::as_str),
+            effective_adaptation_status(saved, "adaptationStatus"),
             saved["pendingCoverageCount"].as_u64().unwrap_or(0) > 0,
         );
     }
@@ -170,7 +182,7 @@ fn saved_project_status(state: Option<&TaskState>, extra: &BTreeMap<String, Valu
             operation,
             false,
             saved.get("succeeded").and_then(Value::as_bool),
-            saved.get("adaptationStatus").and_then(Value::as_str),
+            effective_adaptation_status(saved, "adaptationStatus"),
             saved["pendingCoverageCount"].as_u64().unwrap_or(0) > 0,
         );
     }
@@ -185,7 +197,7 @@ fn saved_project_status(state: Option<&TaskState>, extra: &BTreeMap<String, Valu
             operation,
             false,
             None,
-            saved.get("adaptationStatus").and_then(Value::as_str),
+            effective_adaptation_status(saved, "adaptationStatus"),
             saved["pendingCoverageCount"].as_u64().unwrap_or(0) > 0,
         );
     }
@@ -195,7 +207,7 @@ fn saved_project_status(state: Option<&TaskState>, extra: &BTreeMap<String, Valu
     if let Some(state) = state {
         return task_state_status(
             state,
-            saved.get("adaptationStatus").and_then(Value::as_str),
+            effective_adaptation_status(saved, "adaptationStatus"),
             saved["pendingCoverageCount"].as_u64().unwrap_or(0) > 0,
         );
     }
@@ -204,7 +216,7 @@ fn saved_project_status(state: Option<&TaskState>, extra: &BTreeMap<String, Valu
             operation,
             false,
             saved.get("succeeded").and_then(Value::as_bool),
-            saved.get("adaptationStatus").and_then(Value::as_str),
+            effective_adaptation_status(saved, "adaptationStatus"),
             saved["pendingCoverageCount"].as_u64().unwrap_or(0) > 0,
         );
     }
@@ -323,6 +335,7 @@ fn adaptation_stage(status: Option<&str>, partial: bool) -> &'static str {
         Some(adaptation_status::ACTIVATED | adaptation_status::REUSED) => "适配完成，可以试译",
         Some(adaptation_status::WAITING_FOR_USER) => "适配需要补充信息或操作",
         Some(adaptation_status::UNSUPPORTED) => "当前方案无法完成适配",
+        Some(adaptation_status::STOPPED) => "适配已停止",
         Some(adaptation_status::CANCELLED | adaptation_status::BUDGET_EXHAUSTED) => {
             "适配已暂停，可继续"
         }
@@ -404,17 +417,24 @@ pub fn progress_notes(current: &Value, breakthrough: &Value) -> String {
     notes.join("\n")
 }
 
-fn blocker(value: &Value) -> String {
+fn blocker(value: &Value, next_action: &str) -> String {
+    let reason = text(value, "reason").trim();
+    let evidence = text(value, "evidence").trim();
+    let blocker_next = text(value, "nextAction").trim();
+    let include_next = !blocker_next.is_empty() && blocker_next != next_action.trim();
     let mut details = Vec::new();
-    for (field, title) in [
-        ("reason", "当前卡点"),
-        ("evidence", "依据"),
-        ("nextAction", "处理方式"),
-    ] {
-        let detail = text(value, field);
-        if !detail.is_empty() {
-            details.push(format!("{title}：{detail}"));
+    if !reason.is_empty() {
+        if !evidence.is_empty() || include_next {
+            details.push(format!("当前卡点：{reason}"));
+        } else {
+            details.push(reason.to_owned());
         }
+    }
+    if !evidence.is_empty() {
+        details.push(format!("依据：{evidence}"));
+    }
+    if include_next {
+        details.push(format!("处理方式：{blocker_next}"));
     }
     details.join("\n\n")
 }
@@ -452,6 +472,7 @@ pub struct RecognitionView {
     adapter_reference: String,
     ready: bool,
     running: bool,
+    stopped: bool,
     recognition_running: bool,
     result_title: String,
     summary: String,
@@ -570,7 +591,7 @@ impl RecognitionView {
         let current_progress = same_operation
             && state.is_some_and(|s| s.running && s.message == text(progress, "message"));
         let coverage = lines(&result["pendingCoverage"]);
-        let result_status = result.get("status").and_then(Value::as_str);
+        let result_status = effective_adaptation_status(result, "status");
         let failure = RecognitionFailure::new(
             state.filter(|state| recognition_task(&state.operation)),
             result,
@@ -708,12 +729,20 @@ impl RecognitionView {
         } else {
             String::new()
         };
+        let next_action = if failure.message.is_empty() {
+            text(result, "nextAction").to_owned()
+        } else {
+            String::new()
+        };
+        let stopped = result_status == Some(adaptation_status::STOPPED) && !running;
         let (blocker, question) = match result_status {
             Some(adaptation_status::WAITING_FOR_USER) => (
-                blocker(&result["blocker"]),
+                blocker(&result["blocker"], &next_action),
                 Question::from_blocker(&result["blocker"]),
             ),
-            Some(adaptation_status::UNSUPPORTED) => (blocker(&result["blocker"]), None),
+            Some(adaptation_status::UNSUPPORTED | adaptation_status::STOPPED) => {
+                (blocker(&result["blocker"], &next_action), None)
+            }
             _ => (String::new(), None),
         };
         Self {
@@ -724,14 +753,11 @@ impl RecognitionView {
             adapter_reference,
             ready,
             running,
+            stopped,
             recognition_running,
             result_title,
             summary,
-            next_action: if failure.message.is_empty() {
-                text(result, "nextAction").into()
-            } else {
-                String::new()
-            },
+            next_action,
             blocker,
             question,
             coverage: coverage.join("\n"),
@@ -763,6 +789,7 @@ impl RecognitionView {
         app.set_recognition_failure_next_action(self.failure.next_action.into());
         app.set_recognition_diagnostics(self.diagnostics.into());
         app.set_adaptation_running(self.running);
+        app.set_adaptation_stopped(self.stopped && !can_resume_adaptation);
         app.set_adaptation_result_title(self.result_title.into());
         app.set_adaptation_summary(self.summary.into());
         app.set_adaptation_next_action(self.next_action.into());
@@ -1414,5 +1441,60 @@ mod tests {
         .write_to_extra(&mut extra)
         .unwrap();
         assert_eq!(project_status(None, &extra), "已安装 · 译文待更新");
+    }
+
+    #[test]
+    fn blocker_deduplicates_next_action_and_stopped_adaptation_preserves_reason() {
+        let waiting = json!({
+            "status": "WaitingForUser",
+            "summary": "尚未生成或验证适配器。",
+            "nextAction": "请提供官方支持的未加密脚本。",
+            "blocker": {
+                "kind": "needs_input",
+                "reason": "现有 XP3 适配器读取脚本时过滤器校验失败。",
+                "nextAction": "请提供官方支持的未加密脚本。",
+                "question": {
+                    "type": "text",
+                    "prompt": "是否有官方支持的未加密脚本？",
+                    "required": true
+                }
+            }
+        });
+        let view = RecognitionView::new(&BTreeMap::new(), None, &Value::Null, &waiting);
+        assert_eq!(view.blocker, "现有 XP3 适配器读取脚本时过滤器校验失败。");
+        assert!(!view.blocker.contains("处理方式"));
+        assert!(!view.stopped);
+
+        let stopped_result = json!({
+            "status": "Cancelled",
+            "stoppedByUser": true,
+            "summary": "尚未生成或验证适配器。",
+            "nextAction": "已手动停止本次智能适配。",
+            "blocker": {
+                "kind": "stopped",
+                "reason": "现有 XP3 适配器读取脚本时过滤器校验失败。"
+            }
+        });
+        let stopped_view =
+            RecognitionView::new(&BTreeMap::new(), None, &Value::Null, &stopped_result);
+        assert!(stopped_view.stopped);
+        assert!(stopped_view.question.is_none());
+        assert_eq!(stopped_view.status, "适配已停止");
+        assert_eq!(
+            stopped_view.blocker,
+            "现有 XP3 适配器读取脚本时过滤器校验失败。"
+        );
+
+        let stopped_summary = BTreeMap::from([(
+            "taskSummary".into(),
+            json!({
+                "operation": "adapt",
+                "succeeded": true,
+                "adaptationStatus": "Cancelled",
+                "stoppedByUser": true
+            }),
+        )]);
+        assert_eq!(project_status(None, &stopped_summary), "适配已停止");
+        assert!(!project_failed(None, &stopped_summary));
     }
 }

@@ -155,6 +155,7 @@ pub(super) fn recover(
     }
     // Preparation can save or finish the run before the first model call.
     state.extra.remove("blocker");
+    state.extra.remove("stoppedByUser");
     state.next_action.clear();
     if state.last_status == AdaptationStatus::WaitingForUser {
         state.last_status = AdaptationStatus::Incomplete;

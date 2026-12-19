@@ -654,6 +654,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stopping_waiting_adaptation_ends_resume_and_preserves_reason() {
+        use gamel10n_engines::adaptation::ADAPTATION_SESSION_PATH;
+        use gamel10n_translation::files::write_json;
+        use serde_json::json;
+
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        std::fs::create_dir(&game).unwrap();
+        let app = Application::open(root.path().join("data"), &crate::ToolPaths::new("missing"))
+            .await
+            .unwrap();
+        let id = app.add_project(&game).await.unwrap().id;
+        let directory = app.project_directory(&id).unwrap();
+        let session = directory.join(ADAPTATION_SESSION_PATH);
+        let result = directory.join(ADAPTATION_RESULT_FILE);
+        let blocker = json!({
+            "kind": "needs_input",
+            "reason": "现有 XP3 适配器读取脚本时过滤器校验失败。",
+            "nextAction": "请提供未加密脚本。",
+            "question": {"type": "text", "prompt": "是否有未加密脚本？", "required": true}
+        });
+        write_json(
+            &session,
+            &json!({"lastStatus":"WaitingForUser","blocker":blocker}),
+        )
+        .unwrap();
+        write_json(
+            &result,
+            &json!({
+                "status": "WaitingForUser",
+                "summary": "尚未生成适配器。",
+                "nextAction": "请提供未加密脚本。",
+                "blocker": blocker
+            }),
+        )
+        .unwrap();
+
+        assert!(app.stop_adaptation_session(&id).await.unwrap());
+        // Calling stop again is an idempotent no-op.
+        assert!(!app.stop_adaptation_session(&id).await.unwrap());
+
+        let snapshot = app.project_snapshot(&id).await.unwrap();
+        assert!(!snapshot.can_resume_adaptation);
+        assert_eq!(snapshot.adaptation["status"], "Cancelled");
+        assert_eq!(snapshot.adaptation["stoppedByUser"], true);
+        assert_eq!(
+            snapshot.adaptation["blocker"]["reason"],
+            "现有 XP3 适配器读取脚本时过滤器校验失败。"
+        );
+        assert!(snapshot.adaptation["blocker"].get("question").is_none());
+        assert_eq!(
+            snapshot.project.extra["taskSummary"]["stoppedByUser"],
+            json!(true)
+        );
+        assert!(session.is_file());
+        let error = app
+            .resume_adaptation_with_instruction(&id, Some("没有".into()))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("没有可继续"));
+    }
+
+    #[tokio::test]
     async fn running_task_progress_is_served_from_memory_without_reading_progress_file() {
         let root = tempfile::tempdir().unwrap();
         let game = root.path().join("game");

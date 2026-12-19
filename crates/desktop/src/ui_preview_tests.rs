@@ -488,9 +488,74 @@ fn render_desktop_preview_fixtures() {
         app.set_tab(0);
         app.set_can_resume_adaptation(true);
         capture(&format!("recognition-failed{suffix}"), 1120, 720);
-        app.set_can_resume_adaptation(false);
+        let saved_recognition = app.get_recognition();
+        let saved_engine = app.get_recognition_engine();
+        let saved_adapter = app.get_recognition_adapter();
+        let saved_usage = app.get_adaptation_usage();
+        let saved_summary = app.get_adaptation_summary();
+        let saved_next_action = app.get_adaptation_next_action();
         app.set_recognition_failure_message("".into());
         app.set_recognition_ready(false);
+        app.set_recognition("".into());
+        app.set_recognition_engine("".into());
+        app.set_recognition_adapter("".into());
+        app.set_adaptation_usage(TokenDisplay {
+            text: "第 4 轮 · 输入 95.16K · 输出 441 · 缓存输入 90.42K Token".into(),
+            exact: "".into(),
+        });
+        app.set_adaptation_blocker(
+            "现有 XP3 适配器读取脚本时过滤器校验失败；受保护资源的恢复或绕过无法继续。".into(),
+        );
+        app.set_adaptation_summary("尚未生成或验证适配器，中文回填与字体支持也无法验收。".into());
+        app.set_adaptation_next_action(
+            "请提供官方支持的未加密脚本或资源导出文件，以便继续实现和验证。".into(),
+        );
+        app.set_adaptation_question("是否有官方支持的未加密脚本或资源导出文件可供使用？".into());
+        app.set_adaptation_question_type(crate::view::QuestionType::Text);
+        app.set_adaptation_question_required(true);
+        app.set_adaptation_question_options(ModelRc::default());
+        app.set_adaptation_answer("".into());
+        capture(&format!("recognition-awaiting-text{suffix}"), 1120, 720);
+        capture(&format!("recognition-awaiting-text-wide{suffix}"), 1420, 900);
+        app.set_adaptation_question("你实际通过哪种方式启动游戏？".into());
+        app.set_adaptation_next_action(
+            "确认启动方式后，模型会检查对应的区域设置与字体加载路径。".into(),
+        );
+        app.set_adaptation_question_type(crate::view::QuestionType::Single);
+        app.set_adaptation_question_options(ModelRc::new(VecModel::from(vec![
+            crate::view::AdaptationQuestionOption {
+                id: "app".into(),
+                label: "通过 GameL10n（Locale Emulator）启动".into(),
+                selected: true,
+            },
+            crate::view::AdaptationQuestionOption {
+                id: "direct".into(),
+                label: "直接双击游戏目录中的主程序启动".into(),
+                selected: false,
+            },
+            crate::view::AdaptationQuestionOption {
+                id: "other".into(),
+                label: "使用其他转区工具或快捷方式启动".into(),
+                selected: false,
+            },
+        ])));
+        capture(&format!("recognition-awaiting-choice{suffix}"), 1120, 720);
+        app.set_can_resume_adaptation(false);
+        app.set_adaptation_stopped(true);
+        app.set_adaptation_question("".into());
+        app.set_adaptation_question_options(ModelRc::default());
+        app.set_adaptation_next_action(
+            "已手动停止本次智能适配。如需再次尝试，可点击上方“识别与适配”。".into(),
+        );
+        capture(&format!("recognition-stopped{suffix}"), 1120, 720);
+        app.set_adaptation_stopped(false);
+        app.set_adaptation_blocker("".into());
+        app.set_adaptation_summary(saved_summary);
+        app.set_adaptation_next_action(saved_next_action);
+        app.set_adaptation_usage(saved_usage);
+        app.set_recognition(saved_recognition);
+        app.set_recognition_engine(saved_engine);
+        app.set_recognition_adapter(saved_adapter);
         app.set_adaptation_pending_coverage("图片中的文字和运行时生成的菜单尚未覆盖。".into());
         app.set_adaptation_runtime_checks("需要在游戏内检查对话换行与字体显示。".into());
         capture(&format!("recognition-pending{suffix}"), 1120, 720);

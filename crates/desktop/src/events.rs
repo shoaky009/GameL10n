@@ -263,6 +263,7 @@ fn update_current_task(app: &App, state: TaskState) {
             app.set_adaptation_notes("".into());
             crate::adaptation_question::Question::apply(None, app);
             app.set_can_resume_adaptation(false);
+            app.set_adaptation_stopped(false);
         }
     }
     if !state.running || !is_translation {

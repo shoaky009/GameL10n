@@ -725,7 +725,10 @@ fn install_actions(ui: &MainWindow, context: &Context) {
         {
             return;
         }
-        if matches!(action.as_str(), "adapt" | "resume-adaptation") {
+        if matches!(
+            action.as_str(),
+            "adapt" | "resume-adaptation" | "adaptation-answer" | "stop-adaptation"
+        ) {
             recognition_ui::clear_failure(&ui.global::<App>());
         }
         if action == "project" {

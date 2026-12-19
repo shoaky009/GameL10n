@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn a_question_can_be_answered_with_or_without_existing_extraction() {
         use i_slint_backend_testing::ElementHandle;
-        use std::{cell::Cell, rc::Rc, time::Duration};
+        use std::{cell::RefCell, rc::Rc, time::Duration};
 
         i_slint_backend_testing::init_no_event_loop();
         let ui = MainWindow::new().unwrap();
@@ -194,11 +194,10 @@ mod tests {
         app.set_project_id("fixture".into());
         app.set_page(crate::ui_contract::page::PROJECT);
         app.set_tab(crate::ui_contract::project_tab::RECOGNITION);
-        let submissions = Rc::new(Cell::new(0));
-        let submitted = submissions.clone();
+        let actions = Rc::new(RefCell::new(Vec::<String>::new()));
+        let recorded = actions.clone();
         app.on_action(move |name, _| {
-            assert_eq!(name, "adaptation-answer");
-            submitted.set(submitted.get() + 1);
+            recorded.borrow_mut().push(name.to_string());
         });
         ui.show().unwrap();
         ui.window().set_size(slint::PhysicalSize::new(1420, 900));
@@ -221,16 +220,31 @@ mod tests {
                 option.invoke_accessible_default_action();
                 assert!(Answer::capture(&app).instruction().unwrap().contains("译文"));
                 let submit = find("提交并继续").expect("visible submit button");
-                let before = submissions.get();
+                let stop = find("停止适配").expect("visible stop button");
+                let before = actions.borrow().len();
                 app.set_busy(true);
                 submit.invoke_accessible_default_action();
-                assert_eq!(submissions.get(), before);
+                stop.invoke_accessible_default_action();
+                assert_eq!(actions.borrow().len(), before);
                 app.set_busy(false);
                 submit.invoke_accessible_default_action();
-                assert_eq!(submissions.get(), before + 1);
+                stop.invoke_accessible_default_action();
+                assert_eq!(
+                    &actions.borrow()[before..],
+                    ["adaptation-answer", "stop-adaptation"]
+                );
+                // When paused without an active question, resume and stop both remain available.
+                let paused = json!({"status":"Cancelled"});
+                RecognitionView::new(&extra, None, &Value::Null, &paused).apply(&app, true);
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+                assert!(find("继续智能识别").is_some());
+                assert!(find("停止适配").is_some());
+                assert!(find("提交并继续").is_none());
+
                 view().apply(&app, false);
                 i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
                 assert!(find("提交并继续").is_none());
+                assert!(find("停止适配").is_none());
             }
         }
     }

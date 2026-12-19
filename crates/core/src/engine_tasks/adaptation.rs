@@ -23,13 +23,13 @@ use gamel10n_engines::{
     AdaptationStatus, EngineProgress,
     adaptation::{
         ADAPTATION_SESSION_PATH, AdaptationLimits, AdaptationRequest, AdaptationResult,
-        SMALL_EXTRACTION_THRESHOLD, read_session_objective,
+        SMALL_EXTRACTION_THRESHOLD, mark_session_stopped, read_session_objective,
     },
     discovery::Inventory,
     protocol::BuildMode,
 };
 use gamel10n_translation::{
-    files::write_json,
+    files::{read_json, write_json},
     provider::{ApiProtocol, OpenAiProvider, ProviderSettings, TranslationFormat},
 };
 use serde_json::{Value, json};
@@ -310,6 +310,90 @@ impl Application {
             },
         )
         .await
+    }
+
+    /// Stops a paused or waiting adaptation session without deleting workspace files or extractions.
+    pub async fn stop_adaptation_session(&self, id: &str) -> Result<bool, CoreError> {
+        let _ = self.open_project(id).await?;
+        let _project = self.lock_project(id).await?;
+        let _lifecycle = self.project_lifecycle.lock().await;
+        let project = self.store.get(id).await?;
+        if project.is_removed {
+            return Err(CoreError::ProjectMissing(id.into()));
+        }
+        self.ensure_writable().await?;
+        let (task, _, _) = self.project_task_snapshot(id).await;
+        if task.as_ref().is_some_and(|entry| entry.running) {
+            return Err(CoreError::ProjectBusy);
+        }
+        if self.review_running(id) {
+            return Err(CoreError::InvalidData(
+                "经验总结正在读取适配资料，请在总结结束或停止后重试。".into(),
+            ));
+        }
+        let directory = self.project_directory(id)?;
+        let has_ready_extraction = project
+            .extra
+            .get("analysis")
+            .and_then(|analysis| analysis["unitCount"].as_u64())
+            .unwrap_or(0)
+            > 0
+            && !crate::projects::extraction_coverage_pending(&project.extra);
+        let stopped_waiting = tokio::task::spawn_blocking(move || -> Result<Option<bool>, CoreError> {
+            let Some(saved) = resumable_adaptation(&directory, task.as_ref())? else {
+                return Ok(None);
+            };
+            let was_waiting = saved.waiting_for_user();
+            if !mark_session_stopped(&directory)? {
+                return Ok(None);
+            }
+            let result_path = directory.join(ADAPTATION_RESULT_FILE);
+            if result_path.is_file()
+                && let Ok(mut result) = read_json::<Value>(&result_path)
+                && let Some(report) = result.as_object_mut()
+            {
+                report.insert("status".into(), json!("Cancelled"));
+                report.insert("stoppedByUser".into(), json!(true));
+                if let Some(blocker) = report.get_mut("blocker").and_then(Value::as_object_mut) {
+                    blocker.remove("question");
+                    blocker.remove("nextAction");
+                    blocker.insert("kind".into(), json!("stopped"));
+                    let has_reason = blocker
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    let has_evidence = blocker
+                        .get("evidence")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !has_reason && !has_evidence {
+                        report.remove("blocker");
+                    }
+                }
+                let next_action = if has_ready_extraction {
+                    ""
+                } else {
+                    "已手动停止本次智能适配。如需再次尝试，可点击上方“识别与适配”。"
+                };
+                report.insert("nextAction".into(), json!(next_action));
+                write_json(&result_path, &result)?;
+            }
+            Ok(Some(was_waiting))
+        })
+        .await??;
+        let Some(was_waiting) = stopped_waiting else {
+            return Ok(false);
+        };
+        let message = if was_waiting {
+            "已手动停止本次智能适配，等待中的补充信息已取消。"
+        } else {
+            "已手动停止本次智能适配，可恢复会话已结束。"
+        };
+        self.commit_stopped_adaptation_state(id, message).await?;
+        drop(_lifecycle);
+        drop(_project);
+        self.log_task_message(id, message).await;
+        Ok(true)
     }
 
     async fn start_adaptation(
