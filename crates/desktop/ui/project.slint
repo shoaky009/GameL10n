@@ -272,33 +272,37 @@ component AdaptationOptionRow inherits Rectangle {
 }
 
 component AdaptationResumeBar inherits Rectangle {
-    height: resume-bar-content.preferred-height + 16px;
+    vertical-stretch: 0;
+    height: resume-bar-content.preferred-height;
     background: Theme.subtle-bg;
-    border-width: 1px;
-    border-color: Theme.line;
-    border-radius: 6px;
+    border-bottom-left-radius: 5px;
+    border-bottom-right-radius: 5px;
     resume-bar-content := HorizontalLayout {
-        x: 12px;
-        y: 8px;
-        width: parent.width - 24px;
-        height: self.preferred-height;
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
         spacing: 8px;
-        ActionButton {
-            text: "继续智能识别";
-            icon: "play";
-            primary: true;
-            compact: true;
-            enabled: App.resume-adaptation-enabled;
-            clicked => { App.action("resume-adaptation", ""); }
+        VerticalLayout { alignment: center; horizontal-stretch: 0;
+            ActionButton {
+                text: "继续智能识别";
+                icon: "play";
+                primary: true;
+                compact: true;
+                enabled: App.resume-adaptation-enabled;
+                clicked => { App.action("resume-adaptation", ""); }
+            }
         }
-        ActionButton {
-            text: "停止适配";
-            icon: "stop";
-            danger: true;
-            compact: true;
-            enabled: App.resume-adaptation-enabled;
-            tooltip: "停止本次智能适配并结束可续接状态，已保存的工作文件和已有提取结果不会删除";
-            clicked => { App.action("stop-adaptation", ""); }
+        VerticalLayout { alignment: center; horizontal-stretch: 0;
+            ActionButton {
+                text: "停止适配";
+                icon: "stop";
+                danger: true;
+                compact: true;
+                enabled: App.resume-adaptation-enabled;
+                tooltip: "停止本次智能适配并结束可续接状态，已保存的工作文件和已有提取结果不会删除";
+                clicked => { App.action("stop-adaptation", ""); }
+            }
         }
         Caption {
             text: "已保存上次智能适配会话，可继续分析或停止本次适配。";
@@ -460,8 +464,6 @@ component AdaptationQuestion inherits Rectangle {
 
 export component AdaptationReport inherits VerticalLayout {
     spacing: 14px; alignment: start;
-    if App.adaptation-awaiting-input: AdaptationQuestion {}
-    if App.can-resume-adaptation && !App.adaptation-awaiting-input: AdaptationResumeBar {}
     if !App.adaptation-awaiting-input && App.adaptation-blocker != "": VerticalLayout { spacing: 6px;
         SectionHeading { text: "当前阻碍"; color: App.adaptation-stopped ? Theme.secondary : Theme.pending; }
         ReportText { text: App.adaptation-blocker; }
@@ -562,7 +564,6 @@ component CompletedRecognition inherits ScrollView {
     changed project-key => { self.content-y = 0px; }
     VerticalLayout { padding-top: 2px; padding-bottom: 8px; padding-right: 10px; spacing: 10px; alignment: start;
         if App.adaptation-awaiting-input: AdaptationQuestion {}
-        if App.can-resume-adaptation && !App.adaptation-awaiting-input: AdaptationResumeBar {}
         if App.recognition-failure-message != "": RecognitionFailure {}
         if App.source-materials-cleared || App.recognition-failure-message != "" || App.adaptation-result-title == "上次适配结果": Caption {
             text: App.source-materials-cleared ? "工作文件已清理，成果已保留" : "已有提取结果仍可用";
@@ -612,6 +613,8 @@ component CompletedRecognition inherits ScrollView {
 }
 
 export component Recognition inherits VerticalLayout {
+    private property <bool> show-resume-bar:
+        !App.recognition-running && App.can-resume-adaptation && !App.adaptation-awaiting-input;
     spacing: 12px;
     HorizontalLayout { spacing: 12px;
         HorizontalLayout { spacing: 8px; horizontal-stretch: 0;
@@ -664,7 +667,8 @@ export component Recognition inherits VerticalLayout {
         text: App.review-message; wrap: word-wrap;
     }
     Card {
-        HorizontalLayout { padding-left: 12px; padding-right: 12px; padding-top: 8px; padding-bottom: 8px; spacing: 10px;
+        vertical-stretch: 0;
+        HorizontalLayout { vertical-stretch: 0; padding-left: 12px; padding-right: 12px; padding-top: 8px; padding-bottom: 8px; spacing: 10px;
             VerticalLayout { alignment: center; horizontal-stretch: 0;
                 StatusDot {
                     size: 9px;
@@ -707,6 +711,8 @@ export component Recognition inherits VerticalLayout {
                 max-width: root.width * 0.6; vertical-alignment: center;
             }
         }
+        if root.show-resume-bar: Divider {}
+        if root.show-resume-bar: AdaptationResumeBar {}
     }
     if App.recognition-ready && !App.recognition-running: CompletedRecognition {}
     if App.recognition-running: RunningRecognition {}
@@ -719,6 +725,7 @@ export component Recognition inherits VerticalLayout {
         changed project-key => { self.content-y = 0px; }
         changed result-key => { if !App.recognition-running { self.content-y = 0px; } }
         VerticalLayout { padding-top: 2px; padding-bottom: 8px; padding-right: 10px; spacing: 14px; alignment: start;
+            if App.adaptation-awaiting-input: AdaptationQuestion {}
             if App.recognition-failure-message != "": RecognitionFailure {}
             if App.adaptation-result-title == "上次适配结果" || App.recognition != "" || (App.recognition == "" && App.adaptation-summary == "" && !App.adaptation-running && !App.adaptation-awaiting-input && !App.adaptation-stopped && App.adaptation-blocker == "" && !App.can-resume-adaptation): VerticalLayout { spacing: 8px;
                 if App.adaptation-result-title == "上次适配结果": Caption { text: App.adaptation-result-title; }

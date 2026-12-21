@@ -233,13 +233,44 @@ mod tests {
                     &actions.borrow()[before..],
                     ["adaptation-answer", "stop-adaptation"]
                 );
-                // When paused without an active question, resume and stop both remain available.
-                let paused = json!({"status":"Cancelled"});
-                RecognitionView::new(&extra, None, &Value::Null, &paused).apply(&app, true);
+                // When paused without an active question, resume and stop stay pinned above
+                // any previous adaptation result or failure report.
+                let paused = json!({
+                    "status":"Cancelled",
+                    "summary":"任务已取消，现有进度已保留。"
+                });
+                let paused_state = gamel10n_core::TaskState {
+                    patch_failure_unit_ids: Vec::new(),
+                    project_id: "fixture".into(),
+                    operation: gamel10n_core::task_op::ADAPT.into(),
+                    running: false,
+                    succeeded: None,
+                    message: "任务已暂停".into(),
+                };
+                RecognitionView::new(&extra, Some(&paused_state), &Value::Null, &paused)
+                    .apply(&app, true);
                 i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
-                assert!(find("继续智能识别").is_some());
-                assert!(find("停止适配").is_some());
+                let resume = find("继续智能识别").expect("visible resume button");
+                let stop = find("停止适配").expect("visible stop button");
                 assert!(find("提交并继续").is_none());
+                if !ready {
+                    let previous = find("上次适配结果").expect("previous result caption");
+                    let resume_bottom = resume.absolute_position().y + resume.size().height;
+                    let stop_bottom = stop.absolute_position().y + stop.size().height;
+                    assert!(
+                        resume_bottom <= previous.absolute_position().y,
+                        "resume button should stay above 上次适配结果"
+                    );
+                    assert!(
+                        stop_bottom <= previous.absolute_position().y,
+                        "stop button should stay above 上次适配结果"
+                    );
+                    assert!(
+                        previous.absolute_position().y - resume_bottom < 40.0,
+                        "status card with resume bar should stay compact above report (gap={})",
+                        previous.absolute_position().y - resume_bottom
+                    );
+                }
 
                 view().apply(&app, false);
                 i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));

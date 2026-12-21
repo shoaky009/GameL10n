@@ -540,10 +540,27 @@ fn render_desktop_preview_fixtures() {
             },
         ])));
         capture(&format!("recognition-awaiting-choice{suffix}"), 1120, 720);
-        app.set_can_resume_adaptation(false);
-        app.set_adaptation_stopped(true);
         app.set_adaptation_question("".into());
         app.set_adaptation_question_options(ModelRc::default());
+        app.set_adaptation_blocker("".into());
+        app.set_adaptation_result_title("上次适配结果".into());
+        app.set_adaptation_summary("任务已取消，现有进度已保留。".into());
+        app.set_adaptation_next_action(
+            "点击“继续智能识别”，按项目当前的分析预算继续处理已保存的进度。".into(),
+        );
+        app.set_adaptation_notes(
+            "仍在探索 · 模型说明：先核对当前 src 发布形态与已保存的字体绑定证据，再接入译文字体并启动完整验收。".into(),
+        );
+        capture(&format!("recognition-paused{suffix}"), 1120, 720);
+        capture(&format!("recognition-paused-wide{suffix}"), 1420, 900);
+        app.set_adaptation_result_title("".into());
+        app.set_adaptation_notes("".into());
+        app.set_can_resume_adaptation(false);
+        app.set_adaptation_stopped(true);
+        app.set_adaptation_blocker(
+            "现有 XP3 适配器读取脚本时过滤器校验失败；受保护资源的恢复或绕过无法继续。".into(),
+        );
+        app.set_adaptation_summary("尚未生成或验证适配器，中文回填与字体支持也无法验收。".into());
         app.set_adaptation_next_action(
             "已手动停止本次智能适配。如需再次尝试，可点击上方“识别与适配”。".into(),
         );
