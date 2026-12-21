@@ -85,6 +85,7 @@ const MAX_COMPRESSION_CACHE_ENTRIES: usize = 256;
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 const ANALYSIS_FIRST_RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
 const ANALYSIS_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const HTTP_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_RATE_LIMIT_DELAY: Duration = Duration::from_secs(30);
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_COMPLETION_TEXT_BYTES: usize = 512 * 1024;
@@ -462,6 +463,7 @@ fn shared_http_client() -> Result<reqwest::Client, ProviderError> {
             reqwest::Client::builder()
                 .default_headers(headers)
                 .user_agent(concat!("GameL10n/", env!("CARGO_PKG_VERSION")))
+                .pool_idle_timeout(HTTP_POOL_IDLE_TIMEOUT)
                 .build()
                 .map_err(|error| error.to_string())
         })
