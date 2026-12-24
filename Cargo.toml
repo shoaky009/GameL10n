@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/translation", "crates/engines", "crates/core", "crates/desktop", "crates/desktop-cpui"]
+members = ["crates/translation", "crates/engines", "crates/core", "crates/desktop"]
 default-members = ["crates/core"]
 resolver = "3"
 
@@ -24,8 +24,6 @@ tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "process", "io-util", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 clap = { version = "4", features = ["derive"] }
-slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-18", "accessibility"] }
-slint-build = "=1.18.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

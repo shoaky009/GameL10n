@@ -7,7 +7,7 @@
 | Translation | 文本模型、翻译请求、校验和译文存储。[translation](../crates/translation/src/lib.rs) |
 | Engines | 引擎探测、适配、扩展和资源验收。[engines](../crates/engines/src/lib.rs) |
 | Core | 项目、任务、翻译与安装编排。按项目控制正在进行的修改与取消。[core](../crates/core/src/application.rs) |
-| Desktop | Slint 界面、窗口和输入。UI 类型和事件循环在此层使用。[desktop](../crates/desktop/src/main.rs) |
+| Desktop | CPUI 界面、窗口和输入。UI 类型和事件循环在此层使用。[桌面入口](../crates/desktop/src/main.rs) · [视图](../crates/desktop/src/views/mod.rs) |
 
 ## 适配器与原生工具
 

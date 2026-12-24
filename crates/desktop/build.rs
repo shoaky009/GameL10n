@@ -10,10 +10,4 @@ fn main() {
             .compile()
             .expect("Windows application resource compilation failed");
     }
-    let config = slint_build::CompilerConfiguration::new()
-        .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
-    if let Err(error) = slint_build::compile_with_config("ui/main.slint", config) {
-        eprintln!("Slint UI compilation failed: {error}");
-        std::process::exit(1);
-    }
 }

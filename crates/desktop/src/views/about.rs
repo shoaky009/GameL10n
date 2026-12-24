@@ -1,4 +1,4 @@
-//! About page mirroring `crates/desktop/ui/about.slint`.
+//! About page.
 
 use cpui::Ui;
 

@@ -22,7 +22,8 @@ foreach ($inputDirectory in @('adapters', 'tools', 'crates', 'scripts', 'third_p
         throw 'Output directory must not be inside a source or tool directory.'
     }
 }
-for ($ancestor = $OutputDirectory; $ancestor; $ancestor = [IO.Path]::GetDirectoryName($ancestor)) {
+$cpuiNotices = 'third_party/cpui'
+for ($ancestor = (Join-Path $OutputDirectory $cpuiNotices); $ancestor; $ancestor = [IO.Path]::GetDirectoryName($ancestor)) {
     if ((Test-Path -LiteralPath $ancestor) -and ((Get-Item -LiteralPath $ancestor -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Output directory must not use a link or junction: $ancestor"
     }
@@ -62,6 +63,8 @@ $runtimeFiles = @(
         Where-Object { $_.FullName -notmatch '[/\\]__pycache__[/\\]' }
     Get-Item -LiteralPath (Join-Path $repo 'adapters/components/zh-hans-probe.txt')
     Get-Item -LiteralPath (Join-Path $repo 'adapters/components/VNTextProxy-LICENSE.txt')
+    Get-Item -LiteralPath (Join-Path $repo "$cpuiNotices/LICENSE")
+    Get-Item -LiteralPath (Join-Path $repo "$cpuiNotices/NOTICE")
 )
 # Only these two generated trees are synchronized; project data and repository sources are separate.
 $previousFiles = @()

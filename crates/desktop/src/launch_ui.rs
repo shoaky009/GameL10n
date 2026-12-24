@@ -1,7 +1,7 @@
 use crate::{
-    Context, UiInput,
+    app::{Context, UiInput},
+    state::AppState,
     ui_contract::{NO_SELECTION, modal},
-    view::App,
 };
 use gamel10n_core::{
     CoreError,
@@ -9,7 +9,6 @@ use gamel10n_core::{
     settings::project_settings_keys,
 };
 use gamel10n_engines::protocol::{GAME_ROOT_DIR, LaunchConfiguration};
-use slint::{ComponentHandle, ModelRc, VecModel};
 
 #[cfg(windows)]
 pub const METHODS: &[LaunchMethod] = &[LaunchMethod::Direct, LaunchMethod::LocaleEmulator];
@@ -35,7 +34,7 @@ pub async fn load(host: &gamel10n_core::Application, id: &str) -> LaunchView {
     })
 }
 
-pub fn apply(app: &App<'_>, view: LaunchView, edit: bool) {
+pub fn apply(app: &mut AppState, view: LaunchView, edit: bool) {
     let summary = view
         .configuration
         .as_ref()
@@ -48,34 +47,28 @@ pub fn apply(app: &App<'_>, view: LaunchView, edit: bool) {
             )
         })
         .unwrap_or_else(|| "尚未设置启动程序".into());
-    app.set_launch_summary(summary.into());
-    app.set_has_launch_path(
-        view.configuration
-            .as_ref()
-            .is_some_and(|configuration| !configuration.executable.trim().is_empty()),
-    );
-    app.set_launch_can_run(view.can_launch);
-    app.set_project_launch_method(view.project_method.map_or(0, |m| 1 + method_index(m)));
-    if edit || app.get_modal() != modal::LAUNCH {
-        app.set_launch_revision(view.revision.into());
-        app.set_launch_conflict_revision("".into());
-        app.set_launch_conflict_action("".into());
+    app.launch_summary = summary;
+    app.has_launch_path = view
+        .configuration
+        .as_ref()
+        .is_some_and(|configuration| !configuration.executable.trim().is_empty());
+    app.launch_can_run = view.can_launch;
+    app.project_launch_method = view.project_method.map_or(0, |m| 1 + method_index(m));
+    if edit || app.modal != modal::LAUNCH {
+        app.launch_revision = view.revision;
+        app.launch_conflict_revision.clear();
+        app.launch_conflict_action.clear();
         let configuration = view.configuration.unwrap_or_default();
-        app.set_launch_executable(configuration.executable.into());
-        app.set_launch_arguments(configuration.arguments.into());
-        app.set_launch_directory(if configuration.working_directory == GAME_ROOT_DIR {
-            "".into()
+        app.launch_executable = configuration.executable;
+        app.launch_arguments = configuration.arguments;
+        app.launch_directory = if configuration.working_directory == GAME_ROOT_DIR {
+            String::new()
         } else {
-            configuration.working_directory.into()
-        });
-        app.set_launch_reason(view.reason.into());
-        app.set_launch_candidates(ModelRc::new(VecModel::from(
-            view.candidates
-                .into_iter()
-                .map(Into::into)
-                .collect::<Vec<_>>(),
-        )));
-        app.set_launch_candidate_index(NO_SELECTION);
+            configuration.working_directory
+        };
+        app.launch_reason = view.reason;
+        app.launch_candidates = view.candidates;
+        app.launch_candidate_index = NO_SELECTION;
     }
 }
 
@@ -83,12 +76,11 @@ pub async fn refresh(ctx: &Context, id: &str, edit: bool) -> Result<(), CoreErro
     let host = ctx.app().await;
     let view = load(&host, id).await;
     let id = id.to_owned();
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if app.get_project_id().as_str() != id {
+    ctx.update(move |app| {
+        if app.project_id != id {
             return;
         }
-        apply(&app, view, edit);
+        apply(app, view, edit);
     });
     Ok(())
 }
@@ -123,11 +115,10 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 .await;
             refresh(ctx, &input.project_id, true).await?;
             let id = input.project_id.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_project_id().as_str() == id {
-                    app.set_modal(modal::LAUNCH.into());
-                    app.set_error(detection.err().map_or_else(String::new, |e| e.to_string()).into());
+            ctx.update(move |app| {
+                if app.project_id == id {
+                    app.modal = modal::LAUNCH.into();
+                    app.error = detection.err().map_or_else(String::new, |e| e.to_string());
                 }
             });
         }
@@ -150,11 +141,10 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                     })
                     .unwrap_or_else(|| selected.path().display().to_string());
                 let id = input.project_id.clone();
-                ctx.update(move |ui| {
-                    let app = ui.global::<App>();
-                    if app.get_project_id().as_str() == id && app.get_modal() == modal::LAUNCH {
-                        app.set_launch_executable(path.into());
-                        app.set_launch_candidate_index(NO_SELECTION);
+                ctx.update(move |app| {
+                    if app.project_id == id && app.modal == modal::LAUNCH {
+                        app.launch_executable = path;
+                        app.launch_candidate_index = NO_SELECTION;
                     }
                 });
             }
@@ -183,21 +173,14 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 };
                 let conflict = conflict_revision.is_some();
                 let action = action.to_owned();
-                ctx.update(move |ui| {
-                    let app = ui.global::<App>();
-                    if app.get_project_id().as_str() == id {
-                        app.set_modal(modal::LAUNCH.into());
-                        app.set_launch_reason(message.into());
-                        app.set_launch_conflict_revision(
-                            conflict_revision.unwrap_or_default().into(),
-                        );
-                        app.set_launch_conflict_action(if conflict {
-                            action.into()
-                        } else {
-                            "".into()
-                        });
+                ctx.update(move |app| {
+                    if app.project_id == id {
+                        app.modal = modal::LAUNCH.into();
+                        app.launch_reason = message;
+                        app.launch_conflict_revision = conflict_revision.unwrap_or_default();
+                        app.launch_conflict_action = if conflict { action } else { String::new() };
                         if conflict {
-                            app.set_error("".into());
+                            app.error.clear();
                         }
                     }
                 });
@@ -209,10 +192,9 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             }
             if action == "launch-save" {
                 let id = input.project_id.clone();
-                ctx.update(move |ui| {
-                    let app = ui.global::<App>();
-                    if app.get_project_id().as_str() == id && app.get_modal() == modal::LAUNCH {
-                        app.set_modal("".into());
+                ctx.update(move |app| {
+                    if app.project_id == id && app.modal == modal::LAUNCH {
+                        app.modal.clear();
                     }
                 });
             }
@@ -234,14 +216,12 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 == Some(false)
             {
                 let id = input.project_id.clone();
-                ctx.update(move |ui| {
-                    let app = ui.global::<App>();
-                    if app.get_project_id().as_str() == id {
-                        app.set_modal_title("当前装的是旧补丁".into());
-                        app.set_modal_message(
-                            "当前已安装的补丁由旧适配器生成。请在「补丁与验证」更新补丁后再验证修复效果。".into(),
-                        );
-                        app.set_modal(modal::LAUNCH_OLD_PATCH.into());
+                ctx.update(move |app| {
+                    if app.project_id == id {
+                        app.modal_title = "当前装的是旧补丁".into();
+                        app.modal_message =
+                            "当前已安装的补丁由旧适配器生成。请在「补丁与验证」更新补丁后再验证修复效果。".into();
+                        app.modal = modal::LAUNCH_OLD_PATCH.into();
                     }
                 });
                 return Ok(true);
@@ -257,11 +237,10 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
 async fn launch_game(ctx: &Context, id: &str) -> Result<(), CoreError> {
     let pid = ctx.app().await.launch_game(id).await?;
     let id = id.to_owned();
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if app.get_project_id().as_str() == id {
-            app.set_error("".into());
-            app.set_activity(format!("已发起游戏启动（PID {pid}）。").into());
+    ctx.update(move |app| {
+        if app.project_id == id {
+            app.error.clear();
+            app.activity = format!("已发起游戏启动（PID {pid}）。");
         }
     });
     Ok(())
@@ -269,10 +248,9 @@ async fn launch_game(ctx: &Context, id: &str) -> Result<(), CoreError> {
 
 fn clear_error(ctx: &Context, id: &str) {
     let id = id.to_owned();
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if app.get_project_id().as_str() == id {
-            app.set_error("".into());
+    ctx.update(move |app| {
+        if app.project_id == id {
+            app.error.clear();
         }
     });
 }

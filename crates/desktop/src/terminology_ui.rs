@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    Context, UiInput,
+    app::{Context, UiInput},
+    state::{AppState, TermCandidateRow},
     ui_contract::{modal, page, page_arg, project_tab},
-    view::{App, MainWindow, TermCandidateRow},
 };
 use gamel10n_core::{
     CancellationToken, CoreError, TerminologyTaskState,
@@ -14,7 +14,6 @@ use gamel10n_core::{
     workbench::parse_terminology,
 };
 use serde_json::Value;
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 #[derive(Clone, Debug)]
 pub struct TerminologyDraft {
@@ -28,12 +27,11 @@ pub struct TerminologyStartGuard {
 }
 
 impl TerminologyStartGuard {
-    pub fn try_start(ctx: &Context, ui: &MainWindow, project_id: &str) -> Option<Self> {
+    pub fn try_start(ctx: &Context, app: &AppState, project_id: &str) -> Option<Self> {
         if project_id.is_empty() {
             return None;
         }
-        let app = ui.global::<App>();
-        if app.get_project_id().as_str() == project_id && app.get_terminology_extracting() {
+        if app.project_id == project_id && app.terminology_extracting {
             return None;
         }
         let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
@@ -91,82 +89,72 @@ pub fn format_modal_message(extracted: &TerminologyExtraction) -> String {
     )
 }
 
-pub fn apply_state(app: &App<'_>, state: Option<&TerminologyTaskState>) {
+pub fn apply_state(app: &mut AppState, state: Option<&TerminologyTaskState>) {
     let Some(state) = state else {
-        app.set_terminology_extracting(false);
-        app.set_terminology_extract_api("".into());
-        app.set_terminology_ready_count(0);
-        app.set_terminology_extract_summary("".into());
-        app.set_terminology_extract_message("".into());
-        app.set_terminology_extract_failed(false);
+        app.terminology_extracting = false;
+        app.terminology_extract_api.clear();
+        app.terminology_ready_count = 0;
+        app.terminology_extract_summary.clear();
+        app.terminology_extract_message.clear();
+        app.terminology_extract_failed = false;
         return;
     };
-    app.set_terminology_extracting(state.running);
-    app.set_terminology_extract_api(state.api_label.as_str().into());
+    app.terminology_extracting = state.running;
+    app.terminology_extract_api.clone_from(&state.api_label);
     if state.running {
-        app.set_terminology_ready_count(0);
-        app.set_terminology_extract_summary("".into());
-        app.set_terminology_extract_message(state.message.as_str().into());
-        app.set_terminology_extract_failed(false);
+        app.terminology_ready_count = 0;
+        app.terminology_extract_summary.clear();
+        app.terminology_extract_message.clone_from(&state.message);
+        app.terminology_extract_failed = false;
         return;
     }
     match state.succeeded {
         Some(true) => {
-            app.set_terminology_extract_failed(false);
+            app.terminology_extract_failed = false;
             if let Some(extracted) = &state.result {
                 let count = extracted.candidates.len().min(i32::MAX as usize) as i32;
-                app.set_terminology_ready_count(count);
+                app.terminology_ready_count = count;
                 if count > 0 {
-                    app.set_terminology_extract_summary(format_summary(extracted).into());
-                    app.set_terminology_extract_message(format_modal_message(extracted).into());
+                    app.terminology_extract_summary = format_summary(extracted);
+                    app.terminology_extract_message = format_modal_message(extracted);
                 } else {
-                    app.set_terminology_extract_summary("".into());
-                    app.set_terminology_extract_message(
-                        "未提取到需要固定译名的新术语，可手动添加。".into(),
-                    );
+                    app.terminology_extract_summary.clear();
+                    app.terminology_extract_message =
+                        "未提取到需要固定译名的新术语，可手动添加。".into();
                 }
             } else {
-                app.set_terminology_ready_count(0);
-                app.set_terminology_extract_summary("".into());
-                app.set_terminology_extract_message(state.message.as_str().into());
+                app.terminology_ready_count = 0;
+                app.terminology_extract_summary.clear();
+                app.terminology_extract_message.clone_from(&state.message);
             }
         }
         Some(false) => {
-            app.set_terminology_ready_count(0);
-            app.set_terminology_extract_summary("".into());
-            app.set_terminology_extract_message(state.message.as_str().into());
-            app.set_terminology_extract_failed(true);
+            app.terminology_ready_count = 0;
+            app.terminology_extract_summary.clear();
+            app.terminology_extract_message.clone_from(&state.message);
+            app.terminology_extract_failed = true;
         }
         None => {
-            app.set_terminology_ready_count(0);
-            app.set_terminology_extract_summary("".into());
-            app.set_terminology_extract_message("".into());
-            app.set_terminology_extract_failed(false);
+            app.terminology_ready_count = 0;
+            app.terminology_extract_summary.clear();
+            app.terminology_extract_message.clear();
+            app.terminology_extract_failed = false;
         }
     }
 }
 
-pub fn save_open_draft(ctx: &Context, ui: &MainWindow) {
-    let app = ui.global::<App>();
+pub fn save_open_draft(ctx: &Context, app: &AppState) {
     let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
     let Some((project_id, order)) = session.terminology_open_review.take() else {
         return;
     };
-    if app.get_project_id().as_str() != project_id {
+    if app.project_id != project_id || app.terminology_candidates.is_empty() {
         return;
     }
-    let candidates = app.get_terminology_candidates();
-    if candidates.row_count() == 0 {
-        return;
-    }
-    let entries = candidates
+    let entries = app
+        .terminology_candidates
         .iter()
-        .map(|row| {
-            (
-                row.source.to_string(),
-                (row.target.to_string(), row.selected),
-            )
-        })
+        .map(|row| (row.source.clone(), (row.target.clone(), row.selected)))
         .collect();
     session
         .terminology_drafts
@@ -197,24 +185,23 @@ pub fn sync_affected_count(ctx: &Context, id: &str) {
         .get(id)
         .map_or(0, Vec::len);
     let id = id.to_owned();
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if app.get_project_id().as_str() == id {
-            app.set_terminology_affected_count(count as i32);
+    ctx.update(move |app| {
+        if app.project_id == id {
+            app.terminology_affected_count = count as i32;
         }
     });
 }
 
-pub(super) fn load_terminology(app: &App<'_>, value: &serde_json::Value, count: usize) {
+pub(crate) fn load_terminology(app: &mut AppState, value: &serde_json::Value, count: usize) {
     let text = if value.is_object() {
         format!("{value:#}")
     } else {
         value.as_str().unwrap_or_default().to_owned()
     };
-    app.set_terminology(text.into());
-    app.set_terminology_is_object(value.is_object());
-    app.set_terminology_edited(false);
-    app.set_terminology_count(count as i32);
+    app.terminology = text;
+    app.terminology_is_object = value.is_object();
+    app.terminology_edited = false;
+    app.terminology_count = count as i32;
 }
 
 pub fn apply_save_result(ctx: &Context, id: &str, saved: TerminologySaveResult) {
@@ -237,27 +224,25 @@ pub fn apply_save_result(ctx: &Context, id: &str, saved: TerminologySaveResult) 
     } else {
         format!("术语表已保存（共 {term_count} 条）")
     };
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if app.get_project_id().as_str() != project_id {
+    ctx.update(move |app| {
+        if app.project_id != project_id {
             return;
         }
-        load_terminology(&app, &terminology, term_count);
-        app.set_terminology_affected_count(affected_count as i32);
-        app.set_status(status.into());
-        if app.get_page() == page::PROJECT && app.get_tab() == project_tab::WORKBENCH {
-            app.invoke_action("texts".into(), page_arg::REFRESH.into());
+        load_terminology(app, &terminology, term_count);
+        app.terminology_affected_count = affected_count as i32;
+        app.status = status;
+        if app.page == page::PROJECT && app.tab == project_tab::WORKBENCH {
+            app.invoke_action("texts", page_arg::REFRESH);
         }
     });
 }
 
-fn update_selected_count(app: &App<'_>) {
-    let count = app
-        .get_terminology_candidates()
+pub fn update_selected_count(app: &mut AppState) {
+    app.terminology_selected_count = app
+        .terminology_candidates
         .iter()
         .filter(|row| row.selected)
-        .count();
-    app.set_terminology_selected_count(count as i32);
+        .count() as i32;
 }
 
 fn clear_draft(ctx: &Context, id: &str) {
@@ -293,17 +278,16 @@ async fn open_review_modal(
             return;
         }
         let message = state.message;
-        ctx.update(move |ui| {
-            let app = ui.global::<App>();
-            if app.get_project_id().as_str() != id {
+        ctx.update(move |app| {
+            if app.project_id != id {
                 return;
             }
-            app.set_terminology_candidates(ModelRc::new(VecModel::default()));
-            app.set_terminology_selected_count(0);
-            app.set_terminology_extract_message(message.into());
-            app.set_terminology_extract_failed(true);
-            app.set_error("".into());
-            app.set_modal(modal::TERMINOLOGY_EXTRACT.into());
+            app.terminology_candidates.clear();
+            app.terminology_selected_count = 0;
+            app.terminology_extract_message = message;
+            app.terminology_extract_failed = true;
+            app.error.clear();
+            app.modal = modal::TERMINOLOGY_EXTRACT.into();
         });
         return;
     }
@@ -353,11 +337,11 @@ async fn open_review_modal(
                 (item.target.clone(), existing.is_none())
             };
             TermCandidateRow {
-                source: item.source.as_str().into(),
-                target: target.into(),
-                category: item.category.as_str().into(),
+                source: item.source.clone(),
+                target,
+                category: item.category.clone(),
                 count: item.count as i32,
-                existing: existing.unwrap_or_default().into(),
+                existing: existing.unwrap_or_default(),
                 selected,
             }
         })
@@ -365,25 +349,24 @@ async fn open_review_modal(
     let selected_count = rows.iter().filter(|row| row.selected).count() as i32;
     let order = state.order;
     let session = ctx.session.clone();
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
+    ctx.update(move |app| {
         let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
-        if app.get_project_id().as_str() != id
+        if app.project_id != id
             || (auto_open
-                && (app.get_page() != page::PROJECT
-                    || !app.get_modal().is_empty()
+                && (app.page != page::PROJECT
+                    || !app.modal.is_empty()
                     || session.requested_project != id))
         {
             return;
         }
-        apply_state(&app, Some(&state));
+        apply_state(app, Some(&state));
         session.terminology_open_review = Some((id, order));
-        app.set_terminology_candidates(ModelRc::new(VecModel::from(rows)));
-        app.set_terminology_selected_count(selected_count);
-        app.set_terminology_extract_message(message.into());
-        app.set_terminology_extract_failed(false);
-        app.set_error("".into());
-        app.set_modal(modal::TERMINOLOGY_EXTRACT.into());
+        app.terminology_candidates = rows;
+        app.terminology_selected_count = selected_count;
+        app.terminology_extract_message = message;
+        app.terminology_extract_failed = false;
+        app.error.clear();
+        app.modal = modal::TERMINOLOGY_EXTRACT.into();
     });
 }
 
@@ -432,24 +415,19 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 .dismiss_terminology_extraction(&input.project_id);
         }
         "terminology-selection-changed" => {
-            ctx.update(|ui| update_selected_count(&ui.global::<App>()));
+            ctx.update(update_selected_count);
         }
         "terminology-select-new" | "terminology-select-all" | "terminology-select-none" => {
             let mode = action.to_owned();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                let model = app.get_terminology_candidates();
-                for index in 0..model.row_count() {
-                    if let Some(mut row) = model.row_data(index) {
-                        row.selected = match mode.as_str() {
-                            "terminology-select-all" => true,
-                            "terminology-select-new" => row.existing.is_empty(),
-                            _ => false,
-                        };
-                        model.set_row_data(index, row);
-                    }
+            ctx.update(move |app| {
+                for row in &mut app.terminology_candidates {
+                    row.selected = match mode.as_str() {
+                        "terminology-select-all" => true,
+                        "terminology-select-new" => row.existing.is_empty(),
+                        _ => false,
+                    };
                 }
-                update_selected_count(&app);
+                update_selected_count(app);
             });
         }
         "terminology-apply" => {
@@ -464,22 +442,18 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             host.dismiss_terminology_extraction(&input.project_id);
             apply_save_result(ctx, &input.project_id, saved);
             let id = input.project_id.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_project_id().as_str() == id
-                    && app.get_modal().as_str() == modal::TERMINOLOGY_EXTRACT
-                {
-                    app.set_modal("".into());
+            ctx.update(move |app| {
+                if app.project_id == id && app.modal == modal::TERMINOLOGY_EXTRACT {
+                    app.modal.clear();
                 }
             });
         }
         "add-term-dialog" => {
-            ctx.update(|ui| {
-                let app = ui.global::<App>();
-                app.set_term_draft_source("".into());
-                app.set_term_draft_target("".into());
-                app.set_error("".into());
-                app.set_modal(modal::ADD_TERM.into());
+            ctx.update(|app| {
+                app.term_draft_source.clear();
+                app.term_draft_target.clear();
+                app.error.clear();
+                app.modal = modal::ADD_TERM.into();
             });
         }
         "add-term-save" => {
@@ -496,12 +470,9 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 .await?;
             apply_save_result(ctx, &input.project_id, saved);
             let id = input.project_id.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_project_id().as_str() == id
-                    && app.get_modal().as_str() == modal::ADD_TERM
-                {
-                    app.set_modal("".into());
+            ctx.update(move |app| {
+                if app.project_id == id && app.modal == modal::ADD_TERM {
+                    app.modal.clear();
                 }
             });
         }
@@ -524,20 +495,19 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             let count = ids.len() as i32;
             ctx.set_selection(&input.project_id, ids);
             let id = input.project_id.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_project_id().as_str() != id {
+            ctx.update(move |app| {
+                if app.project_id != id {
                     return;
                 }
-                app.set_terminology_affected_count(0);
-                app.set_selected_texts(count);
-                app.set_text_query("".into());
-                app.set_resource_filter(0);
-                app.set_kind_filter(0);
-                app.set_status_filter(0);
-                app.set_only_selected(true);
-                app.set_tab(project_tab::WORKBENCH);
-                app.invoke_action("texts".into(), page_arg::FIRST.into());
+                app.terminology_affected_count = 0;
+                app.selected_texts = count;
+                app.text_query.clear();
+                app.resource_filter = 0;
+                app.kind_filter = 0;
+                app.status_filter = 0;
+                app.only_selected = true;
+                app.tab = project_tab::WORKBENCH;
+                app.invoke_action("texts", page_arg::FIRST);
             });
         }
         "terminology-dismiss-affected" => {
@@ -561,12 +531,10 @@ mod tests {
 
     #[test]
     fn apply_state_transitions_between_running_ready_empty_failed_and_idle() {
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = MainWindow::new().unwrap();
-        let app = ui.global::<App>();
+        let mut app = AppState::default();
 
         apply_state(
-            &app,
+            &mut app,
             Some(&TerminologyTaskState {
                 running: true,
                 message: "正在统计高频角色名…".into(),
@@ -576,13 +544,13 @@ mod tests {
                 result: None,
             }),
         );
-        assert!(app.get_terminology_extracting());
-        assert_eq!(app.get_terminology_extract_api().as_str(), "Batch（fast）");
-        assert_eq!(app.get_terminology_ready_count(), 0);
-        assert!(!app.get_terminology_extract_failed());
+        assert!(app.terminology_extracting);
+        assert_eq!(app.terminology_extract_api, "Batch（fast）");
+        assert_eq!(app.terminology_ready_count, 0);
+        assert!(!app.terminology_extract_failed);
 
         apply_state(
-            &app,
+            &mut app,
             Some(&TerminologyTaskState {
                 running: false,
                 message: "已提取 1 条候选术语（Batch / fast）。".into(),
@@ -608,16 +576,16 @@ mod tests {
                 }),
             }),
         );
-        assert!(!app.get_terminology_extracting());
-        assert_eq!(app.get_terminology_ready_count(), 1);
+        assert!(!app.terminology_extracting);
+        assert_eq!(app.terminology_ready_count, 1);
         assert!(
-            app.get_terminology_extract_summary()
+            app.terminology_extract_summary
                 .contains("已提取 1 条候选术语")
         );
-        assert!(!app.get_terminology_extract_failed());
+        assert!(!app.terminology_extract_failed);
 
         apply_state(
-            &app,
+            &mut app,
             Some(&TerminologyTaskState {
                 running: false,
                 message: "未提取到需要固定译名的新术语，可手动添加。".into(),
@@ -632,13 +600,13 @@ mod tests {
                 }),
             }),
         );
-        assert_eq!(app.get_terminology_ready_count(), 0);
-        assert!(app.get_terminology_extract_summary().is_empty());
-        assert!(app.get_terminology_extract_message().contains("未提取到"));
-        assert!(!app.get_terminology_extract_failed());
+        assert_eq!(app.terminology_ready_count, 0);
+        assert!(app.terminology_extract_summary.is_empty());
+        assert!(app.terminology_extract_message.contains("未提取到"));
+        assert!(!app.terminology_extract_failed);
 
         apply_state(
-            &app,
+            &mut app,
             Some(&TerminologyTaskState {
                 running: false,
                 message: "术语提取失败：网络超时".into(),
@@ -648,18 +616,15 @@ mod tests {
                 result: None,
             }),
         );
-        assert_eq!(app.get_terminology_ready_count(), 0);
-        assert!(app.get_terminology_extract_failed());
-        assert_eq!(
-            app.get_terminology_extract_message().as_str(),
-            "术语提取失败：网络超时"
-        );
+        assert_eq!(app.terminology_ready_count, 0);
+        assert!(app.terminology_extract_failed);
+        assert_eq!(app.terminology_extract_message, "术语提取失败：网络超时");
 
-        apply_state(&app, None);
-        assert!(!app.get_terminology_extracting());
-        assert_eq!(app.get_terminology_ready_count(), 0);
-        assert!(app.get_terminology_extract_message().is_empty());
-        assert!(app.get_terminology_extract_summary().is_empty());
-        assert!(!app.get_terminology_extract_failed());
+        apply_state(&mut app, None);
+        assert!(!app.terminology_extracting);
+        assert_eq!(app.terminology_ready_count, 0);
+        assert!(app.terminology_extract_message.is_empty());
+        assert!(app.terminology_extract_summary.is_empty());
+        assert!(!app.terminology_extract_failed);
     }
 }

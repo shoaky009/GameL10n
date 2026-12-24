@@ -1,5 +1,4 @@
-//! Interactive daily Token trend line chart rendered via `Ui::canvas`,
-//! mirroring `crates/desktop/ui/token-chart.slint`.
+//! Interactive daily token usage chart rendered with `Ui::canvas`.
 
 use cpui::{Color, CursorIcon, FillRule, Font, Key, Path, Rect, Sizing, StrokeStyle, Theme, Ui};
 

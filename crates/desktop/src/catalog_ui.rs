@@ -12,12 +12,11 @@ use gamel10n_core::{
     patching::TEST_STATUS_PASSED,
 };
 use serde_json::Value;
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::{
-    Context, UiInput,
+    app::{Context, UiInput, open_path, show_dialog},
+    state::{AppState, CATALOG_ROW_HEIGHT, EngineRow, NamedRow},
     ui_contract::{NO_SELECTION, modal, page, page_arg},
-    view::{App, EngineRow, MainWindow, NamedRow},
 };
 
 const ENGINE_TAB_VERSIONS: i32 = 1;
@@ -88,25 +87,24 @@ pub async fn open_family(
         session.engine_selection_anchor = Some(id.clone());
     }
     let selected = id.clone();
-    ctx.update(move |ui| {
+    ctx.update(move |app| {
         if generation.load(Ordering::SeqCst) != revision {
             return;
         }
-        let app = ui.global::<App>();
-        app.set_page(page::CATALOG);
-        app.set_engine_id(selected.into());
-        app.set_engine_tab(tab);
-        app.set_catalog_query("".into());
-        app.set_catalog_filter(0);
-        app.set_catalog_enabled_filter(0);
-        app.set_catalog_sort(0);
-        app.set_compatible_query("".into());
-        app.set_error("".into());
-        app.set_activity("".into());
-        app.set_knowledge_id("".into());
-        app.set_knowledge_content("".into());
-        app.set_knowledge_origins(ModelRc::default());
-        apply_family(&app, &family, "");
+        app.page = page::CATALOG;
+        app.engine_id = selected;
+        app.engine_tab = tab;
+        app.catalog_query.clear();
+        app.catalog_filter = 0;
+        app.catalog_enabled_filter = 0;
+        app.catalog_sort = 0;
+        app.compatible_query.clear();
+        app.error.clear();
+        app.activity.clear();
+        app.knowledge_id.clear();
+        app.knowledge_content.clear();
+        app.knowledge_origins.clear();
+        apply_family(app, &family, "");
     });
     let input = UiInput {
         catalog_offset: (position / DEFAULT_PAGE_SIZE * DEFAULT_PAGE_SIZE) as i32,
@@ -114,14 +112,11 @@ pub async fn open_family(
         ..UiInput::default()
     };
     refresh(ctx, &input, false).await?;
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if app.get_page() == page::CATALOG && app.get_engine_id().as_str() == id {
-            app.set_catalog_scroll_y(
-                -((position % DEFAULT_PAGE_SIZE) as f32) * app.get_catalog_row_height(),
-            );
+    ctx.update(move |app| {
+        if app.page == page::CATALOG && app.engine_id == id {
+            app.set_catalog_scroll_y(((position % DEFAULT_PAGE_SIZE) as f32) * CATALOG_ROW_HEIGHT);
             if !action.is_empty() {
-                app.invoke_action(action.into(), selection.into());
+                app.invoke_action(action, selection);
             }
         }
     });
@@ -151,11 +146,10 @@ pub async fn open_knowledge(ctx: &Context, id: &str) -> Result<(), CoreError> {
     .await
 }
 
-pub(super) fn show_adapter_picker(
-    ui: &MainWindow,
+pub(crate) fn show_adapter_picker(
+    app: &mut AppState,
     options: Vec<gamel10n_core::catalog::ProjectAdapterOption>,
 ) {
-    let app = ui.global::<App>();
     let current = options.first().is_some_and(|option| option.current);
     let rows: Vec<_> = options
         .into_iter()
@@ -176,40 +170,16 @@ pub(super) fn show_adapter_picker(
             (key, label, search)
         })
         .collect();
-    let window = ui.as_weak();
-    app.on_search_adapters(move |query| {
-        let Some(ui) = window.upgrade() else { return };
-        let app = ui.global::<App>();
-        let previous = usize::try_from(app.get_adapter_index())
-            .ok()
-            .and_then(|i| app.get_adapter_keys().row_data(i));
-        let query = query.trim().to_lowercase();
-        let mut keys = Vec::new();
-        let mut items = Vec::new();
-        let mut index = NO_SELECTION;
-        for (key, label, search) in &rows {
-            if !search.contains(&query) {
-                continue;
-            }
-            if previous.as_deref() == Some(key.as_str()) {
-                index = keys.len() as i32;
-            }
-            keys.push(key.as_str().into());
-            items.push(slint::language::StandardListViewItem::from(label.as_str()));
-        }
-        app.set_adapter_items(ModelRc::new(VecModel::from(items)));
-        app.set_adapter_keys(ModelRc::new(VecModel::from(keys)));
-        app.set_adapter_index(index);
-    });
-    app.set_adapter_index(NO_SELECTION);
-    app.invoke_search_adapters("".into());
+    app.adapter_all_rows = rows;
+    app.adapter_index = NO_SELECTION;
+    app.search_adapters("");
     if current {
-        app.set_adapter_index(0);
+        app.adapter_index = 0;
     }
-    app.set_error("".into());
-    app.set_modal_title("手动执行适配器".into());
-    app.set_modal_message("".into());
-    app.set_modal(modal::PROJECT_ADAPTER.into());
+    app.error.clear();
+    app.modal_title = "手动执行适配器".into();
+    app.modal_message.clear();
+    app.modal = modal::PROJECT_ADAPTER.into();
 }
 
 pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool, CoreError> {
@@ -222,17 +192,16 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             let id = input.project_id.clone();
             let generation = ctx.generation.clone();
             let revision = input.view_revision;
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
+            ctx.update(move |app| {
                 if generation.load(Ordering::SeqCst) != revision
-                    || app.get_project_id().as_str() != id
-                    || app.get_busy()
-                    || app.get_review_running()
-                    || !app.get_modal().is_empty()
+                    || app.project_id != id
+                    || app.busy
+                    || app.review_running
+                    || !app.modal.is_empty()
                 {
                     return;
                 }
-                show_adapter_picker(&ui, options);
+                show_adapter_picker(app, options);
             });
         }
         "catalog" | "catalog-refresh" => {
@@ -283,22 +252,15 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 session.engine_selection.clone()
             };
             let selected = id.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                app.set_engine_id(selected.into());
-                app.set_version_id("".into());
-                app.set_knowledge_id("".into());
-                app.set_knowledge_content("".into());
-                app.set_knowledge_origins(ModelRc::default());
-                let rows = app
-                    .get_engines()
-                    .iter()
-                    .map(|mut row| {
-                        row.selected = selection.contains(row.id.as_str());
-                        row
-                    })
-                    .collect::<Vec<_>>();
-                app.set_engines(ModelRc::new(VecModel::from(rows)));
+            ctx.update(move |app| {
+                app.engine_id = selected;
+                app.version_id.clear();
+                app.knowledge_id.clear();
+                app.knowledge_content.clear();
+                app.knowledge_origins.clear();
+                for row in &mut app.engines {
+                    row.selected = selection.contains(&row.id);
+                }
             });
             show_family(ctx, &id, &input.compatible_query).await?;
         }
@@ -308,21 +270,17 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             let version = input.argument.clone();
             let selected = version.clone();
             let selected_id = id.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_engine_id().as_str() == selected_id {
-                    app.set_version_id(selected.into());
-                    app.set_version_detail("正在检查此版本的文件…".into());
+            ctx.update(move |app| {
+                if app.engine_id == selected_id {
+                    app.version_id = selected;
+                    app.version_detail = "正在检查此版本的文件…".into();
                 }
             });
             let detail = tokio::task::spawn_blocking(move || catalog.version_detail(&id, &version))
                 .await??;
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_engine_id().as_str() == detail.adapter_id
-                    && app.get_version_id().as_str() == detail.version
-                {
-                    app.set_version_detail(version_text(&detail).into());
+            ctx.update(move |app| {
+                if app.engine_id == detail.adapter_id && app.version_id == detail.version {
+                    app.version_detail = version_text(&detail);
                 }
             });
         }
@@ -331,21 +289,19 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             let id = input.engine_id.clone();
             let family = tokio::task::spawn_blocking(move || catalog.family(&id)).await??;
             let query = input.compatible_query.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_engine_id().as_str() == family.family.adapter_id() {
-                    app.set_games(game_rows(&family.games, &query));
+            ctx.update(move |app| {
+                if app.engine_id == family.family.adapter_id() {
+                    app.games = game_rows(&family.games, &query);
                 }
             });
         }
         "knowledge" => {
             let id = input.argument.clone();
             let selected = id.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                app.set_knowledge_id(selected.into());
-                app.set_knowledge_content("".into());
-                app.set_knowledge_origins(ModelRc::default());
+            ctx.update(move |app| {
+                app.knowledge_id = selected;
+                app.knowledge_content.clear();
+                app.knowledge_origins.clear();
             });
             let Some(entry) = load_knowledge(ctx, &id).await? else {
                 return Ok(true);
@@ -358,16 +314,13 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 .into_iter()
                 .map(|project| (project.id, project.name))
                 .collect::<BTreeMap<_, _>>();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_knowledge_id().as_str() == id {
-                    app.set_knowledge_enabled(
-                        property(&entry, "enabled")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true),
-                    );
-                    app.set_knowledge_content(knowledge_text(&entry).into());
-                    app.set_knowledge_origins(knowledge_origins(&entry, &titles));
+            ctx.update(move |app| {
+                if app.knowledge_id == id {
+                    app.knowledge_enabled = property(&entry, "enabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    app.knowledge_content = knowledge_text(&entry);
+                    app.knowledge_origins = knowledge_origins(&entry, &titles);
                 }
             });
         }
@@ -394,7 +347,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 "已{}{count} 个引擎与模板，对下一次新识别生效。已有项目固定版本仍可使用。",
                 if enabled { "启用" } else { "停用" }
             );
-            ctx.update(move |ui| ui.global::<App>().set_status(message.into()));
+            ctx.update(move |app| app.status = message);
         }
         "knowledge-enable" => {
             let catalog = catalog(ctx, false).await?;
@@ -404,18 +357,15 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 .await??;
             show_family(ctx, &input.engine_id, &input.compatible_query).await?;
             let id = input.knowledge_id.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                app.set_knowledge_id(id.into());
-                app.set_knowledge_enabled(enabled);
-                app.set_status(
-                    if enabled {
-                        "已启用引擎经验。"
-                    } else {
-                        "已停用引擎经验。"
-                    }
-                    .into(),
-                );
+            ctx.update(move |app| {
+                app.knowledge_id = id;
+                app.knowledge_enabled = enabled;
+                app.status = if enabled {
+                    "已启用引擎经验。"
+                } else {
+                    "已停用引擎经验。"
+                }
+                .into();
             });
         }
         "engine-delete-dialog" => {
@@ -428,14 +378,13 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 family.versions.len(),
                 family.knowledge.len()
             );
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
+            ctx.update(move |app| {
                 let id = family.family.adapter_id();
-                if app.get_engine_id().as_str() == id && app.get_engine_deletable() {
-                    app.set_engine_delete_target(id.into());
-                    app.set_modal_title("删除引擎？".into());
-                    app.set_modal_message(message.into());
-                    app.set_modal(modal::ENGINE_DELETE.into());
+                if app.engine_id == id && app.engine_deletable {
+                    app.engine_delete_target = id;
+                    app.modal_title = "删除引擎？".into();
+                    app.modal_message = message;
+                    app.modal = modal::ENGINE_DELETE.into();
                 }
             });
         }
@@ -466,11 +415,10 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                     session.engine_selection_anchor = None;
                 }
             }
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                app.set_status(format!("已删除 {id} 的全部版本和相关经验。").into());
-                if app.get_engine_id().as_str() == id {
-                    clear_family(ui);
+            ctx.update(move |app| {
+                app.status = format!("已删除 {id} 的全部版本和相关经验。");
+                if app.engine_id == id {
+                    clear_family(app);
                 }
             });
             refresh(ctx, input, false).await?;
@@ -495,16 +443,13 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                     .map(|path| path.display().to_string())
                     .unwrap_or_default()
             );
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_engine_id().as_str() == detail.adapter_id
-                    && app.get_version_id().as_str() == detail.version
-                {
-                    app.set_engine_delete_target(detail.adapter_id.into());
-                    app.set_version_delete_target(detail.version.into());
-                    app.set_modal_title("删除引擎版本？".into());
-                    app.set_modal_message(message.into());
-                    app.set_modal(modal::VERSION_DELETE.into());
+            ctx.update(move |app| {
+                if app.engine_id == detail.adapter_id && app.version_id == detail.version {
+                    app.engine_delete_target = detail.adapter_id;
+                    app.version_delete_target = detail.version;
+                    app.modal_title = "删除引擎版本？".into();
+                    app.modal_message = message;
+                    app.modal = modal::VERSION_DELETE.into();
                 }
             });
         }
@@ -529,26 +474,18 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 .iter()
                 .position(|project| project.id == input.project_id)
                 .unwrap_or(0);
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                app.set_verification_project_names(ModelRc::new(VecModel::from(
-                    projects
-                        .iter()
-                        .map(|project| {
-                            format!("{} — {}", project.name, project.game_directory.display())
-                                .into()
-                        })
-                        .collect::<Vec<slint::SharedString>>(),
-                )));
-                app.set_verification_project_ids(ModelRc::new(VecModel::from(
-                    projects
-                        .iter()
-                        .map(|project| project.id.clone().into())
-                        .collect::<Vec<slint::SharedString>>(),
-                )));
-                app.set_verification_project_index(index as i32);
+            ctx.update(move |app| {
+                app.verification_project_names = projects
+                    .iter()
+                    .map(|project| {
+                        format!("{} — {}", project.name, project.game_directory.display())
+                    })
+                    .collect();
+                app.verification_project_ids =
+                    projects.iter().map(|project| project.id.clone()).collect();
+                app.verification_project_index = index as i32;
             });
-            crate::show_dialog(
+            show_dialog(
                 ctx,
                 modal::VERIFY_VERSION,
                 "验证发布包",
@@ -585,10 +522,9 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 },
                 result.diagnostics.join("\n")
             );
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                app.set_version_detail(message.clone().into());
-                app.set_status(message.into());
+            ctx.update(move |app| {
+                app.version_detail.clone_from(&message);
+                app.status = message;
             });
         }
         "version-delete" => {
@@ -617,13 +553,10 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             }
             let deleted_id = input.engine_id.clone();
             let deleted_version = input.version_id.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_engine_id().as_str() == deleted_id
-                    && app.get_version_id().as_str() == deleted_version
-                {
-                    app.set_version_id("".into());
-                    app.set_version_detail("".into());
+            ctx.update(move |app| {
+                if app.engine_id == deleted_id && app.version_id == deleted_version {
+                    app.version_id.clear();
+                    app.version_detail.clear();
                 }
             });
             refresh(ctx, input, true).await?;
@@ -650,9 +583,9 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 let _ = app.log("", &message).await;
                 ctx.show_error("", message.clone());
             } else {
-                ctx.update(|ui| ui.global::<App>().set_error("".into()));
+                ctx.update(|app| app.error.clear());
             }
-            ctx.update(move |ui| ui.global::<App>().set_status(message.into()));
+            ctx.update(move |app| app.status = message);
         }
         "open"
             if input.argument == "version"
@@ -666,7 +599,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             } else {
                 catalog.knowledge_path(&input.knowledge_id)?
             };
-            crate::open_path(path)?;
+            open_path(path)?;
         }
         _ => return Ok(false),
     }
@@ -754,52 +687,46 @@ async fn refresh(ctx: &Context, input: &UiInput, force: bool) -> Result<(), Core
             .collect();
         session.engine_selection.clone()
     };
-    ctx.update(move |ui| {
+    ctx.update(move |app| {
         if LIST_GENERATION.load(Ordering::Relaxed) != generation
             || root_generation.load(Ordering::Relaxed) != epoch
         {
             return;
         }
-        let app = ui.global::<App>();
-        app.set_engines(ModelRc::new(VecModel::from(
-            page.families
-                .iter()
-                .map(|family| EngineRow {
-                    id: family.family.adapter_id().into(),
-                    name: family.family.name.clone().into(),
-                    enabled: family.enabled,
-                    selected: selection.contains(&family.family.adapter_id()),
-                    detail: format!(
-                        "{} · {} 个版本 · {} 个兼容游戏",
-                        if family.enabled {
-                            LABEL_ENABLED
-                        } else {
-                            LABEL_DISABLED
-                        },
-                        family.versions.len(),
-                        family.games.len()
-                    )
-                    .into(),
-                })
-                .collect::<Vec<_>>(),
-        )));
-        app.set_catalog_total(page.total.min(i32::MAX as usize) as i32);
-        if app.get_catalog_offset() != page.offset as i32 {
+        app.engines = page
+            .families
+            .iter()
+            .map(|family| EngineRow {
+                id: family.family.adapter_id(),
+                name: family.family.name.clone(),
+                enabled: family.enabled,
+                selected: selection.contains(&family.family.adapter_id()),
+                detail: format!(
+                    "{} · {} 个版本 · {} 个兼容游戏",
+                    if family.enabled {
+                        LABEL_ENABLED
+                    } else {
+                        LABEL_DISABLED
+                    },
+                    family.versions.len(),
+                    family.games.len()
+                ),
+            })
+            .collect();
+        app.catalog_total = page.total.min(i32::MAX as usize) as i32;
+        if app.catalog_offset != page.offset as i32 {
             app.set_catalog_scroll_y(0.0);
         }
-        app.set_catalog_offset(page.offset.min(i32::MAX as usize) as i32);
+        app.catalog_offset = page.offset.min(i32::MAX as usize) as i32;
         if !page.diagnostics.is_empty() {
-            app.set_status(
-                format!(
-                    "{} 项记录未能完整读取。\n{}",
-                    page.diagnostics.len(),
-                    page.diagnostics
-                        .into_iter()
-                        .take(MAX_STATUS_DIAGNOSTICS)
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                )
-                .into(),
+            app.status = format!(
+                "{} 项记录未能完整读取。\n{}",
+                page.diagnostics.len(),
+                page.diagnostics
+                    .into_iter()
+                    .take(MAX_STATUS_DIAGNOSTICS)
+                    .collect::<Vec<_>>()
+                    .join("\n")
             );
         }
     });
@@ -811,121 +738,106 @@ async fn show_family(ctx: &Context, id: &str, query: &str) -> Result<(), CoreErr
     let id = id.to_owned();
     let query = query.to_owned();
     let family = tokio::task::spawn_blocking(move || catalog.family(&id)).await??;
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if !app.get_engine_id().is_empty()
-            && app.get_engine_id().as_str() != family.family.adapter_id()
-        {
+    ctx.update(move |app| {
+        if !app.engine_id.is_empty() && app.engine_id != family.family.adapter_id() {
             return;
         }
-        apply_family(&app, &family, &query);
+        apply_family(app, &family, &query);
     });
     Ok(())
 }
 
-fn apply_family(app: &App<'_>, family: &EngineLibraryFamily, query: &str) {
-    app.set_engine_id(family.family.adapter_id().into());
-    app.set_engine_name(family.family.name.clone().into());
-    app.set_engine_enabled(family.enabled);
-    app.set_engine_deletable(
-        !family
-            .versions
-            .iter()
-            .any(|v| v.source == EngineLibrarySource::BuiltIn),
-    );
-    app.set_engine_summary(family_text(family).into());
-    app.set_versions(ModelRc::new(VecModel::from(
-        family
-            .versions
-            .iter()
-            .map(|version| NamedRow {
-                id: version.version.clone().into(),
-                name: version.version.clone().into(),
-                enabled: version.enabled,
-                detail: format!(
-                    "{} · {} · {}{}",
-                    source_name(version.source),
-                    version.lifecycle.status_label(),
-                    if version.exists {
-                        "文件已登记"
-                    } else {
-                        "仅有历史记录"
-                    },
-                    version
-                        .published_at
-                        .as_ref()
-                        .map(|date| format!(" · {}", crate::time_ui::local_timestamp(date)))
-                        .unwrap_or_default()
-                )
-                .into(),
-            })
-            .collect::<Vec<_>>(),
-    )));
-    app.set_games(game_rows(&family.games, query));
-    app.set_knowledge(ModelRc::new(VecModel::from(
-        family
-            .knowledge
-            .iter()
-            .map(|entry| NamedRow {
-                id: entry.id.clone().into(),
-                name: entry.summary.clone().into(),
-                    detail: format!(
-                        "{} · {} 个工具",
-                        if entry.enabled {
-                            LABEL_ENABLED
-                        } else {
-                            LABEL_DISABLED
-                        },
-                        entry.tool_count
-                    )
-                .into(),
-                enabled: entry.enabled,
-            })
-            .collect::<Vec<_>>(),
-    )));
-    app.set_version_id("".into());
-    app.set_version_detail("选择版本以检查文件和查看可用操作。".into());
+fn apply_family(app: &mut AppState, family: &EngineLibraryFamily, query: &str) {
+    app.engine_id = family.family.adapter_id();
+    app.engine_name = family.family.name.clone();
+    app.engine_enabled = family.enabled;
+    app.engine_deletable = !family
+        .versions
+        .iter()
+        .any(|v| v.source == EngineLibrarySource::BuiltIn);
+    app.engine_summary = family_text(family);
+    app.versions = family
+        .versions
+        .iter()
+        .map(|version| NamedRow {
+            id: version.version.clone(),
+            name: version.version.clone(),
+            enabled: version.enabled,
+            detail: format!(
+                "{} · {} · {}{}",
+                source_name(version.source),
+                version.lifecycle.status_label(),
+                if version.exists {
+                    "文件已登记"
+                } else {
+                    "仅有历史记录"
+                },
+                version
+                    .published_at
+                    .as_ref()
+                    .map(|date| format!(" · {}", crate::time_ui::local_timestamp(date)))
+                    .unwrap_or_default()
+            ),
+        })
+        .collect();
+    app.games = game_rows(&family.games, query);
+    app.knowledge = family
+        .knowledge
+        .iter()
+        .map(|entry| NamedRow {
+            id: entry.id.clone(),
+            name: entry.summary.clone(),
+            detail: format!(
+                "{} · {} 个工具",
+                if entry.enabled {
+                    LABEL_ENABLED
+                } else {
+                    LABEL_DISABLED
+                },
+                entry.tool_count
+            ),
+            enabled: entry.enabled,
+        })
+        .collect();
+    app.version_id.clear();
+    app.version_detail = "选择版本以检查文件和查看可用操作。".into();
 }
 
-fn game_rows(games: &[GameCompatibility], query: &str) -> ModelRc<NamedRow> {
+fn game_rows(games: &[GameCompatibility], query: &str) -> Vec<NamedRow> {
     let query = query.trim().to_lowercase();
-    ModelRc::new(VecModel::from(
-        games
-            .iter()
-            .filter(|game| {
-                query.is_empty()
-                    || format!("{}\n{}\n{}", game.title, game.variant, game.adapter_version)
-                        .to_lowercase()
-                        .contains(&query)
-            })
-            .map(|game| NamedRow {
-                id: game.game_id.clone().into(),
-                name: game.title.clone().into(),
-                enabled: true,
-                detail: format!(
-                    "{} · {}\n结构：{} · 实机：{}",
-                    game.variant, game.adapter_version, game.structure_status, game.runtime_status
-                )
-                .into(),
-            })
-            .collect::<Vec<_>>(),
-    ))
+    games
+        .iter()
+        .filter(|game| {
+            query.is_empty()
+                || format!("{}\n{}\n{}", game.title, game.variant, game.adapter_version)
+                    .to_lowercase()
+                    .contains(&query)
+        })
+        .map(|game| NamedRow {
+            id: game.game_id.clone(),
+            name: game.title.clone(),
+            enabled: true,
+            detail: format!(
+                "{} · {}\n结构：{} · 实机：{}",
+                game.variant, game.adapter_version, game.structure_status, game.runtime_status
+            ),
+        })
+        .collect()
 }
 
-fn clear_family(ui: MainWindow) {
-    let app = ui.global::<App>();
-    app.set_engine_id("".into());
-    app.set_engine_name("".into());
-    app.set_engine_deletable(false);
-    app.set_engine_summary("".into());
-    app.set_version_id("".into());
-    app.set_version_detail("".into());
-    app.set_knowledge_id("".into());
-    app.set_knowledge_content("".into());
-    app.set_knowledge_origins(ModelRc::default());
-    app.set_versions(ModelRc::new(VecModel::default()));
-    app.set_games(ModelRc::new(VecModel::default()));
-    app.set_knowledge(ModelRc::new(VecModel::default()));
+fn clear_family(app: &mut AppState) {
+    app.engine_id.clear();
+    app.engine_name.clear();
+    app.engine_deletable = false;
+    app.engine_summary.clear();
+    app.version_id.clear();
+    app.version_detail.clear();
+    app.knowledge_id.clear();
+    app.knowledge_content.clear();
+    app.knowledge_origins.clear();
+    app.versions.clear();
+    app.games.clear();
+    app.knowledge.clear();
 }
 
 fn family_text(family: &EngineLibraryFamily) -> String {
@@ -1051,31 +963,29 @@ async fn load_knowledge(ctx: &Context, id: &str) -> Result<Option<Value>, CoreEr
     Ok(entry)
 }
 
-fn knowledge_origins(entry: &Value, titles: &BTreeMap<String, String>) -> ModelRc<NamedRow> {
-    ModelRc::new(VecModel::from(
-        property(entry, "origins")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(|origin| {
-                let id = property(origin, "gameId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let name = titles
-                    .get(id)
-                    .map(String::as_str)
-                    .or_else(|| property(origin, "title").and_then(Value::as_str))
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(id);
-                NamedRow {
-                    id: id.into(),
-                    name: name.into(),
-                    enabled: !id.is_empty(),
-                    ..Default::default()
-                }
-            })
-            .collect::<Vec<_>>(),
-    ))
+fn knowledge_origins(entry: &Value, titles: &BTreeMap<String, String>) -> Vec<NamedRow> {
+    property(entry, "origins")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|origin| {
+            let id = property(origin, "gameId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let name = titles
+                .get(id)
+                .map(String::as_str)
+                .or_else(|| property(origin, "title").and_then(Value::as_str))
+                .filter(|name| !name.is_empty())
+                .unwrap_or(id);
+            NamedRow {
+                id: id.into(),
+                name: name.into(),
+                enabled: !id.is_empty(),
+                ..Default::default()
+            }
+        })
+        .collect()
 }
 
 fn knowledge_text(entry: &Value) -> String {

@@ -18,13 +18,13 @@ is retained in that Python module and the embedded built-in adapter sources.
 
 Applicable MIT notices follow. The Rust desktop application does not distribute Windows App SDK or a shared .NET runtime. The fixed VNTextPatch tool retains its source notices and the applicable NativeAOT/.NET component licenses.
 
-## Slint and Rust dependencies
+## CPUI and Rust dependencies
 
-The desktop layer uses Slint 1.18.1 under the GPL-3.0-only option of its upstream
-alternative license terms. Slint also offers LicenseRef-Slint-Royalty-free-2.0
-and LicenseRef-Slint-Software-3.0; those alternatives are not selected here.
-See https://slint.dev/license. Rust dependencies retain their respective licenses;
-the dependency versions are recorded in Cargo.lock and each standalone tool's Cargo.lock.
+The desktop application uses `cpui`, `cpui-render` and `cpui-icons` under the
+Apache License 2.0. The renderer derives from Winc. The desktop package includes
+the [license](third_party/cpui/LICENSE) and [notice](third_party/cpui/NOTICE).
+Rust dependencies retain their respective licenses. The workspace and standalone
+tools record dependency versions in their respective Cargo.lock files.
 
 The standalone Linux and macOS glyph rasterizer includes FreeType 2.13.2 and
 libpng 1.6.44. Portions of this software are copyright © 1996–2023 The
@@ -32,34 +32,6 @@ FreeType Project (www.freetype.org). All rights reserved. The applicable
 FreeType License, driver notices, libpng and zlib notices and Rust binding
 licenses accompany the executable in `glyphs/GlyphRasterizer-LICENSES.txt`.
 [Font library notices](third_party/glyph-rasterizer/GlyphRasterizer-LICENSES.txt)
-
-### FemtoVG and wgpu
-
-The macOS desktop build uses FemtoVG and wgpu for GPU rendering.
-
-MIT License
-
-Copyright 2021 Developers of the femtovg project
-
-Copyright (c) 2025 The gfx-rs developers
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ## KiriKiri 2 addFont
 

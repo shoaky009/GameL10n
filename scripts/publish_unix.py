@@ -61,7 +61,8 @@ def install_resources(dest, include_windows_payloads=False):
     for path in (ROOT / "adapters").rglob("*"):
         if path.is_file() and path.suffix in (".py", ".txt"):
             copy_file(path, dest / path.relative_to(ROOT))
-    for name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "DISCLAIMER.md"):
+    for name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "DISCLAIMER.md",
+                 "third_party/cpui/LICENSE", "third_party/cpui/NOTICE"):
         copy_file(ROOT / name, dest / name)
 
 

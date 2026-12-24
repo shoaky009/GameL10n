@@ -1,4 +1,4 @@
-//! Global Engine Library view mirroring `crates/desktop/ui/catalog.slint`.
+//! Global engine library and engine details.
 
 use cpui::Ui;
 

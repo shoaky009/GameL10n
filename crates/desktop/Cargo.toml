@@ -9,15 +9,15 @@ publish.workspace = true
 
 [dependencies]
 gamel10n-core.workspace = true
-slint = { workspace = true, features = ["unstable-winit-030"] }
+gamel10n-translation.workspace = true
+gamel10n-engines.workspace = true
+cpui = { version = "0.4.3", features = ["png"] }
 tokio.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono = "0.4"
 regex = "1"
-gamel10n-translation.workspace = true
-gamel10n-engines.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
@@ -25,23 +25,16 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "t
 [target.'cfg(target_os = "windows")'.dependencies]
 rfd = { version = "0.15", default-features = false }
 winsafe = { version = "0.0.29", features = ["user"] }
-# Match Slint exactly: window restoration needs renderer damage invalidation.
-i-slint-core = { version = "=1.18.1", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The mixed file and folder picker requires rfd 0.17 on macOS.
 rfd = { version = "0.17.2", default-features = false }
-slint = { workspace = true, features = ["renderer-femtovg-wgpu", "unstable-wgpu-30"] }
-# Match Slint exactly for Metal selection and its software fallback.
-i-slint-backend-winit = { version = "=1.18.1", default-features = false }
-i-slint-core = { version = "=1.18.1", default-features = false }
 
 [build-dependencies]
-slint-build.workspace = true
 winresource = "0.1"
 
 [dev-dependencies]
-i-slint-backend-testing = "=1.18.1"
+cpui-test = "0.4.3"
 tempfile.workspace = true
 
 [lints]

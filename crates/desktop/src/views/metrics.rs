@@ -1,4 +1,4 @@
-//! Consumption metrics page mirroring `crates/desktop/ui/metrics.slint`.
+//! API usage metrics and filters.
 
 use cpui::{Color, Rect, Sizing, Ui};
 

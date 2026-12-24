@@ -3,7 +3,6 @@ import argparse
 import os
 from pathlib import Path
 import plistlib
-import re
 import subprocess
 import sys
 import tempfile
@@ -20,20 +19,11 @@ def check_macos_icon(binary, folder):
                     "-o", folder / "GameL10n.iconset"], check=True)
 
 
-def wait_for_rendering(app, log, mode):
-    expected = {"software"}
-    if sys.platform == "darwin" and mode == "default":
-        expected.add("FemtoVG renderer with WGPU backend")
-
+def wait_for_rendering(app, log):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline and app.poll() is None:
         output = log.read_text(encoding="utf-8", errors="replace")
-        # Count frames from the final renderer if startup retried with another backend.
-        _, marker, rendered = output.rpartition("Backend: ")
-        if marker and re.search(r"average frames per second: [1-9][0-9]*", rendered):
-            backend = rendered.splitlines()[0].strip()
-            if backend not in expected:
-                raise RuntimeError(f"Expected renderer {sorted(expected)}, got {backend}")
+        if "cpui: frame drawn=true" in output and "cpui: window shown" in output:
             return
         time.sleep(0.25)
     raise RuntimeError(f"GameL10n rendered no frames, process status {app.poll()}")
@@ -42,19 +32,15 @@ def wait_for_rendering(app, log, mode):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("application", type=Path)
-    parser.add_argument("--mode", choices=("default", "software"), default="default",
-                        help="Check normal startup or explicitly select Slint software rendering.")
     args = parser.parse_args()
     binary = args.application.resolve()
-    environment = os.environ.copy()
-    environment.pop("SLINT_BACKEND", None)
-    environment.pop("WGPU_BACKEND", None)
-    environment.pop("GAMEL10N_RETRY_RENDERER", None)
-    environment.pop("SLINT_WGPU_CPU", None)
-    environment["SLINT_DEBUG_PERFORMANCE"] = "refresh_full_speed,console"
-    if args.mode == "software":
-        environment["SLINT_BACKEND"] = "winit-software"
     with tempfile.TemporaryDirectory() as folder:
+        environment = os.environ.copy()
+        environment["CPUI_TRACE"] = "1"
+        if sys.platform == "win32":
+            environment["LOCALAPPDATA"] = folder
+        elif sys.platform == "linux":
+            environment["XDG_DATA_HOME"] = folder
         if sys.platform == "darwin":
             check_macos_icon(binary, Path(folder))
         log = Path(folder) / "renderer.log"
@@ -109,7 +95,7 @@ exit(1)
                     time.sleep(0.5)
                 else:
                     raise RuntimeError(f"Missing GameL10n window, process status {app.poll()}")
-            wait_for_rendering(app, log, args.mode)
+            wait_for_rendering(app, log)
         finally:
             app.terminate()
             app.wait(timeout=10)

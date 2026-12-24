@@ -2,9 +2,9 @@
 
 use super::{confirm_game_directory, refresh_patch};
 use crate::{
-    Context, UiInput, settings_ui, show_dialog,
+    app::{Context, UiInput, show_dialog},
+    settings_ui,
     ui_contract::{modal, page},
-    view::App,
 };
 use gamel10n_core::{
     CoreError,
@@ -13,7 +13,6 @@ use gamel10n_core::{
     settings::project_settings_keys,
     task_op,
 };
-use slint::ComponentHandle;
 
 const OBJECTIVE_RECOGNIZE: i32 = 0;
 const OBJECTIVE_REPAIR: i32 = 1;
@@ -54,10 +53,9 @@ pub(super) async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreEr
         };
         let id = input.project_id.clone();
         let context = ctx.clone();
-        ctx.update(move |ui| {
-            let app = ui.global::<App>();
-            if app.get_project_id().as_str() == id && context.is_requested_project(&id) {
-                app.set_modal(modal.into());
+        ctx.update(move |app| {
+            if app.project_id == id && context.is_requested_project(&id) {
+                app.modal = modal.into();
             }
         });
     };
@@ -185,11 +183,10 @@ pub(super) async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreEr
             *ctx.catalog.lock().unwrap_or_else(|e| e.into_inner()) = None;
             refresh_patch(ctx, &input.project_id).await?;
             let id = input.project_id.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_project_id().as_str() == id {
-                    app.set_error("".into());
-                    app.set_status(feedback.message.into());
+            ctx.update(move |app| {
+                if app.project_id == id {
+                    app.error.clear();
+                    app.status = feedback.message;
                 }
             });
             if !feedback.can_repair_current {
@@ -247,29 +244,25 @@ pub(super) async fn show_adaptation_dialog(
     let id = input.project_id.clone();
     let context = ctx.clone();
     let font_reset = crate::font_feedback_ui::reset_session_state(ctx, &id, "");
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if app.get_page() != page::PROJECT
-            || app.get_project_id().as_str() != id
-            || !context.is_requested_project(&id)
-        {
+    ctx.update(move |app| {
+        if app.page != page::PROJECT || app.project_id != id || !context.is_requested_project(&id) {
             return;
         }
-        app.set_force_intelligent(false);
-        app.set_crash_stage(0);
-        app.set_repair_launch_app_label(launch_defaults.app_launch_label.into());
-        app.set_repair_launch_choice(repair_launch_choice_code(launch_defaults.default_choice));
-        app.set_repair_issue(match issue {
+        app.force_intelligent = false;
+        app.crash_stage = 0;
+        app.repair_launch_app_label = launch_defaults.app_launch_label;
+        app.repair_launch_choice = repair_launch_choice_code(launch_defaults.default_choice);
+        app.repair_issue = match issue {
             Some(RepairIssue::Crash) => REPAIR_ISSUE_CRASH,
             Some(RepairIssue::Font) => REPAIR_ISSUE_FONT,
             Some(RepairIssue::PatchNotApplied) => REPAIR_ISSUE_PATCH_NOT_APPLIED,
             _ => REPAIR_ISSUE_OTHER,
-        });
-        crate::font_feedback_ui::apply_reset_view(&app, &font_reset);
-        app.invoke_select_adaptation_objective(goal);
-        app.set_modal_title("识别与适配".into());
-        app.set_modal_message("".into());
-        app.set_modal(modal::ADAPT.into());
+        };
+        crate::font_feedback_ui::apply_reset_view(app, &font_reset);
+        app.select_adaptation_objective(goal);
+        app.modal_title = "识别与适配".into();
+        app.modal_message.clear();
+        app.modal = modal::ADAPT.into();
     });
     if goal == OBJECTIVE_REPAIR && issue == Some(RepairIssue::Font) {
         crate::font_feedback_ui::load_samples(
@@ -302,10 +295,9 @@ pub(super) async fn review_engine(ctx: &Context, input: &UiInput) -> Result<(), 
         }) {
             let _ = host.log_error(&input.project_id, &error).await;
             let id = input.project_id.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_project_id().as_str() == id && !app.get_review_running() {
-                    app.set_review_message(message.into());
+            ctx.update(move |app| {
+                if app.project_id == id && !app.review_running {
+                    app.review_message = message;
                 }
             });
         }
@@ -332,7 +324,7 @@ pub(super) async fn record_runtime_feedback(
         .unwrap_or_else(|error| error.into_inner()) = None;
     refresh_patch(ctx, &input.project_id).await?;
     let message = feedback.message;
-    ctx.update(move |ui| ui.global::<App>().set_status(message.into()));
+    ctx.update(move |app| app.status = message);
     if input.argument == TEST_STATUS_PASSED {
         let project = host.open_project(&input.project_id).await?;
         let cleared = project
@@ -400,28 +392,24 @@ pub(super) async fn show_patch_repair_dialog(
     let id = input.project_id.clone();
     let context = ctx.clone();
     let font_reset = crate::font_feedback_ui::reset_session_state(ctx, &id, &initial_patch);
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if app.get_page() != page::PROJECT
-            || app.get_project_id().as_str() != id
-            || !context.is_requested_project(&id)
-        {
+    ctx.update(move |app| {
+        if app.page != page::PROJECT || app.project_id != id || !context.is_requested_project(&id) {
             return;
         }
-        app.invoke_select_adaptation_objective(OBJECTIVE_REPAIR);
-        app.set_feedback_installed_path(installed_path.into());
-        app.set_feedback_built_path(built.into());
-        app.set_feedback_build_choice(0);
-        app.set_repair_issue(REPAIR_ISSUE_OTHER);
-        app.set_crash_stage(0);
-        app.set_repair_launch_app_label(launch_defaults.app_launch_label.into());
-        app.set_repair_launch_choice(repair_launch_choice_code(launch_defaults.default_choice));
-        crate::font_feedback_ui::apply_reset_view(&app, &font_reset);
-        app.set_instruction(notes.into());
-        app.set_error("".into());
-        app.set_modal_title("反馈补丁问题".into());
-        app.set_modal_message("".into());
-        app.set_modal(modal::PATCH_REPAIR.into());
+        app.select_adaptation_objective(OBJECTIVE_REPAIR);
+        app.feedback_installed_path = installed_path;
+        app.feedback_built_path = built;
+        app.feedback_build_choice = 0;
+        app.repair_issue = REPAIR_ISSUE_OTHER;
+        app.crash_stage = 0;
+        app.repair_launch_app_label = launch_defaults.app_launch_label;
+        app.repair_launch_choice = repair_launch_choice_code(launch_defaults.default_choice);
+        crate::font_feedback_ui::apply_reset_view(app, &font_reset);
+        app.instruction = notes;
+        app.error.clear();
+        app.modal_title = "反馈补丁问题".into();
+        app.modal_message.clear();
+        app.modal = modal::PATCH_REPAIR.into();
     });
     Ok(())
 }

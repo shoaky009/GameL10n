@@ -26,7 +26,7 @@ Linux 和 macOS 可从仓库根目录生成当前架构的桌面归档。
 ./scripts/prepare-tools.ps1
 ```
 
-开发工具保存在 `target/runtime/`，发布后位于程序目录的 `tools/`。找不到 .NET SDK 时可通过 `-Dotnet` 指定 `dotnet.exe`。已有固定版本的本地 Python 归档可传给 `prepare-python.ps1 -ArchivePath`。[工具准备脚本](../scripts/prepare-tools.ps1)
+开发工具保存在 `target/runtime/`，发布后位于程序目录的 `tools/`。准备好工具后，在仓库根目录运行 `cargo run --locked -p gamel10n-desktop` 即可启动桌面端。找不到 .NET SDK 时可通过 `-Dotnet` 指定 `dotnet.exe`。已有固定版本的本地 Python 归档可传给 `prepare-python.ps1 -ArchivePath`。[工具准备脚本](../scripts/prepare-tools.ps1)
 
 ### Linux 和 macOS 宿主组件
 

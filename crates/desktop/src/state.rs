@@ -1,4 +1,4 @@
-//! Central application UI state and data models mirroring `crates/desktop/ui/state.slint`.
+//! Application state and data models shared by the desktop controllers and views.
 
 use std::collections::VecDeque;
 
@@ -258,7 +258,7 @@ pub struct MetricTick {
     pub fraction: f32,
 }
 
-/// Complete reactive UI state matching Slint's `export global App`.
+/// State read by views and updated on the UI thread.
 #[derive(Clone, Debug)]
 pub struct AppState {
     // Metrics

@@ -1,7 +1,7 @@
 use crate::{
-    Context, UiInput, show_dialog,
+    app::{Context, UiInput, show_dialog},
+    state::{AppState, NamedRow},
     ui_contract::{NO_SELECTION, modal, page},
-    view::{App, NamedRow},
 };
 use gamel10n_core::{
     CoreError,
@@ -16,7 +16,6 @@ use gamel10n_translation::{
     execution::TranslationOptions, provider::ConnectionTestKind, storage::DEFAULT_TARGET_LANGUAGE,
 };
 use serde_json::{Value, json};
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 const PROTOCOL_INDEX_CHAT_COMPLETIONS: i32 = 0;
 const PROTOCOL_INDEX_RESPONSES: i32 = 1;
@@ -28,7 +27,7 @@ const MS_PER_SECOND: f64 = 1000.0;
 pub struct PendingApiTest(Context);
 
 impl PendingApiTest {
-    pub fn start(ctx: &Context, ui: &crate::view::MainWindow) -> Option<Self> {
+    pub fn start(ctx: &Context, app: &mut AppState) -> Option<Self> {
         let mut session = ctx
             .session
             .lock()
@@ -37,10 +36,9 @@ impl PendingApiTest {
             return None;
         }
         session.api_test = Some(gamel10n_core::CancellationToken::new());
-        let app = ui.global::<App>();
-        app.set_api_testing(true);
-        app.set_api_test_result("".into());
-        app.set_api_test_failed(false);
+        app.api_testing = true;
+        app.api_test_result.clear();
+        app.api_test_failed = false;
         Some(Self(ctx.clone()))
     }
 }
@@ -48,12 +46,12 @@ impl PendingApiTest {
 impl Drop for PendingApiTest {
     fn drop(&mut self) {
         let session = self.0.session.clone();
-        let _ = self.0.window.upgrade_in_event_loop(move |ui| {
+        self.0.bridge.post(move |app| {
             session
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .api_test = None;
-            ui.global::<App>().set_api_testing(false);
+            app.api_testing = false;
         });
     }
 }
@@ -158,34 +156,33 @@ fn api_key_update(profile: &ApiProfile, input: &UiInput) -> Result<Option<String
     Ok(Some(key.to_owned()))
 }
 
-fn draft_matches(ui: &crate::view::MainWindow, input: &UiInput) -> bool {
-    let app = ui.global::<App>();
-    app.get_api_id().as_str() == input.api_id
-        && app.get_api_name().as_str() == input.api_name
-        && app.get_api_endpoint().as_str() == input.api_endpoint
-        && app.get_api_model().as_str() == input.api_model
-        && app.get_api_key().as_str() == input.api_key
-        && app.get_api_key_edited() == input.api_key_edited
-        && app.get_api_protocol() == input.api_protocol
-        && app.get_api_format() == input.api_format
-        && app.get_api_reasoning() == input.api_reasoning
-        && app.get_api_reasoning_custom().as_str() == input.api_reasoning_custom
-        && app.get_api_output_tokens().as_str() == input.api_output_tokens
-        && app.get_api_concurrency() == input.api_concurrency
+fn draft_matches(app: &AppState, input: &UiInput) -> bool {
+    app.api_id == input.api_id
+        && app.api_name == input.api_name
+        && app.api_endpoint == input.api_endpoint
+        && app.api_model == input.api_model
+        && app.api_key == input.api_key
+        && app.api_key_edited == input.api_key_edited
+        && app.api_protocol == input.api_protocol
+        && app.api_format == input.api_format
+        && app.api_reasoning == input.api_reasoning
+        && app.api_reasoning_custom == input.api_reasoning_custom
+        && app.api_output_tokens == input.api_output_tokens
+        && app.api_concurrency == input.api_concurrency
 }
 
 pub struct SettingsSnapshot {
     epoch: u64,
     project_id: Option<String>,
     apis: Vec<NamedRow>,
-    names: Vec<slint::SharedString>,
-    repair_names: Vec<slint::SharedString>,
+    names: Vec<String>,
+    repair_names: Vec<String>,
     chain: Vec<NamedRow>,
     primary_count: usize,
     primary_concurrency: usize,
     inherited: bool,
     available_apis: Vec<NamedRow>,
-    available_names: Vec<slint::SharedString>,
+    available_names: Vec<String>,
     analysis_index: i32,
     repair_index: i32,
     api_summary: Option<String>,
@@ -255,8 +252,8 @@ pub fn build_snapshot(
         .profiles
         .iter()
         .map(|p| NamedRow {
-            id: p.id.clone().into(),
-            name: p.name.clone().into(),
+            id: p.id.clone(),
+            name: p.name.clone(),
             detail: format!(
                 "{} · {}{}{}",
                 p.protocol,
@@ -270,16 +267,11 @@ pub fn build_snapshot(
                     Some(limit) if limit > 1 => format!(" · 并行 {limit}"),
                     _ => String::new(),
                 }
-            )
-            .into(),
+            ),
             enabled: true,
         })
         .collect::<Vec<_>>();
-    let names: Vec<slint::SharedString> = config
-        .profiles
-        .iter()
-        .map(|p| p.name.clone().into())
-        .collect::<Vec<_>>();
+    let names: Vec<String> = config.profiles.iter().map(|p| p.name.clone()).collect();
     let mut repair_names = names.clone();
     repair_names.insert(
         0,
@@ -292,7 +284,7 @@ pub fn build_snapshot(
     );
     let available_apis: Vec<_> = apis
         .iter()
-        .filter(|row| !ids.iter().any(|id| id == row.id.as_str()))
+        .filter(|row| !ids.iter().any(|id| id == &row.id))
         .cloned()
         .collect();
     let available_names: Vec<_> = available_apis.iter().map(|row| row.name.clone()).collect();
@@ -346,73 +338,75 @@ pub fn build_snapshot(
     }
 }
 
-pub fn apply(ctx: &Context, a: &App<'_>, snapshot: SettingsSnapshot) {
+pub fn apply(ctx: &Context, a: &mut AppState, snapshot: SettingsSnapshot) {
     if ctx
         .root_generation
         .load(std::sync::atomic::Ordering::Relaxed)
         != snapshot.epoch
-        || a.get_settings_project_id().as_str() != snapshot.project_id.as_deref().unwrap_or("")
+        || a.settings_project_id() != snapshot.project_id.as_deref().unwrap_or("")
     {
         return;
     }
-    a.set_loaded_settings_project_id(a.get_settings_project_id());
-    a.set_settings_loaded(true);
-    a.set_apis(ModelRc::new(VecModel::from(snapshot.apis)));
-    a.set_api_names(ModelRc::new(VecModel::from(snapshot.names)));
-    a.set_repair_api_names(ModelRc::new(VecModel::from(snapshot.repair_names)));
-    let previous_index = a.get_chain_index().max(0) as usize;
-    let previous_primary = a.get_primary_chain();
-    let previous_fallback = a.get_fallback_chain();
-    let selected_api = if previous_index < previous_primary.row_count() {
-        previous_primary.row_data(previous_index)
+    a.loaded_settings_project_id = a.settings_project_id().to_owned();
+    a.settings_loaded = true;
+    a.apis = snapshot.apis;
+    a.api_names = snapshot.names;
+    a.repair_api_names = snapshot.repair_names;
+    let previous_index = a.chain_index.max(0) as usize;
+    let selected_api_id = if previous_index < a.primary_chain.len() {
+        a.primary_chain
+            .get(previous_index)
+            .map(|row| row.id.clone())
     } else {
-        previous_fallback.row_data(previous_index - previous_primary.row_count())
+        a.fallback_chain
+            .get(previous_index - a.primary_chain.len())
+            .map(|row| row.id.clone())
     };
-    let chain_index = selected_api
-        .and_then(|api| snapshot.chain.iter().position(|row| row.id == api.id))
+    let chain_index = selected_api_id
+        .and_then(|id| snapshot.chain.iter().position(|row| row.id == id))
         .unwrap_or(previous_index);
-    a.set_chain_index((chain_index as i32).min(snapshot.chain.len() as i32 - 1));
+    a.chain_index = (chain_index as i32).min(snapshot.chain.len() as i32 - 1);
     let mut primary = snapshot.chain;
     let fallback = primary.split_off(snapshot.primary_count);
-    a.set_primary_chain(ModelRc::new(VecModel::from(primary)));
-    a.set_fallback_chain(ModelRc::new(VecModel::from(fallback)));
-    a.set_primary_concurrency(snapshot.primary_concurrency as i32);
-    a.set_translation_api_inherited(snapshot.inherited);
-    a.set_available_translation_apis(ModelRc::new(VecModel::from(snapshot.available_apis)));
-    a.set_available_translation_api_names(ModelRc::new(VecModel::from(snapshot.available_names)));
-    a.set_analysis_index(snapshot.analysis_index);
-    a.set_loaded_analysis_index(snapshot.analysis_index);
-    a.set_repair_index(snapshot.repair_index);
-    a.set_loaded_repair_index(snapshot.repair_index);
-    if !a.get_busy()
+    a.primary_chain = primary;
+    a.fallback_chain = fallback;
+    a.primary_concurrency = snapshot.primary_concurrency as i32;
+    a.translation_api_inherited = snapshot.inherited;
+    a.available_translation_apis = snapshot.available_apis;
+    a.available_translation_api_names = snapshot.available_names;
+    a.analysis_index = snapshot.analysis_index;
+    a.loaded_analysis_index = snapshot.analysis_index;
+    a.repair_index = snapshot.repair_index;
+    a.loaded_repair_index = snapshot.repair_index;
+    if !a.busy
         && let Some(api_summary) = snapshot.api_summary
     {
-        a.set_task_api_summary(api_summary.into());
+        a.task_api_summary = api_summary;
     }
-    a.set_candidate_api_index(if a.get_available_translation_apis().row_count() == 0 {
+    a.candidate_api_index = if a.available_translation_apis.is_empty() {
         NO_SELECTION
     } else {
         0
-    });
-    a.set_budget(snapshot.budget.into());
-    a.set_loaded_budget(a.get_budget());
-    a.set_concurrency(snapshot.concurrency);
-    a.set_isolation_supported(cfg!(windows));
-    a.set_isolate_llm_execution(snapshot.isolate_llm_execution);
-    let mut methods: Vec<slint::SharedString> = crate::launch_ui::METHODS
+    };
+    a.budget = snapshot.budget;
+    a.loaded_budget.clone_from(&a.budget);
+    a.concurrency = snapshot.concurrency;
+    a.isolation_supported = cfg!(windows);
+    a.isolate_llm_execution = snapshot.isolate_llm_execution;
+    let mut methods: Vec<String> = crate::launch_ui::METHODS
         .iter()
         .map(|m| m.label().into())
         .collect();
-    a.set_launch_methods(ModelRc::new(VecModel::from(methods.clone())));
+    a.launch_methods = methods.clone();
     methods.insert(0, "跟随全局设置".into());
-    a.set_project_launch_methods(ModelRc::new(VecModel::from(methods)));
-    a.set_default_launch_method(snapshot.default_launch_method);
-    a.set_locale_emulator_path(snapshot.locale_emulator_path.into());
-    a.set_language(snapshot.language.into());
-    a.set_style(snapshot.style.into());
+    a.project_launch_methods = methods;
+    a.default_launch_method = snapshot.default_launch_method;
+    a.locale_emulator_path = snapshot.locale_emulator_path;
+    a.language = snapshot.language;
+    a.style = snapshot.style;
     crate::terminology_ui::load_terminology(a, &snapshot.terminology, snapshot.terminology_count);
-    a.set_has_json_batch_api(snapshot.has_json_batch_api);
-    a.set_batch_size(snapshot.batch_size);
+    a.has_json_batch_api = snapshot.has_json_batch_api;
+    a.batch_size = snapshot.batch_size;
 }
 
 pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), CoreError> {
@@ -439,9 +433,8 @@ pub async fn refresh(ctx: &Context, project_id: Option<&str>) -> Result<(), Core
         api_summary,
     );
     let ctx_apply = ctx.clone();
-    ctx.update(move |ui| {
-        let a = ui.global::<App>();
-        apply(&ctx_apply, &a, snapshot);
+    ctx.update(move |a| {
+        apply(&ctx_apply, a, snapshot);
     });
     Ok(())
 }
@@ -527,7 +520,7 @@ fn chain_rows(settings: &GlobalSettings, ids: &[String]) -> Vec<NamedRow> {
                 .iter()
                 .find(|p| p.id == *id);
             NamedRow {
-                id: id.clone().into(),
+                id: id.clone(),
                 name: profile
                     .map(|p| p.name.as_str())
                     .unwrap_or("已删除的 API，请重新选择")
@@ -537,8 +530,7 @@ fn chain_rows(settings: &GlobalSettings, ids: &[String]) -> Vec<NamedRow> {
                         Ok(limit) => format!("{} · 并发上限 {}", p.model, limit),
                         Err(_) => format!("{} · 并发配置无效", p.model),
                     })
-                    .unwrap_or_default()
-                    .into(),
+                    .unwrap_or_default(),
                 enabled: profile.is_some(),
             }
         })
@@ -677,40 +669,37 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 Err(error) => (true, format!("{label}\n{error}")),
             };
             let input = input.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
+            ctx.update(move |app| {
                 if input.api_test_draft {
-                    if app.get_modal() != modal::API || !draft_matches(&ui, &input) {
+                    if app.modal != modal::API || !draft_matches(app, &input) {
                         return;
                     }
-                } else if app.get_page() != page::APIS || app.get_api_id().as_str() != input.api_id
-                {
+                } else if app.page != page::APIS || app.api_id != input.api_id {
                     return;
                 }
-                app.set_api_test_failed(failed);
-                app.set_api_test_result(message.into());
+                app.api_test_failed = failed;
+                app.api_test_result = message;
             });
         }
         "api-add" => {
-            ctx.update(|ui| {
-                let a = ui.global::<App>();
-                a.set_api_id("".into());
-                a.set_api_copying(false);
-                a.set_api_test_result("".into());
-                a.set_api_name("".into());
-                a.set_api_endpoint("".into());
-                a.set_api_model("".into());
-                a.set_api_key("".into());
-                a.set_api_key_edited(false);
-                a.set_api_protocol(PROTOCOL_INDEX_CHAT_COMPLETIONS);
-                a.set_api_format(FORMAT_INDEX_JSON_BATCH);
-                a.set_api_reasoning(REASONING_INDEX_DEFAULT);
-                a.set_api_reasoning_custom("".into());
-                a.set_api_output_tokens("".into());
-                a.set_api_concurrency(ApiProfile::DEFAULT_MAX_CONCURRENCY as i32);
-                a.set_api_remember_key(true);
-                a.set_error("".into());
-                a.set_modal(modal::API.into());
+            ctx.update(|a| {
+                a.api_id.clear();
+                a.api_copying = false;
+                a.api_test_result.clear();
+                a.api_name.clear();
+                a.api_endpoint.clear();
+                a.api_model.clear();
+                a.api_key.clear();
+                a.api_key_edited = false;
+                a.api_protocol = PROTOCOL_INDEX_CHAT_COMPLETIONS;
+                a.api_format = FORMAT_INDEX_JSON_BATCH;
+                a.api_reasoning = REASONING_INDEX_DEFAULT;
+                a.api_reasoning_custom.clear();
+                a.api_output_tokens.clear();
+                a.api_concurrency = ApiProfile::DEFAULT_MAX_CONCURRENCY as i32;
+                a.api_remember_key = true;
+                a.error.clear();
+                a.modal = modal::API.into();
             });
         }
         "api-edit" | "api-copy" => {
@@ -726,55 +715,49 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             if copying {
                 p.name = profile_copy_name(&p.name, &profiles);
             }
-            ctx.update(move |ui| {
-                let a = ui.global::<App>();
-                a.set_api_id(p.id.into());
-                a.set_api_copying(copying);
-                a.set_api_test_result("".into());
-                a.set_api_name(p.name.into());
-                a.set_api_endpoint(p.endpoint.into());
-                a.set_api_model(p.model.into());
+            ctx.update(move |a| {
+                a.api_id = p.id;
+                a.api_copying = copying;
+                a.api_test_result.clear();
+                a.api_name = p.name;
+                a.api_endpoint = p.endpoint;
+                a.api_model = p.model;
                 match key {
                     Ok(key) => {
-                        a.set_api_key(key.into());
-                        a.set_error("".into());
+                        a.api_key = key;
+                        a.error.clear();
                     }
                     Err(error) => {
-                        a.set_api_key("".into());
-                        a.set_error(error.to_string().into());
+                        a.api_key.clear();
+                        a.error = error.to_string();
                     }
                 }
-                a.set_api_remember_key(!p.requires_session_key);
-                a.set_api_key_edited(false);
-                a.set_api_protocol(if p.protocol == PROTOCOL_RESPONSES {
+                a.api_remember_key = !p.requires_session_key;
+                a.api_key_edited = false;
+                a.api_protocol = if p.protocol == PROTOCOL_RESPONSES {
                     PROTOCOL_INDEX_RESPONSES
                 } else {
                     PROTOCOL_INDEX_CHAT_COMPLETIONS
-                });
-                a.set_api_format(if p.translation_format == FORMAT_PLAIN_TEXT {
+                };
+                a.api_format = if p.translation_format == FORMAT_PLAIN_TEXT {
                     FORMAT_INDEX_PLAIN_TEXT
                 } else {
                     FORMAT_INDEX_JSON_BATCH
-                });
+                };
                 let effort = p.analysis_reasoning_effort.as_deref().unwrap_or("");
-                a.set_api_reasoning(
-                    REASONING_PRESETS
-                        .iter()
-                        .position(|s| *s == effort)
-                        .unwrap_or(REASONING_PRESETS.len()) as i32,
-                );
-                a.set_api_reasoning_custom(effort.into());
-                a.set_api_output_tokens(
-                    p.analysis_max_output_tokens
-                        .map(|value| value.to_string())
-                        .unwrap_or_default()
-                        .into(),
-                );
-                a.set_api_concurrency(
+                a.api_reasoning = REASONING_PRESETS
+                    .iter()
+                    .position(|s| *s == effort)
+                    .unwrap_or(REASONING_PRESETS.len()) as i32;
+                a.api_reasoning_custom = effort.into();
+                a.api_output_tokens = p
+                    .analysis_max_output_tokens
+                    .map(|value| value.to_string())
+                    .unwrap_or_default();
+                a.api_concurrency =
                     p.max_concurrency
-                        .unwrap_or(ApiProfile::DEFAULT_MAX_CONCURRENCY) as i32,
-                );
-                a.set_modal(modal::API.into());
+                        .unwrap_or(ApiProfile::DEFAULT_MAX_CONCURRENCY) as i32;
+                a.modal = modal::API.into();
             });
         }
         "api-save" => {
@@ -795,17 +778,16 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             let id = match saved {
                 Ok(id) => id,
                 Err(error) => {
-                    ctx.update(|ui| ui.global::<App>().set_modal(modal::API.into()));
+                    ctx.update(|a| a.modal = modal::API.into());
                     return Err(error);
                 }
             };
-            ctx.update(move |ui| {
-                let a = ui.global::<App>();
-                a.set_api_id(id.into());
-                a.set_api_copying(false);
-                a.set_api_key("".into());
-                a.set_api_test_result("".into());
-                a.set_error("".into());
+            ctx.update(move |a| {
+                a.api_id = id;
+                a.api_copying = false;
+                a.api_key.clear();
+                a.api_test_result.clear();
+                a.error.clear();
             });
             refresh(ctx, None).await?;
         }
@@ -817,10 +799,9 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
         ),
         "api-delete" => {
             ctx.app().await.delete_api_profile(&input.api_id).await?;
-            ctx.update(|ui| {
-                let app = ui.global::<App>();
-                app.set_api_id("".into());
-                app.set_api_test_result("".into());
+            ctx.update(|app| {
+                app.api_id.clear();
+                app.api_test_result.clear();
             });
             refresh(ctx, None).await?;
         }
@@ -884,21 +865,18 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             }
             if action != "save-project-settings" {
                 let original = input.clone();
-                ctx.update(move |ui| {
-                    let a = ui.global::<App>();
-                    if a.get_page() != original.page
-                        || a.get_project_id().as_str() != original.project_id
-                    {
+                ctx.update(move |a| {
+                    if a.page != original.page || a.project_id != original.project_id {
                         return;
                     }
-                    a.set_language(original.language.into());
-                    a.set_style(original.style.into());
-                    a.set_terminology(original.terminology.into());
-                    a.set_terminology_edited(original.terminology_edited);
-                    a.set_batch_size(original.batch_size);
+                    a.language = original.language;
+                    a.style = original.style;
+                    a.terminology = original.terminology;
+                    a.terminology_edited = original.terminology_edited;
+                    a.batch_size = original.batch_size;
                     if !edits_budget {
-                        a.set_budget(original.budget.into());
-                        a.set_loaded_budget(original.loaded_budget.into());
+                        a.budget = original.budget;
+                        a.loaded_budget = original.loaded_budget;
                     }
                 });
             }
@@ -911,10 +889,9 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
                 .await
             {
                 let selected = file.path().display().to_string();
-                ctx.update(move |ui| {
-                    let app = ui.global::<App>();
-                    if app.get_page() == page::SETTINGS {
-                        app.set_locale_emulator_path(selected.into());
+                ctx.update(move |app| {
+                    if app.page == page::SETTINGS {
+                        app.locale_emulator_path = selected;
                     }
                 });
             }
@@ -934,7 +911,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             if !input.project_id.is_empty() {
                 crate::launch_ui::refresh(ctx, &input.project_id, false).await?;
             }
-            ctx.update(|ui| ui.global::<App>().set_activity("程序设置已保存。".into()));
+            ctx.update(|app| app.activity = "程序设置已保存。".into());
         }
         _ => return Ok(false),
     }
@@ -1023,21 +1000,19 @@ mod tests {
 
     #[test]
     fn switching_scope_disables_the_previous_settings_form_until_loaded() {
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = crate::view::MainWindow::new().unwrap();
-        let app = ui.global::<App>();
-        app.set_project_id("project".into());
-        app.set_page(page::PROJECT);
-        app.set_loaded_settings_project_id(app.get_settings_project_id());
-        app.set_settings_loaded(true);
-        assert!(app.get_settings_ready());
-        app.set_page(page::APIS);
-        assert!(!app.get_settings_ready());
-        assert_eq!(app.get_settings_project_id(), "");
-        app.set_loaded_settings_project_id(app.get_settings_project_id());
-        assert!(app.get_settings_ready());
-        app.set_page(page::PROJECT);
-        assert!(!app.get_settings_ready());
+        let mut app = AppState::default();
+        app.project_id = "project".into();
+        app.page = page::PROJECT;
+        app.loaded_settings_project_id = app.settings_project_id().to_owned();
+        app.settings_loaded = true;
+        assert!(app.settings_ready());
+        app.page = page::APIS;
+        assert!(!app.settings_ready());
+        assert_eq!(app.settings_project_id(), "");
+        app.loaded_settings_project_id = app.settings_project_id().to_owned();
+        assert!(app.settings_ready());
+        app.page = page::PROJECT;
+        assert!(!app.settings_ready());
     }
 
     #[test]

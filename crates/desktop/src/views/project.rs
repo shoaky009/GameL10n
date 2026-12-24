@@ -1,5 +1,4 @@
-//! Project recognition, patch & verification, and bottom task feedback views
-//! mirroring `crates/desktop/ui/project.slint`.
+//! Project recognition, patch verification, and task feedback.
 
 use cpui::{Color, CursorIcon, Key, Shortcut, Sizing, Ui};
 
@@ -12,7 +11,8 @@ use crate::{
         widgets::{
             ActionBtn, accent_tint, badge, caption, consume_shortcut_over_input, danger_tint,
             help_button, icon_button, icon_for, link_button, report_text, report_text_colored,
-            running_progress_bar, section_heading, select_index_strings, status_dot, warning_tint,
+            running_progress_bar, section_heading, select_index_strings, status_dot, token_caption,
+            warning_tint,
         },
     },
 };
@@ -83,9 +83,7 @@ fn running_task(
                 if !api.is_empty() && provider_progress.is_empty() {
                     caption(ui, &format!("API：{api}"));
                 }
-                if !usage.text.is_empty() {
-                    crate::views::widgets::token_caption(ui, usage);
-                }
+                token_caption(ui, usage);
                 let max_h = if provider_progress.is_empty() {
                     64.0
                 } else {
@@ -472,6 +470,7 @@ fn render_adaptation_resume_bar(ui: &mut Ui<'_>, app: &mut AppState) {
         .gap(8)
         .items_center()
         .bg_muted()
+        .rounded_b_md()
         .children(|ui| {
             if ActionBtn::new("继续智能识别")
                 .icon("play")
@@ -867,13 +866,12 @@ pub fn render_recognition(ui: &mut Ui<'_>, app: &mut AppState) {
             caption(ui, &app.review_message);
         }
 
-        // Status Card + pinned AdaptationResumeBar
+        // The card sizes to its content. Clipping a CPUI column would collapse its auto height.
         ui.column()
             .w_fill()
             .bg_surface()
             .bordered()
             .rounded_md()
-            .overflow_hidden()
             .children(|ui| {
                 ui.row()
                     .w_fill()
@@ -972,9 +970,7 @@ pub fn render_recognition(ui: &mut Ui<'_>, app: &mut AppState) {
                         } else {
                             &app.adaptation_usage
                         };
-                        if !usage.text.is_empty() {
-                            crate::views::widgets::token_caption(ui, usage);
-                        }
+                        token_caption(ui, usage);
                     });
 
                 if show_resume_bar {

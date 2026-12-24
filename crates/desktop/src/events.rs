@@ -6,17 +6,17 @@ use gamel10n_core::{
 };
 use gamel10n_engines::EngineProgress;
 use gamel10n_translation::execution::{TranslationProgress, TranslationProviderProgress};
-use slint::{ComponentHandle, Model};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
-    App, Context,
+    app::Context,
     recognition_ui::{self, PREVIOUS_ADAPTATION_RESULT_TITLE},
+    state::AppState,
     token_ui,
     ui_contract::{page, page_arg, project_tab},
 };
 
-pub(super) async fn connect(ctx: Context) {
+pub(crate) async fn connect(ctx: Context) {
     let app = ctx.app().await;
     let mut events = app.subscribe();
     let epoch = ctx.root_generation.load(Ordering::Relaxed);
@@ -33,10 +33,7 @@ pub(super) async fn connect(ctx: Context) {
             let event = match events.recv().await {
                 Ok(event) => event,
                 Err(RecvError::Lagged(_)) => {
-                    ctx.update(|ui| {
-                        ui.global::<App>()
-                            .invoke_action("refresh-project".into(), "".into())
-                    });
+                    ctx.update(|app| app.invoke_action("refresh-project", ""));
                     continue;
                 }
                 Err(RecvError::Closed) => break,
@@ -52,22 +49,20 @@ pub(super) async fn connect(ctx: Context) {
 fn dispatch(ctx: &Context, event: AppEvent) {
     match event {
         AppEvent::OperationEnded(operation) => {
-            ctx.update(move |ui| notify_task_end(ui.window(), operation));
+            ctx.update(move |app| notify_task_end(app, operation));
         }
         AppEvent::EngineLibraryChanged => {
             *ctx.catalog
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = None;
-            ctx.update(|ui| {
-                let app = ui.global::<App>();
-                if app.get_page() == page::CATALOG {
-                    app.invoke_action("catalog-refresh".into(), "".into());
+            ctx.update(|app| {
+                if app.page == page::CATALOG {
+                    app.invoke_action("catalog-refresh", "");
                 }
             });
         }
-        AppEvent::ProjectsChanged => ctx.update(|ui| {
-            ui.global::<App>()
-                .invoke_action("projects".into(), "".into());
+        AppEvent::ProjectsChanged => ctx.update(|app| {
+            app.invoke_action("projects", "");
         }),
         AppEvent::TaskChanged(state) => {
             let catalog_changed = !state.running
@@ -80,64 +75,51 @@ fn dispatch(ctx: &Context, event: AppEvent) {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = None;
             }
-            ctx.update(move |ui| {
+            ctx.update(move |app| {
                 if !state.running {
-                    notify_task_end(ui.window(), &state.operation);
+                    notify_task_end(app, &state.operation);
                 }
-                update_task(&ui.global::<App>(), state, catalog_changed);
+                update_task(app, state, catalog_changed);
             });
         }
-        AppEvent::ReviewChanged { project_id, state } => ctx.update(move |ui| {
-            let app = ui.global::<App>();
-            let projects = app.get_projects();
-            if let Some((index, mut row)) = projects
-                .iter()
-                .enumerate()
-                .find(|(_, row)| row.id.as_str() == project_id)
+        AppEvent::ReviewChanged { project_id, state } => ctx.update(move |app| {
+            if let Some(row) = app.projects.iter_mut().find(|row| row.id == project_id)
                 && row.review_running != state.running
             {
                 row.review_running = state.running;
-                projects.set_row_data(index, row);
-                app.invoke_action("projects".into(), "".into());
+                app.invoke_action("projects", "");
             }
-            if app.get_project_id().as_str() == project_id {
-                update_review(&app, &state);
+            if app.project_id == project_id {
+                update_review(app, &state);
             }
         }),
-        AppEvent::TerminologyChanged { project_id, state } => ctx.update(move |ui| {
-            let app = ui.global::<App>();
+        AppEvent::TerminologyChanged { project_id, state } => ctx.update(move |app| {
             let running = state.as_ref().is_some_and(|s| s.running);
             let ready = state
                 .as_ref()
                 .is_some_and(|s| s.pending_candidate_count() > 0);
-            let projects = app.get_projects();
-            if let Some((index, mut row)) = projects
-                .iter()
-                .enumerate()
-                .find(|(_, row)| row.id.as_str() == project_id)
+            if let Some(row) = app.projects.iter_mut().find(|row| row.id == project_id)
                 && (row.terminology_running != running || row.terminology_ready != ready)
             {
                 row.terminology_running = running;
                 row.terminology_ready = ready;
-                projects.set_row_data(index, row);
-                app.invoke_action("projects".into(), "".into());
+                app.invoke_action("projects", "");
             }
-            if app.get_project_id().as_str() == project_id {
-                crate::terminology_ui::apply_state(&app, state.as_ref());
+            if app.project_id == project_id {
+                crate::terminology_ui::apply_state(app, state.as_ref());
             }
         }),
         AppEvent::PreviewChanged { project_id } => {
             let session = ctx.session.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
+            ctx.update(move |app| {
                 session
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .text_selection
                     .remove(&project_id);
-                app.invoke_action("projects".into(), "".into());
-                if app.get_project_id().as_str() == project_id {
-                    app.invoke_action("refresh-project".into(), "".into());
+                app.invoke_action("projects", "");
+                if app.project_id == project_id {
+                    app.invoke_action("refresh-project", "");
                 }
             });
         }
@@ -145,42 +127,38 @@ fn dispatch(ctx: &Context, event: AppEvent) {
             project_id,
             progress,
             parallel,
-        } => ctx.update(move |ui| {
-            let app = ui.global::<App>();
-            if app.get_project_id().as_str() == project_id {
-                update_translation(&app, progress, parallel);
+        } => ctx.update(move |app| {
+            if app.project_id == project_id {
+                update_translation(app, progress, parallel);
             }
         }),
         AppEvent::EngineProgress {
             project_id,
             progress,
-        } => ctx.update(move |ui| {
-            let app = ui.global::<App>();
-            if app.get_project_id().as_str() == project_id && app.get_busy() {
-                update_engine_progress(&app, &progress);
+        } => ctx.update(move |app| {
+            if app.project_id == project_id && app.busy {
+                update_engine_progress(app, &progress);
             }
         }),
-        AppEvent::AdaptationApiSelected { project_id, api } => ctx.update(move |ui| {
-            let app = ui.global::<App>();
-            if app.get_project_id().as_str() == project_id && app.get_busy() {
-                recognition_ui::set_adaptation_api(&app, &api);
+        AppEvent::AdaptationApiSelected { project_id, api } => ctx.update(move |app| {
+            if app.project_id == project_id && app.busy {
+                recognition_ui::set_adaptation_api(app, &api);
             }
         }),
-        AppEvent::Log { project_id, line } => ctx.update(move |ui| {
-            let app = ui.global::<App>();
-            if app.get_project_id().as_str() != project_id {
+        AppEvent::Log { project_id, line } => ctx.update(move |app| {
+            if app.project_id != project_id {
                 return;
             }
             if line.starts_with('[') {
-                app.invoke_action("logs".into(), "".into());
+                app.invoke_action("logs", "");
             } else {
-                app.set_error(line.into());
+                app.error = line;
             }
         }),
     }
 }
 
-fn notify_task_end(_window: &slint::Window, operation: &str) {
+fn notify_task_end(app: &mut AppState, operation: &str) {
     if !matches!(
         operation,
         task_op::RECOGNIZE
@@ -194,140 +172,131 @@ fn notify_task_end(_window: &slint::Window, operation: &str) {
         return;
     }
     #[cfg(windows)]
-    if let Some(foreground) = winsafe::HWND::GetForegroundWindow() {
-        // A native file dialog also belongs to this desktop process.
-        let (_, process_id) = foreground.GetWindowThreadProcessId();
-        if process_id != 0 && process_id != std::process::id() {
-            let _ = winsafe::MessageBeep(winsafe::co::MBP::OK);
+    {
+        let _ = app;
+        if let Some(foreground) = winsafe::HWND::GetForegroundWindow() {
+            // A native file dialog also belongs to this desktop process.
+            let (_, process_id) = foreground.GetWindowThreadProcessId();
+            if process_id != 0 && process_id != std::process::id() {
+                let _ = winsafe::MessageBeep(winsafe::co::MBP::OK);
+            }
         }
     }
     #[cfg(unix)]
     {
-        use slint::winit_030::{WinitWindowAccessor, winit::window::UserAttentionType};
-        _window.with_winit_window(|native| {
-            if !native.has_focus() {
-                native.request_user_attention(Some(UserAttentionType::Informational));
-            }
-        });
+        app.pending_attention = true;
     }
 }
 
-fn update_task(app: &App, state: TaskState, catalog_changed: bool) {
+fn update_task(app: &mut AppState, state: TaskState, catalog_changed: bool) {
     let running_changed = update_project_row(app, &state);
-    if catalog_changed && app.get_page() == page::CATALOG {
-        app.invoke_action("catalog-refresh".into(), "".into());
+    if catalog_changed && app.page == page::CATALOG {
+        app.invoke_action("catalog-refresh", "");
     }
-    if app.get_project_id().as_str() == state.project_id {
+    if app.project_id == state.project_id {
         update_current_task(app, state);
     }
     if running_changed {
-        app.invoke_action("projects".into(), "".into());
+        app.invoke_action("projects", "");
     }
 }
 
-fn update_project_row(app: &App, state: &TaskState) -> bool {
-    let projects = app.get_projects();
-    let Some((index, mut row)) = projects
-        .iter()
-        .enumerate()
-        .find(|(_, row)| row.id.as_str() == state.project_id)
+fn update_project_row(app: &mut AppState, state: &TaskState) -> bool {
+    let Some(row) = app
+        .projects
+        .iter_mut()
+        .find(|row| row.id == state.project_id)
     else {
         return false;
     };
     let running_changed = row.running != state.running;
     row.running = state.running;
     row.failed = !state.running && state.succeeded == Some(false);
-    row.status = recognition_ui::task_state_status(state, None, false).into();
-    projects.set_row_data(index, row);
+    row.status = recognition_ui::task_state_status(state, None, false);
     running_changed
 }
 
-fn update_current_task(app: &App, state: TaskState) {
+fn update_current_task(app: &mut AppState, state: TaskState) {
     let recognition = recognition_ui::recognition_task(&state.operation);
-    let was_busy = app.get_busy();
-    let was_recognition = app.get_recognition_running();
+    let was_busy = app.busy;
+    let was_recognition = app.recognition_running;
     let is_translation = is_translation_operation(&state.operation);
     set_patch_failure_units(app, &state.patch_failure_unit_ids);
     if state.running && (!was_busy || (recognition && !was_recognition)) {
         if !was_busy {
-            app.set_error("".into());
-            app.set_activity("".into());
+            app.error.clear();
+            app.activity.clear();
         }
-        app.set_progress(0.0);
-        app.set_task_rate("".into());
-        app.set_task_provider_progress("".into());
-        app.set_task_usage(Default::default());
+        app.progress = 0.0;
+        app.task_rate.clear();
+        app.task_provider_progress.clear();
+        app.task_usage = Default::default();
         if recognition && !was_recognition {
             recognition_ui::clear_failure(app);
-            app.set_adaptation_progress("".into());
-            app.set_adaptation_notes("".into());
+            app.adaptation_progress.clear();
+            app.adaptation_notes.clear();
             crate::adaptation_question::Question::apply(None, app);
-            app.set_can_resume_adaptation(false);
-            app.set_adaptation_stopped(false);
+            app.can_resume_adaptation = false;
+            app.adaptation_stopped = false;
         }
     }
     if !state.running || !is_translation {
-        app.set_task_rate("".into());
-        app.set_task_provider_progress("".into());
+        app.task_rate.clear();
+        app.task_provider_progress.clear();
     }
-    app.set_busy(state.running);
-    app.set_task_operation(state.operation.clone().into());
-    app.set_editor_editable(!state.running || !locks_editor(&state.operation));
-    app.set_status(recognition_ui::task_state_status(&state, None, false).into());
-    app.set_task_message(state.message.clone().into());
-    app.set_adaptation_running(state.running && state.operation == task_op::ADAPT);
-    app.set_recognition_running(state.running && recognition);
-    if app.get_recognition_running() {
-        app.set_adaptation_progress(state.message.clone().into());
+    app.busy = state.running;
+    app.task_operation.clone_from(&state.operation);
+    app.editor_editable = !state.running || !locks_editor(&state.operation);
+    app.status = recognition_ui::task_state_status(&state, None, false);
+    app.task_message.clone_from(&state.message);
+    app.adaptation_running = state.running && state.operation == task_op::ADAPT;
+    app.recognition_running = state.running && recognition;
+    if app.recognition_running {
+        app.adaptation_progress.clone_from(&state.message);
     }
-    if state.running
-        && state.operation == task_op::ADAPT
-        && !app.get_adaptation_summary().is_empty()
-    {
-        app.set_adaptation_result_title(PREVIOUS_ADAPTATION_RESULT_TITLE.into());
+    if state.running && state.operation == task_op::ADAPT && !app.adaptation_summary.is_empty() {
+        app.adaptation_result_title = PREVIOUS_ADAPTATION_RESULT_TITLE.into();
     }
     if state.running {
         if was_recognition && !recognition {
-            app.invoke_action("refresh-project".into(), "".into());
+            app.invoke_action("refresh-project", "");
         }
         return;
     }
-    app.set_activity("".into());
-    app.set_adaptation_progress("".into());
-    app.set_has_preview_translated(false);
-    app.set_auto_install_after_adapt(false);
+    app.activity.clear();
+    app.adaptation_progress.clear();
+    app.has_preview_translated = false;
+    app.auto_install_after_adapt = false;
     if state.succeeded == Some(false) {
         if recognition_ui::recognition_task(&state.operation) {
             recognition_ui::show_task_failure(app, &state);
         } else {
-            app.set_error(state.message.into());
+            app.error = state.message;
         }
     }
-    app.invoke_action("refresh-project".into(), "".into());
+    app.invoke_action("refresh-project", "");
 }
 
-pub(crate) fn set_patch_failure_units(app: &App, ids: &[String]) {
-    if ids.is_empty() && app.get_patch_failure_unit_ids().row_count() == 0 {
+pub(crate) fn set_patch_failure_units(app: &mut AppState, ids: &[String]) {
+    if ids.is_empty() && app.patch_failure_unit_ids.is_empty() {
         return;
     }
-    app.set_patch_failure_unit_ids(slint::ModelRc::new(slint::VecModel::from(
-        ids.iter().map(|id| id.as_str().into()).collect::<Vec<_>>(),
-    )));
-    if ids.is_empty() && app.get_only_patch_failure() {
-        app.set_only_patch_failure(false);
-        if app.get_page() == page::PROJECT && app.get_tab() == project_tab::WORKBENCH {
-            app.invoke_action("texts".into(), page_arg::REFRESH.into());
+    app.patch_failure_unit_ids = ids.to_vec();
+    if ids.is_empty() && app.only_patch_failure {
+        app.only_patch_failure = false;
+        if app.page == page::PROJECT && app.tab == project_tab::WORKBENCH {
+            app.invoke_action("texts", page_arg::REFRESH);
         }
     }
 }
 
-pub(super) fn update_review(app: &App, state: &gamel10n_core::ReviewState) {
-    app.set_review_running(state.running);
+pub(crate) fn update_review(app: &mut AppState, state: &gamel10n_core::ReviewState) {
+    app.review_running = state.running;
     if state.succeeded == Some(true) {
-        app.set_review_summary(state.message.as_str().into());
-        app.set_review_message("".into());
+        app.review_summary.clone_from(&state.message);
+        app.review_message.clear();
     } else {
-        app.set_review_message(state.message.as_str().into());
+        app.review_message.clone_from(&state.message);
     }
     if let Some(progress) = &state.progress {
         let usage = token_ui::analysis_usage(
@@ -338,11 +307,11 @@ pub(super) fn update_review(app: &App, state: &gamel10n_core::ReviewState) {
             progress.api_requests_estimated,
         );
         if state.succeeded == Some(true) {
-            app.set_review_summary_usage(usage.clone());
+            app.review_summary_usage = usage.clone();
         }
-        app.set_review_usage(usage);
+        app.review_usage = usage;
     } else {
-        app.set_review_usage(Default::default());
+        app.review_usage = Default::default();
     }
 }
 
@@ -370,8 +339,16 @@ pub(crate) fn provider_progress(providers: &[TranslationProviderProgress]) -> St
     providers
         .iter()
         .map(|provider| {
-            let role = if provider.is_primary { "主力" } else { "备用" };
-            let disabled = if provider.disabled { " · 已停用" } else { "" };
+            let role = if provider.is_primary {
+                "主力"
+            } else {
+                "备用"
+            };
+            let disabled = if provider.disabled {
+                " · 已停用"
+            } else {
+                ""
+            };
             let mut name = provider.display_name.clone();
             if name != provider.model {
                 name.push_str(&format!("（{}）", provider.model));
@@ -387,11 +364,11 @@ pub(crate) fn provider_progress(providers: &[TranslationProviderProgress]) -> St
         .join("\n")
 }
 
-fn update_translation(app: &App, progress: TranslationProgress, parallel: bool) {
-    if app.get_tab() == project_tab::WORKBENCH
+fn update_translation(app: &mut AppState, progress: TranslationProgress, parallel: bool) {
+    if app.tab == project_tab::WORKBENCH
         && (!progress.updates.is_empty() || !progress.failure_updates.is_empty())
     {
-        app.invoke_action("texts".into(), page_arg::REFRESH.into());
+        app.invoke_action("texts", page_arg::REFRESH);
     }
     let fraction = if progress.total == 0 {
         0.0
@@ -399,33 +376,34 @@ fn update_translation(app: &App, progress: TranslationProgress, parallel: bool) 
         progress.completed as f32 / progress.total as f32
     };
     let rate = translation_rate(progress.units_per_second);
-    let providers = slint::SharedString::from(provider_progress(&progress.provider_states));
+    let providers = provider_progress(&progress.provider_states);
     if parallel {
-        app.set_preview_translation_message(progress.message.as_str().into());
-        app.set_preview_translation_progress(fraction);
-        app.set_preview_translation_rate(rate.as_str().into());
-        app.set_preview_provider_progress(providers.clone());
-        app.set_preview_translation_usage(token_ui::usage(
+        app.preview_translation_message
+            .clone_from(&progress.message);
+        app.preview_translation_progress = fraction;
+        app.preview_translation_rate.clone_from(&rate);
+        app.preview_provider_progress.clone_from(&providers);
+        app.preview_translation_usage = token_ui::usage(
             progress.usage.input_tokens,
             progress.usage.output_tokens,
             progress.usage.cached_tokens.unwrap_or(0),
-        ));
-        if app.get_task_operation() != task_op::TRANSLATE {
+        );
+        if app.task_operation != task_op::TRANSLATE {
             return;
         }
     }
-    app.set_progress(fraction);
-    app.set_task_rate(rate.into());
-    app.set_task_provider_progress(providers);
-    app.set_task_message(progress.message.into());
-    app.set_task_usage(token_ui::usage(
+    app.progress = fraction;
+    app.task_rate = rate;
+    app.task_provider_progress = providers;
+    app.task_message = progress.message;
+    app.task_usage = token_ui::usage(
         progress.usage.input_tokens,
         progress.usage.output_tokens,
         progress.usage.cached_tokens.unwrap_or(0),
-    ));
+    );
 }
 
-fn update_engine_progress(app: &App, progress: &EngineProgress) {
+fn update_engine_progress(app: &mut AppState, progress: &EngineProgress) {
     let detail = recognition_ui::progress_detail(progress);
     let usage = token_ui::analysis_usage(
         progress.usage.input_tokens,
@@ -434,19 +412,19 @@ fn update_engine_progress(app: &App, progress: &EngineProgress) {
         progress.api_requests,
         progress.api_requests_estimated,
     );
-    if app.get_recognition_running() {
-        app.set_adaptation_running(true);
+    if app.recognition_running {
+        app.adaptation_running = true;
         if !progress.progress_note.is_null() || !progress.last_breakthrough.is_null() {
-            app.set_adaptation_notes(
-                recognition_ui::progress_notes(&progress.progress_note, &progress.last_breakthrough)
-                    .into(),
+            app.adaptation_notes = recognition_ui::progress_notes(
+                &progress.progress_note,
+                &progress.last_breakthrough,
             );
         }
-        app.set_adaptation_usage(usage.clone());
-        app.set_adaptation_progress(detail.clone().into());
+        app.adaptation_usage = usage.clone();
+        app.adaptation_progress.clone_from(&detail);
     }
-    app.set_task_usage(usage);
-    app.set_task_message(detail.into());
+    app.task_usage = usage;
+    app.task_message = detail;
 }
 
 #[cfg(test)]
@@ -455,19 +433,19 @@ mod tests {
 
     #[test]
     fn parallel_translation_keeps_the_recognition_status_and_blocks_during_build() {
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = crate::view::MainWindow::new().unwrap();
-        let app = ui.global::<App>();
-        app.set_busy(true);
-        app.set_task_operation("adapt".into());
-        app.set_task_message("正在验证回填".into());
-        assert!(!app.get_can_start_translation());
-        app.set_translation_preview(true);
-        assert!(app.get_can_start_translation());
-        app.set_preview_translation_running(true);
-        assert!(!app.get_can_start_translation());
+        let mut app = AppState {
+            busy: true,
+            task_operation: "adapt".into(),
+            task_message: "正在验证回填".into(),
+            ..AppState::default()
+        };
+        assert!(!app.can_start_translation());
+        app.translation_preview = true;
+        assert!(app.can_start_translation());
+        app.preview_translation_running = true;
+        assert!(!app.can_start_translation());
         update_translation(
-            &app,
+            &mut app,
             TranslationProgress {
                 stage: "翻译".into(),
                 message: "已翻译 1 / 2".into(),
@@ -492,19 +470,19 @@ mod tests {
             },
             true,
         );
-        assert_eq!(app.get_preview_translation_progress(), 0.5);
-        assert_eq!(app.get_preview_translation_rate(), "180 条/分");
+        assert_eq!(app.preview_translation_progress, 0.5);
+        assert_eq!(app.preview_translation_rate, "180 条/分");
         assert_eq!(
-            app.get_preview_provider_progress(),
+            app.preview_provider_progress,
             "主力 本地模型（local） · 并发 1/2 · 已完成 1 条"
         );
-        assert_eq!(app.get_task_provider_progress(), "");
-        assert_eq!(app.get_task_rate(), "");
-        assert_eq!(app.get_task_message(), "正在验证回填");
-        app.set_preview_translation_running(false);
-        app.set_task_operation("build".into());
-        assert!(app.get_has_workbench_text());
-        assert!(!app.get_can_start_translation());
+        assert_eq!(app.task_provider_progress, "");
+        assert_eq!(app.task_rate, "");
+        assert_eq!(app.task_message, "正在验证回填");
+        app.preview_translation_running = false;
+        app.task_operation = "build".into();
+        assert!(app.has_workbench_text());
+        assert!(!app.can_start_translation());
     }
 
     #[test]
@@ -512,136 +490,119 @@ mod tests {
         use serde_json::json;
         use std::collections::BTreeMap;
 
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = crate::view::MainWindow::new().unwrap();
-        let app = ui.global::<App>();
-        app.set_has_json_batch_api(true);
+        let mut app = AppState {
+            has_json_batch_api: true,
+            ..AppState::default()
+        };
 
-        // Idle with no extracted text: disabled.
-        assert!(!app.get_has_workbench_text());
-        assert!(!app.get_can_extract_terminology());
+        assert!(!app.has_workbench_text());
+        assert!(!app.can_extract_terminology());
 
-        // Analysis record with 0 units still counts as no extracted text.
         let mut empty_analysis = BTreeMap::new();
-        empty_analysis.insert("analysis".into(), json!({"unitCount": 0, "resourceCount": 0}));
+        empty_analysis.insert(
+            "analysis".into(),
+            json!({"unitCount": 0, "resourceCount": 0}),
+        );
         recognition_ui::RecognitionView::new(
             &empty_analysis,
             None,
             &serde_json::Value::Null,
             &serde_json::Value::Null,
         )
-        .apply(&app, false);
-        assert!(!app.get_has_saved_text());
-        assert!(!app.get_has_workbench_text());
-        assert!(!app.get_can_extract_terminology());
+        .apply(&mut app, false);
+        assert!(!app.has_saved_text);
+        assert!(!app.has_workbench_text());
+        assert!(!app.can_extract_terminology());
 
-        // During adaptation without any preview/saved text: disabled.
-        app.set_busy(true);
-        app.set_task_operation("adapt".into());
-        assert!(!app.get_can_extract_terminology());
+        app.busy = true;
+        app.task_operation = "adapt".into();
+        assert!(!app.can_extract_terminology());
 
-        // Once preview text is extracted during adaptation/recognize: enabled.
-        app.set_translation_preview(true);
-        assert!(app.get_can_extract_terminology());
-        app.set_task_operation("recognize".into());
-        assert!(app.get_can_extract_terminology());
+        app.translation_preview = true;
+        assert!(app.can_extract_terminology());
+        app.task_operation = "recognize".into();
+        assert!(app.can_extract_terminology());
 
-        // Disabled during translation or while terminology extraction is already running, or without JsonBatch API.
-        app.set_task_operation("translate".into());
-        assert!(!app.get_can_extract_terminology());
-        app.set_task_operation("adapt".into());
-        app.set_terminology_extracting(true);
-        assert!(!app.get_can_extract_terminology());
-        app.set_terminology_extracting(false);
-        app.set_has_json_batch_api(false);
-        assert!(!app.get_can_extract_terminology());
+        app.task_operation = "translate".into();
+        assert!(!app.can_extract_terminology());
+        app.task_operation = "adapt".into();
+        app.terminology_extracting = true;
+        assert!(!app.can_extract_terminology());
+        app.terminology_extracting = false;
+        app.has_json_batch_api = false;
+        assert!(!app.can_extract_terminology());
 
-        // Saved text with unitCount > 0 enables extraction when idle or adapting.
-        app.set_translation_preview(false);
-        app.set_has_json_batch_api(true);
+        app.translation_preview = false;
+        app.has_json_batch_api = true;
         let mut saved_analysis = BTreeMap::new();
-        saved_analysis.insert("analysis".into(), json!({"unitCount": 12, "resourceCount": 2}));
+        saved_analysis.insert(
+            "analysis".into(),
+            json!({"unitCount": 12, "resourceCount": 2}),
+        );
         recognition_ui::RecognitionView::new(
             &saved_analysis,
             None,
             &serde_json::Value::Null,
             &serde_json::Value::Null,
         )
-        .apply(&app, false);
-        assert!(app.get_has_saved_text());
-        assert!(app.get_can_extract_terminology());
-        app.set_busy(false);
-        assert!(app.get_can_extract_terminology());
+        .apply(&mut app, false);
+        assert!(app.has_saved_text);
+        assert!(app.can_extract_terminology());
+        app.busy = false;
+        assert!(app.can_extract_terminology());
     }
 
     #[test]
     fn review_button_is_disabled_until_adaptation_completes() {
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = crate::view::MainWindow::new().unwrap();
-        let app = ui.global::<App>();
+        let mut app = AppState::default();
+        assert!(!app.can_review_engine());
+        app.recognition_ready = true;
+        assert!(!app.can_review_engine());
+        app.has_review_evidence = true;
+        assert!(app.can_review_engine());
+        app.can_resume_adaptation = true;
+        assert!(!app.can_review_engine());
+        app.can_resume_adaptation = false;
+        assert!(app.can_review_engine());
 
-        // Fresh project: disabled.
-        assert!(!app.get_can_review_engine());
-
-        // Ready from regular adapter without adaptation session: disabled.
-        app.set_recognition_ready(true);
-        assert!(!app.get_can_review_engine());
-
-        // Completed smart adaptation: enabled.
-        app.set_has_review_evidence(true);
-        assert!(app.get_can_review_engine());
-
-        // Paused / unfinished resumable adaptation: disabled.
-        app.set_can_resume_adaptation(true);
-        assert!(!app.get_can_review_engine());
-        app.set_can_resume_adaptation(false);
-        assert!(app.get_can_review_engine());
-
-        // Disabled while adapting or recognizing; enabled during parallel translation.
-        app.set_busy(true);
+        app.busy = true;
         for op in ["adapt", "recognize"] {
-            app.set_task_operation(op.into());
-            assert!(!app.get_can_review_engine(), "should disable for {op}");
+            app.task_operation = op.into();
+            assert!(!app.can_review_engine(), "should disable for {op}");
         }
-        app.set_task_operation("translate".into());
-        assert!(app.get_can_review_engine());
+        app.task_operation = "translate".into();
+        assert!(app.can_review_engine());
 
-        // Disabled while review itself is running.
-        app.set_review_running(true);
-        assert!(!app.get_can_review_engine());
-        app.set_review_running(false);
-        app.set_busy(false);
-        assert!(app.get_can_review_engine());
+        app.review_running = true;
+        assert!(!app.can_review_engine());
+        app.review_running = false;
+        app.busy = false;
+        assert!(app.can_review_engine());
 
-        // Disabled if coverage is pending / recognition not ready.
-        app.set_recognition_ready(false);
-        assert!(!app.get_can_review_engine());
+        app.recognition_ready = false;
+        assert!(!app.can_review_engine());
     }
 
     #[test]
     fn auto_install_button_appears_only_after_translating_preview_text_during_adaptation() {
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = crate::view::MainWindow::new().unwrap();
-        let app = ui.global::<App>();
+        let mut app = AppState {
+            busy: true,
+            task_operation: "adapt".into(),
+            recognition_running: true,
+            translation_preview: true,
+            ..AppState::default()
+        };
+        assert!(app.can_start_translation());
+        assert!(!app.can_auto_install_after_adapt());
 
-        // During adaptation: before translating preview text, auto-install button stays hidden.
-        app.set_busy(true);
-        app.set_task_operation("adapt".into());
-        app.set_recognition_running(true);
-        app.set_translation_preview(true);
-        assert!(app.get_can_start_translation());
-        assert!(!app.get_can_auto_install_after_adapt());
+        app.preview_translation_running = true;
+        assert!(app.can_auto_install_after_adapt());
+        app.preview_translation_running = false;
+        app.has_preview_translated = true;
+        assert!(app.can_auto_install_after_adapt());
 
-        // Once preview translation runs or finishes during adaptation, auto-install button appears.
-        app.set_preview_translation_running(true);
-        assert!(app.get_can_auto_install_after_adapt());
-        app.set_preview_translation_running(false);
-        app.set_has_preview_translated(true);
-        assert!(app.get_can_auto_install_after_adapt());
-
-        // Once recognition finishes, auto-install button hides.
-        app.set_recognition_running(false);
-        assert!(!app.get_can_auto_install_after_adapt());
+        app.recognition_running = false;
+        assert!(!app.can_auto_install_after_adapt());
     }
 
     #[test]
@@ -655,13 +616,13 @@ mod tests {
         assert_eq!(translation_rate(Some(2.5)), "150 条/分");
         assert_eq!(translation_rate(Some(20.0)), "1,200 条/分");
 
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = crate::view::MainWindow::new().unwrap();
-        let app = ui.global::<App>();
-        app.set_busy(true);
-        app.set_task_operation("translate".into());
+        let mut app = AppState {
+            busy: true,
+            task_operation: "translate".into(),
+            ..AppState::default()
+        };
         update_translation(
-            &app,
+            &mut app,
             TranslationProgress {
                 stage: "翻译".into(),
                 message: "已完成 50 / 100 条文本，失败 0 条。".into(),
@@ -677,11 +638,10 @@ mod tests {
             },
             false,
         );
-        assert_eq!(app.get_task_rate(), "150 条/分");
+        assert_eq!(app.task_rate, "150 条/分");
 
-        // Switching to build clears the translation rate.
         update_current_task(
-            &app,
+            &mut app,
             TaskState {
                 patch_failure_unit_ids: Vec::new(),
                 project_id: "p1".into(),
@@ -691,6 +651,6 @@ mod tests {
                 succeeded: None,
             },
         );
-        assert_eq!(app.get_task_rate(), "");
+        assert_eq!(app.task_rate, "");
     }
 }

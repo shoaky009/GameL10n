@@ -1,12 +1,12 @@
 //! Questions and answers for a paused adaptation, scoped to the current project view.
-use crate::view::{AdaptationQuestionOption, App, MainWindow, QuestionType};
+
+use crate::state::{AdaptationQuestionOption, AppState, QuestionType};
 use gamel10n_core::CoreError;
 use gamel10n_engines::adaptation::blocker_prompt;
 use serde_json::Value;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 pub struct Question {
-    prompt: SharedString,
+    prompt: String,
     kind: QuestionType,
     required: bool,
     options: Vec<AdaptationQuestionOption>,
@@ -41,88 +41,69 @@ impl Question {
         })
     }
 
-    fn is_current(&self, app: &App) -> bool {
-        let options = app.get_adaptation_question_options();
-        app.get_adaptation_question() == self.prompt
-            && app.get_adaptation_question_type() == self.kind
-            && app.get_adaptation_question_required() == self.required
-            && options.row_count() == self.options.len()
-            && options
+    fn is_current(&self, app: &AppState) -> bool {
+        app.adaptation_question == self.prompt
+            && app.adaptation_question_type == self.kind
+            && app.adaptation_question_required == self.required
+            && app.adaptation_question_options.len() == self.options.len()
+            && app
+                .adaptation_question_options
                 .iter()
                 .zip(&self.options)
                 .all(|(current, next)| current.id == next.id && current.label == next.label)
     }
 
-    pub fn apply(question: Option<Self>, app: &App) {
+    pub fn apply(question: Option<Self>, app: &mut AppState) {
         let Some(question) = question else {
-            app.set_adaptation_question(Default::default());
-            app.set_adaptation_question_type(QuestionType::Text);
-            app.set_adaptation_question_options(Default::default());
-            app.set_adaptation_question_required(true);
-            app.set_adaptation_answer(Default::default());
+            app.adaptation_question.clear();
+            app.adaptation_question_type = QuestionType::Text;
+            app.adaptation_question_options.clear();
+            app.adaptation_question_required = true;
+            app.adaptation_answer.clear();
             return;
         };
         if !question.prompt.is_empty() && question.is_current(app) {
             return;
         }
-        app.set_adaptation_answer(Default::default());
-        app.set_adaptation_question_type(question.kind);
-        app.set_adaptation_question_required(question.required);
-        app.set_adaptation_question_options(ModelRc::new(VecModel::from(question.options)));
-        app.set_adaptation_question(question.prompt);
+        app.adaptation_answer.clear();
+        app.adaptation_question_type = question.kind;
+        app.adaptation_question_required = question.required;
+        app.adaptation_question_options = question.options;
+        app.adaptation_question = question.prompt;
     }
 }
 
-pub fn install_callbacks(ui: &MainWindow) {
-    let window = ui.as_weak();
-    ui.global::<App>()
-        .on_select_adaptation_option(move |index| {
-            let Some(ui) = window.upgrade() else {
-                return;
-            };
-            let app = ui.global::<App>();
-            let options = app.get_adaptation_question_options();
-            let Ok(index) = usize::try_from(index) else {
-                return;
-            };
-            if index < options.row_count() {
-                select_one(&options, index);
-            }
-        });
-}
-
-fn select_one(options: &ModelRc<AdaptationQuestionOption>, selected: usize) {
-    for (index, mut option) in options.iter().enumerate() {
-        let checked = selected == index;
-        if option.selected != checked {
-            option.selected = checked;
-            options.set_row_data(index, option);
-        }
+pub fn select_option(app: &mut AppState, selected: usize) {
+    if selected >= app.adaptation_question_options.len() {
+        return;
+    }
+    for (index, option) in app.adaptation_question_options.iter_mut().enumerate() {
+        option.selected = selected == index;
     }
 }
 
 #[derive(Clone)]
 pub struct Answer {
-    prompt: SharedString,
+    prompt: String,
     kind: QuestionType,
     required: bool,
-    selected: Vec<SharedString>,
-    note: SharedString,
+    selected: Vec<String>,
+    note: String,
 }
 
 impl Answer {
-    pub fn capture(app: &App) -> Self {
+    pub fn capture(app: &AppState) -> Self {
         Self {
-            prompt: app.get_adaptation_question(),
-            kind: app.get_adaptation_question_type(),
-            required: app.get_adaptation_question_required(),
+            prompt: app.adaptation_question.clone(),
+            kind: app.adaptation_question_type,
+            required: app.adaptation_question_required,
             selected: app
-                .get_adaptation_question_options()
+                .adaptation_question_options
                 .iter()
                 .filter(|option| option.selected)
-                .map(|option| option.label)
+                .map(|option| option.label.clone())
                 .collect(),
-            note: app.get_adaptation_answer(),
+            note: app.adaptation_answer.clone(),
         }
     }
 
@@ -166,7 +147,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeMap;
 
-    fn show_question(app: &App, blocker: &Value) {
+    fn show_question(app: &mut AppState, blocker: &Value) {
         let result = json!({"status":"WaitingForUser","blocker":blocker});
         RecognitionView::new(&BTreeMap::new(), None, &Value::Null, &result).apply(app, true);
     }
@@ -182,109 +163,8 @@ mod tests {
     }
 
     #[test]
-    fn a_question_can_be_answered_with_or_without_existing_extraction() {
-        use i_slint_backend_testing::ElementHandle;
-        use std::{cell::RefCell, rc::Rc, time::Duration};
-
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = MainWindow::new().unwrap();
-        install_callbacks(&ui);
-        let app = ui.global::<App>();
-        app.set_ready(true);
-        app.set_project_id("fixture".into());
-        app.set_page(crate::ui_contract::page::PROJECT);
-        app.set_tab(crate::ui_contract::project_tab::RECOGNITION);
-        let actions = Rc::new(RefCell::new(Vec::<String>::new()));
-        let recorded = actions.clone();
-        app.on_action(move |name, _| {
-            recorded.borrow_mut().push(name.to_string());
-        });
-        ui.show().unwrap();
-        ui.window().set_size(slint::PhysicalSize::new(1420, 900));
-        let result = json!({"status":"WaitingForUser","blocker":choice_question("single")});
-        for (units, pending, ready) in [(12, false, true), (12, true, false), (0, false, false)] {
-            let extra = BTreeMap::from([(
-                "analysis".into(),
-                json!({"unitCount":units, "coveragePending":pending}),
-            )]);
-            let view = || RecognitionView::new(&extra, None, &Value::Null, &result);
-            view().apply(&app, true);
-            assert_eq!(app.get_recognition_ready(), ready);
-            assert!(app.get_adaptation_awaiting_input());
-            // Slint requires compiler debug info to inspect the live widget tree.
-            if option_env!("SLINT_EMIT_DEBUG_INFO").is_some() {
-                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
-                let find = |text| ElementHandle::find_by_accessible_label(&ui, text).next();
-                assert!(find("继续智能识别").is_none());
-                let option = find("译文").expect("visible answer option");
-                option.invoke_accessible_default_action();
-                assert!(Answer::capture(&app).instruction().unwrap().contains("译文"));
-                let submit = find("提交并继续").expect("visible submit button");
-                let stop = find("停止适配").expect("visible stop button");
-                let before = actions.borrow().len();
-                app.set_busy(true);
-                submit.invoke_accessible_default_action();
-                stop.invoke_accessible_default_action();
-                assert_eq!(actions.borrow().len(), before);
-                app.set_busy(false);
-                submit.invoke_accessible_default_action();
-                stop.invoke_accessible_default_action();
-                assert_eq!(
-                    &actions.borrow()[before..],
-                    ["adaptation-answer", "stop-adaptation"]
-                );
-                // When paused without an active question, resume and stop stay pinned above
-                // any previous adaptation result or failure report.
-                let paused = json!({
-                    "status":"Cancelled",
-                    "summary":"任务已取消，现有进度已保留。"
-                });
-                let paused_state = gamel10n_core::TaskState {
-                    patch_failure_unit_ids: Vec::new(),
-                    project_id: "fixture".into(),
-                    operation: gamel10n_core::task_op::ADAPT.into(),
-                    running: false,
-                    succeeded: None,
-                    message: "任务已暂停".into(),
-                };
-                RecognitionView::new(&extra, Some(&paused_state), &Value::Null, &paused)
-                    .apply(&app, true);
-                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
-                let resume = find("继续智能识别").expect("visible resume button");
-                let stop = find("停止适配").expect("visible stop button");
-                assert!(find("提交并继续").is_none());
-                if !ready {
-                    let previous = find("上次适配结果").expect("previous result caption");
-                    let resume_bottom = resume.absolute_position().y + resume.size().height;
-                    let stop_bottom = stop.absolute_position().y + stop.size().height;
-                    assert!(
-                        resume_bottom <= previous.absolute_position().y,
-                        "resume button should stay above 上次适配结果"
-                    );
-                    assert!(
-                        stop_bottom <= previous.absolute_position().y,
-                        "stop button should stay above 上次适配结果"
-                    );
-                    assert!(
-                        previous.absolute_position().y - resume_bottom < 40.0,
-                        "status card with resume bar should stay compact above report (gap={})",
-                        previous.absolute_position().y - resume_bottom
-                    );
-                }
-
-                view().apply(&app, false);
-                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
-                assert!(find("提交并继续").is_none());
-                assert!(find("停止适配").is_none());
-            }
-        }
-    }
-
-    #[test]
     fn only_a_resumable_waiting_result_keeps_a_question_and_its_draft() {
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = MainWindow::new().unwrap();
-        let app = ui.global::<App>();
+        let mut app = AppState::default();
         let blocker = choice_question("multiple");
         for (status, resumable) in [
             ("WaitingForUser", false),
@@ -294,105 +174,98 @@ mod tests {
             ("Unsupported", true),
             ("BudgetExhausted", true),
         ] {
-            show_question(&app, &blocker);
-            assert!(app.get_adaptation_awaiting_input());
-            app.set_adaptation_answer("上次填写的说明".into());
+            show_question(&mut app, &blocker);
+            assert!(app.adaptation_awaiting_input());
+            app.adaptation_answer = "上次填写的说明".into();
             let result = json!({"status":status,"blocker":blocker});
             RecognitionView::new(&BTreeMap::new(), None, &Value::Null, &result)
-                .apply(&app, resumable);
-            assert!(!app.get_adaptation_awaiting_input(), "{status}");
-            assert!(app.get_adaptation_question().is_empty());
-            assert!(app.get_adaptation_answer().is_empty());
-            assert_eq!(app.get_adaptation_question_options().row_count(), 0);
-            assert_eq!(app.get_can_resume_adaptation(), resumable);
+                .apply(&mut app, resumable);
+            assert!(!app.adaptation_awaiting_input(), "{status}");
+            assert!(app.adaptation_question.is_empty());
+            assert!(app.adaptation_answer.is_empty());
+            assert_eq!(app.adaptation_question_options.len(), 0);
+            assert_eq!(app.can_resume_adaptation, resumable);
         }
     }
 
     #[test]
     fn single_choice_is_ready_for_immediate_submission_and_survives_refresh() {
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = MainWindow::new().unwrap();
-        install_callbacks(&ui);
-        let app = ui.global::<App>();
+        let mut app = AppState::default();
         let mut blocker = choice_question("single");
-        show_question(&app, &blocker);
-        assert!(app.get_adaptation_awaiting_input());
-        app.set_adaptation_answer(" 已重启 ".into());
+        show_question(&mut app, &blocker);
+        assert!(app.adaptation_awaiting_input());
+        app.adaptation_answer = " 已重启 ".into();
         assert!(Answer::capture(&app).instruction().is_err());
-        app.invoke_select_adaptation_option(0);
-        app.invoke_select_adaptation_option(1);
+        select_option(&mut app, 0);
+        select_option(&mut app, 1);
         let submitted = Answer::capture(&app);
         let expected = "针对“出现了什么？”的回答：\n- 译文\n补充说明：已重启";
         assert_eq!(submitted.instruction().unwrap(), expected);
-        show_question(&app, &blocker);
+        show_question(&mut app, &blocker);
         assert_eq!(Answer::capture(&app).instruction().unwrap(), expected);
 
         blocker["question"]["options"][1]["label"] = json!("乱码");
-        show_question(&app, &blocker);
-        assert!(app.get_adaptation_answer().is_empty());
+        show_question(&mut app, &blocker);
+        assert!(app.adaptation_answer.is_empty());
         assert!(Answer::capture(&app).instruction().is_err());
         assert_eq!(submitted.instruction().unwrap(), expected);
-        app.invoke_select_adaptation_option(1);
+        select_option(&mut app, 1);
         blocker["question"]["options"][1]["id"] = json!("c");
-        show_question(&app, &blocker);
+        show_question(&mut app, &blocker);
         assert!(Answer::capture(&app).instruction().is_err());
     }
 
     #[test]
     fn multiple_choices_keep_display_order_and_reset_with_a_new_task() {
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = MainWindow::new().unwrap();
-        let app = ui.global::<App>();
+        let mut app = AppState::default();
         let mut blocker = choice_question("multiple");
-        show_question(&app, &blocker);
-        let model = app.get_adaptation_question_options();
+        show_question(&mut app, &blocker);
         for index in [1, 0] {
-            let mut option = model.row_data(index).unwrap();
-            option.selected = true;
-            model.set_row_data(index, option);
+            app.adaptation_question_options[index].selected = true;
         }
-        show_question(&app, &blocker);
+        show_question(&mut app, &blocker);
         assert_eq!(
             Answer::capture(&app).instruction().unwrap(),
             "针对“出现了什么？”的回答：\n- 原文\n- 译文"
         );
-        Question::apply(None, &app);
-        show_question(&app, &blocker);
+        Question::apply(None, &mut app);
+        show_question(&mut app, &blocker);
         assert!(Answer::capture(&app).instruction().is_err());
         blocker["question"]["required"] = json!(false);
-        show_question(&app, &blocker);
+        show_question(&mut app, &blocker);
         assert_eq!(
             Answer::capture(&app).instruction().unwrap(),
             "针对“出现了什么？”的回答：\n- 未选择任何选项"
         );
-        clear(&app);
-        assert!(!app.get_adaptation_awaiting_input());
-        assert_eq!(app.get_adaptation_question_options().row_count(), 0);
+        clear(&mut app);
+        assert!(!app.adaptation_awaiting_input());
+        assert_eq!(app.adaptation_question_options.len(), 0);
     }
 
     #[test]
     fn legacy_questions_accept_text_and_do_not_leak_it_to_another_question() {
-        i_slint_backend_testing::init_no_event_loop();
-        let ui = MainWindow::new().unwrap();
-        let app = ui.global::<App>();
+        let mut app = AppState::default();
         let legacy = json!({"kind":"needs_input","nextAction":"请描述现象"});
-        show_question(&app, &legacy);
-        assert_eq!(app.get_adaptation_question(), "请描述现象");
+        show_question(&mut app, &legacy);
+        assert_eq!(app.adaptation_question, "请描述现象");
         assert!(Answer::capture(&app).instruction().is_err());
-        app.set_adaptation_answer("  对白正常。\n".into());
-        show_question(&app, &legacy);
+        app.adaptation_answer = "  对白正常。\n".into();
+        show_question(&mut app, &legacy);
         assert_eq!(Answer::capture(&app).instruction().unwrap(), "对白正常。");
         let optional = json!({
             "kind":"needs_input","question":{"type":"text","prompt":"还有补充吗？","required":false}
         });
-        show_question(&app, &optional);
+        show_question(&mut app, &optional);
         assert_eq!(
             Answer::capture(&app).instruction().unwrap(),
             "用户未补充其他信息。"
         );
-        app.set_adaptation_answer("补充说明".into());
-        show_question(&app, &json!({"kind":"unsupported","nextAction":"更新资源"}));
-        assert!(!app.get_adaptation_awaiting_input());
-        assert!(app.get_adaptation_answer().is_empty());
+        app.adaptation_answer = "补充说明".into();
+        show_question(
+            &mut app,
+            &json!({"kind":"unsupported","nextAction":"更新资源"}),
+        );
+        assert!(!app.adaptation_awaiting_input());
+        assert!(app.adaptation_answer.is_empty());
     }
 }

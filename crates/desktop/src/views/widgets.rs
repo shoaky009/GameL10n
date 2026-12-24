@@ -1,4 +1,4 @@
-//! Shared CPUI widget helpers matching the original Slint primitives using CPUI's default theme.
+//! Shared desktop widgets and theme colors.
 
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use crate::state::{SelectOption, TokenDisplay};
 pub const TRANSPARENT: Color = Color::hex(0).alpha(0.0);
 const COPY_RESET_DURATION: Duration = Duration::from_millis(1200);
 
-/// Maps original icon identifiers from `crates/desktop/ui/icons.slint` to `cpui::IconName`.
+/// Maps desktop action icons to the built-in CPUI icon set.
 pub fn icon_for(name: &str) -> IconName {
     match name {
         "plus" => IconName::Plus,
@@ -73,7 +73,7 @@ pub fn warning_tint(t: &Theme) -> Color {
     t.warning.alpha(if t.is_dark() { 0.18 } else { 0.12 })
 }
 
-/// Purple accent used for "manual edit" / "adaptation" badges & chart series, matching Slint Theme.
+/// Purple accent for manual edits and adaptation in badges and charts.
 pub fn manual_color(t: &Theme) -> Color {
     if t.is_dark() {
         Color::hex(0xa78bfa)
@@ -90,7 +90,7 @@ pub fn status_dot(ui: &mut Ui<'_>, size: f32, color: Color) {
         .children(|_| {});
 }
 
-/// Renders a semantic badge matching Slint tones:
+/// Badge tones used by the desktop views.
 /// 0 = neutral, 1 = accent/automatic, 2 = manual/adaptation (purple), 3 = success/terminology,
 /// 4 = warning/pending, 5 = danger/error.
 pub fn badge(ui: &mut Ui<'_>, text: &str, tone: i32) {
@@ -120,9 +120,9 @@ pub fn token_caption(ui: &mut Ui<'_>, value: &TokenDisplay) {
     if value.text.is_empty() {
         return;
     }
-    let resp = ui.text(&value.text).text_sm().muted().response();
+    let label = ui.text(&value.text).text_sm().muted();
     if !value.exact.is_empty() {
-        ui.tooltip(&resp, &value.exact);
+        label.tooltip(&value.exact);
     }
 }
 
@@ -142,7 +142,7 @@ pub fn caption(ui: &mut Ui<'_>, text: &str) {
     ui.text(text).text_sm().muted();
 }
 
-/// Circular `?` help button with hover tooltip and click popover, matching Slint `HelpButton`.
+/// Help button with a hover tooltip and a popover on click.
 pub fn help_button(ui: &mut Ui<'_>, id_salt: &str, topic: &str, description: &str) {
     if description.is_empty() {
         return;
@@ -231,7 +231,7 @@ pub fn copy_button(ui: &mut Ui<'_>, id_salt: &str, label: &str, value: &str) {
     });
 }
 
-/// Small icon-only toolbar button matching Slint `IconButton`.
+/// Small icon-only toolbar button.
 pub fn icon_button(
     ui: &mut Ui<'_>,
     icon: &str,
@@ -277,7 +277,7 @@ pub fn icon_button(
     })
 }
 
-/// Builder for styled action buttons mirroring Slint `ActionButton` with CPUI default button looks.
+/// Builder for action buttons with optional icons and tooltips.
 pub struct ActionBtn<'a> {
     text: &'a str,
     icon: Option<&'a str>,
@@ -413,7 +413,7 @@ pub fn link_button(ui: &mut Ui<'_>, text: &str, enabled: bool, tooltip: &str) ->
     btn.clicked()
 }
 
-/// Sidebar navigation button matching Slint `NavigationButton`.
+/// Sidebar navigation button.
 pub fn nav_button(ui: &mut Ui<'_>, text: &str, icon: &str, selected: bool) -> bool {
     let t = ui.theme();
     let bg = if selected {
@@ -452,7 +452,7 @@ pub fn nav_button(ui: &mut Ui<'_>, text: &str, icon: &str, selected: bool) -> bo
     resp.clicked()
 }
 
-/// Horizontal underline tab matching Slint `TabItem`.
+/// Horizontal tab with an underline for the active page.
 pub fn tab_item(
     ui: &mut Ui<'_>,
     text: &str,
@@ -508,13 +508,13 @@ pub fn tab_item(
     resp.clicked()
 }
 
-/// Progress bar matching Slint `RunningProgressBar`: indeterminate when `value <= 0.0`.
+/// Shows indeterminate progress until the task reports a positive fraction.
 pub fn running_progress_bar(ui: &mut Ui<'_>, fraction: f32) {
     let value = (fraction > 0.0).then_some(f64::from(fraction.clamp(0.0, 1.0)));
     ui.progress(value);
 }
 
-/// Selectable row container with a 3px left accent strip when selected, matching `SelectableListRow`.
+/// Selectable row with a 3px left accent strip when selected.
 pub fn selectable_row<R>(
     ui: &mut Ui<'_>,
     height: Option<f32>,
@@ -589,7 +589,7 @@ pub fn select_index_strings(
     sel.changed()
 }
 
-/// Searchable dropdown matching Slint `SearchableSelect` in `metrics.slint`.
+/// Searchable dropdown for the metrics filters.
 #[allow(clippy::too_many_arguments)]
 pub fn searchable_select(
     ui: &mut Ui<'_>,

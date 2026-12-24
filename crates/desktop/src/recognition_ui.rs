@@ -1,4 +1,4 @@
-use crate::{adaptation_question::Question, view::App};
+use crate::{adaptation_question::Question, state::AppState};
 use gamel10n_core::{TaskState, engine_tasks::ADAPTATION_RESULT_FILE, task_op};
 use gamel10n_engines::EngineProgress;
 use serde_json::Value;
@@ -316,15 +316,15 @@ pub fn task_api<'a>(operation: &str, summary: &'a str) -> &'a str {
         .unwrap_or("")
 }
 
-pub fn set_adaptation_api(app: &App, api: &str) {
-    let summary = app.get_task_api_summary();
+pub fn set_adaptation_api(app: &mut AppState, api: &str) {
+    let summary = app.task_api_summary.clone();
     let mut lines: Vec<_> = summary
         .lines()
         .filter(|line| !line.starts_with("当前适配 API："))
         .collect();
     let current = format!("当前适配 API：{api}");
     lines.push(&current);
-    app.set_task_api_summary(lines.join("\n").into());
+    app.task_api_summary = lines.join("\n");
 }
 
 fn adaptation_stage(status: Option<&str>, partial: bool) -> &'static str {
@@ -646,9 +646,9 @@ impl RecognitionView {
                 result_status,
                 Some(adaptation_status::ACTIVATED | adaptation_status::REUSED)
             ))
-            || (state
-                .is_some_and(|s| s.operation == task_op::ADAPT && (s.running || s.succeeded != Some(true)))
-                && !failure.from_result
+            || (state.is_some_and(|s| {
+                s.operation == task_op::ADAPT && (s.running || s.succeeded != Some(true))
+            }) && !failure.from_result
                 && !text(result, "summary").is_empty())
         {
             PREVIOUS_ADAPTATION_RESULT_TITLE.into()
@@ -775,58 +775,58 @@ impl RecognitionView {
         !self.failure.message.is_empty()
     }
 
-    pub fn apply(self, app: &App, can_resume_adaptation: bool) {
-        app.set_status(self.status.into());
-        app.set_recognition(self.overview_details.into());
-        app.set_has_saved_text(self.has_saved_text);
-        app.set_recognition_engine(self.engine_reference.into());
-        app.set_recognition_adapter(self.adapter_reference.into());
-        app.set_recognition_ready(self.ready);
-        app.set_recognition_running(self.recognition_running);
-        app.set_recognition_warnings(self.warnings.into());
-        app.set_recognition_failure_title(self.failure.title.into());
-        app.set_recognition_failure_message(self.failure.message.into());
-        app.set_recognition_failure_next_action(self.failure.next_action.into());
-        app.set_recognition_diagnostics(self.diagnostics.into());
-        app.set_adaptation_running(self.running);
-        app.set_adaptation_stopped(self.stopped && !can_resume_adaptation);
-        app.set_adaptation_result_title(self.result_title.into());
-        app.set_adaptation_summary(self.summary.into());
-        app.set_adaptation_next_action(self.next_action.into());
-        app.set_adaptation_blocker(self.blocker.into());
-        app.set_can_resume_adaptation(can_resume_adaptation);
+    pub fn apply(self, app: &mut AppState, can_resume_adaptation: bool) {
+        app.status = self.status;
+        app.recognition = self.overview_details;
+        app.has_saved_text = self.has_saved_text;
+        app.recognition_engine = self.engine_reference;
+        app.recognition_adapter = self.adapter_reference;
+        app.recognition_ready = self.ready;
+        app.recognition_running = self.recognition_running;
+        app.recognition_warnings = self.warnings;
+        app.recognition_failure_title = self.failure.title;
+        app.recognition_failure_message = self.failure.message;
+        app.recognition_failure_next_action = self.failure.next_action;
+        app.recognition_diagnostics = self.diagnostics;
+        app.adaptation_running = self.running;
+        app.adaptation_stopped = self.stopped && !can_resume_adaptation;
+        app.adaptation_result_title = self.result_title;
+        app.adaptation_summary = self.summary;
+        app.adaptation_next_action = self.next_action;
+        app.adaptation_blocker = self.blocker;
+        app.can_resume_adaptation = can_resume_adaptation;
         Question::apply(self.question.filter(|_| can_resume_adaptation), app);
-        app.set_adaptation_pending_coverage(self.coverage.into());
-        app.set_adaptation_validation(self.validation.into());
-        app.set_adaptation_runtime_checks(self.runtime_checks.into());
-        app.set_adaptation_notes(self.notes.into());
-        app.set_adaptation_progress(self.progress.into());
+        app.adaptation_pending_coverage = self.coverage;
+        app.adaptation_validation = self.validation;
+        app.adaptation_runtime_checks = self.runtime_checks;
+        app.adaptation_notes = self.notes;
+        app.adaptation_progress = self.progress;
     }
 }
 
-pub fn clear_failure(app: &App) {
-    app.set_recognition_failure_title("".into());
-    app.set_recognition_failure_message("".into());
-    app.set_recognition_failure_next_action("".into());
-    app.set_recognition_diagnostics("".into());
+pub fn clear_failure(app: &mut AppState) {
+    app.recognition_failure_title.clear();
+    app.recognition_failure_message.clear();
+    app.recognition_failure_next_action.clear();
+    app.recognition_diagnostics.clear();
 }
 
-pub fn show_task_failure(app: &App, state: &TaskState) {
+pub fn show_task_failure(app: &mut AppState, state: &TaskState) {
     let failure = RecognitionFailure::new(Some(state), &Value::Null);
-    app.set_recognition_failure_title(failure.title.into());
-    app.set_recognition_failure_message(failure.message.into());
-    app.set_recognition_failure_next_action(failure.next_action.into());
+    app.recognition_failure_title = failure.title;
+    app.recognition_failure_message = failure.message;
+    app.recognition_failure_next_action = failure.next_action;
 }
 
-pub fn clear(app: &App) {
+pub fn clear(app: &mut AppState) {
     RecognitionView::new(&BTreeMap::new(), None, &Value::Null, &Value::Null).apply(app, false);
-    app.set_adaptation_usage(Default::default());
-    app.set_has_review_evidence(false);
-    app.set_review_summary("".into());
-    app.set_review_summary_usage(Default::default());
-    app.set_review_running(false);
-    app.set_review_message("".into());
-    app.set_review_usage(Default::default());
+    app.adaptation_usage = Default::default();
+    app.has_review_evidence = false;
+    app.review_summary.clear();
+    app.review_summary_usage = Default::default();
+    app.review_running = false;
+    app.review_message.clear();
+    app.review_usage = Default::default();
 }
 
 #[cfg(test)]

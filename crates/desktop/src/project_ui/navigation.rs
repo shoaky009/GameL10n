@@ -6,14 +6,16 @@ use super::{
     refresh_patch,
 };
 use crate::{
-    Context, OPEN_COMMAND, REPOSITORY_URL, TASK_STOP_POLL_INTERVAL, TASK_STOP_TIMEOUT, UiInput,
-    refresh_projects, settings_ui,
+    app::{
+        Context, OPEN_COMMAND, REPOSITORY_URL, TASK_STOP_POLL_INTERVAL, TASK_STOP_TIMEOUT, UiInput,
+        open_path, refresh_projects,
+    },
+    settings_ui,
+    state::PROJECT_ROW_HEIGHT,
     ui_contract::{page, page_arg, project_filter, project_tab},
-    view::App,
 };
 use gamel10n_core::{CoreError, ProjectLibraryState, logs::LOGS_DIR, patching::PAYLOAD_DIRECTORY};
 use serde_json::Value;
-use slint::{ComponentHandle, Model, ModelRc};
 use std::{
     path::PathBuf,
     sync::{
@@ -32,7 +34,12 @@ pub(crate) struct DelayedProjectLoading {
 }
 
 impl DelayedProjectLoading {
-    fn start(ctx: &Context, requested_project: &str, view_revision: u64, editor_revision: u64) -> Self {
+    fn start(
+        ctx: &Context,
+        requested_project: &str,
+        view_revision: u64,
+        editor_revision: u64,
+    ) -> Self {
         Self::start_after(
             ctx,
             requested_project,
@@ -64,7 +71,7 @@ impl DelayedProjectLoading {
             timer_shown.store(true, Ordering::Release);
             let check_ctx = timer_ctx.clone();
             let check_shown = timer_shown.clone();
-            timer_ctx.update(move |ui| {
+            timer_ctx.update(move |a| {
                 if !check_shown.load(Ordering::Acquire)
                     || !check_ctx.is_requested_project(&requested)
                     || check_ctx.generation.load(Ordering::SeqCst) != view_revision
@@ -72,9 +79,8 @@ impl DelayedProjectLoading {
                 {
                     return;
                 }
-                let a = ui.global::<App>();
-                if a.get_activity().is_empty() {
-                    a.set_activity(LOADING_PROJECT_ACTIVITY.into());
+                if a.activity.is_empty() {
+                    a.activity = LOADING_PROJECT_ACTIVITY.into();
                 }
             });
         });
@@ -96,10 +102,9 @@ impl Drop for DelayedProjectLoading {
     fn drop(&mut self) {
         self.timer.abort();
         if self.shown.swap(false, Ordering::AcqRel) {
-            self.ctx.update(|ui| {
-                let a = ui.global::<App>();
-                if a.get_activity().as_str() == LOADING_PROJECT_ACTIVITY {
-                    a.set_activity("".into());
+            self.ctx.update(|a| {
+                if a.activity == LOADING_PROJECT_ACTIVITY {
+                    a.activity.clear();
                 }
             });
         }
@@ -109,10 +114,10 @@ impl Drop for DelayedProjectLoading {
 fn restore_requested_project(ctx: &Context, requested: &str) {
     let requested = requested.to_owned();
     let session = ctx.session.clone();
-    ctx.update(move |ui| {
+    ctx.update(move |a| {
         let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
         if session.requested_project == requested {
-            session.requested_project = ui.global::<App>().get_project_id().into();
+            session.requested_project.clone_from(&a.project_id);
         }
     });
 }
@@ -160,29 +165,23 @@ pub(super) async fn follow_project_reference(
         let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
         session.project_list_filter = target_filter;
     }
-    ctx.update(move |ui| {
-        let a = ui.global::<App>();
-        a.set_project_query("".into());
-        a.set_project_filter(target_filter);
+    ctx.update(move |a| {
+        a.project_query.clear();
+        a.project_filter = target_filter;
     });
     refresh_projects(ctx, "").await?;
     let generation = ctx.generation.clone();
     let revision = input.view_revision;
     let id = input.argument.clone();
-    ctx.update(move |ui| {
+    ctx.update(move |app| {
         if generation.load(Ordering::SeqCst) != revision {
             return;
         }
-        let app = ui.global::<App>();
-        if let Some(position) = app
-            .get_projects()
-            .iter()
-            .position(|project| project.id.as_str() == id)
-        {
-            app.set_project_scroll_y(-(position as f32) * app.get_project_row_height());
+        if let Some(position) = app.projects.iter().position(|project| project.id == id) {
+            app.set_project_scroll_y((position as f32) * PROJECT_ROW_HEIGHT);
         }
-        app.set_tab(project_tab::RECOGNITION);
-        app.invoke_action("project".into(), id.into());
+        app.tab = project_tab::RECOGNITION;
+        app.invoke_action("project", id);
     });
 
     Ok(())
@@ -210,10 +209,7 @@ pub(super) async fn browse_game(ctx: &Context) -> Result<(), CoreError> {
             return Ok(());
         }
         let project = ctx.app().await.add_project(&folder).await?;
-        ctx.update(move |ui| {
-            ui.global::<App>()
-                .invoke_action("project".into(), project.id.into())
-        });
+        ctx.update(move |a| a.invoke_action("project", project.id));
     }
 
     Ok(())
@@ -273,18 +269,17 @@ pub(super) async fn switch_project_tab(ctx: &Context, input: &UiInput) -> Result
     let editor_revision = input.editor_revision;
     let view_generation = ctx.generation.clone();
     let view_revision = input.view_revision;
-    ctx.update(move |ui| {
+    ctx.update(move |a| {
         if editor_generation.load(Ordering::SeqCst) != editor_revision
             || view_generation.load(Ordering::SeqCst) != view_revision
         {
             return;
         }
-        let a = ui.global::<App>();
-        if a.get_project_id().as_str() == id {
-            a.set_page(page::PROJECT);
-            a.set_tab(tab);
+        if a.project_id == id {
+            a.page = page::PROJECT;
+            a.tab = tab;
             if tab == project_tab::WORKBENCH {
-                a.invoke_action("texts".into(), page_arg::CURRENT.into());
+                a.invoke_action("texts", page_arg::CURRENT);
             }
         }
     });
@@ -313,21 +308,20 @@ pub(super) async fn navigate(ctx: &Context, input: &UiInput) -> Result<(), CoreE
     let editor_revision = input.editor_revision;
     let view_generation = ctx.generation.clone();
     let view_revision = input.view_revision;
-    ctx.update(move |ui| {
+    ctx.update(move |a| {
         if editor_generation.load(Ordering::SeqCst) != editor_revision
             || view_generation.load(Ordering::SeqCst) != view_revision
         {
             return;
         }
-        let a = ui.global::<App>();
-        a.set_page(target_page);
-        a.set_activity("".into());
-        a.set_error("".into());
+        a.page = target_page;
+        a.activity.clear();
+        a.error.clear();
         if target_page == page::CATALOG {
-            a.invoke_action("catalog".into(), page_arg::FIRST.into());
+            a.invoke_action("catalog", page_arg::FIRST);
         }
         if target_page == page::METRICS {
-            a.invoke_action("metrics".into(), page_arg::REFRESH.into());
+            a.invoke_action("metrics", page_arg::REFRESH);
         }
     });
     if matches!(target_page, page::APIS | page::SETTINGS) {
@@ -346,15 +340,12 @@ pub(super) fn select_projects(ctx: &Context, input: &UiInput) {
             .project_selection
             .clear();
     }
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        app.set_multi_projects(selecting);
+    ctx.update(move |app| {
+        app.multi_projects = selecting;
         if !selecting {
-            app.set_selected_projects(0);
-            let projects = app.get_projects();
-            for (index, mut row) in projects.iter().enumerate() {
+            app.selected_projects = 0;
+            for row in &mut app.projects {
                 row.selected = false;
-                projects.set_row_data(index, row);
             }
         }
     });
@@ -390,20 +381,19 @@ pub(super) async fn remove_projects(ctx: &Context, input: &UiInput) -> Result<()
         }
     }
     crate::terminology_ui::clear_project_state(ctx, &ids);
-    ctx.update(move |ui| {
-        let a = ui.global::<App>();
-        if !ids.iter().any(|id| id == a.get_project_id().as_str()) {
+    ctx.update(move |a| {
+        if !ids.iter().any(|id| id == &a.project_id) {
             return;
         }
-        crate::workbench_ui::clear_editor(&a);
-        crate::recognition_ui::clear(&a);
-        crate::terminology_ui::apply_state(&a, None);
-        a.set_project_id("".into());
-        a.set_project_name("".into());
-        a.set_project_files_path("".into());
-        a.set_log_text("".into());
-        a.set_page(page::PROJECT);
-        a.set_texts(ModelRc::default());
+        crate::workbench_ui::clear_editor(a);
+        crate::recognition_ui::clear(a);
+        crate::terminology_ui::apply_state(a, None);
+        a.project_id.clear();
+        a.project_name.clear();
+        a.project_files_path.clear();
+        a.log_text.clear();
+        a.page = page::PROJECT;
+        a.texts.clear();
     });
     refresh_projects(ctx, &input.project_query).await?;
 
@@ -418,10 +408,9 @@ pub(super) async fn switch_directory(ctx: &Context, input: &UiInput) -> Result<(
         return Ok(());
     }
     let switching = Switching(ctx.clone());
-    ctx.update(|ui| {
-        let a = ui.global::<App>();
-        a.set_ready(false);
-        a.set_activity("正在暂停任务并保存进度…".into());
+    ctx.update(|a| {
+        a.ready = false;
+        a.activity = "正在暂停任务并保存进度…".into();
     });
     let host = ctx.app().await;
     tokio::time::timeout(TASK_STOP_TIMEOUT, async {
@@ -434,10 +423,7 @@ pub(super) async fn switch_directory(ctx: &Context, input: &UiInput) -> Result<(
     })
     .await
     .map_err(|_| CoreError::InvalidData("任务仍在退出，保存位置尚未切换。请稍后重试。".into()))?;
-    ctx.update(|ui| {
-        ui.global::<App>()
-            .set_activity("正在迁移并校验项目数据…".into())
-    });
+    ctx.update(|a| a.activity = "正在迁移并校验项目数据…".into());
     let result = ctx
         .app()
         .await
@@ -447,7 +433,7 @@ pub(super) async fn switch_directory(ctx: &Context, input: &UiInput) -> Result<(
             &ctx.tools,
         )
         .await;
-    ctx.update(|ui| ui.global::<App>().set_ready(true));
+    ctx.update(|a| a.ready = true);
     let next = result?;
     let path = next.data_directory().display().to_string();
     ctx.root_generation.fetch_add(1, Ordering::Relaxed);
@@ -456,18 +442,17 @@ pub(super) async fn switch_directory(ctx: &Context, input: &UiInput) -> Result<(
     *ctx.session.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
     crate::events::connect(ctx.clone()).await;
     drop(switching);
-    ctx.update(move |ui| {
-        let a = ui.global::<App>();
-        a.set_settings_loaded(false);
-        a.set_data_directory(path.into());
-        a.set_activity("保存位置已切换。".into());
-        a.set_project_id("".into());
-        a.set_project_name("".into());
-        a.set_project_files_path("".into());
-        a.set_log_text("".into());
-        crate::recognition_ui::clear(&a);
-        crate::terminology_ui::apply_state(&a, None);
-        a.invoke_action("projects".into(), "".into());
+    ctx.update(move |a| {
+        a.settings_loaded = false;
+        a.data_directory = path;
+        a.activity = "保存位置已切换。".into();
+        a.project_id.clear();
+        a.project_name.clear();
+        a.project_files_path.clear();
+        a.log_text.clear();
+        crate::recognition_ui::clear(a);
+        crate::terminology_ui::apply_state(a, None);
+        a.invoke_action("projects", "");
     });
     settings_ui::refresh(ctx, None).await?;
 
@@ -534,7 +519,7 @@ pub(super) async fn open_project_target(ctx: &Context, input: &UiInput) -> Resul
     if matches!(input.argument.as_str(), "project" | "logs" | "data") {
         std::fs::create_dir_all(&path)?;
     }
-    crate::open_path(path)?;
+    open_path(path)?;
 
     Ok(())
 }
@@ -543,6 +528,6 @@ struct Switching(Context);
 impl Drop for Switching {
     fn drop(&mut self) {
         self.0.switching.store(false, Ordering::Release);
-        self.0.update(|ui| ui.global::<App>().set_ready(true));
+        self.0.update(|a| a.ready = true);
     }
 }

@@ -1,4 +1,4 @@
-use crate::view::TokenDisplay;
+use crate::state::TokenDisplay;
 
 const THOUSAND: u64 = 1_000;
 const MILLION: u128 = 1_000_000;
@@ -41,8 +41,8 @@ pub fn budget(input: &str) -> TokenDisplay {
         .trim()
         .parse::<u64>()
         .map(|value| TokenDisplay {
-            text: format!("{} Token", compact(value)).into(),
-            exact: format!("{} Token", exact(value)).into(),
+            text: format!("{} Token", compact(value)),
+            exact: format!("{} Token", exact(value)),
         })
         .unwrap_or_default()
 }
@@ -54,15 +54,13 @@ pub fn usage(input: u64, output: u64, cached: u64) -> TokenDisplay {
             compact(input),
             compact(output),
             compact(cached)
-        )
-        .into(),
+        ),
         exact: format!(
             "输入：{} Token\n输出：{} Token\n缓存输入：{} Token",
             exact(input),
             exact(output),
             exact(cached)
-        )
-        .into(),
+        ),
     }
 }
 
@@ -76,7 +74,7 @@ pub fn analysis_usage(
     let mut display = usage(input, output, cached);
     if let Some(requests) = requests {
         let minimum = if estimated { "≥" } else { "" };
-        display.text = format!("第 {minimum}{requests} 轮 · {}", display.text).into();
+        display.text = format!("第 {minimum}{requests} 轮 · {}", display.text);
         display.exact = format!(
             "API 调用：{minimum}{} 次（包含重试{}）\n{}",
             exact(requests),
@@ -86,8 +84,7 @@ pub fn analysis_usage(
                 ""
             },
             display.exact
-        )
-        .into();
+        );
     }
     display
 }

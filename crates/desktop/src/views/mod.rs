@@ -1,4 +1,4 @@
-//! Root shell and view routing mirroring `crates/desktop/ui/main.slint`.
+//! Desktop window layout and page routing.
 
 pub mod about;
 pub mod catalog;
@@ -31,7 +31,7 @@ use widgets::{
 const FONT_SAMPLE_DEBOUNCE: Duration = Duration::from_millis(180);
 const METRICS_AUTO_REFRESH: Duration = Duration::from_secs(30);
 
-/// Purely view-local state mirroring Slint component `private property` values.
+/// View-local interaction state retained between frames.
 pub struct ViewState {
     pub logs_expanded: bool,
     pub log_search: LogSearch,

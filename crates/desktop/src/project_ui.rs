@@ -7,21 +7,22 @@ mod refresh;
 use adaptation::{
     adapt, record_runtime_feedback, review_engine, show_adaptation_dialog, show_patch_repair_dialog,
 };
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use navigation::DelayedProjectLoading;
 use navigation::{
     browse_game, follow_project_reference, navigate, open_project_link, open_project_target,
     remove_projects, select_project, select_projects, switch_directory, switch_project_tab,
 };
-#[cfg(test)]
-pub(crate) use navigation::DelayedProjectLoading;
 pub use refresh::{refresh_patch, refresh_project};
 
 use crate::{
-    Context, UiInput, refresh_projects, settings_ui, show_dialog,
+    app::{Context, UiInput, refresh_projects, show_dialog},
+    settings_ui,
+    state::CleanupRow,
     ui_contract::{modal, project_filter, project_tab},
-    view::App,
 };
 use gamel10n_core::{CoreError, ProjectLibraryState, logs::FileSize};
-use slint::{ComponentHandle, ModelRc};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::atomic::Ordering};
 
 const PATCH_SCOPE_SELECTED: i32 = 1;
@@ -130,9 +131,8 @@ async fn handle_project_action(
                 session.project_list_filter = filter;
                 session.project_list_query.clear();
             }
-            ctx.update(move |ui| {
-                let a = ui.global::<App>();
-                a.set_project_filter(filter);
+            ctx.update(move |a| {
+                a.project_filter = filter;
                 a.set_project_scroll_y(0.0);
             });
             refresh_projects(ctx, &input.project_query).await?;
@@ -145,10 +145,9 @@ async fn handle_project_action(
                 let updated = host.set_project_pinned(&input.project_id, !current).await?;
                 let id = updated.id.clone();
                 let pinned = ProjectLibraryState::from_extra(&updated.extra).pinned;
-                ctx.update(move |ui| {
-                    let a = ui.global::<App>();
-                    if a.get_project_id().as_str() == id {
-                        a.set_project_pinned(pinned);
+                ctx.update(move |a| {
+                    if a.project_id == id {
+                        a.project_pinned = pinned;
                     }
                 });
                 refresh_projects(ctx, &input.project_query).await?;
@@ -164,10 +163,9 @@ async fn handle_project_action(
                     .await?;
                 let id = updated.id.clone();
                 let archived = ProjectLibraryState::from_extra(&updated.extra).archived;
-                ctx.update(move |ui| {
-                    let a = ui.global::<App>();
-                    if a.get_project_id().as_str() == id {
-                        a.set_project_archived(archived);
+                ctx.update(move |a| {
+                    if a.project_id == id {
+                        a.project_archived = archived;
                     }
                 });
                 refresh_projects(ctx, &input.project_query).await?;
@@ -178,14 +176,13 @@ async fn handle_project_action(
                 let project = ctx.app().await.open_project(&input.project_id).await?;
                 let id = project.id.clone();
                 let name = project.name;
-                ctx.update(move |ui| {
-                    let a = ui.global::<App>();
-                    if a.get_project_id().as_str() == id {
-                        a.set_error("".into());
-                        a.set_rename_draft(name.into());
-                        a.set_modal_title("重命名项目".into());
-                        a.set_modal_message("".into());
-                        a.set_modal(modal::RENAME_PROJECT.into());
+                ctx.update(move |a| {
+                    if a.project_id == id {
+                        a.error.clear();
+                        a.rename_draft = name;
+                        a.modal_title = "重命名项目".into();
+                        a.modal_message.clear();
+                        a.modal = modal::RENAME_PROJECT.into();
                     }
                 });
             }
@@ -199,12 +196,11 @@ async fn handle_project_action(
                     .await?;
                 let id = updated.id.clone();
                 let name = updated.name;
-                ctx.update(move |ui| {
-                    let a = ui.global::<App>();
-                    a.set_modal("".into());
-                    a.set_error("".into());
-                    if a.get_project_id().as_str() == id {
-                        a.set_project_name(name.into());
+                ctx.update(move |a| {
+                    a.modal.clear();
+                    a.error.clear();
+                    if a.project_id == id {
+                        a.project_name = name;
                     }
                 });
                 refresh_projects(ctx, &input.project_query).await?;
@@ -228,7 +224,7 @@ async fn handle_project_action(
             refresh_projects(ctx, &input.project_query).await?;
         }
         "remove-dialog" => {
-            ctx.update(|ui| ui.global::<App>().set_delete_files(false));
+            ctx.update(|a| a.delete_files = false);
             show_dialog(
                 ctx,
                 modal::REMOVE,
@@ -257,10 +253,9 @@ async fn handle_project_action(
                 )
                 .await?;
             let id = input.project_id.clone();
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_project_id().as_str() == id {
-                    app.set_auto_install_after_adapt(enabled);
+            ctx.update(move |app| {
+                if app.project_id == id {
+                    app.auto_install_after_adapt = enabled;
                 }
             });
         }
@@ -298,7 +293,7 @@ async fn handle_project_action(
                 )
                 .await?;
             refresh_patch(ctx, &input.project_id).await?;
-            ctx.update(|ui| ui.global::<App>().set_tab(project_tab::PATCH));
+            ctx.update(|a| a.tab = project_tab::PATCH);
         }
         "rebuild-install-patch" => {
             if !crate::workbench_ui::flush_editor(ctx, input).await? {
@@ -411,10 +406,7 @@ async fn handle_project_action(
             })
             .await?
             {
-                ctx.update(move |ui| {
-                    ui.global::<App>()
-                        .set_new_directory(path.display().to_string().into())
-                });
+                ctx.update(move |a| a.new_directory = path.display().to_string());
             }
         }
         "switch-directory" => switch_directory(ctx, input).await?,
@@ -429,21 +421,19 @@ async fn preview_cleanup(ctx: &Context, input: &UiInput) -> Result<(), CoreError
         return Ok(());
     }
     let id = input.project_id.clone();
-    ctx.update(move |ui| {
-        let a = ui.global::<App>();
-        if a.get_project_id().as_str() != id {
+    ctx.update(move |a| {
+        if a.project_id != id {
             return;
         }
-        a.set_error("".into());
-        a.set_cleanup_project_id(id.into());
-        a.set_cleanup_loading(true);
-        a.set_cleanup_items(ModelRc::default());
-        a.set_cleanup_patch("".into());
-        a.set_modal_title("清理项目文件".into());
-        a.set_modal_message(
-            "按类别选择要清理的文件。项目记录、提取文本、译文、校对数据和安装记录始终保留。".into(),
-        );
-        a.set_modal(modal::CLEANUP.into());
+        a.error.clear();
+        a.cleanup_project_id = id;
+        a.cleanup_loading = true;
+        a.cleanup_items.clear();
+        a.cleanup_patch.clear();
+        a.modal_title = "清理项目文件".into();
+        a.modal_message =
+            "按类别选择要清理的文件。项目记录、提取文本、译文、校对数据和安装记录始终保留。".into();
+        a.modal = modal::CLEANUP.into();
     });
     let preview = ctx
         .app()
@@ -454,10 +444,9 @@ async fn preview_cleanup(ctx: &Context, input: &UiInput) -> Result<(), CoreError
     let preview = match preview {
         Ok(preview) => preview,
         Err(error) => {
-            ctx.update(move |ui| {
-                let a = ui.global::<App>();
-                if a.get_cleanup_project_id().as_str() == id {
-                    a.set_cleanup_loading(false);
+            ctx.update(move |a| {
+                if a.cleanup_project_id == id {
+                    a.cleanup_loading = false;
                 }
             });
             return Err(error);
@@ -466,35 +455,31 @@ async fn preview_cleanup(ctx: &Context, input: &UiInput) -> Result<(), CoreError
     let rows = preview
         .items
         .into_iter()
-        .map(|item| crate::view::CleanupRow {
+        .map(|item| CleanupRow {
             id: item.category.id().into(),
             title: item.category.title().into(),
             description: item.category.description().into(),
-            size: FileSize(item.bytes).to_string().into(),
+            size: FileSize(item.bytes).to_string(),
             selected: true,
         })
         .collect::<Vec<_>>();
-    ctx.update(move |ui| {
-        let a = ui.global::<App>();
-        if a.get_project_id().as_str() != id || a.get_modal() != modal::CLEANUP {
+    ctx.update(move |a| {
+        if a.project_id != id || a.modal != modal::CLEANUP {
             return;
         }
         let patch = preview
             .retained_patch
             .map(|path| path.display().to_string());
-        a.set_modal_message(
-            format!(
-                "项目记录、提取文本、译文、校对数据和安装记录始终保留。\n{}",
-                patch
-                    .as_ref()
-                    .map(|_| "保留“补丁与验证”中的当前补丁及其译文快照、运行验证记录。".to_owned())
-                    .unwrap_or_else(|| "未找到当前补丁，补丁目录将全部保留。".into())
-            )
-            .into(),
+        a.modal_message = format!(
+            "项目记录、提取文本、译文、校对数据和安装记录始终保留。\n{}",
+            patch
+                .as_ref()
+                .map(|_| "保留“补丁与验证”中的当前补丁及其译文快照、运行验证记录。".to_owned())
+                .unwrap_or_else(|| "未找到当前补丁，补丁目录将全部保留。".into())
         );
-        a.set_cleanup_patch(patch.unwrap_or_default().into());
-        a.set_cleanup_items(std::rc::Rc::new(slint::VecModel::from(rows)).into());
-        a.set_cleanup_loading(false);
+        a.cleanup_patch = patch.unwrap_or_default();
+        a.cleanup_items = rows;
+        a.cleanup_loading = false;
     });
 
     Ok(())
@@ -538,21 +523,18 @@ async fn show_patch_texts(ctx: &Context, input: &UiInput, opening: bool) -> Resu
     let opening_id = id.clone();
     let revision = input.view_revision;
     let opening_generation = ctx.generation.clone();
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if opening_generation.load(Ordering::SeqCst) != revision
-            || app.get_project_id().as_str() != opening_id
-        {
+    ctx.update(move |app| {
+        if opening_generation.load(Ordering::SeqCst) != revision || app.project_id != opening_id {
             return;
         }
         if opening {
-            app.set_patch_text_total(0);
+            app.patch_text_total = 0;
         }
-        app.set_patch_text_offset(offset as i32);
-        app.set_patch_text_loading(true);
-        app.set_modal_message("".into());
-        app.set_error("".into());
-        app.set_modal(modal::PATCH_TEXTS.into());
+        app.patch_text_offset = offset as i32;
+        app.patch_text_loading = true;
+        app.modal_message.clear();
+        app.error.clear();
+        app.modal = modal::PATCH_TEXTS.into();
     });
     let host = ctx.app().await;
     let result = host
@@ -564,22 +546,21 @@ async fn show_patch_texts(ctx: &Context, input: &UiInput, opening: bool) -> Resu
             Ok((text, page.total))
         });
     let generation = ctx.generation.clone();
-    ctx.update(move |ui| {
-        let a = ui.global::<App>();
+    ctx.update(move |a| {
         if generation.load(Ordering::SeqCst) != revision
-            || a.get_project_id().as_str() != id
-            || a.get_modal().as_str() != modal::PATCH_TEXTS
-            || a.get_patch_text_offset() != offset as i32
+            || a.project_id != id
+            || a.modal != modal::PATCH_TEXTS
+            || a.patch_text_offset != offset as i32
         {
             return;
         }
-        a.set_patch_text_loading(false);
+        a.patch_text_loading = false;
         match result {
             Ok((text, total)) => {
-                a.set_modal_message(text.into());
-                a.set_patch_text_total(total.min(i32::MAX as usize) as i32);
+                a.modal_message = text;
+                a.patch_text_total = total.min(i32::MAX as usize) as i32;
             }
-            Err(error) => a.set_error(error.to_string().into()),
+            Err(error) => a.error = error.to_string(),
         }
     });
 

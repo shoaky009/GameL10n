@@ -1,11 +1,8 @@
 use crate::{
-    Context, UiInput,
-    view::{
-        App, FontCharRow, FontCharTile, FontSampleLineRow, FontSymptomRow, MainWindow,
-    },
+    app::{Context, UiInput},
+    state::{AppState, FontCharRow, FontCharTile, FontSampleLineRow, FontSymptomRow},
 };
 use gamel10n_core::{CoreError, FontSampleRow, PatchFontSamples};
-use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 use tokio::sync::OnceCell;
 
@@ -46,7 +43,7 @@ pub const FONT_SYMPTOMS: &[FontSymptom] = &[
     FontSymptom {
         id: "placeholder",
         label: "方框等符号",
-        tooltip: "原字的位置出现了方框（□）、问号或替代符号（�）",
+        tooltip: "原字的位置出现了方框（□）、问号或替代符号（\u{FFFD}）",
         description: "应显示文字的位置出现了方框等占位符号",
     },
     FontSymptom {
@@ -124,117 +121,85 @@ pub struct FontFeedbackSubmission {
     pub selected_chars: Vec<SelectedFontChar>,
 }
 
-pub fn install_callbacks(ui: &MainWindow, context: &Context) {
-    let app = ui.global::<App>();
-    {
-        let ctx = context.clone();
-        app.on_release_font_samples(move || {
-            let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
-            let state = &mut session.font_feedback;
-            state.samples = Arc::default();
-            state.loaded = false;
-            state.request_seq = state.request_seq.wrapping_add(1);
-        });
-    }
-    {
-        let ctx = context.clone();
-        app.on_toggle_font_symptom(move |id| {
-            let Some(ui) = ctx.window.upgrade() else {
-                return;
-            };
-            let id = id.to_string();
-            let symptoms = {
-                let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
-                let list = &mut session.font_feedback.selected_symptoms;
-                if let Some(pos) = list.iter().position(|existing| existing == &id) {
-                    list.remove(pos);
-                } else if FONT_SYMPTOMS.iter().any(|item| item.id == id) {
-                    list.push(id);
-                }
-                symptom_rows(list)
-            };
-            ui.global::<App>().set_font_symptoms(symptoms);
-        });
-    }
-    {
-        let ctx = context.clone();
-        app.on_select_font_line(move |index| {
-            let Some(ui) = ctx.window.upgrade() else {
-                return;
-            };
-            let snapshot = {
-                let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
-                let state = &mut session.font_feedback;
-                if index < 0 || (index as usize) >= state.current_rows.len() {
-                    return;
-                }
-                state.active_row = index as usize;
-                state.clone()
-            };
-            sync_picker_view(&ui.global::<App>(), &snapshot);
-        });
-    }
-    {
-        let ctx = context.clone();
-        app.on_toggle_font_char(move |text| {
-            let Some(ui) = ctx.window.upgrade() else {
-                return;
-            };
-            let Some(ch) = text.chars().next() else {
-                return;
-            };
-            let snapshot = {
-                let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
-                let state = &mut session.font_feedback;
-                if let Some(pos) = state.selected_chars.iter().position(|item| item.ch == ch) {
-                    state.selected_chars.remove(pos);
-                } else if state.selected_chars.len() < MAX_SELECTED_CHARS
-                    && let Some(row) = state.current_rows.get(state.active_row)
-                {
-                    state.selected_chars.push(SelectedFontChar {
-                        ch,
-                        unit_id: row.unit_id.clone(),
-                        line_text: row.text.clone(),
-                    });
-                }
-                state.clone()
-            };
-            sync_picker_view(&ui.global::<App>(), &snapshot);
-        });
-    }
-    {
-        let ctx = context.clone();
-        app.on_remove_font_char(move |text| {
-            let Some(ui) = ctx.window.upgrade() else {
-                return;
-            };
-            let Some(ch) = text.chars().next() else {
-                return;
-            };
-            let snapshot = {
-                let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
-                let state = &mut session.font_feedback;
-                state.selected_chars.retain(|item| item.ch != ch);
-                state.clone()
-            };
-            sync_picker_view(&ui.global::<App>(), &snapshot);
-        });
-    }
-    {
-        let ctx = context.clone();
-        app.on_clear_font_chars(move || {
-            let Some(ui) = ctx.window.upgrade() else {
-                return;
-            };
-            let snapshot = {
-                let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
-                let state = &mut session.font_feedback;
-                state.selected_chars.clear();
-                state.clone()
-            };
-            sync_picker_view(&ui.global::<App>(), &snapshot);
-        });
-    }
+pub fn release_font_samples(ctx: &Context) {
+    let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
+    let state = &mut session.font_feedback;
+    state.samples = Arc::default();
+    state.loaded = false;
+    state.request_seq = state.request_seq.wrapping_add(1);
+}
+
+pub fn toggle_font_symptom(ctx: &Context, app: &mut AppState, id: &str) {
+    let symptoms = {
+        let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
+        let list = &mut session.font_feedback.selected_symptoms;
+        if let Some(pos) = list.iter().position(|existing| existing == id) {
+            list.remove(pos);
+        } else if FONT_SYMPTOMS.iter().any(|item| item.id == id) {
+            list.push(id.to_owned());
+        }
+        symptom_rows(list)
+    };
+    app.font_symptoms = symptoms;
+}
+
+pub fn select_font_line(ctx: &Context, app: &mut AppState, index: usize) {
+    let snapshot = {
+        let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut session.font_feedback;
+        if index >= state.current_rows.len() {
+            return;
+        }
+        state.active_row = index;
+        state.clone()
+    };
+    sync_picker_view(app, &snapshot);
+}
+
+pub fn toggle_font_char(ctx: &Context, app: &mut AppState, text: &str) {
+    let Some(ch) = text.chars().next() else {
+        return;
+    };
+    let snapshot = {
+        let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut session.font_feedback;
+        if let Some(pos) = state.selected_chars.iter().position(|item| item.ch == ch) {
+            state.selected_chars.remove(pos);
+        } else if state.selected_chars.len() < MAX_SELECTED_CHARS
+            && let Some(row) = state.current_rows.get(state.active_row)
+        {
+            state.selected_chars.push(SelectedFontChar {
+                ch,
+                unit_id: row.unit_id.clone(),
+                line_text: row.text.clone(),
+            });
+        }
+        state.clone()
+    };
+    sync_picker_view(app, &snapshot);
+}
+
+pub fn remove_font_char(ctx: &Context, app: &mut AppState, text: &str) {
+    let Some(ch) = text.chars().next() else {
+        return;
+    };
+    let snapshot = {
+        let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut session.font_feedback;
+        state.selected_chars.retain(|item| item.ch != ch);
+        state.clone()
+    };
+    sync_picker_view(app, &snapshot);
+}
+
+pub fn clear_font_chars(ctx: &Context, app: &mut AppState) {
+    let snapshot = {
+        let mut session = ctx.session.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut session.font_feedback;
+        state.selected_chars.clear();
+        state.clone()
+    };
+    sync_picker_view(app, &snapshot);
 }
 
 pub fn reset_session_state(ctx: &Context, project_id: &str, patch_key: &str) -> FontFeedbackState {
@@ -249,10 +214,10 @@ pub fn reset_session_state(ctx: &Context, project_id: &str, patch_key: &str) -> 
     session.font_feedback.clone()
 }
 
-pub fn apply_reset_view(app: &App<'_>, snapshot: &FontFeedbackState) {
-    app.set_font_symptoms(symptom_rows(&snapshot.selected_symptoms));
-    app.set_font_sample_query("".into());
-    app.set_font_sample_loading(false);
+pub fn apply_reset_view(app: &mut AppState, snapshot: &FontFeedbackState) {
+    app.font_symptoms = symptom_rows(&snapshot.selected_symptoms);
+    app.font_sample_query.clear();
+    app.font_sample_loading = false;
     sync_picker_view(app, snapshot);
 }
 
@@ -379,12 +344,11 @@ pub async fn load_samples(
     let loading_project = project_id.to_owned();
     let query_owned = query.to_owned();
     let clear_query = clear_selected_chars;
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if app.get_project_id().as_str() == loading_project {
-            app.set_font_sample_loading(true);
+    ctx.update(move |app| {
+        if app.project_id == loading_project {
+            app.font_sample_loading = true;
             if clear_query {
-                app.set_font_sample_query(query_owned.into());
+                app.font_sample_query = query_owned;
             }
         }
     });
@@ -437,20 +401,18 @@ pub async fn load_samples(
     let target_project = project_id.to_owned();
     match snapshot {
         Ok(state) => {
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_project_id().as_str() == target_project {
-                    app.set_font_sample_loading(false);
-                    sync_picker_view(&app, &state);
+            ctx.update(move |app| {
+                if app.project_id == target_project {
+                    app.font_sample_loading = false;
+                    sync_picker_view(app, &state);
                 }
             });
             Ok(())
         }
         Err(error) => {
-            ctx.update(move |ui| {
-                let app = ui.global::<App>();
-                if app.get_project_id().as_str() == target_project {
-                    app.set_font_sample_loading(false);
+            ctx.update(move |app| {
+                if app.project_id == target_project {
+                    app.font_sample_loading = false;
                 }
             });
             Err(error)
@@ -545,29 +507,27 @@ fn excerpt_around_char(text: &str, target: char, max_chars: usize) -> String {
     chars[start..end].iter().collect()
 }
 
-pub fn symptom_rows(selected: &[String]) -> ModelRc<FontSymptomRow> {
-    ModelRc::new(VecModel::from(
-        FONT_SYMPTOMS
-            .iter()
-            .map(|item| FontSymptomRow {
-                id: item.id.into(),
-                label: item.label.into(),
-                tooltip: item.tooltip.into(),
-                selected: selected.iter().any(|id| id == item.id),
-            })
-            .collect::<Vec<_>>(),
-    ))
+pub fn symptom_rows(selected: &[String]) -> Vec<FontSymptomRow> {
+    FONT_SYMPTOMS
+        .iter()
+        .map(|item| FontSymptomRow {
+            id: item.id.into(),
+            label: item.label.into(),
+            tooltip: item.tooltip.into(),
+            selected: selected.iter().any(|id| id == item.id),
+        })
+        .collect()
 }
 
-fn sync_picker_view(app: &App<'_>, state: &FontFeedbackState) {
+fn sync_picker_view(app: &mut AppState, state: &FontFeedbackState) {
     let selected_set: BTreeSet<char> = state.selected_chars.iter().map(|item| item.ch).collect();
     let line_rows: Vec<FontSampleLineRow> = state
         .current_rows
         .iter()
         .enumerate()
         .map(|(index, row)| FontSampleLineRow {
-            id: row.unit_id.clone().into(),
-            text: single_line_preview(&row.text).into(),
+            id: row.unit_id.clone(),
+            text: single_line_preview(&row.text),
             detail: resource_label(&row.resource_path).into(),
             selected: index == state.active_row,
         })
@@ -593,19 +553,18 @@ fn sync_picker_view(app: &App<'_>, state: &FontFeedbackState) {
     let page_count = state.total.div_ceil(PAGE_SIZE).max(1);
     let current_page = (state.offset / PAGE_SIZE) + 1;
 
-    app.set_font_sample_from_patch(state.from_patch);
-    app.set_font_sample_offset(state.offset as i32);
-    app.set_font_sample_total(state.total as i32);
-    app.set_font_sample_unfiltered_total(state.unfiltered_total as i32);
-    app.set_font_sample_page_label(
-        format!("第 {current_page}/{page_count} 页 · 共 {} 条", state.total).into(),
-    );
-    app.set_font_sample_lines(ModelRc::new(VecModel::from(line_rows)));
-    app.set_font_char_rows(ModelRc::new(VecModel::from(char_rows)));
-    app.set_font_char_truncated(truncated);
-    app.set_font_selected_rows(ModelRc::new(VecModel::from(selected_rows)));
-    app.set_font_selected_count(state.selected_chars.len() as i32);
-    app.set_font_selected_lines(distinct_lines as i32);
+    app.font_sample_from_patch = state.from_patch;
+    app.font_sample_offset = state.offset as i32;
+    app.font_sample_total = state.total as i32;
+    app.font_sample_unfiltered_total = state.unfiltered_total as i32;
+    app.font_sample_page_label =
+        format!("第 {current_page}/{page_count} 页 · 共 {} 条", state.total);
+    app.font_sample_lines = line_rows;
+    app.font_char_rows = char_rows;
+    app.font_char_truncated = truncated;
+    app.font_selected_rows = selected_rows;
+    app.font_selected_count = state.selected_chars.len() as i32;
+    app.font_selected_lines = distinct_lines as i32;
 }
 
 fn build_char_rows(text: &str, selected: &BTreeSet<char>) -> (Vec<FontCharRow>, bool) {
@@ -624,15 +583,13 @@ fn build_char_rows(text: &str, selected: &BTreeSet<char>) -> (Vec<FontCharRow>, 
     let rows = visible
         .chunks(CHARS_PER_ROW)
         .map(|chunk| FontCharRow {
-            tiles: ModelRc::new(VecModel::from(
-                chunk
-                    .iter()
-                    .map(|&ch| FontCharTile {
-                        ch: ch.to_string().into(),
-                        selected: selected.contains(&ch),
-                    })
-                    .collect::<Vec<_>>(),
-            )),
+            tiles: chunk
+                .iter()
+                .map(|&ch| FontCharTile {
+                    ch: ch.to_string(),
+                    selected: selected.contains(&ch),
+                })
+                .collect(),
         })
         .collect();
     (rows, truncated)
@@ -642,15 +599,13 @@ fn build_selected_rows(selected: &[SelectedFontChar]) -> Vec<FontCharRow> {
     selected
         .chunks(SELECTED_CHIPS_PER_ROW)
         .map(|chunk| FontCharRow {
-            tiles: ModelRc::new(VecModel::from(
-                chunk
-                    .iter()
-                    .map(|item| FontCharTile {
-                        ch: item.ch.to_string().into(),
-                        selected: true,
-                    })
-                    .collect::<Vec<_>>(),
-            )),
+            tiles: chunk
+                .iter()
+                .map(|item| FontCharTile {
+                    ch: item.ch.to_string(),
+                    selected: true,
+                })
+                .collect(),
         })
         .collect()
 }
@@ -720,7 +675,10 @@ mod tests {
 
     #[test]
     fn preserves_legacy_behavior_when_no_structured_font_selection() {
-        assert_eq!(format_font_instruction(true, false, &[], &[], ""), "字体显示异常");
+        assert_eq!(
+            format_font_instruction(true, false, &[], &[], ""),
+            "字体显示异常"
+        );
         assert_eq!(format_font_instruction(false, false, &[], &[], ""), "");
         assert_eq!(
             format_font_instruction(false, false, &[], &[], "标题偏细"),

@@ -171,6 +171,47 @@ fn sidebar_navigation_filters_and_multi_select_dispatch_expected_actions() {
 }
 
 #[test]
+fn recognition_card_shows_live_and_saved_adaptation_usage() {
+    let mut state = base_project_state();
+    state.busy = true;
+    state.recognition_running = true;
+    state.adaptation_running = true;
+    state.task_operation = "adapt".into();
+    state.status = "正在智能适配".into();
+    state.task_api_summary = "分析 API：测试模型".into();
+    state.task_usage = crate::token_ui::analysis_usage(97_835, 573, 91_616, Some(4), false);
+    state.adaptation_usage = crate::token_ui::saved_analysis(&serde_json::json!({
+        "turn": 3,
+        "usage": {"inputTokens": 72_000, "outputTokens": 415, "cachedTokens": 59_000}
+    }));
+    let mut h = harness_with(state, 1136.0, 630.0);
+
+    let live = "第 4 轮 · 输入 97.84K · 输出 573 · 缓存输入 91.62K Token";
+    let usage = h.get(Role::Label, live).rect();
+    let api = h.get(Role::Label, "使用 API").rect();
+    assert!(
+        usage.bottom() <= api.y,
+        "usage {usage:?} overlaps API row {api:?}"
+    );
+    h.hover(Role::Label, live);
+    h.advance(Duration::from_secs(1));
+    assert!(h.find(Role::Label, &h.app.state.task_usage.exact).is_some());
+
+    h.app.state.busy = false;
+    h.app.state.recognition_running = false;
+    h.app.state.adaptation_running = false;
+    h.frame();
+    assert!(h.find(Role::Label, live).is_none());
+    let saved = "第 ≥3 轮 · 输入 72.00K · 输出 415 · 缓存输入 59.00K Token";
+    h.hover(Role::Label, saved);
+    h.advance(Duration::from_secs(1));
+    assert!(
+        h.find(Role::Label, &h.app.state.adaptation_usage.exact)
+            .is_some()
+    );
+}
+
+#[test]
 fn recognition_resume_bar_and_adaptation_question_interactions() {
     let mut state = base_project_state();
     state.tab = project_tab::RECOGNITION;
@@ -184,6 +225,11 @@ fn recognition_resume_bar_and_adaptation_question_interactions() {
     assert!(h.find(Role::Button, "继续智能识别").is_some());
     assert!(h.find(Role::Button, "停止适配").is_some());
     assert!(h.find(Role::Label, "上次适配结果").is_some());
+    h.click(Role::Button, "继续智能识别");
+    assert_eq!(
+        h.app.take_actions(),
+        vec![("resume-adaptation".into(), String::new())]
+    );
 
     // Now enter awaiting-input state: AdaptationQuestion replaces AdaptationResumeBar.
     h.app.state.adaptation_question = "你实际通过哪种方式启动游戏？".into();
@@ -241,7 +287,7 @@ fn recognition_resume_bar_and_adaptation_question_interactions() {
 }
 
 #[test]
-fn workbench_shortcuts_editing_and_term_insertion_match_original_behavior() {
+fn workbench_shortcuts_support_editing_and_term_insertion() {
     let mut state = base_project_state();
     state.tab = project_tab::WORKBENCH;
     state.text_query = "島".into();
@@ -325,7 +371,12 @@ fn compact_window_keeps_workbench_controls_above_task_feedback_and_logs() {
     state.review_running = true;
     state.review_message = "正在整理验证经验".into();
 
-    for (width, height) in [(1120.0, 720.0), (1280.0, 760.0), (1420.0, 900.0)] {
+    for (width, height) in [
+        (1136.0, 630.0),
+        (1120.0, 720.0),
+        (1280.0, 760.0),
+        (1420.0, 900.0),
+    ] {
         let h = harness_with(state.clone(), width, height);
         assert!(
             h.app.state.text_list_viewport_height >= TEXT_ROW_HEIGHT,
@@ -402,7 +453,7 @@ fn log_search_keyboard_navigation_tracks_live_log_and_resets_on_project_switch()
 }
 
 #[test]
-fn catalog_modifier_clicks_and_detail_tabs_match_slint_contract() {
+fn catalog_modifier_clicks_select_engines_and_tabs_switch_details() {
     let mut state = base_project_state();
     state.page = page::CATALOG;
     state.catalog_total = 3;
@@ -726,6 +777,158 @@ async fn run_action(ctx: &Context, state: &mut AppState, action: &str, argument:
     );
 }
 
+fn project_context(
+    host: Application,
+    tools: ToolPaths,
+    runtime: &tokio::runtime::Runtime,
+    project_id: &str,
+) -> Context {
+    Context {
+        host: Arc::new(RwLock::new(host)),
+        bridge: Arc::new(UiBridge::default()),
+        session: Arc::new(Mutex::new(UiSession {
+            requested_project: project_id.into(),
+            ..Default::default()
+        })),
+        catalog: Arc::new(Mutex::new(None)),
+        generation: Arc::new(AtomicU64::new(0)),
+        edit_generation: Arc::new(AtomicU64::new(0)),
+        root_generation: Arc::new(AtomicU64::new(0)),
+        log_generation: Arc::new(AtomicU64::new(0)),
+        switching: Arc::new(AtomicBool::new(false)),
+        active_actions: Arc::new(AtomicUsize::new(0)),
+        runtime: runtime.handle().clone(),
+        tools,
+    }
+}
+
+#[test]
+#[ignore = "Requires prepared NativeAOT and portable Python tools."]
+fn confirmed_adaptation_rechecks_source_on_a_small_worker_stack() {
+    use gamel10n_core::settings::ApiProfile;
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    std::fs::create_dir(&game).unwrap();
+    std::fs::write(game.join("text.json"), br#"["Original line"]"#).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_stack_size(1536 * 1024)
+        .enable_all()
+        .build()
+        .unwrap();
+    let tools = ToolPaths::development();
+    let host = runtime
+        .block_on(Application::open(root.path().join("data"), &tools))
+        .unwrap();
+    let project = runtime.block_on(host.add_project(&game)).unwrap();
+    let directory = host.project_directory(&project.id).unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    runtime
+        .block_on(host.save_api_profile(
+            ApiProfile {
+                id: "fixture".into(),
+                name: "Fixture".into(),
+                endpoint,
+                model: "fixture".into(),
+                protocol: "ChatCompletions".into(),
+                ..ApiProfile::default()
+            },
+            None,
+            false,
+        ))
+        .unwrap();
+    let server = runtime.spawn(async move {
+        let recipe = json!({"kind":"engine","key":"fixture","name":"Fixture","resourcePatterns":["*.json"]});
+        let replies = [
+            ("stage_resources", json!({"files":["text.json"]})),
+            ("write_file", json!({
+                "path":"src/adapter.py",
+                "content":include_str!("../../engines/tests/fixtures/json_adapter.py"),
+                "testArguments":recipe
+            })),
+            ("test_adapter", recipe),
+        ];
+        for (name, args) in replies {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut length = None;
+            loop {
+                let mut line = String::new();
+                assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = Some(value.trim().parse().unwrap());
+                }
+            }
+            stream.read_exact(&mut vec![0; length.unwrap()]).await.unwrap();
+            let reply = json!({
+                "choices":[{"index":0,"finish_reason":"tool_calls","delta":{
+                    "role":"assistant","tool_calls":[{"index":0,"id":name,"type":"function",
+                        "function":{"name":name,"arguments":args.to_string()}}]
+                }}],
+                "usage":{"prompt_tokens":99_980,"completion_tokens":20}
+            });
+            let body = format!("data: {reply}\n\ndata: [DONE]\n\n");
+            stream.get_mut().write_all(format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ).as_bytes()).await.unwrap();
+        }
+    });
+    let ctx = project_context(host, tools, &runtime, &project.id);
+    let mut state = AppState {
+        ready: true,
+        page: page::PROJECT,
+        project_id: project.id,
+        force_intelligent: true,
+        budget: "300000".into(),
+        ..AppState::default()
+    };
+    runtime.block_on(async {
+        run_action(&ctx, &mut state, "confirm", modal::ADAPT).await;
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        let log = std::fs::read_dir(directory.join("logs"))
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|file| {
+                file.file_name()
+                    .to_string_lossy()
+                    .starts_with("adaptation-")
+            })
+            .unwrap();
+        let text = std::fs::read_to_string(log.path()).unwrap();
+        let events: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(events.iter().any(|row| {
+            let event = &row["entry"];
+            event["operation"] == "host-step-end" && event["passed"] == true
+        }));
+        assert!(events.iter().any(|row| {
+            let event = &row["entry"];
+            event["operation"] == "tool-end"
+                && event["call"]["name"] == "test_adapter"
+                && event["result"]["passed"] == true
+        }));
+        run_action(&ctx, &mut state, "adapt-dialog", "").await;
+        assert_eq!(state.adaptation_objective, 0);
+    });
+}
+
 #[test]
 fn workbench_controllers_sync_selection_edits_review_and_positive_scroll_offsets() {
     let root = tempfile::tempdir().unwrap();
@@ -773,23 +976,7 @@ fn workbench_controllers_sync_selection_edits_review_and_positive_scroll_offsets
     )
     .unwrap();
 
-    let ctx = Context {
-        host: Arc::new(RwLock::new(host)),
-        bridge: Arc::new(UiBridge::default()),
-        session: Arc::new(Mutex::new(UiSession {
-            requested_project: project.id.clone(),
-            ..Default::default()
-        })),
-        catalog: Arc::new(Mutex::new(None)),
-        generation: Arc::new(AtomicU64::new(0)),
-        edit_generation: Arc::new(AtomicU64::new(0)),
-        root_generation: Arc::new(AtomicU64::new(0)),
-        log_generation: Arc::new(AtomicU64::new(0)),
-        switching: Arc::new(AtomicBool::new(false)),
-        active_actions: Arc::new(AtomicUsize::new(0)),
-        runtime: runtime.handle().clone(),
-        tools,
-    };
+    let ctx = project_context(host, tools, &runtime, &project.id);
 
     let mut state = AppState {
         ready: true,

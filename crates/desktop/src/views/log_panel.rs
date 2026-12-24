@@ -1,5 +1,4 @@
-//! Collapsible project log panel with Ctrl+F search and follow-tail,
-//! mirroring `crates/desktop/ui/log-panel.slint`.
+//! Collapsible project log panel with Ctrl+F search and automatic scrolling.
 
 use cpui::{Key, Shortcut, Ui};
 

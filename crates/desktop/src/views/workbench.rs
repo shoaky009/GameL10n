@@ -1,4 +1,4 @@
-//! Translation & proofreading workbench mirroring `crates/desktop/ui/workbench.slint`.
+//! Translation and proofreading workbench.
 
 use cpui::{CursorIcon, Key, Shortcut, Sizing, Ui};
 

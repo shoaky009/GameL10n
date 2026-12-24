@@ -3,24 +3,25 @@
 use gamel10n_core::projects::application_directory;
 use gamel10n_translation::files::{FileError, read_json, write_json};
 use serde::{Deserialize, Serialize};
-use slint::winit_030::{WinitWindowAccessor, winit::event::WindowEvent};
 use std::{
-    cell::RefCell,
+    cell::Cell,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
 const UI_STATE_FILENAME: &str = "ui-state.json";
+const DEFAULT_FRAME_WIDTH: f64 = 16.0;
+const DEFAULT_FRAME_HEIGHT: f64 = 39.0;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Geometry {
-    x: i32,
-    y: i32,
+pub(crate) struct Geometry {
+    pub x: i32,
+    pub y: i32,
     // Logical client dimensions keep the interface size stable across DPI changes.
-    width: f64,
-    height: f64,
-    maximized: bool,
+    pub width: f64,
+    pub height: f64,
+    pub maximized: bool,
 }
 
 impl Geometry {
@@ -31,14 +32,6 @@ impl Geometry {
             && self.height > 0.0
             && self.width <= f64::from(f32::MAX)
             && self.height <= f64::from(f32::MAX)
-    }
-
-    fn apply(&self, window: &slint::Window) {
-        window.set_position(slint::PhysicalPosition::new(self.x, self.y));
-        window.set_size(slint::LogicalSize::new(
-            self.width as f32,
-            self.height as f32,
-        ));
     }
 
     fn fit(&self, monitors: &[Monitor], primary: usize, frame: [f64; 2]) -> Self {
@@ -105,6 +98,18 @@ struct Monitor {
 }
 
 impl Monitor {
+    fn work_area(screen: &cpui::Monitor) -> Self {
+        let scale = f64::from(screen.scale.max(1.0));
+        let area = screen.work_area;
+        Self {
+            x: (f64::from(area.x) * scale).round() as i32,
+            y: (f64::from(area.y) * scale).round() as i32,
+            width: (f64::from(area.w) * scale).round().max(1.0) as u32,
+            height: (f64::from(area.h) * scale).round().max(1.0) as u32,
+            scale,
+        }
+    }
+
     fn right(&self) -> f64 {
         f64::from(self.x) + f64::from(self.width)
     }
@@ -116,117 +121,102 @@ impl Monitor {
 #[derive(Clone)]
 pub struct WindowState {
     path: PathBuf,
-    geometry: Rc<RefCell<Option<Geometry>>>,
+    // The UI and the caller saving after cpui::run share the last geometry on one thread.
+    geometry: Rc<Cell<Option<Geometry>>>,
+    restored: bool,
 }
 
 impl WindowState {
-    pub fn install(window: &slint::Window) -> Self {
-        let path = application_directory().join(UI_STATE_FILENAME);
-        Self::at(window, path)
+    pub fn load_default() -> Self {
+        Self::at(application_directory().join(UI_STATE_FILENAME))
     }
 
-    fn at(window: &slint::Window, path: PathBuf) -> Self {
+    pub(crate) fn at(path: PathBuf) -> Self {
         let saved = load(&path);
-        let geometry = Rc::new(RefCell::new(saved));
-        let state = geometry.clone();
-        let mut restored = false;
-        let mut redraw = crate::window_redraw::event_filter();
-        // Slint accepts one native event filter; geometry and surface recovery share it.
-        window.on_winit_window_event(move |window, event| {
-            #[cfg(target_os = "linux")]
-            if matches!(event, WindowEvent::Focused(true)) {
-                // X11 retains its urgency hint until the application clears it.
-                window.with_winit_window(|native| native.request_user_attention(None));
-            }
-            if !restored {
-                restored = window
-                    .with_winit_window(|native| {
-                        let mut geometry = state.borrow_mut();
-                        let current = sample(native);
-                        let saved = geometry.unwrap_or(current);
-                        let handles: Vec<_> = native.available_monitors().collect();
-                        let primary = handles
-                            .iter()
-                            .position(|monitor| Some(monitor) == native.primary_monitor().as_ref())
-                            .unwrap_or(0);
-                        let monitors: Vec<_> = handles
-                            .iter()
-                            .map(|monitor| Monitor {
-                                x: monitor.position().x,
-                                y: monitor.position().y,
-                                width: monitor.size().width,
-                                height: monitor.size().height,
-                                scale: monitor.scale_factor(),
-                            })
-                            .collect();
-                        let inner = native.inner_size();
-                        let outer = native.outer_size();
-                        let scale = native.scale_factor();
-                        let frame = [
-                            f64::from(outer.width.saturating_sub(inner.width)) / scale,
-                            f64::from(outer.height.saturating_sub(inner.height)) / scale,
-                        ];
-                        let fitted = saved.fit(&monitors, primary, frame);
-                        *geometry = Some(fitted);
-                        fitted
-                    })
-                    .map(|geometry| {
-                        geometry.apply(window);
-                        window.set_maximized(geometry.maximized);
-                    })
-                    .is_some();
-            } else if matches!(event, WindowEvent::RedrawRequested) {
-                window.with_winit_window(|native| {
-                    record(
-                        &mut state.borrow_mut(),
-                        sample(native),
-                        native.is_minimized().unwrap_or(false) || native.fullscreen().is_some(),
-                    );
-                });
-            }
-            if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
-                // Windows reports movement before the maximize/minimize transition completes.
-                // Read geometry on the resulting redraw, after those notifications settle.
-                window.with_winit_window(|native| native.request_redraw());
-            }
-            redraw(window, event)
-        });
-        Self { path, geometry }
+        Self {
+            path,
+            geometry: Rc::new(Cell::new(saved)),
+            restored: false,
+        }
+    }
+
+    pub fn apply_to_options(&self, mut options: cpui::Options) -> cpui::Options {
+        if let Some(geometry) = self.geometry.get() {
+            options = options
+                .size(geometry.width as f32, geometry.height as f32)
+                .maximized(geometry.maximized);
+        }
+        options
+    }
+
+    fn restore(&self, current: Geometry, monitors: &[Monitor], primary: usize) -> Option<Geometry> {
+        if monitors.is_empty() {
+            return None;
+        }
+        let initial = self.geometry.get().unwrap_or(current);
+        let fitted = initial.fit(
+            monitors,
+            primary,
+            [DEFAULT_FRAME_WIDTH, DEFAULT_FRAME_HEIGHT],
+        );
+        self.geometry.set(Some(fitted));
+        (fitted != current).then_some(fitted)
+    }
+
+    pub fn sync_from_ui(&mut self, ui: &mut cpui::Ui<'_>) {
+        let (width, height) = ui.window_size();
+        let scale = f64::from(ui.scale_factor().max(1.0));
+        let (x, y) = ui
+            .window_position()
+            .map(|(px, py)| {
+                (
+                    (f64::from(px) * scale).round() as i32,
+                    (f64::from(py) * scale).round() as i32,
+                )
+            })
+            .unwrap_or_else(|| self.geometry.get().map_or((0, 0), |g| (g.x, g.y)));
+        let current = Geometry {
+            x,
+            y,
+            width: f64::from(width),
+            height: f64::from(height),
+            maximized: ui.window_maximized(),
+        };
+        if self.restored {
+            let mut saved = self.geometry.get();
+            let minimized = width <= 0.0 || height <= 0.0;
+            record(&mut saved, current, minimized);
+            self.geometry.set(saved);
+            return;
+        }
+
+        self.restored = true;
+        let screens = ui.monitors();
+        let primary = screens
+            .iter()
+            .position(|screen| screen.primary)
+            .unwrap_or(0);
+        let monitors: Vec<_> = screens.iter().map(Monitor::work_area).collect();
+        if let Some(fitted) = self.restore(current, &monitors, primary) {
+            ui.set_window_position(
+                (f64::from(fitted.x) / scale) as f32,
+                (f64::from(fitted.y) / scale) as f32,
+            );
+            ui.set_window_size(fitted.width as f32, fitted.height as f32);
+            ui.set_window_maximized(fitted.maximized);
+        }
     }
 
     pub fn save(&self) -> Result<(), FileError> {
-        if let Some(geometry) = *self.geometry.borrow() {
+        if let Some(geometry) = self.geometry.get() {
             write_json(&self.path, &geometry)?;
         }
         Ok(())
-    }
-
-    pub fn capture(&self, window: &slint::Window) {
-        window.with_winit_window(|native| {
-            record(
-                &mut self.geometry.borrow_mut(),
-                sample(native),
-                native.is_minimized().unwrap_or(false) || native.fullscreen().is_some(),
-            );
-        });
     }
 }
 
 fn load(path: &Path) -> Option<Geometry> {
     read_json::<Geometry>(path).ok().filter(Geometry::valid)
-}
-
-fn sample(window: &slint::winit_030::winit::window::Window) -> Geometry {
-    let position = window.outer_position().unwrap_or_default();
-    let size = window.inner_size();
-    let scale = window.scale_factor();
-    Geometry {
-        x: position.x,
-        y: position.y,
-        width: f64::from(size.width) / scale,
-        height: f64::from(size.height) / scale,
-        maximized: window.is_maximized(),
-    }
 }
 
 fn record(saved: &mut Option<Geometry>, current: Geometry, minimized: bool) {
@@ -348,13 +338,44 @@ mod tests {
     #[test]
     fn window_state_round_trips_without_other_settings() {
         let root = tempfile::tempdir().unwrap();
-        let state = WindowState {
-            path: root.path().join("ui-state.json"),
-            geometry: Rc::new(RefCell::new(Some(geometry()))),
-        };
+        let state = WindowState::at(root.path().join("ui-state.json"));
+        state.geometry.set(Some(geometry()));
         state.save().unwrap();
         assert_eq!(read_json::<Geometry>(&state.path).unwrap(), geometry());
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn restored_window_position_is_saved_on_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("ui-state.json");
+        let saved = Geometry {
+            x: 4000,
+            y: -1500,
+            ..geometry()
+        };
+        write_json(&path, &saved).unwrap();
+        let state = WindowState::at(path.clone());
+        let window = state.clone();
+        let fitted = window
+            .restore(geometry(), &[monitor(0, 0, 1920, 1080, 1.0)], 0)
+            .unwrap();
+        assert_eq!((fitted.x, fitted.y), (242, 71));
+        state.save().unwrap();
+        assert_eq!(load(&path), Some(fitted));
+    }
+
+    #[test]
+    fn first_launch_fits_the_default_window_to_the_work_area() {
+        let root = tempfile::tempdir().unwrap();
+        let state = WindowState::at(root.path().join("ui-state.json"));
+        let work_area = [monitor(0, 0, 2304, 1338, 2.0)];
+        let fitted = state.restore(geometry(), &work_area, 0).unwrap();
+        assert_eq!(
+            (fitted.x, fitted.y, fitted.width, fitted.height),
+            (0, 0, 1136.0, 630.0)
+        );
+        assert_eq!(state.restore(fitted, &work_area, 0), None);
     }
 
     #[test]
@@ -375,106 +396,5 @@ mod tests {
             .unwrap();
             assert!(load(&path).is_none());
         }
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    #[ignore = "Requires the Windows desktop and Winit backend."]
-    fn native_hidden_windows_restore_geometry_and_ignore_corrupt_state() {
-        use slint::{
-            ComponentHandle, winit_030::winit::platform::windows::EventLoopBuilderExtWindows,
-        };
-        let mut builder = slint::winit_030::winit::event_loop::EventLoop::with_user_event();
-        builder.with_any_thread(true);
-        slint::BackendSelector::new()
-            .backend_name("winit".into())
-            .with_winit_event_loop_builder(builder)
-            .select()
-            .unwrap();
-        slint::slint! {
-            export component StateCheck inherits Window {
-                preferred-width: 1420px; preferred-height: 900px;
-            }
-        }
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("ui-state.json");
-        let saved = Geometry {
-            x: -30000,
-            y: -30000,
-            width: 900.0,
-            height: 600.0,
-            maximized: false,
-        };
-        write_json(&path, &saved).unwrap();
-        let ui = StateCheck::new().unwrap();
-        let state = WindowState::at(ui.window(), path.clone());
-        // Queue native creation before the event loop, with visibility already cleared.
-        ui.show().unwrap();
-        ui.hide().unwrap();
-        let corrupt_path = root.path().join("corrupt-state.json");
-        std::fs::write(&corrupt_path, b"{\"width\":").unwrap();
-        let fallback_ui = StateCheck::new().unwrap();
-        let fallback_state = WindowState::at(fallback_ui.window(), corrupt_path.clone());
-        assert!(fallback_state.geometry.borrow().is_none());
-        fallback_ui.show().unwrap();
-        fallback_ui.hide().unwrap();
-        let completed = Rc::new(std::cell::Cell::new(false));
-        let passed = completed.clone();
-        let timeout = slint::Timer::default();
-        timeout.start(
-            slint::TimerMode::SingleShot,
-            std::time::Duration::from_secs(5),
-            || {
-                slint::quit_event_loop().unwrap();
-            },
-        );
-        let _task = slint::spawn_local(async move {
-            let native = ui.window().winit_window().await.unwrap();
-            let fallback_native = fallback_ui.window().winit_window().await.unwrap();
-            assert_eq!(native.is_visible(), Some(false));
-            slint::Timer::single_shot(
-                std::time::Duration::from_millis(100),
-                move || {
-                    let actual = sample(&native);
-                    let monitors: Vec<_> = native.available_monitors().collect();
-                    assert!(
-                        monitors.iter().any(|monitor| {
-                            let position = monitor.position();
-                            let size = monitor.size();
-                            actual.x >= position.x
-                                && actual.y >= position.y
-                                && i64::from(actual.x)
-                                    < i64::from(position.x) + i64::from(size.width)
-                                && i64::from(actual.y)
-                                    < i64::from(position.y) + i64::from(size.height)
-                        }),
-                        "restored window must be on a connected monitor: {actual:?}"
-                    );
-                    assert!((actual.width - saved.width).abs() <= 1.0,
-                        "logical width mismatch: {actual:?}; saved: {saved:?}; tracked: {:?}; monitors: {:?}",
-                        state.geometry.borrow(), monitors.iter().map(|monitor| (monitor.size(), monitor.scale_factor())).collect::<Vec<_>>());
-                    assert!((actual.height - saved.height).abs() <= 1.0, "logical height mismatch: {actual:?}; saved: {saved:?}");
-                    assert!(!actual.maximized);
-                    assert_eq!(native.is_visible(), Some(false));
-                    state.capture(ui.window());
-                    state.save().unwrap();
-                    assert_eq!(load(&path), Some(actual));
-                    assert!(sample(&fallback_native).valid());
-                    assert_eq!(fallback_native.is_visible(), Some(false));
-                    fallback_state.capture(fallback_ui.window());
-                    fallback_state.save().unwrap();
-                    assert!(load(&corrupt_path).is_some());
-                    drop(native);
-                    drop(fallback_native);
-                    drop(ui);
-                    drop(fallback_ui);
-                    passed.set(true);
-                    slint::quit_event_loop().unwrap();
-                },
-            );
-        })
-        .unwrap();
-        slint::run_event_loop().unwrap();
-        assert!(completed.get(), "native window restoration timed out");
     }
 }

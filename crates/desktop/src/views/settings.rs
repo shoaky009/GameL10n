@@ -1,5 +1,4 @@
-//! Project settings, global API configuration, and application settings views
-//! mirroring `crates/desktop/ui/settings.slint` and `main.slint`'s app settings page.
+//! Project settings, global API configuration, and application settings.
 
 use cpui::{Sizing, Ui};
 

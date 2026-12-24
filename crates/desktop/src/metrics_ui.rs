@@ -14,13 +14,15 @@ use gamel10n_core::{
     },
     task_op,
 };
-use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::{
-    Context, UiInput,
+    app::{Context, UiInput},
+    state::{
+        AppState, ConsumptionRow, MetricGroupRow, MetricTick, SelectOption, TokenPoint,
+        TokenSegment,
+    },
     token_ui::{compact, exact},
     ui_contract::page,
-    view::{App, ConsumptionRow, MetricGroupRow, MetricTick, SelectOption, TokenPoint, TokenSegment},
 };
 
 const LIST_PAGE_SIZE: usize = 20;
@@ -83,26 +85,26 @@ pub struct MetricsInput {
 }
 
 impl MetricsInput {
-    pub fn capture(app: &App<'_>) -> Self {
+    pub fn capture(app: &AppState) -> Self {
         Self {
             filter: ConsumptionFilter {
-                model: app.get_metrics_model_key().into(),
-                project: app.get_metrics_project_key().into(),
+                model: app.metrics_model_key.clone(),
+                project: app.metrics_project_key.clone(),
                 task: TASKS
-                    .get(app.get_metrics_task_index().max(0) as usize)
+                    .get(app.metrics_task_index.max(0) as usize)
                     .unwrap_or(&"")
                     .to_string(),
                 only_with_api: true,
                 ..Default::default()
             },
-            date_range: app.get_metrics_date_range(),
-            from: app.get_metrics_from().into(),
-            through: app.get_metrics_through().into(),
-            tab: app.get_metrics_tab(),
-            dimension: app.get_metrics_dimension(),
-            measure: app.get_metrics_measure(),
-            chart_mode: app.get_token_chart_mode(),
-            offset: app.get_metrics_offset().max(0) as usize,
+            date_range: app.metrics_date_range,
+            from: app.metrics_from.clone(),
+            through: app.metrics_through.clone(),
+            tab: app.metrics_tab,
+            dimension: app.metrics_dimension,
+            measure: app.metrics_measure,
+            chart_mode: app.token_chart_mode,
+            offset: app.metrics_offset.max(0) as usize,
         }
     }
 
@@ -541,12 +543,7 @@ fn breakdown_rows(
                 .map_or(0.0, |v| (v / maximum).clamp(0.0, 1.0) as f32);
             let share = current
                 .zip(grand)
-                .map(|(v, g)| {
-                    format!(
-                        "{:.1}%",
-                        (v * PERCENT_SCALE / g).clamp(0.0, PERCENT_SCALE)
-                    )
-                })
+                .map(|(v, g)| format!("{:.1}%", (v * PERCENT_SCALE / g).clamp(0.0, PERCENT_SCALE)))
                 .unwrap_or_default();
             let (uncached_fraction, cached_fraction, output_fraction) =
                 stacked_fractions(&group.totals);
@@ -558,19 +555,19 @@ fn breakdown_rows(
             );
             let can_open = is_project && openable_projects.contains(&group.key);
             MetricGroupRow {
-                label: group.label.clone().into(),
-                detail: detail.into(),
-                value: measure_display(&group.totals, measure).into(),
-                share: share.into(),
-                exact: exact_breakdown_tooltip(&group.label, &group.totals).into(),
+                label: group.label.clone(),
+                detail,
+                value: measure_display(&group.totals, measure),
+                share,
+                exact: exact_breakdown_tooltip(&group.label, &group.totals),
                 fraction,
                 uncached_fraction,
                 cached_fraction,
                 output_fraction,
                 project_id: if can_open {
-                    group.key.clone().into()
+                    group.key.clone()
                 } else {
-                    "".into()
+                    String::new()
                 },
                 can_open,
             }
@@ -693,13 +690,13 @@ fn daily_trend_chart(groups: &[ConsumptionGroup], mode: i32, offset: usize) -> T
             duration(group.totals.elapsed_ms as f64)
         );
         chart.points.push(TokenPoint {
-            label: group.label.clone().into(),
-            axis_label: axis_label.into(),
-            detail: detail.into(),
-            total: total.into(),
-            uncached: uncached.into(),
-            cached: cached.into(),
-            output: output.into(),
+            label: group.label.clone(),
+            axis_label,
+            detail,
+            total,
+            uncached,
+            cached,
+            output,
             x: if count <= 1 {
                 0.5
             } else {
@@ -759,9 +756,9 @@ fn daily_trend_chart(groups: &[ConsumptionGroup], mode: i32, offset: usize) -> T
                 MetricTick {
                     fraction,
                     label: if amount > 0.0 && amount < SMALL_TICK_DECIMAL_THRESHOLD {
-                        format!("{amount:.1}").into()
+                        format!("{amount:.1}")
                     } else {
-                        compact(amount.round() as u64).into()
+                        compact(amount.round() as u64)
                     },
                 }
             })
@@ -826,23 +823,22 @@ fn record_rows(
                     .started_at
                     .with_timezone(&Local)
                     .format(TIMESTAMP_FORMAT)
-                    .to_string()
-                    .into(),
-                project_name: record.project_name.clone().into(),
+                    .to_string(),
+                project_name: record.project_name.clone(),
                 project_id: if can_open {
-                    record.project_id.clone().into()
+                    record.project_id.clone()
                 } else {
-                    "".into()
+                    String::new()
                 },
                 can_open,
                 task_label: task_label(&record.task).into(),
                 task_tone: task_tone(&record.task),
                 status_label: status_text.into(),
                 status_tone,
-                configuration: configuration.into(),
-                tokens_summary: measure_display(&totals, MEASURE_TOTAL_TOKENS).into(),
-                tokens_detail: token_breakdown_line(&totals).into(),
-                tokens_exact: exact_breakdown_tooltip(&record.project_name, &totals).into(),
+                configuration,
+                tokens_summary: measure_display(&totals, MEASURE_TOTAL_TOKENS),
+                tokens_detail: token_breakdown_line(&totals),
+                tokens_exact: exact_breakdown_tooltip(&record.project_name, &totals),
             }
         })
         .collect()
@@ -862,7 +858,7 @@ fn build_notice(totals: &ConsumptionTotals, unreadable_lines: usize) -> String {
     parts.join("；")
 }
 
-fn filter_select_options(all: &[(String, String)], query: &str) -> Vec<SelectOption> {
+pub(crate) fn filter_select_options(all: &[(String, String)], query: &str) -> Vec<SelectOption> {
     let terms: Vec<String> = query
         .trim()
         .to_lowercase()
@@ -878,14 +874,10 @@ fn filter_select_options(all: &[(String, String)], query: &str) -> Vec<SelectOpt
             terms.iter().all(|term| lower.contains(term))
         })
         .map(|(key, label)| SelectOption {
-            key: key.as_str().into(),
-            label: label.as_str().into(),
+            key: key.clone(),
+            label: label.clone(),
         })
         .collect()
-}
-
-fn select_model(options: Vec<SelectOption>) -> ModelRc<SelectOption> {
-    ModelRc::new(VecModel::from(options))
 }
 
 pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool, CoreError> {
@@ -894,10 +886,10 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
     }
     let revision = input.view_revision;
     let generation = ctx.generation.clone();
-    ctx.update(move |ui| {
+    ctx.update(move |app| {
         if generation.load(Ordering::SeqCst) == revision {
-            ui.global::<App>().set_metrics_loading(true);
-            ui.global::<App>().set_metrics_error("".into());
+            app.metrics_loading = true;
+            app.metrics_error.clear();
         }
     });
     let host = ctx.app().await;
@@ -916,24 +908,23 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
     };
     let selection = input.metrics.clone();
     let generation = ctx.generation.clone();
-    ctx.update(move |ui| {
-        let app = ui.global::<App>();
-        if app.get_page() != page::METRICS || generation.load(Ordering::SeqCst) != revision {
+    ctx.update(move |app| {
+        if app.page != page::METRICS || generation.load(Ordering::SeqCst) != revision {
             return;
         }
-        app.set_metrics_loading(false);
+        app.metrics_loading = false;
         let (filter, history) = match result {
             Ok(result) => result,
             Err(error) => {
-                app.set_metrics_error(error.to_string().into());
-                app.set_metric_groups(ModelRc::default());
-                app.set_token_points(ModelRc::default());
-                app.set_token_segments(ModelRc::default());
-                app.set_token_ticks(ModelRc::default());
-                app.set_token_chart_known(false);
-                app.set_consumption_rows(ModelRc::default());
-                app.set_metrics_notice("".into());
-                app.set_metrics_total(0);
+                app.metrics_error = error.to_string();
+                app.metric_groups.clear();
+                app.token_points.clear();
+                app.token_segments.clear();
+                app.token_ticks.clear();
+                app.token_chart_known = false;
+                app.consumption_rows.clear();
+                app.metrics_notice.clear();
+                app.metrics_total = 0;
                 return;
             }
         };
@@ -977,31 +968,15 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             .cloned()
             .unwrap_or_else(|| (String::new(), "全部模型".to_owned()));
 
-        app.set_metrics_project_key(project_key.into());
-        app.set_metrics_project_label(project_label.into());
-        app.set_metrics_project_options(select_model(filter_select_options(&all_projects, "")));
-        let weak = ui.as_weak();
-        app.on_search_metrics_projects(move |query| {
-            let Some(ui) = weak.upgrade() else { return };
-            ui.global::<App>()
-                .set_metrics_project_options(select_model(filter_select_options(
-                    &all_projects,
-                    &query,
-                )));
-        });
+        app.metrics_project_key = project_key;
+        app.metrics_project_label = project_label;
+        app.metrics_all_projects = all_projects;
+        app.search_metrics_projects("");
 
-        app.set_metrics_model_key(model_key.into());
-        app.set_metrics_model_label(model_label.into());
-        app.set_metrics_model_options(select_model(filter_select_options(&all_models, "")));
-        let weak = ui.as_weak();
-        app.on_search_metrics_models(move |query| {
-            let Some(ui) = weak.upgrade() else { return };
-            ui.global::<App>()
-                .set_metrics_model_options(select_model(filter_select_options(
-                    &all_models,
-                    &query,
-                )));
-        });
+        app.metrics_model_key = model_key;
+        app.metrics_model_label = model_label;
+        app.metrics_all_models = all_models;
+        app.search_metrics_models("");
 
         let breakdown_dimension = match selection.dimension {
             DIMENSION_MODEL => ConsumptionDimension::Model,
@@ -1027,52 +1002,46 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
         let offset = selection
             .offset
             .min(count.saturating_sub(1) / page_size * page_size);
-        app.set_metrics_page_size(page_size as i32);
-        app.set_metrics_offset(offset as i32);
-        app.set_metrics_total(count.min(i32::MAX as usize) as i32);
+        app.metrics_page_size = page_size as i32;
+        app.metrics_offset = offset as i32;
+        app.metrics_total = count.min(i32::MAX as usize) as i32;
 
-        app.set_metric_groups(ModelRc::new(VecModel::from(breakdown_rows(
+        app.metric_groups = breakdown_rows(
             &breakdown_groups,
             &totals,
             selection.measure,
             breakdown_dimension,
             &openable_projects,
             offset,
-        ))));
+        );
         let chart = daily_trend_chart(&date_groups, selection.chart_mode, offset);
-        app.set_token_chart_known(chart.known);
-        app.set_token_points(ModelRc::new(VecModel::from(chart.points)));
-        app.set_token_segments(ModelRc::new(VecModel::from(chart.segments)));
-        app.set_token_ticks(ModelRc::new(VecModel::from(chart.ticks)));
-        app.set_consumption_rows(ModelRc::new(VecModel::from(record_rows(
-            &history.records,
-            &filter,
-            &openable_projects,
-            offset,
-        ))));
+        app.token_chart_known = chart.known;
+        app.token_points = chart.points;
+        app.token_segments = chart.segments;
+        app.token_ticks = chart.ticks;
+        app.consumption_rows =
+            record_rows(&history.records, &filter, &openable_projects, offset);
 
         let summary = build_summary(&totals);
-        app.set_metrics_total_value(summary.total_value.into());
-        app.set_metrics_total_sub(summary.total_sub.into());
-        app.set_metrics_total_exact(summary.total_exact.into());
-        app.set_metrics_uncached_value(summary.uncached_value.into());
-        app.set_metrics_uncached_sub(summary.uncached_sub.into());
-        app.set_metrics_uncached_exact(summary.uncached_exact.into());
-        app.set_metrics_cached_value(summary.cached_value.into());
-        app.set_metrics_cached_sub(summary.cached_sub.into());
-        app.set_metrics_cached_exact(summary.cached_exact.into());
-        app.set_metrics_output_value(summary.output_value.into());
-        app.set_metrics_output_sub(summary.output_sub.into());
-        app.set_metrics_output_exact(summary.output_exact.into());
-        app.set_metrics_notice(build_notice(&totals, history.unreadable_lines).into());
-        app.set_metrics_empty(
-            if !any_api_record {
-                "暂无模型消耗记录。运行文本翻译、术语提取、智能适配或经验总结后，这里会汇总 Token 用量。"
-            } else {
-                "没有符合当前筛选条件的消耗记录。"
-            }
-            .into(),
-        );
+        app.metrics_total_value = summary.total_value;
+        app.metrics_total_sub = summary.total_sub;
+        app.metrics_total_exact = summary.total_exact;
+        app.metrics_uncached_value = summary.uncached_value;
+        app.metrics_uncached_sub = summary.uncached_sub;
+        app.metrics_uncached_exact = summary.uncached_exact;
+        app.metrics_cached_value = summary.cached_value;
+        app.metrics_cached_sub = summary.cached_sub;
+        app.metrics_cached_exact = summary.cached_exact;
+        app.metrics_output_value = summary.output_value;
+        app.metrics_output_sub = summary.output_sub;
+        app.metrics_output_exact = summary.output_exact;
+        app.metrics_notice = build_notice(&totals, history.unreadable_lines);
+        app.metrics_empty = if !any_api_record {
+            "暂无模型消耗记录。运行文本翻译、术语提取、智能适配或经验总结后，这里会汇总 Token 用量。"
+        } else {
+            "没有符合当前筛选条件的消耗记录。"
+        }
+        .into();
     });
     Ok(true)
 }
@@ -1133,7 +1102,6 @@ mod tests {
         assert!(output_chart.known);
         assert_eq!(output_chart.points.len(), 2);
         assert_eq!(output_chart.segments.len(), 1);
-        // Peak output (20K) should sit at top of the dedicated scale (y == 0.0).
         assert_eq!(output_chart.points[1].primary_y, 0.0);
         assert!((output_chart.points[0].primary_y - 0.5).abs() < 1e-5);
         assert!(!output_chart.points[0].secondary_known);
@@ -1178,7 +1146,10 @@ mod tests {
         let all = vec![
             (String::new(), "全部模型".to_owned()),
             ("k1".to_owned(), "OpenAI / gpt-5 / high".to_owned()),
-            ("k2".to_owned(), "Anthropic / claude-sonnet / medium".to_owned()),
+            (
+                "k2".to_owned(),
+                "Anthropic / claude-sonnet / medium".to_owned(),
+            ),
             ("k3".to_owned(), "OpenAI / gpt-5-mini / low".to_owned()),
         ];
         assert_eq!(filter_select_options(&all, "").len(), 4);

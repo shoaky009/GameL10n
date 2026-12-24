@@ -1,4 +1,4 @@
-//! Shared numeric indices and identifiers exchanged between Rust and Slint UI bindings.
+//! Shared numeric indices and identifiers used across controllers and CPUI views.
 
 pub const NO_SELECTION: i32 = -1;
 
@@ -68,4 +68,6 @@ pub mod modal {
     pub const VERIFY_VERSION: &str = "verify-version";
     pub const BULK_REVIEW: &str = "bulk-review";
     pub const RESUME_TRANSLATION: &str = "resume-translation";
+    pub const ENGINE_REVIEW: &str = "engine-review";
+    pub const FEEDBACK: &str = "feedback";
 }

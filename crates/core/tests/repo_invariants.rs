@@ -69,11 +69,10 @@ fn parse_cargo_dependencies(manifest: &str) -> BTreeSet<String> {
 fn crate_dependency_dag_and_ui_isolation() {
     let root = repo_root();
     let ui_crates = [
-        "slint",
-        "slint-build",
-        "i-slint-core",
-        "i-slint-backend-winit",
-        "i-slint-backend-testing",
+        "cpui",
+        "cpui-icons",
+        "cpui-render",
+        "cpui-test",
         "rfd",
         "winit",
         "winsafe",
@@ -123,23 +122,6 @@ fn crate_dependency_dag_and_ui_isolation() {
         manifests["core"].contains("[[bin]]") && manifests["core"].contains("name = \"gamel10n\""),
         "gamel10n-core must expose standalone CLI binary `gamel10n`"
     );
-
-    let mut all_files = Vec::new();
-    collect_files(
-        &root,
-        &[".git", "target", "artifacts", "third_party", "bin", "obj"],
-        &mut all_files,
-    );
-    for file in all_files {
-        if file.extension().and_then(|e| e.to_str()) == Some("slint") {
-            let rel = file.strip_prefix(&root).unwrap();
-            assert!(
-                rel.starts_with(Path::new("crates").join("desktop")),
-                ".slint file outside crates/desktop: {}",
-                rel.display()
-            );
-        }
-    }
 }
 
 #[test]
@@ -196,7 +178,9 @@ fn language_and_unsafe_ffi_boundaries() {
         let manifest = fs::read_to_string(path).expect("read crate manifest");
         assert!(
             manifest.lines().any(|line| line.trim() == "[lints]")
-                && manifest.lines().any(|line| line.trim() == "workspace = true"),
+                && manifest
+                    .lines()
+                    .any(|line| line.trim() == "workspace = true"),
             "{crate_name} must inherit the workspace lints"
         );
     }

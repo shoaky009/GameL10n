@@ -1,9 +1,10 @@
 //! Applies project snapshots and patch status to the selected project view.
 
 use crate::{
-    Context, UiInput, settings_ui,
+    app::{Context, UiInput},
+    settings_ui,
+    state::AppState,
     ui_contract::{modal, page, page_arg, patch_install, project_tab},
-    view::App,
     workbench_ui::WorkbenchView,
 };
 use gamel10n_core::{
@@ -14,7 +15,6 @@ use gamel10n_core::{
     task_op::{self, locks_editor},
 };
 use serde_json::Value;
-use slint::{ComponentHandle, ModelRc, SharedString};
 use std::{
     sync::{
         Arc,
@@ -50,7 +50,7 @@ pub(crate) struct PatchSnapshot {
 }
 
 fn apply_project_snapshot(
-    a: &App<'_>,
+    a: &mut AppState,
     host: &Application,
     selected_id: &str,
     data: ProjectViewData,
@@ -71,33 +71,31 @@ fn apply_project_snapshot(
 
     let library = ProjectLibraryState::from_extra(&project.extra);
     let project_completed = library.is_completed(&project.extra);
-    a.set_project_name(project.name.into());
-    a.set_project_files_path(data.project_files_path.into());
-    a.set_project_pinned(library.pinned);
-    a.set_project_archived(library.archived);
-    a.set_project_completed(project_completed);
-    a.set_source_materials_cleared(
-        project
-            .extra
-            .get("materialsCleanup")
-            .is_some_and(|value| value["sourceResourcesCleared"] == true),
-    );
-    a.set_project_path(project.game_directory.display().to_string().into());
-    a.set_translation_preview(preview);
-    a.set_preview_translation_running(preview_run.is_some());
-    a.set_preview_translation_resumable(preview_resumable);
-    a.set_has_preview_translated(has_preview_translated);
-    a.set_auto_install_after_adapt(auto_install_after_adapt);
-    a.set_preview_translation_rate("".into());
-    a.set_preview_provider_progress("".into());
-    a.set_task_rate("".into());
-    a.set_task_provider_progress("".into());
+    a.project_name = project.name;
+    a.project_files_path = data.project_files_path;
+    a.project_pinned = library.pinned;
+    a.project_archived = library.archived;
+    a.project_completed = project_completed;
+    a.source_materials_cleared = project
+        .extra
+        .get("materialsCleanup")
+        .is_some_and(|value| value["sourceResourcesCleared"] == true);
+    a.project_path = project.game_directory.display().to_string();
+    a.translation_preview = preview;
+    a.preview_translation_running = preview_run.is_some();
+    a.preview_translation_resumable = preview_resumable;
+    a.has_preview_translated = has_preview_translated;
+    a.auto_install_after_adapt = auto_install_after_adapt;
+    a.preview_translation_rate.clear();
+    a.preview_provider_progress.clear();
+    a.task_rate.clear();
+    a.task_provider_progress.clear();
     if opening {
-        a.set_progress(0.0);
-        a.set_task_usage(Default::default());
-        a.set_preview_translation_message("".into());
-        a.set_preview_translation_progress(0.0);
-        a.set_preview_translation_usage(Default::default());
+        a.progress = 0.0;
+        a.task_usage = Default::default();
+        a.preview_translation_message.clear();
+        a.preview_translation_progress = 0.0;
+        a.preview_translation_usage = Default::default();
     }
     if let Some(run) = &preview_run {
         let fraction = if run.total == 0 {
@@ -111,71 +109,58 @@ fn apply_project_snapshot(
             run.usage.cached_tokens.unwrap_or(0),
         );
         let rate = crate::events::translation_rate(run.units_per_second);
-        let providers =
-            SharedString::from(crate::events::provider_progress(&run.provider_states));
-        a.set_preview_translation_message(run.task.message.as_str().into());
-        a.set_preview_translation_progress(fraction);
-        a.set_preview_translation_rate(rate.as_str().into());
-        a.set_preview_provider_progress(providers.clone());
-        a.set_preview_translation_usage(usage.clone());
+        let providers = crate::events::provider_progress(&run.provider_states);
+        a.preview_translation_message = run.task.message.clone();
+        a.preview_translation_progress = fraction;
+        a.preview_translation_rate = rate.clone();
+        a.preview_provider_progress = providers.clone();
+        a.preview_translation_usage = usage.clone();
         if state
             .as_ref()
             .is_some_and(|task| task.operation == task_op::TRANSLATE)
         {
-            a.set_task_message(run.task.message.as_str().into());
-            a.set_progress(fraction);
-            a.set_task_rate(rate.into());
-            a.set_task_provider_progress(providers);
-            a.set_task_usage(usage);
+            a.task_message = run.task.message.clone();
+            a.progress = fraction;
+            a.task_rate = rate;
+            a.task_provider_progress = providers;
+            a.task_usage = usage;
         }
     }
-    a.set_busy(state.as_ref().is_some_and(|s| s.running));
-    a.set_task_operation(
-        state
-            .as_ref()
-            .map(|s| s.operation.as_str())
-            .unwrap_or("")
-            .into(),
-    );
+    a.busy = state.as_ref().is_some_and(|s| s.running);
+    a.task_operation = state
+        .as_ref()
+        .map(|s| s.operation.clone())
+        .unwrap_or_default();
     crate::events::set_patch_failure_units(
         a,
         state
             .as_ref()
             .map_or(&[], |state| state.patch_failure_unit_ids.as_slice()),
     );
-    a.set_task_api_summary(data.api_summary.into());
-    if opening
-        || state.as_ref().is_some_and(|state| !state.running)
-        || a.get_task_message().is_empty()
-    {
-        a.set_task_message(
-            state
-                .as_ref()
-                .map(|state| state.message.as_str())
-                .unwrap_or("")
-                .into(),
-        );
+    a.task_api_summary = data.api_summary;
+    if opening || state.as_ref().is_some_and(|state| !state.running) || a.task_message.is_empty() {
+        a.task_message = state
+            .as_ref()
+            .map(|state| state.message.clone())
+            .unwrap_or_default();
     }
     if let Some(state) = state.as_ref().filter(|state| {
-        state.succeeded == Some(false)
-            && !crate::recognition_ui::recognition_task(&state.operation)
+        state.succeeded == Some(false) && !crate::recognition_ui::recognition_task(&state.operation)
     }) {
-        a.set_error(state.message.clone().into());
+        a.error = state.message.clone();
     } else if opening
         || data.recognition_failed
         || state.as_ref().is_some_and(|state| state.running)
     {
-        a.set_error(snapshot.warnings.join("\n").into());
+        a.error = snapshot.warnings.join("\n");
     }
-    a.set_editor_editable(
-        state
-            .as_ref()
-            .is_none_or(|s| !s.running || !locks_editor(&s.operation)),
-    );
-    if opening || a.get_page() != page::PROJECT || a.get_tab() != project_tab::WORKBENCH {
-        a.set_loading(false);
+    a.editor_editable = state
+        .as_ref()
+        .is_none_or(|s| !s.running || !locks_editor(&s.operation));
+    if opening || a.page != page::PROJECT || a.tab != project_tab::WORKBENCH {
+        a.loading = false;
     }
-    a.set_activity("".into());
+    a.activity.clear();
     if state.as_ref().is_some_and(|task| task.running)
         && let Some(live) = &live_translation
     {
@@ -184,24 +169,22 @@ fn apply_project_snapshot(
         } else {
             live.completed as f32 / live.total as f32
         };
-        a.set_progress(fraction);
+        a.progress = fraction;
         if state
             .as_ref()
             .is_some_and(|task| crate::events::is_translation_operation(&task.operation))
         {
-            a.set_task_rate(crate::events::translation_rate(live.units_per_second).into());
-            a.set_task_provider_progress(
-                crate::events::provider_progress(&live.provider_states).into(),
-            );
+            a.task_rate = crate::events::translation_rate(live.units_per_second);
+            a.task_provider_progress = crate::events::provider_progress(&live.provider_states);
         }
-        a.set_task_usage(crate::token_ui::usage(
+        a.task_usage = crate::token_ui::usage(
             live.usage.input_tokens,
             live.usage.output_tokens,
             live.usage.cached_tokens.unwrap_or(0),
-        ));
+        );
     }
     data.recognition.apply(a, snapshot.can_resume_adaptation);
-    a.set_has_review_evidence(snapshot.can_review_engine);
+    a.has_review_evidence = snapshot.can_review_engine;
     let matches_operation = |operation: &str| {
         progress["operation"]
             .as_str()
@@ -219,139 +202,121 @@ fn apply_project_snapshot(
     } else {
         &adaptation
     });
-    a.set_adaptation_usage(adaptation_usage.clone());
+    a.adaptation_usage = adaptation_usage.clone();
     if state
         .as_ref()
         .is_some_and(|state| state.operation == task_op::ADAPT)
     {
-        a.set_task_usage(adaptation_usage);
+        a.task_usage = adaptation_usage;
     }
-    a.set_review_summary(
-        review
-            .get("summary")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .into(),
-    );
-    a.set_review_summary_usage(crate::token_ui::saved_analysis(&review));
+    a.review_summary = review
+        .get("summary")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .into();
+    a.review_summary_usage = crate::token_ui::saved_analysis(&review);
     if let Some(state) = host.review_state(selected_id) {
         crate::events::update_review(a, &state);
     } else {
-        a.set_review_running(false);
-        a.set_review_message("".into());
-        a.set_review_usage(Default::default());
+        a.review_running = false;
+        a.review_message.clear();
+        a.review_usage = Default::default();
     }
     crate::terminology_ui::apply_state(a, host.terminology_state(selected_id).as_ref());
 }
 
-fn clear_patch(a: &App<'_>) {
-    a.set_patch_path("".into());
-    a.set_patch_summary("".into());
-    a.set_patch_launch("".into());
-    a.set_warnings("".into());
-    a.set_runtime_check("".into());
-    a.set_runtime_note("".into());
-    a.set_patch_install_state(patch_install::NOT_INSTALLED);
-    a.set_patch_install_summary("".into());
-    a.set_patch_latest_not_installed(false);
-    a.set_patch_adapter_rebuild_needed(false);
-    a.set_patch_installed_adapter_outdated(false);
-    a.set_patch_pending_changes(0);
-    a.set_patch_diff_against_installed(false);
-    a.set_patch_diff_summary("".into());
-    a.set_patch_diff_invalid(0);
+fn clear_patch(a: &mut AppState) {
+    a.patch_path.clear();
+    a.patch_summary.clear();
+    a.patch_launch.clear();
+    a.warnings.clear();
+    a.runtime_check.clear();
+    a.runtime_note.clear();
+    a.patch_install_state = patch_install::NOT_INSTALLED;
+    a.patch_install_summary.clear();
+    a.patch_latest_not_installed = false;
+    a.patch_adapter_rebuild_needed = false;
+    a.patch_installed_adapter_outdated = false;
+    a.patch_pending_changes = 0;
+    a.patch_diff_against_installed = false;
+    a.patch_diff_summary.clear();
+    a.patch_diff_invalid = 0;
 }
 
-fn apply_patch(a: &App<'_>, snapshot: PatchSnapshot) {
-    a.set_project_completed(snapshot.project_completed);
-    a.set_patch_install_state(snapshot.install_state);
-    a.set_patch_install_summary(snapshot.install_summary.into());
-    a.set_patch_latest_not_installed(snapshot.latest_not_installed);
-    a.set_patch_adapter_rebuild_needed(snapshot.adapter_rebuild_needed);
-    a.set_patch_installed_adapter_outdated(snapshot.installed_adapter_outdated);
-    a.set_patch_diff_against_installed(snapshot.diff_against_installed);
-    a.set_patch_pending_changes(snapshot.pending_changes.min(i32::MAX as usize) as i32);
-    a.set_patch_diff_invalid(snapshot.diff_invalid.min(i32::MAX as usize) as i32);
-    a.set_patch_diff_summary(snapshot.diff_summary.into());
+fn apply_patch(a: &mut AppState, snapshot: PatchSnapshot) {
+    a.project_completed = snapshot.project_completed;
+    a.patch_install_state = snapshot.install_state;
+    a.patch_install_summary = snapshot.install_summary;
+    a.patch_latest_not_installed = snapshot.latest_not_installed;
+    a.patch_adapter_rebuild_needed = snapshot.adapter_rebuild_needed;
+    a.patch_installed_adapter_outdated = snapshot.installed_adapter_outdated;
+    a.patch_diff_against_installed = snapshot.diff_against_installed;
+    a.patch_pending_changes = snapshot.pending_changes.min(i32::MAX as usize) as i32;
+    a.patch_diff_invalid = snapshot.diff_invalid.min(i32::MAX as usize) as i32;
+    a.patch_diff_summary = snapshot.diff_summary;
     if let Some(p) = snapshot.latest {
-        a.set_patch_path(p.patch_directory.display().to_string().into());
-        a.set_patch_summary(
-            format!(
-                "{} · 使用 {} / {} 条译文 · {}",
-                if p.is_trial {
-                    "试译补丁"
-                } else {
-                    "翻译补丁"
-                },
-                p.translated_units,
-                p.total_units,
-                if p.validation.get("passed").and_then(Value::as_bool) == Some(true) {
-                    "结构验证通过"
-                } else {
-                    "结构验证未通过"
-                }
-            )
-            .into(),
+        a.patch_path = p.patch_directory.display().to_string();
+        a.patch_summary = format!(
+            "{} · 使用 {} / {} 条译文 · {}",
+            if p.is_trial {
+                "试译补丁"
+            } else {
+                "翻译补丁"
+            },
+            p.translated_units,
+            p.total_units,
+            if p.validation.get("passed").and_then(Value::as_bool) == Some(true) {
+                "结构验证通过"
+            } else {
+                "结构验证未通过"
+            }
         );
-        a.set_patch_launch(
-            p.extra
-                .get("launch")
-                .and_then(|value| {
-                    serde_json::from_value::<gamel10n_engines::protocol::LaunchTarget>(
-                        value.clone(),
-                    )
+        a.patch_launch = p
+            .extra
+            .get("launch")
+            .and_then(|value| {
+                serde_json::from_value::<gamel10n_engines::protocol::LaunchTarget>(value.clone())
                     .ok()
-                })
-                .map(|launch| {
-                    format!(
-                        "补丁声明入口：{}{}",
-                        launch.configuration.executable,
-                        if launch.configuration.arguments.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" {}", launch.configuration.arguments)
-                        }
-                    )
-                })
-                .or_else(|| {
-                    p.launch_executable
-                        .map(|path| format!("补丁声明入口：{path}"))
-                })
-                .unwrap_or_else(|| "此补丁沿用项目原游戏的启动配置。".into())
-                .into(),
-        );
-        a.set_warnings(p.warnings.join("\n").into());
-    } else {
-        a.set_patch_path("".into());
-        a.set_patch_summary("".into());
-        a.set_patch_launch("".into());
-        a.set_warnings("".into());
-    }
-    a.set_runtime_check(
-        snapshot
-            .runtime
-            .as_ref()
-            .map(|r| {
+            })
+            .map(|launch| {
                 format!(
-                    "{}\n{}",
-                    match r.status.as_str() {
-                        TEST_STATUS_PASSED => "已记录效果正常",
-                        TEST_STATUS_FAILED => "已记录存在问题",
-                        _ => "尚未验证",
-                    },
-                    r.notes
+                    "补丁声明入口：{}{}",
+                    launch.configuration.executable,
+                    if launch.configuration.arguments.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", launch.configuration.arguments)
+                    }
                 )
             })
-            .unwrap_or_default()
-            .into(),
-    );
-    a.set_runtime_note(
-        snapshot
-            .runtime
-            .map(|r| r.notes)
-            .unwrap_or_default()
-            .into(),
-    );
+            .or_else(|| {
+                p.launch_executable
+                    .map(|path| format!("补丁声明入口：{path}"))
+            })
+            .unwrap_or_else(|| "此补丁沿用项目原游戏的启动配置。".into());
+        a.warnings = p.warnings.join("\n");
+    } else {
+        a.patch_path.clear();
+        a.patch_summary.clear();
+        a.patch_launch.clear();
+        a.warnings.clear();
+    }
+    a.runtime_check = snapshot
+        .runtime
+        .as_ref()
+        .map(|r| {
+            format!(
+                "{}\n{}",
+                match r.status.as_str() {
+                    TEST_STATUS_PASSED => "已记录效果正常",
+                    TEST_STATUS_FAILED => "已记录存在问题",
+                    _ => "尚未验证",
+                },
+                r.notes
+            )
+        })
+        .unwrap_or_default();
+    a.runtime_note = snapshot.runtime.map(|r| r.notes).unwrap_or_default();
 }
 
 async fn load_patch(host: &Application, id: &str) -> Result<PatchSnapshot, CoreError> {
@@ -408,9 +373,8 @@ async fn finish_pending_patch(
             }
             let selected_id = id.to_owned();
             let session = ctx.session.clone();
-            ctx.update(move |ui| {
-                let a = ui.global::<App>();
-                if a.get_project_id().as_str() != selected_id
+            ctx.update(move |a| {
+                if a.project_id != selected_id
                     || session
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -419,7 +383,7 @@ async fn finish_pending_patch(
                 {
                     return;
                 }
-                apply_patch(&a, patch);
+                apply_patch(a, patch);
             });
         }
         Ok(Err(error)) => {
@@ -579,26 +543,25 @@ pub(super) async fn open_project(
     let had_workbench_error = workbench_error.is_some();
     let committed = Arc::new(AtomicBool::new(false));
     let committed_ui = committed.clone();
-    ctx.update(move |ui| {
-        let a = ui.global::<App>();
+    ctx.update(move |a| {
         let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
         if session.requested_project != selected_id {
             return;
         }
         if edit_generation.load(Ordering::SeqCst) != editor_revision
             || view_generation.load(Ordering::SeqCst) != view_revision
-            || a.get_editor_dirty()
+            || a.editor_dirty
         {
-            session.requested_project = a.get_project_id().into();
-            if a.get_activity().as_str() == LOADING_PROJECT_ACTIVITY {
-                a.set_activity("".into());
+            session.requested_project.clone_from(&a.project_id);
+            if a.activity == LOADING_PROJECT_ACTIVITY {
+                a.activity.clear();
             }
             return;
         }
         committed_ui.store(true, Ordering::Release);
-        let project_changed = a.get_project_id().as_str() != selected_id;
+        let project_changed = a.project_id != selected_id;
         if matches!(
-            a.get_modal().as_str(),
+            a.modal.as_str(),
             modal::INSTALL
                 | modal::LAUNCH_OLD_PATCH
                 | modal::ADAPT
@@ -607,43 +570,40 @@ pub(super) async fn open_project(
                 | modal::TERMINOLOGY_EXTRACT
                 | modal::ADD_TERM
         ) {
-            a.set_modal("".into());
+            a.modal.clear();
         }
         if project_changed {
-            a.set_instruction("".into());
-            a.set_counts("".into());
+            a.instruction.clear();
+            a.counts.clear();
         }
-        a.set_only_patch_failure(false);
-        a.set_project_id(selected_id.clone().into());
-        a.set_page(page::PROJECT);
+        a.only_patch_failure = false;
+        a.project_id = selected_id.clone();
+        a.page = page::PROJECT;
         session.text_selection.clear();
         let affected_count = session
             .terminology_affected
             .get(&selected_id)
             .map_or(0, Vec::len);
-        settings_ui::apply(&ctx_apply, &a, settings_snapshot);
-        apply_project_snapshot(&a, &host_for_ui, &selected_id, view_data, true);
-        a.set_terminology_affected_count(affected_count as i32);
-        crate::launch_ui::apply(&a, launch_view, false);
-        crate::log_ui::apply(&ctx_apply, &a, log_snapshot, project_changed);
+        settings_ui::apply(&ctx_apply, a, settings_snapshot);
+        apply_project_snapshot(a, &host_for_ui, &selected_id, view_data, true);
+        a.terminology_affected_count = affected_count as i32;
+        crate::launch_ui::apply(a, launch_view, false);
+        crate::log_ui::apply(&ctx_apply, a, log_snapshot, project_changed);
         if let Some(patch) = patch_snapshot {
-            apply_patch(&a, patch);
+            apply_patch(a, patch);
         } else {
-            clear_patch(&a);
+            clear_patch(a);
         }
-        crate::workbench_ui::restore_view(&a, &workbench_view);
+        crate::workbench_ui::restore_view(a, &workbench_view);
         if let Some(preloaded) = preloaded_workbench {
-            crate::workbench_ui::apply_preloaded(&a, &mut session, &selected_id, preloaded);
+            crate::workbench_ui::apply_preloaded(a, &mut session, &selected_id, preloaded);
         } else {
-            a.set_texts(ModelRc::default());
-            a.set_shown(0);
-            a.set_text_total(0);
-            a.set_selected_texts(0);
-            if a.get_page() == page::PROJECT
-                && a.get_tab() == project_tab::WORKBENCH
-                && !had_workbench_error
-            {
-                a.invoke_action("texts".into(), page_arg::CURRENT.into());
+            a.texts.clear();
+            a.shown = 0;
+            a.text_total = 0;
+            a.selected_texts = 0;
+            if a.page == page::PROJECT && a.tab == project_tab::WORKBENCH && !had_workbench_error {
+                a.invoke_action("texts", page_arg::CURRENT);
             }
         }
         drop(session);
@@ -749,10 +709,9 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
     let session = ctx.session.clone();
     let ctx_apply = ctx.clone();
     let host_for_ui = host.clone();
-    ctx.update(move |ui| {
-        let a = ui.global::<App>();
+    ctx.update(move |a| {
         let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
-        if a.get_project_id().as_str() != selected_id || session.requested_project != selected_id {
+        if a.project_id != selected_id || session.requested_project != selected_id {
             return;
         }
         if opening {
@@ -767,23 +726,22 @@ pub async fn refresh_project(ctx: &Context, id: &str, opening: bool) -> Result<(
             .get(&selected_id)
             .map_or(0, Vec::len);
         drop(session);
-        apply_project_snapshot(&a, &host_for_ui, &selected_id, view_data, opening);
-        a.set_selected_texts(selected_count as i32);
-        a.set_terminology_affected_count(affected_count as i32);
-        crate::launch_ui::apply(&a, launch_view, false);
-        crate::log_ui::apply(&ctx_apply, &a, log_snapshot, false);
+        apply_project_snapshot(a, &host_for_ui, &selected_id, view_data, opening);
+        a.selected_texts = selected_count as i32;
+        a.terminology_affected_count = affected_count as i32;
+        crate::launch_ui::apply(a, launch_view, false);
+        crate::log_ui::apply(&ctx_apply, a, log_snapshot, false);
         if let Some(patch) = patch_snapshot {
-            apply_patch(&a, patch);
+            apply_patch(a, patch);
         }
-        if a.get_page() == page::PROJECT && a.get_tab() == project_tab::WORKBENCH {
+        if a.page == page::PROJECT && a.tab == project_tab::WORKBENCH {
             a.invoke_action(
-                "texts".into(),
+                "texts",
                 if opening {
                     page_arg::CURRENT
                 } else {
                     page_arg::REFRESH
-                }
-                .into(),
+                },
             );
         }
     });
@@ -902,12 +860,11 @@ pub async fn refresh_patch(ctx: &Context, id: &str) -> Result<(), CoreError> {
     let host = ctx.app().await;
     let snapshot = load_patch(&host, id).await?;
     let id = id.to_owned();
-    ctx.update(move |ui| {
-        let a = ui.global::<App>();
-        if a.get_project_id().as_str() != id {
+    ctx.update(move |a| {
+        if a.project_id != id {
             return;
         }
-        apply_patch(&a, snapshot);
+        apply_patch(a, snapshot);
     });
     Ok(())
 }

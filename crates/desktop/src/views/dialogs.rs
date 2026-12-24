@@ -1,4 +1,4 @@
-//! Modal dialog layer mirroring `crates/desktop/ui/dialogs.slint`.
+//! Modal dialogs and their input handling.
 
 use cpui::{CursorIcon, Key, Place, Sizing, Ui};
 
