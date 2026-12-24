@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/translation", "crates/engines", "crates/core", "crates/desktop"]
+members = ["crates/translation", "crates/engines", "crates/core", "crates/desktop", "crates/desktop-cpui"]
 default-members = ["crates/core"]
 resolver = "3"
 
