@@ -197,7 +197,10 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState, ctx: Op
                     project::render_task_feedback(ui, app, view);
                 }
                 if log_panel_visible {
-                    log_panel::render(ui, app, view, log_body_height);
+                    // The workbench and task feedback change the number of containers above the log.
+                    ui.key("project-log", |ui| {
+                        log_panel::render(ui, app, view, log_body_height);
+                    });
                 }
             });
         });

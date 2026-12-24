@@ -40,24 +40,18 @@ fn close_search(view: &mut ViewState) {
 
 pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState, body_height: f32) {
     // Reset search & tail-follow when switching projects.
-    let mut scroll_to_end_now = false;
-    if view.log_last_project_id != app.project_id {
-        view.log_last_project_id = app.project_id.clone();
+    let mut jump_to_latest = view.log_last_project_id != app.project_id;
+    if jump_to_latest {
+        view.log_last_project_id.clone_from(&app.project_id);
         view.log_search_query.clear();
         close_search(view);
         view.log_follow_tail = true;
-        scroll_to_end_now = true;
     }
 
-    // Recompute search match & keep following tail when log text changes.
-    if view.log_last_text != app.log_text {
-        view.log_last_text = app.log_text.clone();
-        if view.log_search_open && !view.log_search_query.is_empty() {
-            let idx = view.log_match.index;
-            update_match(app, view, idx, false);
-        }
-        if view.log_follow_tail {
-            scroll_to_end_now = true;
+    if view.log_search_open && view.log_last_text != app.log_text {
+        view.log_last_text.clone_from(&app.log_text);
+        if !view.log_search_query.is_empty() {
+            update_match(app, view, view.log_match.index, false);
         }
     }
 
@@ -100,8 +94,10 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState, body_he
                         view.logs_expanded = !view.logs_expanded;
                     }
 
-                    if !view.logs_expanded && !app.log_text.is_empty() {
-                        ui.text(recognition_ui::concise_text(&app.log_text))
+                    if !view.logs_expanded
+                        && let Some(latest) = app.log_text.trim_end().lines().next_back()
+                    {
+                        ui.text(recognition_ui::concise_text(latest))
                             .text_sm()
                             .muted()
                             .truncate()
@@ -119,7 +115,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState, body_he
                             .show(ui)
                     {
                         view.log_follow_tail = true;
-                        scroll_to_end_now = true;
+                        jump_to_latest = true;
                     }
 
                     if icon_button(
@@ -279,10 +275,13 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState, body_he
                         if start < end {
                             ui.select_text(&log_resp, start..end);
                         }
-                    } else if scroll_to_end_now {
-                        ui.scroll_to_end(&log_resp);
                     } else if !view.log_search_open || view.log_follow_tail {
-                        view.log_follow_tail = ui.is_scrolled_to_end(&log_resp);
+                        // CPUI reports the previous layout, treating a new area as already at the end.
+                        // Pin that end through this layout unless the user scrolled away.
+                        view.log_follow_tail = jump_to_latest || ui.is_scrolled_to_end(&log_resp);
+                        if view.log_follow_tail {
+                            ui.scroll_to_end(&log_resp);
+                        }
                     }
                 });
         });

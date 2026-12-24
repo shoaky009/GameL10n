@@ -402,6 +402,77 @@ fn compact_window_keeps_workbench_controls_above_task_feedback_and_logs() {
 }
 
 #[test]
+fn project_log_follows_the_latest_entry_across_tabs_and_reopening() {
+    let mut state = base_project_state();
+    state.log_text = format!("{}识别完成", "正在提取文本\n".repeat(40));
+    let mut h = harness_with(state, 1420.0, 900.0);
+
+    for tab in [
+        project_tab::RECOGNITION,
+        project_tab::WORKBENCH,
+        project_tab::PATCH,
+        project_tab::SETTINGS,
+        project_tab::RECOGNITION,
+    ] {
+        h.app.state.tab = tab;
+        h.frame();
+        // The scroll position is reported after layout.
+        h.frame();
+        assert!(h.app.view.log_follow_tail, "log left the end on tab {tab}");
+    }
+
+    h.resize(1136.0, 630.0);
+    h.frame();
+    assert!(h.app.view.log_follow_tail);
+
+    h.click(Role::Button, "收起日志");
+    h.app.state.log_text.push_str("\n翻译完成\n");
+    h.frame();
+    assert!(h.find(Role::Label, "翻译完成").is_some());
+    h.click(Role::Button, "项目日志");
+    h.frame();
+    assert!(h.app.view.log_follow_tail);
+
+    h.app.state.page = page::ABOUT;
+    h.frame();
+    h.app.state.page = page::PROJECT;
+    h.frame();
+    h.frame();
+    assert!(h.app.view.log_follow_tail);
+}
+
+#[test]
+fn project_log_keeps_manual_scroll_until_returning_to_latest() {
+    let mut state = base_project_state();
+    state.log_text = "正在提取文本\n".repeat(40);
+    let mut h = harness_with(state, 1420.0, 900.0);
+    let log = h.get(Role::MultilineTextInput, "项目日志").center();
+    h.scroll_at(log, 0.0, -120.0);
+    h.frame();
+    assert!(!h.app.view.log_follow_tail);
+
+    h.app.state.tab = project_tab::WORKBENCH;
+    h.frame();
+    assert!(!h.app.view.log_follow_tail);
+    h.scroll_at(log, 0.0, 120.0);
+    h.frame();
+    assert!(h.app.view.log_follow_tail);
+
+    h.scroll_at(log, 0.0, -120.0);
+    h.app.state.log_text.push_str("识别完成");
+    h.frame();
+    assert!(!h.app.view.log_follow_tail);
+
+    h.click(Role::Button, "回到最新");
+    h.frame();
+    assert!(h.app.view.log_follow_tail);
+    h.app.state.log_text.push_str("\n翻译完成");
+    h.frame();
+    h.frame();
+    assert!(h.app.view.log_follow_tail);
+}
+
+#[test]
 fn log_search_keyboard_navigation_tracks_live_log_and_resets_on_project_switch() {
     let mut state = base_project_state();
     let log = format!(
@@ -420,6 +491,11 @@ fn log_search_keyboard_navigation_tracks_live_log_and_resets_on_project_switch()
     assert_eq!(h.app.view.log_match.count, 2);
     assert_eq!(h.app.view.log_match.index, 0);
     assert!(h.find(Role::Label, "1 / 2").is_some());
+
+    h.app.state.tab = project_tab::WORKBENCH;
+    h.frame();
+    assert!(!h.app.view.log_follow_tail);
+    assert_eq!(h.focused().unwrap().name(), Some("搜索日志"));
 
     // Enter advances to match 2 / 2, then wraps to 1 / 2; Shift+Enter goes back to 2 / 2.
     h.key(Key::Enter);
