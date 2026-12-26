@@ -52,9 +52,7 @@ impl EngineCatalog {
             .filter(|id| query.is_empty() || cached.search[*id].contains(&query))
             .filter(|id| {
                 let family = &cached.index.families[*id];
-                if enabled
-                    .is_some_and(|enabled| family.versions.is_empty() || enabled != family.enabled)
-                {
+                if enabled.is_some_and(|enabled| enabled != family.enabled) {
                     return false;
                 }
                 match source {

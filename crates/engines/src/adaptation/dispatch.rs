@@ -372,7 +372,7 @@ impl EngineService {
                 tools::inspect_engine_knowledge(self, request, state, args, progress)
             }
             "copy_engine_knowledge_tools" => {
-                tools::copy_engine_knowledge_tools(request, workspace, state, args, progress)
+                tools::copy_engine_knowledge_tools(self, request, workspace, state, args, progress)
             }
             "search_repositories" => {
                 tools::search_repositories(self, workspace, state, args, cancellation).await

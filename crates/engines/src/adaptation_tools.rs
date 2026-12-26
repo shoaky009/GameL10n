@@ -588,6 +588,7 @@ pub(super) fn inspect_engine_knowledge(
         &request.package_directory.join("engine-knowledge"),
         args,
         candidates.as_deref(),
+        &service.disabled_families,
     )?;
     if let Some(id) = args
         .get("id")
@@ -628,6 +629,7 @@ pub(super) fn inspect_engine_knowledge(
 }
 
 pub(super) fn copy_engine_knowledge_tools(
+    service: &EngineService,
     request: &AdaptationRequest<'_>,
     workspace: &Path,
     state: &mut Session,
@@ -638,6 +640,7 @@ pub(super) fn copy_engine_knowledge_tools(
         &request.package_directory.join("engine-knowledge"),
         &json!({"id":text(args,"id")?}),
         None,
+        &service.disabled_families,
     )?;
     let name = text(args, "tool")?;
     let tool = entry["tools"]

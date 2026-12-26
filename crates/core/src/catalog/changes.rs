@@ -66,6 +66,10 @@ impl EngineCatalog {
         let summary = read_knowledge_summary(&self.knowledge_path(id)?)?;
         let mut cached = self.lock()?;
         let mut index = load_index(&self.root)?;
+        index
+            .families
+            .entry(summary.family.adapter_id())
+            .or_insert_with(|| empty_family(summary.family.clone()));
         index.knowledge.insert(summary.id.clone(), summary);
         self.commit_index(&mut cached, index)
     }
@@ -516,7 +520,13 @@ impl EngineCatalog {
             if let Some(family) = index.families.get_mut(adapter_id) {
                 family.versions.remove(version);
                 family.games.retain(|game| game.adapter_version != version);
-                if family.versions.is_empty() && family.games.is_empty() {
+                if family.versions.is_empty()
+                    && family.games.is_empty()
+                    && !index
+                        .knowledge
+                        .values()
+                        .any(|entry| entry.family.adapter_id() == adapter_id)
+                {
                     index.families.remove(adapter_id);
                 }
             }

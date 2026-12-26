@@ -963,6 +963,7 @@ pub(crate) struct KnowledgeContext {
 pub(crate) fn knowledge_context(
     request: &AdaptationRequest<'_>,
     state: &Session,
+    disabled_families: &BTreeSet<String>,
     progress: ProgressCallback<'_>,
 ) -> Result<KnowledgeContext, EngineError> {
     let keys = knowledge_candidates(state);
@@ -972,7 +973,7 @@ pub(crate) fn knowledge_context(
     )?;
     let mut matched: Vec<_> = entries
         .iter()
-        .filter(|entry| entry["enabled"].as_bool() != Some(false))
+        .filter(|entry| crate::review::knowledge_enabled(entry, disabled_families))
         .map(|entry| (knowledge_match_score(entry, &keys), entry))
         .filter(|(score, _)| *score > 0)
         .collect();

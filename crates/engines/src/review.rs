@@ -139,10 +139,16 @@ fn review_fingerprint(
     }))?))
 }
 
+pub(crate) fn knowledge_enabled(entry: &Value, disabled_families: &BTreeSet<String>) -> bool {
+    entry["enabled"] != false
+        && knowledge_family_id(entry).is_some_and(|id| !disabled_families.contains(&id))
+}
+
 pub(crate) fn read_knowledge(
     directory: &Path,
     args: &Value,
     candidate_keys: Option<&[String]>,
+    disabled_families: &BTreeSet<String>,
 ) -> Result<Value, EngineError> {
     if let Some(id) = args
         .get("id")
@@ -156,7 +162,7 @@ pub(crate) fn read_knowledge(
             }
             result => result?,
         };
-        if entry["enabled"].as_bool() == Some(false) {
+        if !knowledge_enabled(&entry, disabled_families) {
             return Err(EngineError::Rejected("所选引擎经验已停用。".into()));
         }
         return Ok(entry);
@@ -179,22 +185,19 @@ pub(crate) fn read_knowledge(
     };
     let mut matched: Vec<_> = entries
         .iter()
+        .filter(|entry| knowledge_enabled(entry, disabled_families))
         .filter(|entry| {
-            entry
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(true)
-                && if query.is_empty() {
-                    candidate_keys.is_none_or(|keys| knowledge_match_score(entry, keys) > 0)
-                } else {
-                    knowledge_names(entry)
-                        .iter()
-                        .any(|name| name.to_lowercase().contains(&query))
-                        || knowledge_id(entry).is_some_and(|id| id.to_lowercase().contains(&query))
-                        || entry["summary"]
-                            .as_str()
-                            .is_some_and(|summary| summary.to_lowercase().contains(&query))
-                }
+            if query.is_empty() {
+                candidate_keys.is_none_or(|keys| knowledge_match_score(entry, keys) > 0)
+            } else {
+                knowledge_names(entry)
+                    .iter()
+                    .any(|name| name.to_lowercase().contains(&query))
+                    || knowledge_id(entry).is_some_and(|id| id.to_lowercase().contains(&query))
+                    || entry["summary"]
+                        .as_str()
+                        .is_some_and(|summary| summary.to_lowercase().contains(&query))
+            }
         })
         .collect();
     if let Some(keys) = candidate_keys.filter(|_| query.is_empty()) {
@@ -296,7 +299,7 @@ impl EngineService {
         let overview = evidence::overview(&state, &evidence);
         let mut messages = vec![
             json!({"role":"system","content":format!("{}\nRust host: read_evidence is bounded/read-only. Existing Python helpers may be copied only from inspected sources with attribution. Never execute scripts or the game.\n",include_str!("../prompts/review.md"))}),
-            json!({"role":"user","content":json!({"task":"总结当前项目对后续同引擎/格式变体的可靠经验，无有用改进时 improvement=null。","overview":overview,"existingKnowledge":read_knowledge(knowledge_directory,&json!({}),None)?}).to_string()}),
+            json!({"role":"user","content":json!({"task":"总结当前项目对后续同引擎/格式变体的可靠经验，无有用改进时 improvement=null。","overview":overview,"existingKnowledge":read_knowledge(knowledge_directory,&json!({}),None,&self.disabled_families)?}).to_string()}),
         ];
         let tools = review_tools();
         let tools_bytes = compact_json_len(&tools)?;
@@ -436,7 +439,7 @@ impl EngineService {
                                 String::new(),
                             );
                         }
-                        read_knowledge(knowledge_directory, &args, None)
+                        read_knowledge(knowledge_directory, &args, None, &self.disabled_families)
                     }
                     "finish_review" if !finish_alone => {
                         Err(EngineError::Rejected("finish_review 必须单独调用。".into()))
@@ -783,7 +786,7 @@ fn knowledge_revision(entry: &Value) -> String {
         "Key":entry["key"],
         "Family":{
             "Kind":family["kind"], "Key":family["key"], "Name":family["name"],
-            "AdapterId":format!("{}.{}",family["kind"].as_str().unwrap_or(""),family["key"].as_str().unwrap_or("")),
+            "AdapterId":knowledge_family_id(entry),
         },
         "aliases":aliases, "Conditions":entry["conditions"],
         "Summary":entry["summary"], "Guidance":entry["guidance"],
@@ -810,11 +813,18 @@ fn knowledge_revision(entry: &Value) -> String {
     hash_text(&legacy_json(&content))
 }
 
+fn knowledge_family_id(value: &Value) -> Option<String> {
+    Some(format!(
+        "{}.{}",
+        value["family"]["kind"].as_str()?,
+        value["family"]["key"].as_str()?
+    ))
+}
+
 pub(crate) fn knowledge_id(value: &Value) -> Option<String> {
     Some(format!(
-        "{}.{}.{}",
-        value["family"]["kind"].as_str()?,
-        value["family"]["key"].as_str()?,
+        "{}.{}",
+        knowledge_family_id(value)?,
         value["key"].as_str()?
     ))
 }
@@ -1113,8 +1123,10 @@ mod knowledge_tests {
 
         let mut found_ids = Vec::new();
         let mut offset = 0;
+        let disabled = BTreeSet::new();
         for _ in 0..25 {
-            let page = read_knowledge(root.path(), &json!({"offset":offset}), None).unwrap();
+            let page =
+                read_knowledge(root.path(), &json!({"offset":offset}), None, &disabled).unwrap();
             // The history layer must not replace a search page with a head/tail preview.
             assert!(page.to_string().len() < 8192);
             assert_eq!(page["totalMatches"], 25);
@@ -1132,7 +1144,8 @@ mod knowledge_tests {
             offset = next;
         }
         assert_eq!(found_ids, expected_ids);
-        let full = read_knowledge(root.path(), &json!({"id":found_ids[0]}), None).unwrap();
+        let full =
+            read_knowledge(root.path(), &json!({"id":found_ids[0]}), None, &disabled).unwrap();
         assert_eq!(full["conditions"], "适用条件😀".repeat(250));
         assert_eq!(full["tools"][0]["files"]["a.py"], "print(\"测试\")\n");
     }
@@ -1146,25 +1159,24 @@ mod knowledge_tests {
         valid["family"]["name"] = json!("测试引擎");
         valid["revision"] = json!(knowledge_revision(&valid));
         write_json(&path, &valid).unwrap();
-        assert_eq!(
-            read_knowledge(root.path(), &json!({"id":id}), None).unwrap()["guidance"],
-            valid["guidance"]
-        );
+        let read =
+            |id: &str| read_knowledge(root.path(), &json!({"id":id}), None, &BTreeSet::new());
+        assert_eq!(read(id).unwrap()["guidance"], valid["guidance"]);
         write_json(&root.path().join("engine.fixture.wrong.json"), &valid).unwrap();
         for invalid in [
             "../engine.fixture.variant",
             "engine.fixture.wrong",
             "engine.fixture.missing",
         ] {
-            assert!(read_knowledge(root.path(), &json!({"id":invalid}), None).is_err());
+            assert!(read(invalid).is_err());
         }
         valid["enabled"] = json!(false);
         write_json(&path, &valid).unwrap();
-        assert!(read_knowledge(root.path(), &json!({"id":id}), None).is_err());
+        assert!(read(id).is_err());
         valid["enabled"] = json!(true);
         valid["guidance"] = json!("changed without updating revision");
         write_json(&path, &valid).unwrap();
-        assert!(read_knowledge(root.path(), &json!({"id":id}), None).is_err());
+        assert!(read(id).is_err());
     }
 
     #[test]

@@ -30,7 +30,7 @@ mod library;
 mod lifecycle;
 
 pub(crate) use cache::DiscoveryCatalogCache;
-use index::{add_builtins, load_index};
+use index::load_index;
 pub use lifecycle::{AdapterVersion, VersionFeedback, VersionLifecycle};
 
 pub const EXTENSIONS_DIR: &str = "extensions";
@@ -328,20 +328,7 @@ struct CachedIndex {
 }
 
 impl CachedIndex {
-    fn new(mut index: LibraryIndex) -> Self {
-        add_builtins(&mut index);
-        for summary in index.knowledge.values() {
-            index
-                .families
-                .entry(summary.family.adapter_id())
-                .or_insert_with(|| IndexFamily {
-                    family: summary.family.clone(),
-                    enabled: true,
-                    versions: BTreeMap::new(),
-                    games: Vec::new(),
-                    extra: BTreeMap::new(),
-                });
-        }
+    fn new(index: LibraryIndex) -> Self {
         let mut search: BTreeMap<String, String> = index
             .families
             .iter()

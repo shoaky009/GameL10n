@@ -969,7 +969,12 @@ pub(super) async fn run(
         .iter()
         .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
         .collect();
-    let knowledge = crate::adaptation_context::knowledge_context(request, state, progress)?;
+    let knowledge = crate::adaptation_context::knowledge_context(
+        request,
+        state,
+        &service.disabled_families,
+        progress,
+    )?;
     state
         .extra
         .insert("matchedKnowledge".into(), json!(knowledge.entries));

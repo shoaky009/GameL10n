@@ -360,10 +360,10 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
             ctx.update(move |app| {
                 app.knowledge_id = id;
                 app.knowledge_enabled = enabled;
-                app.status = if enabled {
-                    "已启用引擎经验。"
-                } else {
-                    "已停用引擎经验。"
+                app.status = match (enabled, app.engine_enabled) {
+                    (false, _) => "已停用引擎经验。",
+                    (true, false) => "已勾选这条经验，启用所属引擎后生效。",
+                    (true, true) => "已启用引擎经验。",
                 }
                 .into();
             });
@@ -789,14 +789,14 @@ fn apply_family(app: &mut AppState, family: &EngineLibraryFamily, query: &str) {
             name: entry.summary.clone(),
             detail: format!(
                 "{} · {} 个工具",
-                if entry.enabled {
-                    LABEL_ENABLED
-                } else {
-                    LABEL_DISABLED
+                match (entry.enabled, family.enabled) {
+                    (false, _) => LABEL_DISABLED,
+                    (true, false) => "随引擎停用",
+                    (true, true) => LABEL_ENABLED,
                 },
                 entry.tool_count
             ),
-            enabled: entry.enabled,
+            enabled: entry.enabled && family.enabled,
         })
         .collect();
     app.version_id.clear();

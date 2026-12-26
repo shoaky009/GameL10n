@@ -41,6 +41,13 @@ pub(super) fn load_index(root: &Path) -> Result<LibraryIndex, CoreError> {
         rebuild_index(root)?
     };
     add_builtins(&mut index);
+    // A family can have saved knowledge without any published versions.
+    for summary in index.knowledge.values() {
+        index
+            .families
+            .entry(summary.family.adapter_id())
+            .or_insert_with(|| empty_family(summary.family.clone()));
+    }
     let state = load_state(root)?;
     if let Some(families) = state.get("families").and_then(Value::as_object) {
         for (id, setting) in families {
@@ -354,7 +361,7 @@ pub(super) fn empty_family(family: AdapterFamily) -> IndexFamily {
     }
 }
 
-pub(super) fn add_builtins(index: &mut LibraryIndex) {
+fn add_builtins(index: &mut LibraryIndex) {
     for family in gamel10n_engines::discovery::builtin_families() {
         insert_builtin(
             index,
