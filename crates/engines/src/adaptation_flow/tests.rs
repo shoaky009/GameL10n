@@ -809,8 +809,8 @@ async fn repeated_rejected_repair_batches_return_errors_and_allow_correction() {
                 "tool_calls":[
                     {"id":format!("run-{id}"),"type":"function","function":{"name":"run_engine_python",
                         "arguments":json!({"script":"work/probe.py","content":"print('ready')\n"}).to_string()}},
-                    {"id":format!("inspect-{id}"),"type":"function","function":{"name":"inspect_pe_imports",
-                        "arguments":json!({"root":"game","path":"game.exe"}).to_string()}}
+                    {"id":format!("read-{id}"),"type":"function","function":{"name":"read_file",
+                        "arguments":json!({"root":"workspace","path":"work/probe.py"}).to_string()}}
                 ]}}],
             "usage":{"prompt_tokens":100,"completion_tokens":20}
         })
@@ -853,8 +853,8 @@ async fn repeated_rejected_repair_batches_return_errors_and_allow_correction() {
                     message["role"] == "tool"
                         && message["tool_call_id"] == format!("run-{index}")
                         && message["content"].as_str().is_some_and(|content| {
-                            content.contains("run_engine_python → inspect_pe_imports")
-                                && content.contains("读取与运行须拆成不同批次")
+                            content.contains("run_engine_python → read_file")
+                                && content.contains("工作区读取须在其前")
                         })
                 })
         );

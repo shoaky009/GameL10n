@@ -2205,12 +2205,44 @@ fn native_inspection_and_reference_research_can_share_read_batches() {
 }
 
 #[test]
-fn read_batches_stop_at_six_operations_and_allow_progress_reports() {
-    let mut names = vec!["fetch_url"; 6];
+fn read_batches_stop_at_eight_operations_and_allow_progress_reports() {
+    let mut names = vec!["fetch_url"; 8];
     names.push("report_progress");
     assert!(validate_batch(&batch_calls(&names)).is_ok());
     names.push("read_file");
     assert!(validate_batch(&batch_calls(&names)).is_err());
+}
+
+#[test]
+fn independent_reads_can_accompany_one_python_probe_without_post_run_workspace_reads() {
+    for names in [
+        vec!["read_file", "search_text", "run_engine_python"],
+        vec!["inspect_engine_reference", "run_engine_python"],
+        vec![
+            "run_engine_python",
+            "inspect_engine_reference",
+            "inspect_adapter_source",
+        ],
+        vec![
+            "list_files",
+            "read_file",
+            "run_engine_python",
+            "inspect_pe_imports",
+            "list_adapters",
+        ],
+    ] {
+        assert!(validate_batch(&batch_calls(&names)).is_ok(), "{names:?}");
+    }
+    for names in [
+        vec!["run_engine_python", "read_file"],
+        vec!["run_engine_python", "search_text"],
+        vec!["read_file", "run_engine_python", "list_files"],
+        vec!["run_engine_python", "run_engine_python"],
+        vec!["read_file", "run_tool"],
+        vec!["read_file", "test_adapter"],
+    ] {
+        assert!(validate_batch(&batch_calls(&names)).is_err(), "{names:?}");
+    }
 }
 
 #[test]
@@ -2228,8 +2260,8 @@ fn write_batches_count_the_final_run_or_verification_toward_eight_operations() {
 #[test]
 fn dependent_reads_publication_and_checkpoints_cannot_mix_with_writes() {
     for names in [
-        vec!["read_file", "run_engine_python"],
         vec!["write_file", "read_file"],
+        vec!["read_file", "write_file"],
         vec!["run_engine_python", "write_file"],
         vec!["write_file", "run_engine_python", "run_tool"],
         vec!["stage_resources", "read_file"],

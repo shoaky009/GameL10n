@@ -33,10 +33,8 @@ pub(super) fn validate_batch(calls: &[ToolCall]) -> Result<(), String> {
     if work.len() <= 1 {
         return Ok(());
     }
-    let reads = [
-        "list_files",
-        "read_file",
-        "search_text",
+    let workspace_reads = ["list_files", "read_file", "search_text"];
+    let static_reads = [
         "find_game_file",
         "inspect_existing_text",
         "inspect_game_launch",
@@ -57,8 +55,32 @@ pub(super) fn validate_batch(calls: &[ToolCall]) -> Result<(), String> {
         "search_repositories",
         "fetch_url",
     ];
-    if work.len() <= 6 && work.iter().all(|call| reads.contains(&call.name.as_str())) {
-        return Ok(());
+    let is_workspace_read = |name: &str| workspace_reads.contains(&name);
+    let is_read = |name: &str| is_workspace_read(name) || static_reads.contains(&name);
+    if work.len() <= 8 {
+        let mut saw_python_run = false;
+        let mut valid_read_or_probe = true;
+        for call in &work {
+            let name = call.name.as_str();
+            if name == "run_engine_python" {
+                if saw_python_run {
+                    valid_read_or_probe = false;
+                    break;
+                }
+                saw_python_run = true;
+            } else if is_workspace_read(name) {
+                if saw_python_run {
+                    valid_read_or_probe = false;
+                    break;
+                }
+            } else if !is_read(name) {
+                valid_read_or_probe = false;
+                break;
+            }
+        }
+        if valid_read_or_probe {
+            return Ok(());
+        }
     }
     if work.len() <= 8
         && work[..work.len() - 1]
@@ -89,7 +111,7 @@ pub(super) fn validate_batch(calls: &[ToolCall]) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "本批未执行：工具顺序 [{}] 不符合批次规则。可批量最多 6 项独立读取（含 inspect_engine_reference）；或顺序提交最多 8 项编辑，末项可为一次 run_engine_python/run_tool/test_adapter；或按 stage_resources → compose_adapter_template → test_adapter 顺序组合（首末可省略）。读取与运行须拆成不同批次；所有参数须已明确，前置失败即跳过后续。发布、checkpoint 和停止请单独调用。",
+        "本批未执行：工具顺序 [{}] 不符合批次规则。可批量最多 8 项独立读取（含 inspect_engine_reference，可附带 1 次 run_engine_python，工作区读取须在其前）；或顺序提交最多 8 项编辑，末项可为一次 run_engine_python/run_tool/test_adapter；或按 stage_resources → compose_adapter_template → test_adapter 顺序组合（首末可省略）。写操作、run_tool 和 test_adapter 不能与读取混批；所有参数须已明确，前置失败即跳过后续。发布、checkpoint 和停止请单独调用。",
         names.join(" → ")
     ))
 }

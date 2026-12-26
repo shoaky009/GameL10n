@@ -121,7 +121,7 @@ For GitHub source paths use fetch_url mode=github_tree with a path query, then r
 Keep pinned dependencies and license notices; do not copy external workflow/backup conventions or install system runtimes/pip.
 
 Tool execution:
-- Batch independent reads/searches, including inspect_engine_reference (prefer 2-6 calls with known arguments). Results are saved in order. Split reads from process execution.
+- Batch independent reads/searches, including inspect_engine_reference (prefer 2-6 calls, max 8 with known arguments). Results are saved in order. One independent run_engine_python probe may accompany reads (keep workspace reads before it); split writes, run_tool and test_adapter from reads.
 - Prefer replace_text for local changes: supply one exact unique oldText and its replacement; unchanged text stays intact.
   Split new implementations into small Python files and deliver one executable piece at a time rather than generating the full adapter in one turn.
 - Batch up to 8 known write_file/replace_text calls, optionally ending with ONE run_engine_python, run_tool or test_adapter (counts toward 8). Writes run first;
