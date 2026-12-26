@@ -73,8 +73,8 @@ pub fn warning_tint(t: &Theme) -> Color {
     t.warning.alpha(if t.is_dark() { 0.18 } else { 0.12 })
 }
 
-/// Purple accent for manual edits and adaptation in badges and charts.
-pub fn manual_color(t: &Theme) -> Color {
+/// Purple accent for manual edits and adaptation badges.
+fn manual_color(t: &Theme) -> Color {
     if t.is_dark() {
         Color::hex(0xa78bfa)
     } else {

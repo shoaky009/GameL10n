@@ -4,19 +4,19 @@ use cpui::{Color, CursorIcon, FillRule, Font, Key, Path, Rect, Sizing, StrokeSty
 
 use crate::{
     state::{MetricTick, TokenPoint, TokenSegment},
-    views::{ViewState, widgets::manual_color},
+    views::ViewState,
 };
 
 pub fn token_input_color(t: &Theme) -> Color {
-    t.accent
+    Color::hex(if t.is_dark() { 0x94c5ff } else { 0x235b99 })
 }
 
 pub fn token_cached_color(t: &Theme) -> Color {
-    t.success
+    Color::hex(if t.is_dark() { 0xc5a6ed } else { 0x895db5 })
 }
 
 pub fn token_output_color(t: &Theme) -> Color {
-    t.warning
+    Color::hex(if t.is_dark() { 0xffb366 } else { 0xa84d0d })
 }
 
 fn series_color(t: &Theme, mode: i32, series: i32) -> Color {
@@ -25,7 +25,8 @@ fn series_color(t: &Theme, mode: i32, series: i32) -> Color {
     } else if mode == 1 || series == 0 {
         token_input_color(t)
     } else if series == 1 {
-        manual_color(t)
+        // Total input uses blue, so uncached input gets its own line color.
+        Color::hex(if t.is_dark() { 0x91d8d2 } else { 0x206b67 })
     } else {
         token_cached_color(t)
     }
@@ -326,7 +327,7 @@ pub fn render(
                     ui.text(&pt.label).font_semibold().truncate();
                     ui.text(format!("总计 {}", pt.total))
                         .font_semibold()
-                        .text_color(t.accent)
+                        .text_color(token_input_color(&t))
                         .truncate();
                     ui.text(&pt.detail).text_sm().muted().truncate().w_fill();
                 });

@@ -56,6 +56,7 @@ fn legend_dot(ui: &mut Ui<'_>, label: &str, color: Color) {
 
 pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState) {
     let t = ui.theme();
+    let c_total = Color::hex(if t.is_dark() { 0xf0f5fc } else { 0x172b43 });
     let c_input = token_chart::token_input_color(&t);
     let c_cached = token_chart::token_cached_color(&t);
     let c_output = token_chart::token_output_color(&t);
@@ -200,7 +201,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState) {
                         &app.metrics_total_value,
                         &app.metrics_total_sub,
                         &app.metrics_total_exact,
-                        t.foreground,
+                        c_total,
                     );
                     ui.vertical_separator();
                     metric_stat_cell(
@@ -320,6 +321,11 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState) {
             } else if app.metrics_tab == 0 && app.metrics_total > 0 {
                 let mut open_proj: Option<String> = None;
                 let measure = app.metrics_measure;
+                let measure_color = match measure {
+                    2 => c_output,
+                    3 => c_cached,
+                    _ => c_input,
+                };
                 let count = app.metric_groups.len();
                 ui.list(count).row_height(82.0).fill().show(|ui, idx| {
                     let group = &app.metric_groups[idx];
@@ -334,14 +340,9 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState) {
                         .children_with_response(|ui| {
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
                                 ui.text(&group.label).font_semibold().truncate().w_fill();
-                                let val_color = match measure {
-                                    2 => c_output,
-                                    3 => c_cached,
-                                    _ => t.accent,
-                                };
                                 ui.text(&group.value)
                                     .font_semibold()
-                                    .text_color(val_color)
+                                    .text_color(measure_color)
                                     .truncate();
                                 if !group.share.is_empty() {
                                     ui.text(&group.share).text_sm().muted().truncate();
@@ -395,13 +396,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState) {
                                         );
                                     }
                                 } else {
-                                    let color = match measure {
-                                        1 => c_input,
-                                        2 => c_output,
-                                        3 => c_cached,
-                                        _ => th.accent,
-                                    };
-                                    p.rounded(Rect::new(0.0, 0.0, bar_w, h), 4.0, color);
+                                    p.rounded(Rect::new(0.0, 0.0, bar_w, h), 4.0, measure_color);
                                 }
                             });
 
@@ -450,7 +445,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState) {
                                 let tok_resp = ui
                                     .text(&rec.tokens_summary)
                                     .font_semibold()
-                                    .text_color(t.accent)
+                                    .text_color(c_input)
                                     .truncate()
                                     .response();
                                 if !rec.tokens_exact.is_empty() {
