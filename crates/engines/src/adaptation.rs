@@ -407,6 +407,8 @@ pub(crate) struct SessionRecord {
     #[serde(deserialize_with = "deserialize_last_status")]
     pub last_status: AdaptationStatus,
     pub notes: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub auto_notes: Vec<String>,
     pub checkpoint: String,
     pub history_start: usize,
     pub pending_calls: Vec<ToolCall>,
@@ -543,6 +545,7 @@ impl Session {
                 .insert("lastBreakthrough".into(), self.record.progress_note.clone());
         } else if kind == "correction" {
             self.extra.remove("lastBreakthrough");
+            self.extra.remove("compactedBreakthrough");
         }
         if let Some(callback) = callback {
             callback(
@@ -601,6 +604,7 @@ impl Session {
             "releaseFiles",
             "resourcePatterns",
             "notes",
+            "autoNotes",
             "userInstruction",
             "summary",
             "nextAction",
@@ -624,6 +628,14 @@ impl Session {
         object.remove("resourceExclusions");
         let mut record: SessionRecord = serde_json::from_value(value)?;
         record.resources_referenced |= referenced;
+        // Older sessions kept the last automatic summary in the checkpoint slot.
+        if record.auto_notes.is_empty()
+            && record
+                .notes
+                .starts_with("[宿主自动摘要 · 仅供续接，以当前源码和宿主验收为准]\n")
+        {
+            record.auto_notes.push(std::mem::take(&mut record.notes));
+        }
         Ok(Self {
             record,
             messages,
@@ -633,18 +645,16 @@ impl Session {
 }
 
 fn stored_call_id(message: &Value) -> Option<&str> {
-    message
-        .get("tool_call_id")
-        .or_else(|| message.get("toolCallId"))
-        .or_else(|| message.get("call_id"))
-        .and_then(Value::as_str)
+    message["tool_call_id"]
+        .as_str()
+        .or_else(|| message["toolCallId"].as_str())
+        .or_else(|| message["call_id"].as_str())
 }
 
 fn message_content(message: &Value) -> Option<&str> {
-    message
-        .get("content")
-        .or_else(|| message.get("output"))
-        .and_then(Value::as_str)
+    message["content"]
+        .as_str()
+        .or_else(|| message["output"].as_str())
 }
 
 fn restore_protocol_read(session: &mut Session) {

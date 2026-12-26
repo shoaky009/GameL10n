@@ -536,13 +536,13 @@ async fn agent_requests_forward_max_and_custom_reasoning_effort_for_both_protoco
                     json!({"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Complete"}]}]})
                 }
             };
-            let server = mock_agent(vec![response]);
+            let server = mock_agent(vec![response.clone(), response]);
             let provider = OpenAiProvider::new(ProviderSettings {
                 endpoint: server.0,
                 api_key: String::new(),
                 model: "local-agent".into(),
                 protocol,
-                translation_format: TranslationFormat::JsonBatch,
+                translation_format: TranslationFormat::PlainText,
                 analysis_reasoning_effort: effort.map(str::to_owned),
                 max_concurrency: None,
             })
@@ -563,6 +563,29 @@ async fn agent_requests_forward_max_and_custom_reasoning_effort_for_both_protoco
                 ApiProtocol::Responses => request["reasoning"]["effort"].as_str(),
             };
             assert_eq!(sent, effort);
+            let summary = provider
+                .complete_analysis_text(&agent_messages(), 128, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(summary.text, "Complete");
+            let request = server.1.recv().unwrap();
+            assert_eq!(request["stream"], true);
+            assert!(request.get("tools").is_none());
+            assert!(request.get("tool_choice").is_none());
+            match protocol {
+                ApiProtocol::ChatCompletions => {
+                    assert_eq!(request["reasoning_effort"].as_str(), effort);
+                    assert_eq!(request["max_completion_tokens"], 128);
+                    assert!(request.get("max_tokens").is_none());
+                    assert!(request.get("temperature").is_none());
+                }
+                ApiProtocol::Responses => {
+                    assert_eq!(request["reasoning"]["effort"].as_str(), effort);
+                    assert_eq!(request["instructions"], agent_messages()[0]["content"]);
+                    assert_eq!(request["input"], json!([agent_messages()[1]]));
+                    assert_eq!(request["max_output_tokens"], 128);
+                }
+            }
             server.2.join().unwrap();
         }
     }
@@ -1047,7 +1070,7 @@ fn native_requests_keep_wire_format_for_both_protocols() {
     ] {
         let provider = local_agent("http://localhost".into(), protocol);
         let payload = provider
-            .encode_request(&messages, None, Some(128), false)
+            .encode_request(&messages, None, Some(128), CompletionMode::Standard)
             .unwrap();
         assert_eq!(payload, serde_json::to_vec(&expected).unwrap());
     }

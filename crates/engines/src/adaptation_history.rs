@@ -8,36 +8,39 @@ pub(super) struct Replay {
 }
 
 pub(super) fn calls(message: &Value) -> Vec<(&str, &str)> {
-    fn collect<'a>(value: &'a Value, result: &mut Vec<(&'a str, &'a str)>) {
-        if let Some(items) = value.as_array() {
-            for item in items {
-                collect(item, result);
-            }
-        } else if value["type"] == "function_call" {
-            if let (Some(id), Some(name)) = (value["call_id"].as_str(), value["name"].as_str()) {
-                result.push((id, name));
-            }
-        } else {
-            for field in ["tool_calls", "toolCalls"] {
-                if let Some(items) = value[field].as_array() {
-                    for item in items {
-                        let name = item["function"]["name"]
-                            .as_str()
-                            .or_else(|| item["name"].as_str());
-                        if let (Some(id), Some(name)) = (item["id"].as_str(), name) {
-                            result.push((id, name));
-                        }
-                    }
+    let mut result = Vec::new();
+    visit_calls(message, &mut |id, name, _| result.push((id, name)));
+    result
+}
+
+pub(super) fn visit_calls<'a>(
+    message: &'a Value,
+    visit: &mut impl FnMut(&'a str, &'a str, &'a Value),
+) {
+    if let Some(items) = message.as_array() {
+        for item in items {
+            visit_calls(item, visit);
+        }
+    } else if message["type"] == "function_call" {
+        if let (Some(id), Some(name)) = (message["call_id"].as_str(), message["name"].as_str()) {
+            visit(id, name, &message["arguments"]);
+        }
+    } else {
+        for field in ["tool_calls", "toolCalls"] {
+            for item in message[field].as_array().into_iter().flatten() {
+                let function = item
+                    .get("function")
+                    .filter(|f| f["name"].is_string())
+                    .unwrap_or(item);
+                if let (Some(id), Some(name)) = (item["id"].as_str(), function["name"].as_str()) {
+                    visit(id, name, &function["arguments"]);
                 }
             }
-            if let Some(provider) = value.get("providerData") {
-                collect(provider, result);
-            }
+        }
+        if let Some(provider) = message.get("providerData") {
+            visit_calls(provider, visit);
         }
     }
-    let mut result = Vec::new();
-    collect(message, &mut result);
-    result
 }
 
 pub(super) fn successful(value: &Value) -> bool {
@@ -275,8 +278,12 @@ pub(super) fn append_to_request(request: &mut Vec<Value>, messages: Vec<Value>) 
 
 // Old Rust sessions stored Responses items separately. Treat contiguous reasoning/calls
 // and their results as one exchange, just like the C# providerData envelope.
-fn exchanges(history: &[Value]) -> Vec<std::ops::Range<usize>> {
-    let mut groups = Vec::new();
+pub(super) fn recent(history: &[Value]) -> &[Value] {
+    &history[recent_range(history)]
+}
+
+pub(super) fn recent_range(history: &[Value]) -> std::ops::Range<usize> {
+    let mut recent = 0..0;
     let mut start = None;
     let mut has_result = false;
     for (i, message) in history.iter().enumerate() {
@@ -286,7 +293,7 @@ fn exchanges(history: &[Value]) -> Vec<std::ops::Range<usize>> {
             message["role"] == "assistant" || (!user && !tool && message.get("type").is_some());
         if user || (assistant && has_result) {
             if let Some(begin) = start.take() {
-                groups.push(begin..i);
+                recent = begin..i;
             }
             has_result = false;
         }
@@ -295,16 +302,7 @@ fn exchanges(history: &[Value]) -> Vec<std::ops::Range<usize>> {
         }
         has_result |= tool;
     }
-    if let Some(begin) = start {
-        groups.push(begin..history.len());
-    }
-    groups
-}
-
-pub(super) fn recent(history: &[Value]) -> Vec<Value> {
-    exchanges(history)
-        .last()
-        .map_or_else(Vec::new, |group| history[group.clone()].to_vec())
+    start.map_or(recent, |begin| begin..history.len())
 }
 
 pub(super) fn failures(history: &[Value], start: usize, base: usize) -> Vec<Value> {
@@ -323,12 +321,8 @@ pub(super) fn failures(history: &[Value], start: usize, base: usize) -> Vec<Valu
         .skip(start)
         .rev()
         .filter_map(|(index, message)| {
-            let id = message["tool_call_id"]
-                .as_str()
-                .or_else(|| message["call_id"].as_str())?;
-            let content = message["content"]
-                .as_str()
-                .or_else(|| message["output"].as_str())?;
+            let id = stored_call_id(message)?;
+            let content = message_content(message)?;
             let mut result: Value = serde_json::from_str(content).ok()?;
             result
                 .as_object_mut()?
@@ -437,7 +431,7 @@ pub(super) fn archive_index(history: &[Value], start: usize, base: usize) -> Val
             json!({
                 "messageIndex": base + index,
                 "role": message["role"],
-                "toolCallId": message.get("tool_call_id").or_else(|| message.get("call_id")),
+                "toolCallId": stored_call_id(message),
                 "preview": preview.text,
             })
         })
@@ -636,8 +630,8 @@ mod tests {
             json!({"role":"assistant","tool_calls":[{"id":"c","function":{"name":"checkpoint"}}]}),
             json!({"role":"tool","tool_call_id":"c","content":"ok"}),
         ];
-        assert_eq!(recent(&history[..6]), history[1..6]);
-        assert_eq!(recent(&history), history[6..]);
+        assert_eq!(recent(&history[..6]), &history[1..6]);
+        assert_eq!(recent(&history), &history[6..]);
     }
 
     #[test]

@@ -377,6 +377,231 @@ fn native_inspections_survive_compaction_and_guide_pre_extraction_review() {
     assert!(snapshot_text.contains("0x43A850..0x43A92C"));
 }
 
+#[test]
+fn compaction_preserves_completed_reports_probes_and_breakthrough_without_mid_segment_churn() {
+    let root = tempfile::tempdir().unwrap();
+    let mut state = Session::default();
+    state.messages.push(json!({"role":"assistant","tool_calls":[{"id":"probe-1","function":{"name":"run_engine_python","arguments":"{}"}}]}));
+    state.messages.push(json!({"role":"tool","tool_call_id":"probe-1","content":json!({"success":true}).to_string()}));
+    let report_call = ToolCall {
+        id: "probe-1".into(),
+        name: "run_engine_python".into(),
+        arguments: json!({"script":"work/probe_keys.py","reportFile":"work/probe_keys.json"}).to_string(),
+    };
+    record_tool(
+        &mut state,
+        &report_call,
+        &json!({"script":"work/probe_keys.py","reportFile":"work/probe_keys.json"}),
+        &json!({
+            "success": true,
+            "scriptSha256": "sha-1",
+            "report": {
+                "status": "completed",
+                "file": "work/probe_keys.json",
+                "summary": "Derived Hxv4 keys and decrypted 51 SCN scripts (7601 units).",
+                "tested": 51,
+                "matched": 51
+            }
+        }),
+    );
+    // Run 3 more stdout-only probes to evict probe-1 from successfulProbes (limit 3) while keeping completedReports.
+    for index in 2..=4 {
+        let call = ToolCall {
+            id: format!("probe-{index}"),
+            name: "run_engine_python".into(),
+            arguments: json!({"script": format!("work/stdout_{index}.py")}).to_string(),
+        };
+        record_tool(
+            &mut state,
+            &call,
+            &json!({"script": format!("work/stdout_{index}.py")}),
+            &json!({"success": true, "scriptSha256": format!("sha-{index}")}),
+        );
+    }
+    state.extra.insert(
+        "lastBreakthrough".into(),
+        json!({"kind":"breakthrough","message":"51 SCN scripts decrypted and parsed cleanly."}),
+    );
+
+    // Mid-segment snapshot must stay quiet when recent turns already exist.
+    let before = decision::build(&mut state, root.path(), &BTreeSet::new()).unwrap();
+    let before_text = before
+        .replay
+        .messages
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!before_text.contains("completedReports"));
+    assert!(!before_text.contains("successfulProbes"));
+    assert!(!before_text.contains("lastBreakthrough"));
+
+    // Compaction copies recent turns (so has_recent_turns stays true) and freezes completedReports/probes/breakthrough.
+    compact_history(&mut state, &BTreeSet::new()).unwrap();
+    let after = decision::build(&mut state, root.path(), &BTreeSet::new()).unwrap();
+    let after_text = after
+        .replay
+        .messages
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(after_text.contains("completedReports"));
+    assert!(after_text.contains("work/probe_keys.json"));
+    assert!(after_text.contains("Derived Hxv4 keys and decrypted 51 SCN scripts"));
+    assert!(after_text.contains("successfulProbes"));
+    assert!(after_text.contains("work/stdout_4.py"));
+    assert!(after_text.contains("lastBreakthrough"));
+    assert!(after_text.contains("51 SCN scripts decrypted and parsed cleanly."));
+
+    // Clearing lastBreakthrough (e.g. after correction) removes compactedBreakthrough on the next compaction.
+    state.extra.remove("lastBreakthrough");
+    compact_history(&mut state, &BTreeSet::new()).unwrap();
+    let cleared = decision::build(&mut state, root.path(), &BTreeSet::new()).unwrap();
+    let cleared_text = cleared
+        .replay
+        .messages
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!cleared_text.contains("lastBreakthrough"));
+}
+
+#[tokio::test]
+async fn compaction_supplements_checkpoints_and_preserves_notes_on_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, mut request, workspace, mut state) = fixture(root.path());
+    state.total_turns = 12;
+    let checkpoint = format!(
+        "先前已确认脚本路径在 assets/。{}保留原始偏移 0x118。",
+        "甲".repeat(1200)
+    );
+    state.notes.clone_from(&checkpoint);
+    state.auto_notes.push("前一阶段已核实场景数量。".into());
+    set_number(&mut state, "notesTurn", 2);
+    // Push distinct oversized read_file results (> 192 KiB total, each <= 24 KiB inline cap)
+    // so history::for_request keeps them inline and decision_context compacts before the turn.
+    for index in 0..11 {
+        let payload = format!("chunk-{index:02}-{}", "A".repeat(21_000));
+        state.messages.push(json!({"role":"assistant","tool_calls":[{"id":format!("r-{index}"),"function":{"name":"read_file","arguments":json!({"path":format!("work/file_{index}.json")}).to_string()}}]}));
+        state.messages.push(json!({"role":"tool","tool_call_id":format!("r-{index}"),"content":json!({"success":true,"content":payload}).to_string()}));
+    }
+
+    let summary_reply = json!({
+        "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"已确认脚本路径在 assets/，下一步直接写 src/adapter.py。"}}],
+        "usage":{"prompt_tokens":200,"completion_tokens":40}
+    });
+    let main_reply = file_response(ApiProtocol::ChatCompletions, "edit-1", "src/adapter.py", false);
+    let (provider, server) = model(vec![summary_reply, budgeted_response(main_reply)]);
+    let events = std::sync::Mutex::new(Vec::new());
+    let trace = |entry| {
+        events.lock().unwrap().push(entry);
+        Ok(())
+    };
+    request.limits.maximum_tokens = RESPONSE_TOKENS + 20_000;
+    let _ = run(
+        &service,
+        &request,
+        &provider,
+        &workspace,
+        &workspace.join("session.json"),
+        &mut state,
+        String::new(),
+        &CancellationToken::new(),
+        None,
+        &trace,
+    )
+    .await
+    .unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["stream"], true);
+    assert!(requests[0].get("tools").is_none());
+    assert!(requests[1].get("tools").is_some());
+    let main_text = requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(main_text.contains(&checkpoint));
+    assert!(main_text.contains("前一阶段已核实场景数量。"));
+    assert!(main_text.contains("宿主自动摘要"));
+    assert!(main_text.contains("下一步直接写 src/adapter.py"));
+    let saved = load_session(&workspace.join("session.json")).unwrap();
+    assert_eq!(saved.notes, checkpoint);
+    assert_eq!(saved.auto_notes.len(), 2);
+    assert_eq!(saved.auto_notes, state.auto_notes);
+    assert_eq!(number(&state, "notesTurn"), 12);
+    let digest = requests[0]["messages"][1]["content"].as_str().unwrap();
+    assert!(digest.contains("先前已确认脚本路径在 assets/"));
+    assert!(!digest.contains("前一阶段已核实场景数量。"));
+    assert!(digest.contains("work/file_10.json"));
+    assert!(digest.contains("chunk-10-"));
+    let events = events.into_inner().unwrap();
+    assert!(events.iter().any(|e| {
+        e["operation"] == "auto-compaction-notes" && e["status"] == "completed"
+    }));
+
+    // An early checkpoint only covers work up to that call. Keep the original if the update fails.
+    let root2 = tempfile::tempdir().unwrap();
+    let (service2, mut request2, workspace2, mut state2) = fixture(root2.path());
+    request2.limits.maximum_tokens = RESPONSE_TOKENS + 20_000;
+    state2.notes = "existing notes".into();
+    state2.total_turns = 12;
+    state2.messages.extend([
+        json!({"role":"assistant","content":"obsolete before checkpoint","tool_calls":[{"id":"saved","type":"function","function":{"name":"checkpoint","arguments":"{}"}}]}),
+        json!({"role":"tool","tool_call_id":"saved","content":json!({"success":true,"saved":true}).to_string()}),
+        json!({"role":"assistant","tool_calls":[{"id":"edit","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"src/reader.py\"}"}}]}),
+        json!({"role":"tool","tool_call_id":"edit","content":json!({"success":true,"changed":true}).to_string()}),
+    ]);
+    let verification = json!({"passed":false,"diagnostics":["missing scene 12"]});
+    state2.push_user_message(format!("{AUTOMATIC_TEST_PREFIX}{verification}"));
+    for index in 0..11 {
+        let payload = format!("fail-chunk-{index:02}-{}", "B".repeat(21_000));
+        state2.messages.push(json!({"role":"assistant","tool_calls":[{"id":format!("r-{index}"),"function":{"name":"read_file","arguments":"{}"}}]}));
+        state2.messages.push(json!({"role":"tool","tool_call_id":format!("r-{index}"),"content":json!({"success":true,"content":payload}).to_string()}));
+    }
+    let main_reply2 = file_response(ApiProtocol::ChatCompletions, "edit-2", "src/adapter.py", false);
+    let (provider2, server2) = model(vec![
+        summary_response("length"),
+        budgeted_response(main_reply2),
+    ]);
+    let events2 = std::sync::Mutex::new(Vec::new());
+    let trace2 = |entry| {
+        events2.lock().unwrap().push(entry);
+        Ok(())
+    };
+    let _ = run(
+        &service2,
+        &request2,
+        &provider2,
+        &workspace2,
+        &workspace2.join("session.json"),
+        &mut state2,
+        String::new(),
+        &CancellationToken::new(),
+        None,
+        &trace2,
+    )
+    .await
+    .unwrap();
+    let requests = server2.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    let digest = requests[0]["messages"][1]["content"].as_str().unwrap();
+    assert!(!digest.contains("obsolete before checkpoint"));
+    assert!(digest.contains("src/reader.py"));
+    assert!(digest.contains("missing scene 12"));
+    assert!(workspace2.join("src/adapter.py").is_file());
+    assert_eq!(state2.notes, "existing notes");
+    assert!(state2.auto_notes.is_empty());
+    assert!(events2.into_inner().unwrap().iter().any(|e| {
+        e["operation"] == "auto-compaction-notes" && e["status"] == "failed"
+    }));
+}
+
 fn model(responses: Vec<Value>) -> (OpenAiProvider, std::thread::JoinHandle<Vec<Value>>) {
     model_with_protocol(responses, ApiProtocol::ChatCompletions)
 }
@@ -418,15 +643,22 @@ fn model_with_protocol(
                 assert!(count > 0);
                 bytes.extend_from_slice(&buffer[..count]);
             }
-            requests.push(serde_json::from_slice(&bytes[start..start + length]).unwrap());
+            let parsed_request: Value = serde_json::from_slice(&bytes[start..start + length]).unwrap();
+            let wants_stream = parsed_request["stream"] == true;
+            requests.push(parsed_request);
             let mut response = response;
-            let content = if let Some(events) = response.as_str() {
-                events.to_owned()
+            let (content_type, content) = if !wants_stream && response.is_object() {
+                ("application/json", response.to_string())
+            } else if let Some(events) = response.as_str() {
+                ("text/event-stream", events.to_owned())
             } else if protocol == ApiProtocol::Responses {
                 let kind = format!("response.{}", response["status"].as_str().unwrap());
-                format!(
-                    "event: {kind}\ndata: {}\n\n",
-                    json!({"type":kind,"response":response})
+                (
+                    "text/event-stream",
+                    format!(
+                        "event: {kind}\ndata: {}\n\n",
+                        json!({"type":kind,"response":response})
+                    ),
                 )
             } else {
                 for (index, choice) in response["choices"]
@@ -444,9 +676,12 @@ fn model_with_protocol(
                         }
                     }
                 }
-                format!("data: {response}\n\ndata: [DONE]\n\n")
+                (
+                    "text/event-stream",
+                    format!("data: {response}\n\ndata: [DONE]\n\n"),
+                )
             };
-            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",content.len(),content).unwrap();
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",content.len(),content).unwrap();
         }
         requests
     });
@@ -920,7 +1155,7 @@ async fn hundred_turn_sessions_preserve_wire_prefixes_across_resume_and_capacity
                 10 => ("write_file", json!({"path":"src/adapter.py","copyFrom":"work/probe.py","testArguments":{"kind":"engine","key":"prefix-fixture","name":"Prefix fixture","resourcePatterns":["*.json"]}})),
                 20 => ("load_tool_groups", json!({"mode":"replace","groups":[]})),
                 60 => ("load_tool_groups", json!({"mode":"replace","groups":["research","development"]})),
-                30 | 70 => ("checkpoint", json!({"summary":format!("Confirmed layout at revision {turn}; next edit is work/probe.py.")})),
+                15 | 30 | 50 | 70 | 90 => ("checkpoint", json!({"summary":format!("Confirmed layout at revision {turn}; next edit is work/probe.py.")})),
                 _ => ("write_file", json!({"path":"work/probe.py","content":format!("# revision {turn}\n{}", "# bounded experiment\n".repeat(180))})),
             };
             let calls = [
@@ -1000,6 +1235,7 @@ async fn hundred_turn_sessions_preserve_wire_prefixes_across_resume_and_capacity
             !events
                 .iter()
                 .any(|event| event["operation"] == "checkpoint-request"
+                    || event["operation"] == "auto-compaction-notes"
                     || event["operation"] == "tool-batch-rejected")
         );
         let field = if protocol == ApiProtocol::Responses {
@@ -1836,6 +2072,8 @@ fn public_work_updates_keep_breakthroughs_until_an_explicit_correction() {
     assert_eq!(state.progress_note["message"], update);
     assert_eq!(state.extra["lastBreakthrough"], breakthrough);
     assert!(state.verification.is_none());
+    compact_history(&mut state, &BTreeSet::new()).unwrap();
+    assert_eq!(state.extra["compactedBreakthrough"], breakthrough);
 
     let note = state.progress_note.clone();
     for (text, calls) in [
@@ -1854,6 +2092,7 @@ fn public_work_updates_keep_breakthroughs_until_an_explicit_correction() {
     );
     assert_eq!(state.progress_note["kind"], "correction");
     assert!(!state.extra.contains_key("lastBreakthrough"));
+    assert!(!state.extra.contains_key("compactedBreakthrough"));
 }
 
 #[tokio::test]
@@ -2576,6 +2815,8 @@ async fn capacity_boundary_keeps_repair_requirements_latest_batch_and_archive_re
         .insert("inputBinding".into(), json!({"source":"fixture-input"}));
     state.notes = "已由记录证明排除旧编码路线，沿用 src/adapter.py。".into();
     state.messages.extend([
+        json!({"role":"assistant","tool_calls":[{"id":"saved","type":"function","function":{"name":"checkpoint","arguments":json!({"summary":state.notes}).to_string()}}]}),
+        json!({"role":"tool","tool_call_id":"saved","content":json!({"success":true,"saved":true,"summary":state.notes}).to_string()}),
         json!({"role":"assistant","tool_calls":[{"id":"failed","type":"function","function":{"name":"run_engine_python","arguments":"{\"path\":\"work/old-probe.py\"}"}}]}),
         json!({"role":"tool","tool_call_id":"failed","content":json!({"success":false,"error":"actual earlier failure diagnostic"}).to_string()}),
     ]);
@@ -2944,6 +3185,7 @@ async fn resumes_independent_reads_before_continuation_and_keeps_request_prefix(
     ];
     let (provider, server) = model(vec![
         summary_response("stop"),
+        summary_response("stop"),
         input_required_response("blocker"),
     ]);
     let result = run(
@@ -2962,7 +3204,12 @@ async fn resumes_independent_reads_before_continuation_and_keeps_request_prefix(
     .unwrap();
     assert_eq!(result.0, AdaptationStatus::WaitingForUser);
     let requests = server.join().unwrap();
-    let first = requests[0]["messages"].as_array().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].get("tools").is_none());
+    let digest = requests[0]["messages"][1]["content"].as_str().unwrap();
+    assert!(digest.contains("[missing] inspect_existing_text"));
+    assert!(digest.contains("[existing] inspect_existing_text"));
+    let first = requests[1]["messages"].as_array().unwrap();
     let results = first
         .iter()
         .filter(|m| m["role"] == "tool")
@@ -2976,9 +3223,9 @@ async fn resumes_independent_reads_before_continuation_and_keeps_request_prefix(
             .contains("available")
     );
     assert!(session_store::base(&state) > 0);
-    let next = requests[1]["messages"].as_array().unwrap();
+    let next = requests[2]["messages"].as_array().unwrap();
     assert_eq!(&next[..first.len()], first);
-    assert_eq!(requests[0]["tools"], requests[1]["tools"]);
+    assert_eq!(requests[1]["tools"], requests[2]["tools"]);
     assert!(
         !state
             .messages

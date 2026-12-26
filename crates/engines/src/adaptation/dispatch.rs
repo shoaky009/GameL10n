@@ -391,12 +391,13 @@ impl EngineService {
             }
             "checkpoint" => {
                 let summary = text(args, "summary")?;
-                if !(1..=8000).contains(&summary.encode_utf16().count()) {
+                if summary.trim().is_empty() || summary.encode_utf16().count() > 8000 {
                     return Err(EngineError::Protocol(
                         "进度摘要必须在 1 到 8000 字符之间。".into(),
                     ));
                 }
                 apply_coverage(state, args)?;
+                state.auto_notes.clear();
                 state.checkpoint = summary.into();
                 state.notes = summary.into();
                 state

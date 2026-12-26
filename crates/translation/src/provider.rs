@@ -901,6 +901,25 @@ impl OpenAiProvider {
         .await
     }
 
+    /// Streams a text-only analysis with the same model settings as an adaptation turn.
+    pub async fn complete_analysis_text(
+        &self,
+        messages: &[Value],
+        maximum_output_tokens: u32,
+        cancellation: &CancellationToken,
+    ) -> Result<Completion, ProviderError> {
+        // Keep analysis response validation and reject any unsolicited tool calls.
+        self.complete_with_known_tools(
+            messages,
+            None,
+            Some(&HashSet::new()),
+            Some(maximum_output_tokens),
+            cancellation,
+            CompletionMode::Analysis,
+        )
+        .await
+    }
+
     /// Completes an adaptation turn, accepting historical calls from the full tool catalog.
     /// The leading system message supplies the agent instructions for either protocol.
     pub async fn complete_agent(
@@ -1061,7 +1080,7 @@ impl OpenAiProvider {
         messages: &[Value],
         tools: Option<&[Value]>,
         maximum_output_tokens: Option<u32>,
-        stream: bool,
+        mode: CompletionMode<'_>,
     ) -> Result<Vec<u8>, ProviderError> {
         #[derive(Serialize)]
         struct Request<'a> {
@@ -1072,11 +1091,13 @@ impl OpenAiProvider {
             options: Value,
         }
 
+        let stream = mode.streams();
+        let analysis = !matches!(mode, CompletionMode::Standard) || tools.is_some();
         let (messages, mut options) = match self.settings.protocol {
             ApiProtocol::ChatCompletions => {
                 let mut options = json!({"stream":stream});
-                let plain_text = self.settings.translation_format == TranslationFormat::PlainText
-                    && tools.is_none();
+                let plain_text =
+                    !analysis && self.settings.translation_format == TranslationFormat::PlainText;
                 if let Some(limit) = maximum_output_tokens {
                     let field = if plain_text {
                         "max_tokens"
@@ -1095,7 +1116,7 @@ impl OpenAiProvider {
                 if let Some(limit) = maximum_output_tokens {
                     options["max_output_tokens"] = json!(limit);
                 }
-                let input = if tools.is_some() {
+                let input = if analysis {
                     let (instructions, history): (Vec<_>, Vec<_>) = messages
                         .iter()
                         .partition(|message| message["role"] == "system");
@@ -1139,12 +1160,12 @@ impl OpenAiProvider {
             if self.settings.protocol == ApiProtocol::Responses {
                 options["include"] = json!(["reasoning.encrypted_content"]);
             }
-            if let Some(effort) = &self.settings.analysis_reasoning_effort {
-                if self.settings.protocol == ApiProtocol::Responses {
-                    options["reasoning"] = json!({"effort":effort});
-                } else {
-                    options["reasoning_effort"] = json!(effort);
-                }
+        }
+        if analysis && let Some(effort) = &self.settings.analysis_reasoning_effort {
+            if self.settings.protocol == ApiProtocol::Responses {
+                options["reasoning"] = json!({"effort":effort});
+            } else {
+                options["reasoning_effort"] = json!(effort);
             }
         }
         if stream && self.settings.protocol == ApiProtocol::ChatCompletions {
@@ -1195,15 +1216,12 @@ impl OpenAiProvider {
         context: RequestContext<'_>,
         allow_compression: bool,
     ) -> (Result<Completion, ProviderError>, bool) {
-        let payload = match self.encode_request(
-            messages,
-            context.tools,
-            maximum_output_tokens,
-            context.mode.streams(),
-        ) {
-            Ok(payload) => payload,
-            Err(error) => return (Err(error), false),
-        };
+        let payload =
+            match self.encode_request(messages, context.tools, maximum_output_tokens, context.mode)
+            {
+                Ok(payload) => payload,
+                Err(error) => return (Err(error), false),
+            };
         let payload_len = payload.len();
         let support = if self.can_compress_request(allow_compression) {
             self.request_compression_support()

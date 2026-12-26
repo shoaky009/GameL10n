@@ -610,10 +610,25 @@ fn snapshot(
     const DECISION_SUMMARY_FIELD_CHARS: usize = 2048;
     const DECISION_STANDARD_BLOCK_CHARS: usize = 3000;
     const DECISION_LARGE_BLOCK_CHARS: usize = 6000;
-    let probes = (!has_recent_turns)
-        .then(|| state.extra.get("successfulProbes"))
-        .flatten()
-        .map(|value| bounded(value, DECISION_LARGE_BLOCK_CHARS));
+    let probes = if !has_recent_turns {
+        state.extra.get("successfulProbes")
+    } else {
+        state.extra.get("compactedSuccessfulProbes")
+    }
+    .map(|value| bounded(value, DECISION_STANDARD_BLOCK_CHARS));
+    let completed_reports = if !has_recent_turns {
+        state.extra.get("completedReports")
+    } else {
+        state.extra.get("compactedReports")
+    }
+    .map(|value| bounded(value, DECISION_STANDARD_BLOCK_CHARS));
+    let last_breakthrough = if !has_recent_turns {
+        state.extra.get("lastBreakthrough")
+    } else {
+        state.extra.get("compactedBreakthrough")
+    }
+    .filter(|value| value.is_object() && !value["message"].as_str().unwrap_or_default().is_empty())
+    .map(|value| bounded(value, 600));
     let notes_turn = state.extra.get("notesTurn").and_then(Value::as_u64);
     let release_files = super::components::visible_release_files(&state.release_files);
     let host_state = json!({
@@ -645,6 +660,7 @@ fn snapshot(
             "publishedReuse":state.extra.get("publishedReuse").map(|v| bounded(v,DECISION_STANDARD_BLOCK_CHARS)),
             "automaticTemplate":state.extra.get("automaticTemplate").map(|v| bounded(v,DECISION_STANDARD_BLOCK_CHARS)),
             "successfulProbes":probes,
+            "completedReports":completed_reports,
             "launchInspection":state.extra.get("launchInspection").map(|v| bounded(v,DECISION_STANDARD_BLOCK_CHARS)),
             "reuseFailures":state.extra.get("reuseFailures").map(|v| bounded(v,DECISION_STANDARD_BLOCK_CHARS)),
             "previousFailures":state.extra.get("contextFailures").map(|v| bounded(v,DECISION_LARGE_BLOCK_CHARS)),
@@ -674,9 +690,9 @@ fn snapshot(
         "problem":state.decision.current_problem,"modelHypotheses":state.decision.hypotheses,
         "objectiveGuidance":flow::objective_context(&state.objective),
         "references":state.decision.references,
-        "notes":first_chars(&state.notes,8000),"workNotes":work_notes,"nextAction":state.next_action,
+        "notes":first_chars(&state.notes,8000),"autoNotes":state.auto_notes,"workNotes":work_notes,"lastBreakthrough":last_breakthrough,"nextAction":state.next_action,
         "notesTurn":notes_turn,
-        "notesUse":(!state.notes.is_empty()).then_some("Historical model notes; current source and host verification take precedence. Use saved evidence locations instead of rediscovering established facts."),
+        "notesUse":(!state.notes.is_empty() || !state.auto_notes.is_empty()).then_some("notes is the last checkpoint. autoNotes lists later updates in order. Current source and host verification take precedence. Use saved evidence locations instead of rediscovering established facts."),
         "implementationChangedSinceNotes":notes_turn.zip(state.extra.get("lastImplementationTurn").and_then(Value::as_u64)).map(|(notes,implementation)| implementation>notes),
         "repairTickets":super::repair::packet(state),
         "capabilityGaps":super::capability::gaps(state, workspace),
@@ -685,6 +701,10 @@ fn snapshot(
     });
     prune_empty(&mut result);
     result
+}
+
+pub(super) fn last_snapshot(state: &Session) -> &Value {
+    &state.decision.sent_context.snapshot
 }
 
 pub(super) fn build(

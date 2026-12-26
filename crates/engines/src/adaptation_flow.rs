@@ -10,6 +10,9 @@ use std::{fmt::Write as _, time::Duration};
 const MAX_TURN_RETRIES: u8 = 2;
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_CONSECUTIVE_NO_TOOL_TURNS: u8 = 3;
+const MIN_TURN_OUTPUT_TOKENS: u64 = 256;
+const AUTOMATIC_TEST_PREFIX: &str =
+    "宿主已按现有参数自动执行 test_adapter，原始验收标准未变。结果：";
 const PROGRESS_REVIEW_TURN_INTERVAL: u32 = 24;
 
 fn turn_retry(error: &ProviderError, attempt: u8) -> Option<(&'static str, Duration)> {
@@ -223,6 +226,9 @@ pub(super) fn recover(
         }
         state.verified_package = None;
         state.verified_fingerprint = None;
+        // Keep the existing conversation for the model, but scope the next handoff to this task.
+        let start = session_store::base(state) + state.messages.len();
+        state.extra.insert("notesTaskStart".into(), json!(start));
     }
     state.extra.remove("contextBoundary");
     state.extra.remove("preferredOutputTokens");
@@ -288,6 +294,13 @@ fn dependency_changed(state: &mut Session, message: &str) {
     {
         state.extra.remove("lastBreakthrough");
     }
+    if state
+        .extra
+        .get("compactedBreakthrough")
+        .is_some_and(|note| note["kind"] == "verified")
+    {
+        state.extra.remove("compactedBreakthrough");
+    }
 }
 
 pub(super) fn workspace_files(workspace: &Path, subdirectory: &str, limit: usize) -> Vec<String> {
@@ -320,13 +333,8 @@ pub(super) fn compact_context(
 }
 
 fn compact_history(state: &mut Session, disabled: &BTreeSet<String>) -> Result<(), EngineError> {
-    if !state.record.checkpoint.is_empty() {
-        state.record.notes.clone_from(&state.record.checkpoint);
-        state
-            .record
-            .extra
-            .insert("notesTurn".into(), json!(state.record.total_turns));
-    }
+    state.extra.remove("compactionsWithoutNotes");
+    state.extra.remove("notesTaskStart");
     let mut failures = history::failures(
         &state.messages,
         state.record.history_start,
@@ -368,7 +376,35 @@ fn compact_history(state: &mut Session, disabled: &BTreeSet<String>) -> Result<(
             .extra
             .insert("compactedNativeInspections".into(), inspections);
     }
-    let recent = history::recent(&state.messages[state.history_start..]);
+    if let Some(probes) = state.record.extra.get("successfulProbes").cloned() {
+        state
+            .record
+            .extra
+            .insert("compactedSuccessfulProbes".into(), probes);
+    }
+    if let Some(reports) = state.record.extra.get("completedReports").cloned() {
+        state
+            .record
+            .extra
+            .insert("compactedReports".into(), reports);
+    }
+    if let Some(breakthrough) = state
+        .record
+        .extra
+        .get("lastBreakthrough")
+        .filter(|value| {
+            value.is_object() && !value["message"].as_str().unwrap_or_default().is_empty()
+        })
+        .cloned()
+    {
+        state
+            .record
+            .extra
+            .insert("compactedBreakthrough".into(), breakthrough);
+    } else {
+        state.record.extra.remove("compactedBreakthrough");
+    }
+    let recent = history::recent(&state.messages[state.history_start..]).to_vec();
     let context = compact_context(state, disabled)?;
     state.history_start = state.messages.len();
     state.push_user_message(context);
@@ -406,6 +442,7 @@ pub(super) fn continuation(
     let has_prior_progress = !state.messages.is_empty()
         || state.total_turns > 0
         || !state.notes.is_empty()
+        || !state.auto_notes.is_empty()
         || state.verified_package.is_some()
         || !state.repairs.is_empty()
         || previously_verified;
@@ -658,7 +695,21 @@ fn record_tool(state: &mut Session, call: &ToolCall, args: &Value, value: &Value
             object.remove("content");
         }
         if args.to_string().len() <= 8192 {
-            let observation = json!({"tool":call.name,"toolCallId":call.id,"messageIndex":session_store::base(state)+state.messages.len(),"arguments":args,"report":value.get("report"),"scriptSha256":value.get("scriptSha256"),"inputFingerprint":decision::input_fingerprint(state)});
+            let mut observation = json!({
+                "tool":call.name, "toolCallId":call.id,
+                "messageIndex":session_store::base(state) + state.messages.len(),
+                "arguments":args, "report":value.get("report"),
+                "scriptSha256":value.get("scriptSha256"),
+                "inputFingerprint":decision::input_fingerprint(state),
+            });
+            if !value["report"].is_object()
+                && let Some(stdout) = value["stdout"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                observation["stdoutPreview"] = json!(notes::excerpt(stdout, 384));
+            }
             let probes = state
                 .extra
                 .entry("successfulProbes".into())
@@ -668,6 +719,32 @@ fn record_tool(state: &mut Session, call: &ToolCall, args: &Value, value: &Value
                 probes.push(observation);
                 if probes.len() > 3 {
                     probes.remove(0);
+                }
+            }
+        }
+        if let Some(report) = value.get("report").filter(|report| report.is_object())
+            && let Some(file) = report["file"].as_str().filter(|file| !file.is_empty())
+        {
+            const MAX_COMPLETED_REPORTS: usize = 8;
+            let entry = json!({
+                "file": file,
+                "status": report.get("status"),
+                "summary": report.get("summary").and_then(Value::as_str).map(|text| first_chars(text, 240)),
+                "tested": report.get("tested"),
+                "matched": report.get("matched"),
+                "script": args.get("script"),
+                "toolCallId": call.id,
+                "messageIndex": session_store::base(state) + state.messages.len(),
+            });
+            let reports = state
+                .extra
+                .entry("completedReports".into())
+                .or_insert(json!([]));
+            if let Some(reports) = reports.as_array_mut() {
+                reports.retain(|existing| existing["file"] != file);
+                reports.push(entry);
+                if reports.len() > MAX_COMPLETED_REPORTS {
+                    reports.remove(0);
                 }
             }
         }
@@ -1018,13 +1095,19 @@ struct AdaptationRun<'a, 'r, T> {
 const VISIBLE_HISTORY_COMPACT_BYTES: usize = 192 * 1024;
 const COMPACT_MIN_GROWTH_BYTES: usize = 80 * 1024;
 const VISIBLE_HISTORY_HARD_CAP_BYTES: usize = 288 * 1024;
+#[path = "adaptation_flow/notes.rs"]
+mod notes;
 
-pub(super) fn visible_compact_limit(state: &Session) -> usize {
-    let segment_start = session_store::base(state) + state.history_start;
-    let baseline = state
+fn segment_baseline(state: &Session) -> Option<&Value> {
+    let start = session_store::base(state) + state.history_start;
+    state
         .extra
         .get("segmentBaseline")
-        .filter(|entry| entry["segmentStart"].as_u64() == Some(segment_start as u64))
+        .filter(|entry| entry["segmentStart"].as_u64() == Some(start as u64))
+}
+
+pub(super) fn visible_compact_limit(state: &Session) -> usize {
+    let baseline = segment_baseline(state)
         .and_then(|entry| entry["visibleBytes"].as_u64())
         .and_then(|bytes| usize::try_from(bytes).ok())
         .unwrap_or(0);
@@ -1245,9 +1328,7 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
             if let Some(object) = value.as_object_mut() {
                 object.remove("repairTickets");
             }
-            state.push_user_message(format!(
-                "宿主已按现有参数自动执行 test_adapter，原始验收标准未变。结果：{value}"
-            ));
+            state.push_user_message(format!("{AUTOMATIC_TEST_PREFIX}{value}"));
             save_session(self.path, state).await?;
         }
         Ok(())
@@ -1289,7 +1370,23 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
         Ok(())
     }
 
-    fn decision_context(&self, state: &mut Session) -> Result<decision::Context, EngineError> {
+    fn remaining_tokens(&self, state: &Session) -> u64 {
+        let spent = state
+            .usage
+            .total_tokens()
+            .saturating_sub(self.initial_usage);
+        self.request.limits.maximum_tokens.saturating_sub(spent)
+    }
+
+    fn estimated_input_tokens(&self, visible: usize) -> u64 {
+        (visible + self.instructions.len() + self.tools_bytes) as u64 / ESTIMATED_BYTES_PER_TOKEN
+            + 1
+    }
+
+    async fn decision_context(
+        &self,
+        state: &mut Session,
+    ) -> Result<decision::Context, EngineError> {
         let disabled = &self.service.disabled_families;
         let context = decision::build(state, self.workspace, disabled)?;
         let visible = context.visible_bytes;
@@ -1300,39 +1397,38 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
             return Ok(context);
         }
 
-        // Release the oversized replay before compacting and rebuilding it.
+        let recent_bytes = history::recent(&context.replay.messages)
+            .iter()
+            .map(visible_json_bytes)
+            .sum::<usize>();
         drop(context);
+        self.maybe_generate_auto_notes(state, recent_bytes).await?;
         compact_history(state, disabled)?;
         (self.trace)(
             json!({"operation":"history-compacted","turn":state.total_turns,"reason":"history-size","visibleHistoryBytes":visible,"retainedHistoryBytes":retained,"checkpointHistoryBytes":checkpoint_bytes,"historyStart":state.history_start}),
         )?;
         let rebuilt = decision::build(state, self.workspace, disabled)?;
         let new_segment_start = session_store::base(state) + state.history_start;
+        let carried_messages = state.messages.len() - state.history_start;
         state.extra.insert(
             "segmentBaseline".into(),
             json!({
                 "segmentStart": new_segment_start,
                 "visibleBytes": rebuilt.visible_bytes,
+                "carriedMessages": carried_messages,
             }),
         );
         Ok(rebuilt)
     }
 
     async fn model_turn(&mut self, state: &mut Session) -> Result<Option<RunOutcome>, EngineError> {
-        let mut decision_context = self.decision_context(state)?;
+        let mut decision_context = self.decision_context(state).await?;
         let visible = decision_context.visible_bytes;
         let retained = decision_context.retained_bytes;
         let output_limit = self.request.limits.maximum_output_tokens;
-        let estimated = (visible + self.instructions.len() + self.tools_bytes) as u64
-            / ESTIMATED_BYTES_PER_TOKEN
-            + 1;
-        let remaining = self.request.limits.maximum_tokens.saturating_sub(
-            state
-                .usage
-                .total_tokens()
-                .saturating_sub(self.initial_usage),
-        );
-        if remaining < estimated + 256 {
+        let estimated = self.estimated_input_tokens(visible);
+        let remaining = self.remaining_tokens(state);
+        if remaining < estimated + MIN_TURN_OUTPUT_TOKENS {
             save_session(self.path, state).await?;
             return Ok(Some((
                 AdaptationStatus::BudgetExhausted,
