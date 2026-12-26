@@ -95,6 +95,9 @@ pub(super) fn validate_batch(calls: &[ToolCall]) -> Result<(), String> {
 }
 
 impl EngineService {
+    // Instantiate the boxed tool futures alongside the caller so they share the
+    // verification and process code already used by the adaptation workflow.
+    #[inline]
     #[expect(
         clippy::too_many_arguments,
         reason = "Tool execution keeps request, persisted state and execution controls explicit at the host boundary."
@@ -237,8 +240,9 @@ impl EngineService {
                     .await
             }
             "adapter_protocol" => {
+                static PROTOCOL: &str = crate::protocol::ADAPTER_PROTOCOL;
                 state.extra.insert("protocolRead".into(), json!(true));
-                Ok(json!({"protocol":crate::protocol::ADAPTER_PROTOCOL}))
+                Ok(json!({"protocol":PROTOCOL}))
             }
             "list_adapters" => self.adapter_list(request, state, args, cancellation),
             "inspect_builtin_adapter" => {
@@ -280,7 +284,7 @@ impl EngineService {
                 self.copy_adapter(request, workspace, state, args, cancellation)
                     .await
             }
-            "inspect_adapter_component" => self.inspect_component(args, cancellation).await,
+            "inspect_adapter_component" => components::inspect(self, args, cancellation),
             "copy_adapter_components" => {
                 components::copy_selected(self, workspace, state, args, cancellation).await
             }
@@ -341,7 +345,6 @@ impl EngineService {
             }
             "compose_adapter_template" => {
                 self.compose_template(workspace, state, args, cancellation)
-                    .await
             }
             "inspect_engine_knowledge" => {
                 tools::inspect_engine_knowledge(self, request, state, args, progress)

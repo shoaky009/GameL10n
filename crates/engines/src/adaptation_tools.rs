@@ -339,6 +339,7 @@ pub(super) fn update_release_files(
 }
 
 const REFERENCE_PROJECTS: &str = include_str!("../references/adaptation-sources.json");
+static MSG_TOOL_MANUAL: &str = include_str!("../../../third_party/msg-tool/README.md");
 
 fn source_document(path: &str) -> Option<&'static str> {
     if let Some((_, support)) = crate::service::builtins::adaptation_support()
@@ -351,7 +352,7 @@ fn source_document(path: &str) -> Option<&'static str> {
         "sources/system4-fnl.md" => {
             include_str!("../../../docs/adapters/engines/system4-ain14-msg1-fnl.md")
         }
-        "sources/msg-tool.md" => include_str!("../../../third_party/msg-tool/README.md"),
+        "sources/msg-tool.md" => MSG_TOOL_MANUAL,
         "sources/kirikiritools.md" => include_str!("../../../third_party/KirikiriTools/README.md"),
         "sources/krkr2.md" => include_str!("../references/Kirikiri_text_encoding.md"),
         "sources/kirikiri-ecosystem.md" => include_str!("../references/Kirikiri_ecosystem.md"),
@@ -415,7 +416,7 @@ pub(super) async fn query_engine_reference(
         params["bundledReferences"] = json!(crate::service::bundled_reference_aliases());
         let query = text(args, "query")?;
         let mut hints = components::list(query)?;
-        params["formatManual"] = json!(include_str!("../../../third_party/msg-tool/README.md"));
+        params["formatManual"] = json!(MSG_TOOL_MANUAL);
         hints.truncate(6);
         params["localComponents"] = json!(hints);
     }

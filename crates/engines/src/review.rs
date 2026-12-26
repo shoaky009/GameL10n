@@ -810,7 +810,7 @@ fn knowledge_revision(entry: &Value) -> String {
     hash_text(&legacy_json(&content))
 }
 
-fn knowledge_id(value: &Value) -> Option<String> {
+pub(crate) fn knowledge_id(value: &Value) -> Option<String> {
     Some(format!(
         "{}.{}.{}",
         value["family"]["kind"].as_str()?,

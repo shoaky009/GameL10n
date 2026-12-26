@@ -976,17 +976,19 @@ pub(crate) fn knowledge_context(
         .map(|entry| (knowledge_match_score(entry, &keys), entry))
         .filter(|(score, _)| *score > 0)
         .collect();
-    let id = |entry: &Value| {
-        format!(
-            "{}.{}.{}",
-            entry["family"]["kind"].as_str().unwrap_or(""),
-            entry["family"]["key"].as_str().unwrap_or(""),
-            entry["key"].as_str().unwrap_or("")
-        )
-    };
-    matched.sort_by_key(|(score, entry)| (std::cmp::Reverse(*score), id(entry)));
+    // The loader returns entries in ID order, which this stable sort preserves on ties.
+    matched.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     matched.truncate(6);
-    let entries:Vec<_>=matched.iter().map(|(_,entry)|json!({"id":id(entry),"revision":entry["revision"],"name":entry["family"]["name"]})).collect();
+    let entries: Vec<_> = matched
+        .iter()
+        .map(|(_, entry)| {
+            json!({
+                "id": crate::review::knowledge_id(entry),
+                "revision": entry["revision"],
+                "name": entry["family"]["name"],
+            })
+        })
+        .collect();
     if entries.is_empty() {
         return Ok(KnowledgeContext {
             context: String::new(),

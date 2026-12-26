@@ -231,6 +231,8 @@ impl std::ops::Deref for TaskGuard<'_> {
 }
 
 impl Drop for TaskGuard<'_> {
+    // Let interrupted tasks share the completion futures compiled for the normal path.
+    #[inline]
     fn drop(&mut self) {
         if self.active.strong_count() == 0 {
             return;

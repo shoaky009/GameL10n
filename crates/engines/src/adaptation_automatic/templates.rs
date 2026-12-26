@@ -549,9 +549,7 @@ pub(super) async fn run_template(
         if loose_template {
             composition["resourcePatterns"] = json!(lengths.keys().collect::<Vec<_>>());
         }
-        let composed = service
-            .compose_template(workspace, state, &composition, token)
-            .await?;
+        let composed = service.compose_template(workspace, state, &composition, token)?;
         if !state.text_coverage.is_object() {
             state.text_coverage = json!({});
         }

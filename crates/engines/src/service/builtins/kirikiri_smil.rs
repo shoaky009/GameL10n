@@ -5,7 +5,7 @@ use gamel10n_translation::files::{hash_bytes, hash_text};
 use super::*;
 
 const ADAPTER_ENTRY_FILE: &str = "adapter.py";
-const FILES: &[(&str, &[u8])] = &[
+static FILES: &[(&str, &[u8])] = &[
     (
         ADAPTER_ENTRY_FILE,
         include_bytes!("../../../../../adapters/kirikiri/smil_adapter.py"),
@@ -28,7 +28,7 @@ const FILES: &[(&str, &[u8])] = &[
     ),
     (
         "gamel10n_host.py",
-        include_bytes!("../../../../../adapters/components/gamel10n_host.py"),
+        crate::adaptation_assets::ADAPTER_HOST_SOURCE.as_bytes(),
     ),
 ];
 

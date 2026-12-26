@@ -18,7 +18,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-regex = "1"
+regex.workspace = true
 chrono = "0.4"
 
 [lints]

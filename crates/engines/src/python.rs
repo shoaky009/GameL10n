@@ -17,6 +17,9 @@ use readback::{ExpectedExtraction, ReadResponse};
 
 pub(crate) const MAX_PYTHON_TIMEOUT_SECS: u64 = 600;
 pub(crate) const PYTHON_BASE_ARGS: [&str; 4] = ["-I", "-B", "-X", "utf8"];
+// A static keeps one copy when different crates instantiate the same async code.
+pub(crate) static ISOLATION_SOURCE: &str = include_str!("../python/isolation.py");
+pub(crate) static READONLY_INPUTS_SOURCE: &str = include_str!("../python/readonly_inputs.py");
 
 pub(crate) fn pinned_runtime_matches(pin: &serde_json::Value, runtime: &serde_json::Value) -> bool {
     let (Some(pinned), Some(installed)) = (
@@ -70,6 +73,7 @@ impl PythonAdapter {
             return Err(EngineError::ToolMissing(entry.into()));
         }
         let entry = entry.canonicalize()?;
+        let bootstrap = [ISOLATION_SOURCE, READONLY_INPUTS_SOURCE, BOOTSTRAP].join("\n");
         Ok(Self {
             paths: paths.clone(),
             entry: entry.clone(),
@@ -77,20 +81,11 @@ impl PythonAdapter {
             process: ToolProcess::new(paths.python())
                 .with_timeout(Duration::from_secs(MAX_PYTHON_TIMEOUT_SECS))
                 .with_maximum_output_bytes(MAX_ADAPTER_DIAGNOSTIC_BYTES)
-                .with_arguments(
-                    PYTHON_BASE_ARGS
-                        .into_iter()
-                        .map(OsString::from)
-                        .chain([
-                            OsString::from("-c"),
-                            OsString::from(format!(
-                                "{}\n{}\n{BOOTSTRAP}",
-                                include_str!("../python/isolation.py"),
-                                include_str!("../python/readonly_inputs.py")
-                            )),
-                            entry.into_os_string(),
-                        ]),
-                ),
+                .with_arguments(PYTHON_BASE_ARGS.into_iter().map(OsString::from).chain([
+                    OsString::from("-c"),
+                    OsString::from(bootstrap),
+                    entry.into_os_string(),
+                ])),
         })
     }
 

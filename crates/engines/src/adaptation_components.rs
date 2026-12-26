@@ -18,7 +18,7 @@ use std::{
 
 const VERSION: &str = "2.34.0";
 pub(super) const HOST_HELPER_PATH: &str = "tools/gamel10n_host.py";
-pub(super) const HOST_HELPER: &[u8] = include_bytes!("../../../adapters/components/gamel10n_host.py");
+pub(super) static HOST_HELPER: &[u8] = crate::adaptation_assets::ADAPTER_HOST_SOURCE.as_bytes();
 
 // Only replace unmodified protocol bridges from earlier releases. A custom
 // bridge at the same path still needs the normal dependency conflict check.

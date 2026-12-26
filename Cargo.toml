@@ -17,6 +17,10 @@ gamel10n-engines = { path = "crates/engines" }
 gamel10n-core = { path = "crates/core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+# The patterns use Unicode case folding, punctuation categories and Perl classes.
+regex = { version = "1", default-features = false, features = [
+    "std", "perf", "unicode-case", "unicode-gencat", "unicode-perl",
+] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
@@ -39,4 +43,5 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
+panic = "abort"
 strip = "debuginfo"

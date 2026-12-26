@@ -20,7 +20,10 @@ use crate::{
     discovery::resolve_relative,
     native_tools::RUNTIME_MANIFEST,
     protocol::PROTOCOL_VERSION,
-    python::{ISOLATED_FLAG, MAX_PYTHON_TIMEOUT_SECS, PYTHON_BASE_ARGS},
+    python::{
+        ISOLATED_FLAG, ISOLATION_SOURCE, MAX_PYTHON_TIMEOUT_SECS, PYTHON_BASE_ARGS,
+        READONLY_INPUTS_SOURCE,
+    },
     research::GIT_SHA1_HEX_LEN,
 };
 
@@ -35,22 +38,24 @@ impl EngineService {
         request: &Value,
         cancellation: &CancellationToken,
     ) -> Result<Value, EngineError> {
-        const SOURCE: &str = include_str!("../../python/host.py");
-        const READONLY_INPUTS: &str = include_str!("../../python/readonly_inputs.py");
+        static HOST_SOURCE: &str = include_str!("../../python/host.py");
         let isolated = self.isolate_execution
             && matches!(request["operation"].as_str(), Some("run" | "run_tool"));
         let (_fresh_dir, helper_dir, helper) = if isolated {
             // Fresh files inherit grantable ACLs instead of retaining permissions from an old install.
             let directory = tempfile::tempdir()?;
             let helper = directory.path().join(HOST_HELPER_FILE);
-            fs::write(&helper, SOURCE)?;
-            fs::write(directory.path().join(READONLY_INPUTS_FILE), READONLY_INPUTS)?;
+            fs::write(&helper, HOST_SOURCE)?;
+            fs::write(
+                directory.path().join(READONLY_INPUTS_FILE),
+                READONLY_INPUTS_SOURCE,
+            )?;
             let dir_path = directory.path().to_path_buf();
             (Some(directory), dir_path, helper)
         } else {
             let (dir_path, helper) = self
                 .shared_helper_dir
-                .ensure_scripts(SOURCE, READONLY_INPUTS)?;
+                .ensure_scripts(HOST_SOURCE, READONLY_INPUTS_SOURCE)?;
             (None, dir_path, helper)
         };
         let mut process = ToolProcess::new(self.tools.python())
@@ -69,10 +74,7 @@ impl EngineService {
                     + HELPER_TIMEOUT_GRACE_SECS,
             ));
         if isolated {
-            fs::write(
-                helper_dir.join(ISOLATION_FILE),
-                include_str!("../../python/isolation.py"),
-            )?;
+            fs::write(helper_dir.join(ISOLATION_FILE), ISOLATION_SOURCE)?;
             process = process.with_arguments([OsString::from(ISOLATED_FLAG)]);
             let workspace = PathBuf::from(
                 request["workspace"]

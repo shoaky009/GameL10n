@@ -191,14 +191,6 @@ impl EngineService {
         Ok(result)
     }
 
-    pub(super) async fn inspect_component(
-        &self,
-        args: &Value,
-        cancellation: &CancellationToken,
-    ) -> Result<Value, EngineError> {
-        components::inspect(self, args, cancellation)
-    }
-
     pub(super) async fn run_component(
         &self,
         workspace: &Path,
@@ -348,7 +340,7 @@ impl EngineService {
         Ok(response)
     }
 
-    pub(super) async fn compose_template(
+    pub(super) fn compose_template(
         &self,
         workspace: &Path,
         state: &mut Session,

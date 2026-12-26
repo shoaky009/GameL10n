@@ -12,7 +12,8 @@ use std::{collections::BTreeMap, fs, io::Read, path::Path};
 mod parser_reference;
 pub(crate) use parser_reference::builtin_summary;
 
-const HELPER: &str = include_str!("../../../adapters/components/gamel10n_host.py");
+pub(crate) static ADAPTER_HOST_SOURCE: &str =
+    include_str!("../../../adapters/components/gamel10n_host.py");
 const BGI_GUIDANCE: &str = "带头 V1 脚本优先复用固定 python.engines.bgi 的 scan_v1、export_v1、patch_v1，按成员处理 bgiV1Samples 中的结构和动态事件诊断。用 archive.bgi 的 rebuild 回填布局可逐字节复现的原卷。中文编码失败时先定位实际对白解码路径。检查脚本卷以外的初始化成员（如 ipl._bp）及字体名，沿实际字体选择核对字符集和本地化名称。详细接口和验证条件见 inspect_builtin_adapter(format='Ethornell',path='reference/Ethornell_runtime.md')。";
 pub(crate) const ARTEMIS_PFS_TEMPLATE: &str = "artemis-pfs8-ast";
 pub(crate) const QLIE_PACK_TEMPLATE: &str = "qlie-pack3-imos";
@@ -1128,7 +1129,7 @@ pub(crate) async fn inspect_builtin(
             .ok_or_else(|| EngineError::Protocol("path 必须为字符串。".into()))?
             .replace('\\', "/");
         if path == "tools/gamel10n_host.py" {
-            return page_source(key, &path, HELPER, args);
+            return page_source(key, &path, ADAPTER_HOST_SOURCE, args);
         }
         if let Some((reference, content)) = knowledge
             .reference
@@ -1163,7 +1164,7 @@ pub(crate) async fn inspect_builtin(
         .and_then(|source| source["sourceFiles"].as_array())
         .cloned()
         .unwrap_or_default();
-    files.push(json!({"path":"tools/gamel10n_host.py","bytes":HELPER.len()}));
+    files.push(json!({"path":"tools/gamel10n_host.py","bytes":ADAPTER_HOST_SOURCE.len()}));
     if let Some((path, content)) = knowledge.reference {
         files.push(json!({"path":path,"bytes":content.len()}));
     }

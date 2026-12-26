@@ -50,10 +50,14 @@ impl UiBridge {
     }
 
     pub fn post(&self, update: impl FnOnce(&mut AppState) + Send + 'static) {
+        self.enqueue(Box::new(update));
+    }
+
+    fn enqueue(&self, update: UiUpdate) {
         self.queue
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push_back(Box::new(update));
+            .push_back(update);
         if let Some(waker) = self.waker.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             waker.wake();
         }
