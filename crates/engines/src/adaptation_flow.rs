@@ -105,12 +105,13 @@ fn same_repair(state: &Session, request: &AdaptationRequest<'_>) -> bool {
         && state.repair_issue == request.inputs.repair_issue
 }
 
+/// Returns whether the same model can pick up a budget pause once local inputs are checked.
 pub(super) fn recover(
     state: &mut Session,
     request: &AdaptationRequest<'_>,
     identity: &str,
     blocker_reply: Option<&str>,
-) -> Result<(), EngineError> {
+) -> Result<bool, EngineError> {
     let instruction = request.user_instruction.trim();
     let changed_instruction = instruction != state.user_instruction.trim();
     let changed_objective =
@@ -118,6 +119,18 @@ pub(super) fn recover(
     let changed_task = changed_objective
         || changed_instruction
         || request.inputs.repair_issue != state.repair_issue;
+    let changed_model = state.extra.get("modelIdentity").and_then(Value::as_str) != Some(identity);
+    let resume_budget = request.resume_session
+        && state.last_status == AdaptationStatus::BudgetExhausted
+        && !changed_task
+        && !changed_model
+        && state.running_tool_id.is_none()
+        && state.workflow.running.is_none()
+        // A text-only reply that exceeded the budget can still need a follow-up instruction.
+        && state
+            .messages
+            .last()
+            .is_some_and(|last| last["role"] != "assistant" || !state.pending_calls.is_empty());
     let repair = same_repair(state, request);
     let question = state
         .extra
@@ -222,7 +235,7 @@ pub(super) fn recover(
             .insert("instructionCleared".into(), json!(instruction.is_empty()));
         state.user_instruction = instruction.into();
     }
-    if state.extra.get("modelIdentity").and_then(Value::as_str) != Some(identity) {
+    if changed_model {
         for call in std::mem::take(&mut state.pending_calls) {
             append_failure(
                 state,
@@ -238,7 +251,7 @@ pub(super) fn recover(
         state.objective.clone_from(&request.objective);
     }
     state.repair_issue = request.inputs.repair_issue;
-    Ok(())
+    Ok(resume_budget)
 }
 
 pub(super) fn native_runtime_changed(state: &mut Session) {
@@ -883,7 +896,7 @@ pub(super) async fn run(
     state
         .extra
         .insert("matchedKnowledge".into(), json!(knowledge.entries));
-    let mut continuation = Some(continuation);
+    let mut continuation = (!continuation.is_empty()).then_some(continuation);
     for key in ["lastImplementationTurn", "lastVerificationProgressTurn"] {
         if !state.extra.contains_key(key) {
             set_number(

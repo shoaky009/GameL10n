@@ -851,7 +851,7 @@ impl EngineService {
             ));
         }
         normalize_messages(&mut state.messages);
-        flow::recover(&mut state, request, provider.identity(), blocker_reply)?;
+        let resume_budget = flow::recover(&mut state, request, provider.identity(), blocker_reply)?;
         state.last_preview = request.inputs.baseline_extraction.clone();
         // Older sessions first saved model messages after automatic preparation completed.
         let prepared_for_model = request.resume_session
@@ -866,7 +866,6 @@ impl EngineService {
             .insert("modelPreparationComplete".into(), json!(false));
         state.extra.remove("repairPatch");
         state.extra.remove("failedBuildReplay");
-        state.extra.remove("gdiStartupAdvice");
         if request.objective.eq_ignore_ascii_case("repair")
             && let Some(translations) = &request.inputs.failed_build_translations
             && !translations.is_empty()
@@ -924,7 +923,6 @@ impl EngineService {
             Self::report(progress, "更新适配工具依赖", message);
             diagnostics.push(message.into());
         }
-        state.extra.remove("resourceChanges");
         if !request.reuse_failures.is_empty() {
             state.extra.insert(
                 "reuseFailures".into(),
@@ -944,7 +942,6 @@ impl EngineService {
                 )?,
             );
         }
-        let mut preparation_inventory = None;
         let run_id = hash_text(&format!(
             "{}:{}:{}",
             request.game_id,
@@ -1057,6 +1054,8 @@ impl EngineService {
         }
         let preparation_started = Instant::now();
         let sample_checks_before = state.sample_checks.clone();
+        let mut preparation_inventory = None;
+        let mut reused_preparation = false;
         let prepared = async {
             let changes = resources::reconcile(request, &workspace, &mut state, cancellation, progress)?;
             if !changes.is_empty() {
@@ -1064,13 +1063,31 @@ impl EngineService {
                 trace_run(json!({"operation":"resources-refreshed","changes":changes}))?;
                 state.extra.insert("resourceChanges".into(), json!(changes));
             }
-            state.extra.insert("inputBinding".into(), json!({"boundFileCount":request.inputs.files.len(),"boundFiles":request.inputs.files.keys().take(40).collect::<Vec<_>>(),"excludedFileCount":request.inputs.excluded.len(),"excludedFiles":request.inputs.excluded.iter().take(20).collect::<Vec<_>>(),"baselineUnits":request.baseline_units.len()}));
+            let binding = json!({
+                "boundFileCount": request.inputs.files.len(),
+                "boundFiles": request.inputs.files.keys().take(40).collect::<Vec<_>>(),
+                "excludedFileCount": request.inputs.excluded.len(),
+                "excludedFiles": request.inputs.excluded.iter().take(20).collect::<Vec<_>>(),
+                "baselineUnits": request.baseline_units.len(),
+            });
+            let binding_changed = state
+                .extra
+                .get("inputBinding")
+                .is_some_and(|saved| saved != &binding);
+            state.extra.insert("inputBinding".into(), binding);
             let discovery_changed = crate::adaptation_context::ensure_builtin_discovery(
                 &request.game_directory,
                 &mut state,
                 cancellation,
             )?;
-            if let Some(progress) = progress {
+            let can_reuse = prepared_for_model
+                && changes.is_empty()
+                && !binding_changed
+                && !runtime_changed
+                && !reference_changed
+                && !discovery_changed;
+            let check_silently = resume_budget && can_reuse;
+            if !check_silently && let Some(progress) = progress {
                 progress(state.progress(EngineProgress {
                     stage: "检查游戏启动环境".into(),
                     message: "正在读取转区配置、启动脚本和已有错误日志。".into(),
@@ -1089,13 +1106,31 @@ impl EngineService {
                 state.verified_fingerprint = None;
             }
             state.extra.insert("launchInspection".into(), launch);
-            if prepared_for_model && changes.is_empty()
-                && !runtime_changed && !reference_changed && !discovery_changed && !launch_changed {
+            reused_preparation = can_reuse && !launch_changed;
+            if reused_preparation && resume_budget {
+                return Ok(None);
+            }
+            if changes.is_empty() {
+                state.extra.remove("resourceChanges");
+            }
+            if reused_preparation {
                 Self::report(progress, "继续智能识别", "正在沿用已保存的模型会话和工作文件。");
                 return Ok(None);
             }
+            state.extra.remove("gdiStartupAdvice");
             let inventory = preparation_inventory.insert(adaptation_inventory(request)?);
-            Self::report(progress, "检查已有工作样本", "正在复用解析器检查已暂存或解密的脚本样本。");
+            if let Some(progress) = progress {
+                let message = if check_silently && launch_changed {
+                    "游戏启动环境已变化，正在重新检查已有工作样本。"
+                } else {
+                    "正在复用解析器检查已暂存或解密的脚本样本。"
+                };
+                progress(state.progress(EngineProgress {
+                    stage: "检查已有工作样本".into(),
+                    message: message.into(),
+                    ..EngineProgress::default()
+                }));
+            }
             automatic::inspect_workspace(self, &workspace, &mut state, cancellation).await?;
             automatic::inspect_archives(self, request, inventory, &workspace, &mut state, cancellation)
                 .await?;
@@ -1145,20 +1180,40 @@ impl EngineService {
         {
             state.extra.insert("gdiStartupAdvice".into(), advice);
         }
-        let discovery_candidates: Vec<_> = state.extra.get("builtinDiscovery")
-            .and_then(|report| report["candidates"].as_array())
-            .into_iter()
-            .flatten()
-            .map(|candidate| json!({"format":candidate["format"],"evidenceKind":candidate["evidenceKind"],"evidence":candidate["evidence"]}))
-            .collect();
-        let preparation_skips = std::mem::take(&mut state.preparation_skips);
-        trace_run(
-            json!({"operation":"local-preparation","elapsedMs":preparation_started.elapsed().as_millis(),
-                "discoveryCandidates":discovery_candidates,"preparationSkips":preparation_skips,
-                "automaticTrials":state.extra.get("automaticTrials"),"automaticArchiveTrials":state.extra.get("automaticArchiveTrials"),
-                "automaticTemplate":state.extra.get("automaticTemplate"),"workspaceSamples":state.extra.get("workspaceSamples"),
-                "sampleChecks":state.sample_checks.since(&sample_checks_before)}),
-        )?;
+        let mut preparation_trace = json!({
+            "operation": "local-preparation",
+            "elapsedMs": preparation_started.elapsed().as_millis(),
+            "reused": reused_preparation,
+            "sampleChecks": state.sample_checks.since(&sample_checks_before),
+        });
+        if !reused_preparation {
+            let candidates = state
+                .extra
+                .get("builtinDiscovery")
+                .and_then(|report| report["candidates"].as_array())
+                .into_iter()
+                .flatten()
+                .map(|candidate| {
+                    json!({
+                        "format": candidate["format"],
+                        "evidenceKind": candidate["evidenceKind"],
+                        "evidence": candidate["evidence"],
+                    })
+                })
+                .collect();
+            preparation_trace["discoveryCandidates"] = Value::Array(candidates);
+            preparation_trace["preparationSkips"] =
+                Value::Array(std::mem::take(&mut state.preparation_skips));
+            for key in [
+                "automaticTrials",
+                "automaticArchiveTrials",
+                "automaticTemplate",
+                "workspaceSamples",
+            ] {
+                preparation_trace[key] = state.extra.get(key).cloned().unwrap_or_default();
+            }
+        }
+        trace_run(preparation_trace)?;
         match prepared {
             Ok(Some(adapter)) => {
                 let summary = state.summary.clone();
@@ -1193,11 +1248,17 @@ impl EngineService {
         if state.messages.is_empty() && preparation_inventory.is_none() {
             preparation_inventory = Some(adaptation_inventory(request)?);
         }
-        let mut continuation = flow::continuation(
-            &state,
-            preparation_inventory.as_deref(),
-            request.baseline_units.len(),
-        )?;
+        // Budget checks can stop after preparing the next request or before executing saved
+        // calls. The turn loop already handles both, including any new host state deltas.
+        let mut continuation = if resume_budget && reused_preparation {
+            String::new()
+        } else {
+            flow::continuation(
+                &state,
+                preparation_inventory.as_deref(),
+                request.baseline_units.len(),
+            )?
+        };
         if let Some(advice) =
             font::staged_advice(self, request, &workspace, &mut state, cancellation).await
         {
