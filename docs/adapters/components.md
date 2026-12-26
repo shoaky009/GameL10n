@@ -8,7 +8,7 @@
 | Unity 封包与序列化资源 | `unityfs-bundle` 按节点读取与重建封包，`unity-serialized-file` 读写小端 v22 TextAsset。[UnityFS 与 SerializedFile](engines/unity-serialized-text.md) |
 | AliceSoft System4 消息表 | `system4-ain` 检查 AI2 封装的 MSG1，按槽位变长回填 |
 | 局部回填 | `patch-locations` 按资源分组本次译文的原始文本位置 |
-| XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理 SMIL 映射，`xp3-hnfn` 读写 `hnfn` 辅助索引并追加式重建，`xp3-cx` 提供参数化 Cx 变换与内嵌 PE 扫描，`xp3-hnfn-scn` 组合 `hnfn` 过滤 XP3 与并行 PSB SCN CLI v1 运行时，`xp3-yuz-cx` 读取和局部回填已确认配置的 Yuz CX 场景，`xp3-sen-readback` 校验 `sen:` 追加式回填 |
+| XP3 过滤器与重建 | `xp3-adler` 检测过滤器，`xp3-smil` 处理 SMIL 映射，`xp3-hnfn` 读写 `hnfn` 辅助索引并追加式重建，`xp3-cx` 提供参数化 Cx 变换与内嵌 PE 扫描，`xp3-hnfn-scn` 组合 `hnfn` 过滤 XP3 与并行 PSB SCN CLI v1 运行时，`xp3-hxv4-scn` 提供 Hxv4 认证 XP3 并行 PSB SCN CLI v1 运行时、局部回填与扁平补丁校验，`xp3-yuz-cx` 读取和局部回填已确认配置的 Yuz CX 场景，`xp3-sen-readback` 校验 `sen:` 追加式回填 |
 | KiriKiri 场景、对白字体和预渲染字库 | `kirikiri-kag-fields`、`kirikiri-scn-text`、`kirikiri-scn-parallel`、`kirikiri-puppet-dialogue-font`、`kirikiri-addfont`、`kirikiri-tft` |
 | CP932 与隧道编码 | `cp932-glyph-map`、`sjis-tunnel`、`gdi-text-bridge`、`vntextproxy-runtime` |
 | 字体诊断 | `inspect_font_coverage` 检查 SFNT/TTC 覆盖，`windows-font-metrics` 检查 GDI 和 GDI+ |
@@ -60,7 +60,9 @@
 
 含 `sen:` 名称段且索引指针位于偏移 32 的 XP3 v2 采用追加式回填时，普通补丁校验可用 `xp3-sen-readback` 检查最终归档。适配器提供原卷和成品的索引读取器，以及构建时已核验译文和保留字段的成员明文摘要。组件只解码修改成员，并检查成品有效索引、名称表、追加区间和原卷字节。卷加载顺序及伴随文件仍由适配器校验。[追加式归档校验接口](../../adapters/kirikiri/xp3_sen_readback.py)
 
-Hxv4 适配器若已确认成员 ID、SCN 字段及原卷的追加写入方式，可用 `xp3-hxv4-scn` 只解析选中的场景。组件复用适配器的提取规则与封包写入函数，回读修改后的场景并核对原卷字节与索引。位置失效时执行完整处理。伴随文件及同卷的其他修改仍由适配器负责。[Hxv4 局部回填接口](../../adapters/kirikiri/xp3_hxv4_patch.py)
+Hxv4 认证 XP3 配合 PSB `.scn`（含直接 `PSB\0` 与 `mdf\0` 外壳）时，可用 `xp3-hxv4-scn` 的 `Hxv4ScnAdapter` 和 `run_cli` 复用 CLI v1 运行时。宿主仅提供文件头时，适配器按需请求 XP3 索引片段。目录有多个 EXE 时，在 `resourcePatterns` 中明确选择已确认的主程序和脚本卷。多个 Hxv4 卷同时匹配时，用 `script_archives` 指定已确认的脚本卷。提取阶段使用完整资源核验并并行解析场景。附加资源修改应先核对当前游戏的目标成员和适用条件，再应用修改。[Hxv4 SCN 运行时](../../adapters/kirikiri/xp3_hxv4_scn.py)
+
+运行时支持多卷、多目录并行重建及 `write_flat_patch` 扁平 `patch.xp3` 校验。单卷替换、场景选项仅含 `allow_partial` 且无需额外修改封包或生成伴随文件时，适配器通过 `patchLocationsVersion=1` 接收局部回填位置。所选场景使用 MDF 外壳或位置失效时转入完整处理。自定义适配器可直接调用 `xp3_hxv4_patch.patch_scene_archive` 只解析选中的场景，回读修改后的场景并核对原卷字节与索引。[Hxv4 局部回填接口](../../adapters/kirikiri/xp3_hxv4_patch.py)
 
 `xp3-member-index` 的 `inspect_index` 只读取有界 XP3 索引，统计顶层与 File 子记录、名称字段布局及保护标志。陌生布局可先复用统计结果识别辅助记录，再结合实际成员确定解析路径。`read_index_data` 和 `iter_records` 供分析脚本逐条遍历原始索引记录，未知记录的标记、字节及相对偏移可原样保留。[索引诊断接口](../../adapters/kirikiri/xp3_member_index.py)
 

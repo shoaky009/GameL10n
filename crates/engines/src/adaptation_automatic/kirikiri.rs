@@ -17,6 +17,7 @@ const FORMAT: &str = "KirikiriKs";
 const PROTECTED_FLAG_BIT: u64 = 0x8000_0000;
 const MAX_CX_SCAN_EXECUTABLES: usize = 4;
 const MAX_CX_SCAN_BYTES: u64 = 64 << 20;
+const MAX_HXV4_EXE_BYTES: u64 = 32 << 20;
 
 pub(super) const FOLLOWUP: ArchiveIndexFollowup = ArchiveIndexFollowup {
     format: FORMAT,
@@ -38,6 +39,16 @@ fn has_hnfn_tag(report: &Value) -> bool {
         .is_some_and(|tags| {
             tags.iter().any(|item| {
                 item["tag"] == "hnfn" && item["count"].as_u64().is_some_and(|count| count > 0)
+            })
+        })
+}
+
+fn has_hxv4_tag(report: &Value) -> bool {
+    report["indexInspection"]["topLevelTags"]
+        .as_array()
+        .is_some_and(|tags| {
+            tags.iter().any(|item| {
+                item["tag"] == "Hxv4" && item["count"].as_u64().is_some_and(|count| count > 0)
             })
         })
 }
@@ -306,6 +317,141 @@ fn cx_recommendations(
     )
 }
 
+fn hxv4_source_identity(
+    archives: &[(String, PathBuf)],
+    executables: &[(String, PathBuf)],
+    companion_sigs: &[String],
+    library_revision: &Value,
+) -> Result<String, EngineError> {
+    let mut arc_meta = Vec::with_capacity(archives.len());
+    for (relative, path) in archives {
+        let metadata = path.metadata()?;
+        arc_meta.push(json!([relative, path, metadata.len(), metadata.modified()?]));
+    }
+    let mut exe_meta = Vec::with_capacity(executables.len());
+    for (relative, path) in executables {
+        let metadata = path.metadata()?;
+        exe_meta.push(json!([relative, path, metadata.len(), metadata.modified()?]));
+    }
+    Ok(hash_text(
+        &json!([
+            arc_meta,
+            exe_meta,
+            companion_sigs,
+            library_revision,
+            crate::adaptation_context::DISCOVERY_REVISION,
+            components::component_sources_version("xp3-hxv4-scn", "xp3_hxv4_scn.py")?
+        ])
+        .to_string(),
+    ))
+}
+
+fn hxv4_recommendations(evidence: &Value) -> (Vec<&'static str>, String) {
+    let key_ok = evidence["keyAuthenticated"] == true;
+    let script_archives: Vec<&str> = evidence["scriptArchives"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let scene_dirs: Vec<&str> = evidence["sceneDirectories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let has_fonts = evidence["hasFonts"] == true;
+    let has_sigs = evidence["hasSigCompanions"] == true;
+    let exe = evidence["executable"].as_str().unwrap_or("主程序 EXE");
+
+    if key_ok && !script_archives.is_empty() {
+        let mut ids = vec!["xp3-hxv4-scn"];
+        if has_fonts {
+            ids.push("sfnt-patch-font");
+        }
+        let dirs = if scene_dirs.is_empty() {
+            "默认目录".to_owned()
+        } else {
+            scene_dirs
+                .iter()
+                .map(|d| if d.is_empty() { "<root>" } else { d })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut action = format!(
+            "已静态认证 Hxv4 索引（EXE：{}）并在 {} 的 [{}] 目录检出真实 PSB SCN 剧本。先调用 use_engine_reference 固定共享参考库并复制 xp3-hxv4-scn，直接基于 Hxv4ScnAdapter 编写 src/adapter.py，暂存已确认的脚本 XP3 与 {} 后运行 test_adapter 推进通用验收（勿再跑 CxDec/PE 内存加载器逆向）。",
+            exe,
+            script_archives.join(", "),
+            dirs,
+            exe
+        );
+        if has_fonts {
+            action.push_str(
+                " 封包内含字体目录或字体清单，接入脚本后按需核对对白字体简体覆盖并按需接入 sfnt-patch-font（仅译文构建生效）。",
+            );
+        }
+        if has_sigs {
+            action.push_str(
+                " 游戏目录含外部 .sig 伴随文件（RSA-PSS/SHA-256 无私钥不可静态伪造）；不要卡在静态绕过 .sig 上，先完成通用提取/往返/译文构建验收（可顺带核对 patch.xp3 挂载），将签名校验与实机启动留待实机测试。",
+            );
+        }
+        return (ids, action);
+    }
+    if key_ok {
+        return (
+            vec!["xp3-hxv4-scn"],
+            format!(
+                "已静态认证 Hxv4 索引（EXE：{exe}），但默认 scn/、scenario/ 与根目录未检出 PSB SCN 样本。请结合 knownDirectories 与 engines/kirikiri/hxv4.md 检查其他目录或 KAG/TJS 脚本，无需重复扫描 CxDec。"
+            ),
+        );
+    }
+    (
+        vec!["xp3-hxv4-scn"],
+        "检出 Hxv4 辅助索引，但同目录 EXE 未唯一命中默认静态密钥候选。请参考 engines/kirikiri/hxv4.md 与 kirikiri_hxv4_static 检查启动脚本或密钥来源。".into(),
+    )
+}
+
+fn compact_hxv4_inspect(evidence: &Value, identity: &str) -> Value {
+    let (rec_ids, next_action) = hxv4_recommendations(evidence);
+    let mut kept_archives = Vec::new();
+    let mut media_count = 0usize;
+    for item in evidence["archives"].as_array().into_iter().flatten() {
+        if item["hasScn"] == true || item["hasFonts"] == true {
+            kept_archives.push(item.clone());
+        } else {
+            media_count += 1;
+        }
+    }
+    let mut report = json!({
+        "format": FORMAT,
+        "status": "hxv4-inspect",
+        "followup": true,
+        "hxv4SourceIdentity": identity,
+        "keyAuthenticated": evidence["keyAuthenticated"],
+        "executable": evidence["executable"],
+        "domain": evidence["domain"],
+        "scriptArchives": evidence["scriptArchives"],
+        "sceneDirectories": evidence["sceneDirectories"],
+        "wrappers": evidence["wrappers"],
+        "hasFonts": evidence["hasFonts"],
+        "hasSigCompanions": evidence["hasSigCompanions"],
+        "sigCount": evidence["sigCount"],
+        "archives": kept_archives,
+        "mediaArchiveCount": media_count,
+        "recommendedComponents": rec_ids,
+        "nextAction": next_action,
+        "scope": "仅静态认证 Hxv4 索引并对少量候选成员做有界 SCN/字体抽检；全量提取、回写与实机加载仍须经 test_adapter 与实机确认。",
+        "runtimeStatus": "not-tested",
+    });
+    if let Some(unmatched) = evidence["unmatchedArchives"]
+        .as_array()
+        .filter(|items| !items.is_empty())
+    {
+        report["unmatchedArchives"] = json!(unmatched);
+    }
+    report
+}
+
 async fn enrich(
     service: &EngineService,
     request: &AdaptationRequest<'_>,
@@ -317,13 +463,14 @@ async fn enrich(
     let budget = Budget::new(cancellation, COMPONENT_PROBE_TIMEOUT);
     let token = &budget.token;
 
-    // 1. Enrich hnfn-indexed or protected XP3 archives with real UTF-16LE extension/script/font summaries.
+    // 1. Enrich hnfn-indexed or non-Hxv4 protected XP3 archives with real UTF-16LE summaries.
     for report in reports.iter_mut() {
         if token.is_cancelled() {
             break;
         }
         if report["format"] != FORMAT
             || report["status"] != "index-inspected"
+            || has_hxv4_tag(report)
             || !(has_hnfn_tag(report) || has_protected_entries(report))
         {
             continue;
@@ -371,13 +518,28 @@ async fn enrich(
         }
     }
 
-    // 2. When any inspected XP3 has protected members, scan sibling non-auxiliary EXEs via xp3-cx.
+    // 2. When any non-Hxv4 XP3 has protected members, scan sibling non-auxiliary EXEs via xp3-cx.
     let mut protected_parents = BTreeSet::new();
+    let mut hxv4_parents = BTreeSet::new();
+    let mut hxv4_archives = Vec::new();
     let mut has_hnfn = false;
     let mut has_scn = false;
     let mut has_fonts = false;
     for report in reports.iter() {
         if report["format"] != FORMAT || report["status"] != "index-inspected" {
+            continue;
+        }
+        if has_hxv4_tag(report) {
+            if let Some(archive) = report["archive"].as_str() {
+                let parent = Path::new(archive)
+                    .parent()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                hxv4_parents.insert(parent);
+                if let Ok(resolved) = request.inputs.file(&request.game_directory, archive) {
+                    hxv4_archives.push((archive.to_owned(), resolved));
+                }
+            }
             continue;
         }
         if has_hnfn_tag(report) {
@@ -507,15 +669,146 @@ async fn enrich(
         }
     }
 
-    // 3. Prioritize script/font XP3 indices and cx-binary-scan ahead of media-only volumes.
-    if cx_report.is_some() || reports.iter().any(|r| r["format"] == FORMAT && has_scripts_or_fonts(r)) {
+    // 2b. When Hxv4 XP3 archives are present, run bounded static Hxv4 authentication & SCN/font sampling.
+    let mut hxv4_report = None;
+    if !hxv4_archives.is_empty()
+        && let Ok(reference) = service.current_reference()
+    {
+        let mut exe_candidates = Vec::new();
+        for file in &inventory.files {
+            if file.length > MAX_HXV4_EXE_BYTES
+                || extension(&file.path) != "exe"
+                || is_auxiliary_program(&file.path)
+                || request.inputs.excludes(&file.path)
+            {
+                continue;
+            }
+            let parent = Path::new(&file.path)
+                .parent()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let same_dir = hxv4_parents.contains(&parent);
+            if !same_dir && !parent.is_empty() {
+                continue;
+            }
+            if let Ok(resolved) = request.inputs.file(&request.game_directory, &file.path) {
+                exe_candidates.push((!same_dir, file.path.clone(), resolved));
+            }
+        }
+        exe_candidates.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        exe_candidates.truncate(MAX_CX_SCAN_EXECUTABLES);
+        let executables: Vec<_> = exe_candidates
+            .into_iter()
+            .map(|(_, relative, path)| (relative, path))
+            .collect();
+
+        let mut companion_sigs: Vec<String> = inventory
+            .files
+            .iter()
+            .filter(|file| extension(&file.path) == "sig")
+            .map(|file| file.path.clone())
+            .collect();
+        companion_sigs.sort();
+        companion_sigs.truncate(32);
+
+        if !executables.is_empty()
+            && let Ok(identity) = hxv4_source_identity(
+                &hxv4_archives,
+                &executables,
+                &companion_sigs,
+                &reference["revision"],
+            )
+        {
+            if let Some(cached) = saved_followups.iter().find(|saved| {
+                saved["format"] == FORMAT
+                    && saved["status"] == "hxv4-inspect"
+                    && saved["hxv4SourceIdentity"] == identity
+            }) {
+                hxv4_report = Some(cached.clone());
+            } else if !token.is_cancelled()
+                && let Ok(library) = service.reference_library(&reference)
+            {
+                let mut lock_map = BTreeMap::new();
+                for (rel, path) in &hxv4_archives {
+                    lock_map.insert(format!("archive:{rel}"), path.clone());
+                }
+                for (rel, path) in &executables {
+                    lock_map.insert(format!("exe:{rel}"), path.clone());
+                }
+                match crate::source::lock_inputs(&lock_map, token) {
+                    Ok(_guard) => {
+                        let payload = json!({
+                            "operation": "inspect",
+                            "archives": hxv4_archives.iter().map(|(rel, path)| json!({"archive": rel, "path": path})).collect::<Vec<_>>(),
+                            "executables": executables.iter().map(|(rel, path)| json!({"executable": rel, "path": path})).collect::<Vec<_>>(),
+                            "companionSigs": companion_sigs,
+                        });
+                        match components::run_python_component_script_with_library(
+                            service,
+                            "xp3-hxv4-scn",
+                            "xp3_hxv4_scn.py",
+                            Some(&library),
+                            &payload,
+                            token,
+                        )
+                        .await
+                        {
+                            Ok(evidence) if evidence["success"] == true => {
+                                if hxv4_source_identity(
+                                    &hxv4_archives,
+                                    &executables,
+                                    &companion_sigs,
+                                    &reference["revision"],
+                                )
+                                .is_ok_and(|current| current == identity)
+                                {
+                                    hxv4_report = Some(compact_hxv4_inspect(&evidence, &identity));
+                                }
+                            }
+                            Err(EngineError::Cancelled) if cancellation.is_cancelled() => {
+                                return Err(EngineError::Cancelled);
+                            }
+                            Err(error @ EngineError::Isolation(_)) => return Err(error),
+                            _ => {}
+                        }
+                    }
+                    Err(EngineError::Cancelled) if cancellation.is_cancelled() => {
+                        return Err(EngineError::Cancelled);
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+
+    // 3. Prioritize script/font XP3 indices and followups ahead of media-only volumes.
+    let hxv4_script_archives: BTreeSet<String> = hxv4_report
+        .as_ref()
+        .and_then(|report| report["scriptArchives"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let is_priority_xp3 = |report: &Value| {
+        has_scripts_or_fonts(report)
+            || report["archive"]
+                .as_str()
+                .is_some_and(|name| hxv4_script_archives.contains(name))
+    };
+    if cx_report.is_some()
+        || hxv4_report.is_some()
+        || reports
+            .iter()
+            .any(|r| r["format"] == FORMAT && is_priority_xp3(r))
+    {
         let mut other = Vec::new();
         let mut script_xp3 = Vec::new();
         let mut rest_xp3 = Vec::new();
         for report in reports.drain(..) {
             if report["format"] != FORMAT {
                 other.push(report);
-            } else if has_scripts_or_fonts(&report) {
+            } else if is_priority_xp3(&report) {
                 script_xp3.push(report);
             } else {
                 rest_xp3.push(report);
@@ -526,9 +819,10 @@ async fn enrich(
         if let Some(scan) = cx_report {
             reports.push(scan);
         }
+        if let Some(hx) = hxv4_report {
+            reports.push(hx);
+        }
         reports.extend(rest_xp3);
-    } else if let Some(scan) = cx_report {
-        reports.push(scan);
     }
 
     Ok(())

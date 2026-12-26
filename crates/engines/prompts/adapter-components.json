@@ -506,17 +506,22 @@
   {
     "id": "xp3-hxv4-scn",
     "partialBuildMatch": {"familyKeys":["kirikiri-hxv4","kirikiri-hxv4-scn","hxv4"],"componentFile":"kirikiri_scn_text.py"},
-    "searchAliases": ["Hxv4", "HxCrypt"],
-    "name": "KiriKiri Hxv4 SCN 局部回填",
-    "scope": "已认证 Hxv4 成员 ID、可写 SCN 和经过验证的追加式原卷替换。仅在重复解密场景开销明显时接入。",
-    "origin": "固定 Python 参考库 Hxv4 索引、成员读取和 SCN 语义组件。",
-    "api": "use_engine_reference 固定依赖。首次提取沿用文本 ID，locator 为十进制成员 ID/字段路径。在 build 与 validate 的场景分支调用同一个 write_resources(archive, translations, keys, unit_for_field, rebuild, scene_type=...)。keys 为原卷已认证的 derive 结果，只读取密钥和索引。unit_for_field(archive,entry,field) 与全量提取共用。scene_type 与原提取的语言槽、部分支持模式一致。rebuild(original_path,output_path,keys,changes) 复制原卷并按原顺序追加修改的成员与新索引，changes 按 alias 映射到 (entry,明文)。同卷有其他改写、卷间覆盖关系不确定时走完整路径。伴随文件由适配器处理。",
-    "example": "from tools.patch_locations import run_with_patch_locations\nfrom tools.xp3_hxv4_patch import patch_scene_archive\nresponse = run_with_patch_locations(request, dispatch, partial=patch_scene_archive, full=write_all)",
+    "searchAliases": ["Hxv4", "HxCrypt", "Hxv4ScnAdapter"],
+    "name": "KiriKiri Hxv4 SCN 运行时与局部回填",
+    "scope": "已认证 Hxv4 XP3（单包或多包、raw PSB 或 MDF 外壳）的并行 SCN 提取、追加式原卷替换、扁平 patch.xp3 写入校验及按位置局部回填。配合 use_engine_reference 固定共享参考库，不含任何游戏专属密钥或文件名。",
+    "origin": "GameL10n Hxv4 CLI v1 运行时，基于固定 Python 参考库 kirikiri_hxv4*、kirikiri_scn_text、kirikiri_scn_parallel 和 validation_units。",
+    "api": "先 use_engine_reference 固定共享库。实例化 tools.xp3_hxv4_scn.Hxv4ScnAdapter(adapter_id=..., script_archives=..., scene_directories=..., domain=..., scene_options=..., extra_archive_edits=..., extra_build_files=..., extra_validate=...) 并调用 run_cli(adapter)。限量探测通过 probeReads 补读 XP3 索引，用 resourcePatterns 选定唯一主程序和已确认的脚本卷，多卷时同时填写 script_archives。游戏专属的附加修改须先核对当前资源的目标成员和适用条件，避免同名卷误用。支持 raw/MDF 解包与重包、并行提取/重建和 validation-units 复提缓存。单卷 replace、仅使用 allow_partial 且没有额外封包或构建修改时自动声明局部回填。平铺 patch.xp3 可调用 write_flat_patch(output_path, changed_members, keys, hx_flags=...)。自定义适配器可直接调用 tools.xp3_hxv4_patch.patch_scene_archive(request, archive, translations, keys, unit_for_field, rebuild, scene_type=...)。",
+    "example": "from tools.xp3_hxv4_scn import Hxv4ScnAdapter, run_cli\n# 多卷时填入已确认的脚本卷相对路径。test_adapter 的 resourcePatterns 只选这些卷和已确认的主程序。\nADAPTER = Hxv4ScnAdapter(adapter_id='engine.kirikiri-hxv4-scn', script_archives=('data.xp3', 'scenario.xp3'), scene_directories=('scn/', 'scenario/', ''))\nif __name__ == '__main__':\n    raise SystemExit(run_cli(ADAPTER))",
     "files": [
+      {"name":"xp3_hxv4_scn.py","path":"src/tools/xp3_hxv4_scn.py","binary":false},
+      {"name":"xp3_hnfn.py","path":"src/tools/xp3_hnfn.py","binary":false},
       {"name":"xp3_hxv4_patch.py","path":"src/tools/xp3_hxv4_patch.py","binary":false,"partialBuildCall":"tools.xp3_hxv4_patch.patch_scene_archive(request, archive, translations, keys, unit_for_field, rebuild, scene_type=...)"},
       {"name":"patch_locations.py","path":"src/tools/patch_locations.py","binary":false},
+      {"name":"validation_units.py","path":"src/tools/validation_units.py","binary":false},
+      {"name":"gamel10n_host.py","path":"src/tools/gamel10n_host.py","binary":false},
       {"name":"xp3_adler.py","path":"src/tools/xp3_adler.py","binary":false},
-      {"name":"kirikiri_scn_text.py","path":"src/tools/kirikiri_scn_text.py","binary":false}
+      {"name":"kirikiri_scn_text.py","path":"src/tools/kirikiri_scn_text.py","binary":false},
+      {"name":"kirikiri_scn_parallel.py","path":"src/tools/kirikiri_scn_parallel.py","binary":false}
     ],
     "engineFamilies": ["kirikiri"]
   },

@@ -7,13 +7,18 @@ from pathlib import Path
 from python.archives.kirikiri_hxv4 import read_index
 from python.archives.kirikiri_hxv4_payload import Cipher, read_member
 
-from . import xp3_adler as xp3
-from .kirikiri_scn_text import SceneText
-
 if __package__ == "adapters.kirikiri":
     from ..components.patch_locations import patch_locations
-else:
+    from . import xp3_adler as xp3
+    from .kirikiri_scn_text import SceneText
+elif __package__:
+    from . import xp3_adler as xp3
+    from .kirikiri_scn_text import SceneText
     from .patch_locations import patch_locations
+else:
+    import xp3_adler as xp3
+    from kirikiri_scn_text import SceneText
+    from patch_locations import patch_locations
 
 
 def _selected_changes(stream, entries, cipher, archive, rows, translations, unit_for_field, scene_type):

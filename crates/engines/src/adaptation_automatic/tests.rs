@@ -2099,3 +2099,147 @@ packed = zlib.compress(pe)
     assert_eq!(tpm["mask"], "0x19f");
     assert_eq!(tpm["offset"], "0x113");
 }
+
+#[tokio::test]
+async fn inspect_archives_enriches_hxv4_xp3_and_skips_hnfn_and_cx_scan() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let service = EngineService::new(&repo, crate::ToolPaths::development())
+        .with_shared_directory(root.path().join("shared"))
+        .with_execution_isolation(false);
+    if !service.tools.python().is_file() {
+        return;
+    }
+    let Ok(reference) = service.current_reference() else {
+        return;
+    };
+    let Ok(library) = service.reference_library(&reference) else {
+        return;
+    };
+    let game = root.path().join("game");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&game).unwrap();
+    fs::create_dir_all(&workspace).unwrap();
+    let request = AdaptationRequest {
+        game_id: "kirikiri-hxv4-test".into(),
+        game_directory: game.clone(),
+        inputs: AdaptationInputs::default(),
+        project_directory: root.path().join("project"),
+        package_directory: root.path().join("packages"),
+        package_directories: vec![],
+        reference_package_directories: vec![],
+        indexed_packages: Default::default(),
+        user_instruction: String::new(),
+        objective: "Develop".into(),
+        improve_existing: false,
+        require_model_analysis: true,
+        resume_session: false,
+        reuse_failures: vec![],
+        builtin_probes: vec![],
+        discovery_inventory: None,
+        limits: AdaptationLimits::default(),
+        baseline_units: &[],
+    };
+    let mut state = Session::default();
+
+    let builder = r#"import pathlib, sys
+repo = pathlib.Path(sys.argv[1])
+lib = pathlib.Path(sys.argv[2])
+game = pathlib.Path(sys.argv[3])
+sys.path[:0] = [str(repo), str(lib)]
+from python.archives.kirikiri_hxv4 import derive, name_hash, path_hash
+from python.archives.kirikiri_hxv4_payload import build
+
+params = bytes(range(8)) + bytes(range(6)) + bytes(range(3)) + bytes(5)
+keys = derive(dict(bootStrap="test", warning="", params=params.hex(), archiveUniqueKey="test"))
+(game / "data.xp3").write_bytes(
+    build([
+        (dict(id=1, key=1, name_hash=name_hash("s00.txt.scn"), path_hash=path_hash("scn/")), b"PSB\0stub"),
+    ], keys)
+)
+(game / "bgimage.xp3").write_bytes(
+    build([
+        (dict(id=2, key=2, name_hash=name_hash("bg01.tlg"), path_hash=path_hash("bgimage/")), b"TLG"),
+    ], keys)
+)
+(game / "game.exe").write_bytes(b"MZ" + b"\0" * 128)
+(game / "data.xp3.sig").write_bytes(b"-- SIGNATURE - SHA256/PSS/RSA --\r\n")
+(game / "game.exe.sig").write_bytes(b"-- SIGNATURE - SHA256/PSS/RSA --\r\n")
+"#;
+    assert!(
+        std::process::Command::new(service.tools.python())
+            .args(["-I", "-X", "utf8", "-c", builder])
+            .arg(&repo)
+            .arg(&library)
+            .arg(&request.game_directory)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let cancellation = CancellationToken::new();
+    state.extra.insert(
+        "builtinDiscovery".into(),
+        crate::adaptation_context::inspect_builtin_discovery(
+            &request.game_directory,
+            &cancellation,
+        )
+        .unwrap(),
+    );
+    let inventory = Inventory::scan(&request.game_directory).unwrap();
+    inspect_archives(
+        &service,
+        &request,
+        &inventory,
+        &workspace,
+        &mut state,
+        &cancellation,
+    )
+    .await
+    .unwrap();
+
+    let trials = state.extra["automaticArchiveTrials"].as_array().unwrap();
+    // 2 Hxv4 XP3 index inspections + 1 hxv4-inspect followup; NO hnfnInspection, NO cx-binary-scan.
+    assert_eq!(trials.len(), 3, "{trials:?}");
+    assert!(
+        trials.iter().all(|item| item["status"] != "cx-binary-scan"),
+        "Hxv4 archives must not trigger cx-binary-scan: {trials:?}"
+    );
+    assert!(
+        trials
+            .iter()
+            .all(|item| item.get("hnfnInspection").is_none()),
+        "Hxv4 archives must not run xp3-hnfn: {trials:?}"
+    );
+    let hxv4 = trials
+        .iter()
+        .find(|item| item["status"] == "hxv4-inspect")
+        .expect("hxv4-inspect followup report");
+    assert_eq!(hxv4["followup"], true);
+    assert_eq!(hxv4["hasSigCompanions"], true);
+    assert_eq!(hxv4["sigCount"], 2);
+    assert_eq!(hxv4["recommendedComponents"], json!(["xp3-hxv4-scn"]));
+
+    // Unchanged resume reuses cached hxv4-inspect without invoking Python or re-reading library.zip.
+    let saved_snapshot = state.extra["automaticArchiveTrials"].clone();
+    let missing_tools = root.path().join("missing-tools");
+    fs::create_dir_all(missing_tools.join("engine-tools")).unwrap();
+    fs::copy(
+        service.tools.root.join("engine-tools/current.json"),
+        missing_tools.join("engine-tools/current.json"),
+    )
+    .unwrap();
+    let without_python = EngineService::new(&repo, crate::ToolPaths::new(missing_tools))
+        .with_shared_directory(root.path().join("shared"));
+    inspect_archives(
+        &without_python,
+        &request,
+        &inventory,
+        &workspace,
+        &mut state,
+        &cancellation,
+    )
+    .await
+    .unwrap();
+    assert_eq!(state.extra["automaticArchiveTrials"], saved_snapshot);
+}

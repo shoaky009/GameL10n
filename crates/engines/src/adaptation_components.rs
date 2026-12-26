@@ -691,23 +691,45 @@ pub(super) async fn run_python_component_script(
     request: &Value,
     cancellation: &CancellationToken,
 ) -> Result<Value, EngineError> {
+    run_python_component_script_with_library(
+        service,
+        component_id,
+        entry_name,
+        None,
+        request,
+        cancellation,
+    )
+    .await
+}
+
+pub(super) async fn run_python_component_script_with_library(
+    service: &EngineService,
+    component_id: &str,
+    entry_name: &str,
+    library: Option<&Path>,
+    request: &Value,
+    cancellation: &CancellationToken,
+) -> Result<Value, EngineError> {
     let directory = tempfile::Builder::new().prefix("component-run-").tempdir()?;
     for (name, content) in python_component_sources(component_id, entry_name)? {
         fs::write(directory.path().join(name), content)?;
     }
     let entry = directory.path().join(entry_name);
-    let driver = "import pathlib,runpy,sys;sys.path.insert(0,str(pathlib.Path(sys.argv[1]).parent));runpy.run_path(sys.argv[1],run_name='__main__')";
+    let driver = "import pathlib,runpy,sys;sys.path.insert(0,str(pathlib.Path(sys.argv[1]).parent));lib=sys.argv[2] if len(sys.argv)>2 else '';sys.path[:0]=([lib,str(pathlib.Path(lib).parent/'native')] if lib else []);runpy.run_path(sys.argv[1],run_name='__main__')";
+    let mut args: Vec<OsString> = crate::python::PYTHON_BASE_ARGS
+        .into_iter()
+        .map(OsString::from)
+        .chain([
+            OsString::from("-c"),
+            OsString::from(driver),
+            entry.into_os_string(),
+        ])
+        .collect();
+    if let Some(lib) = library {
+        args.push(lib.as_os_str().to_os_string());
+    }
     crate::ToolProcess::new(service.tools.python())
-        .with_arguments(
-            crate::python::PYTHON_BASE_ARGS
-                .into_iter()
-                .map(OsString::from)
-                .chain([
-                    OsString::from("-c"),
-                    OsString::from(driver),
-                    entry.into_os_string(),
-                ]),
-        )
+        .with_arguments(args)
         .with_timeout(super::COMPONENT_PROBE_TIMEOUT)
         .with_maximum_output_bytes(64 * 1024)
         .with_failure_response()
@@ -886,6 +908,9 @@ pub(super) fn source(name: &str) -> Result<&'static [u8], EngineError> {
         )),
         "xp3_hxv4_patch.py" => Ok(include_bytes!(
             "../../../adapters/kirikiri/xp3_hxv4_patch.py"
+        )),
+        "xp3_hxv4_scn.py" => Ok(include_bytes!(
+            "../../../adapters/kirikiri/xp3_hxv4_scn.py"
         )),
         "xp3_yuz_patch.py" => Ok(include_bytes!(
             "../../../adapters/kirikiri/xp3_yuz_patch.py"
