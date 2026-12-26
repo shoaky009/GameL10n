@@ -256,6 +256,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState, body_he
                         .textarea(&mut app.log_text)
                         .read_only()
                         .unframed()
+                        .mx(8)
                         .w_fill()
                         .h_fill()
                         .aria_label("项目日志");
