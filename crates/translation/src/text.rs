@@ -94,7 +94,7 @@ impl FixedOutputEncoding {
         Some(ValidationIssue {
             code: ISSUE_UNENCODABLE_TRANSLATION.into(),
             message: format!(
-                "译文含有 {} 无法编码的字符：{samples}{suffix}。请使用智能适配配置目标语言支持。",
+                "译文含有 {} 无法编码的字符：{samples}{suffix}。请使用自动适配配置目标语言支持。",
                 self.label()
             ),
             unit_id: Some(unit.id.clone()),

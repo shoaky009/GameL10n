@@ -60,7 +60,7 @@ impl<T> StoredAnalysis<T> {
         let encoding = self.fixed_output_encoding?;
         if encoding.incompatible_with_language(target_language) {
             Some(format!(
-                "当前适配器仅能回填 {} 可表示的字符，无法完整支持目标语言（{target_language}）。建议先使用智能适配配置编码和字体支持，再进行全量翻译。",
+                "当前适配器仅能回填 {} 可表示的字符，无法完整支持目标语言（{target_language}）。建议先使用自动适配配置编码和字体支持，再进行全量翻译。",
                 encoding.label()
             ))
         } else {

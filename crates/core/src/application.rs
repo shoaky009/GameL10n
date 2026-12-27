@@ -124,7 +124,7 @@ pub enum AppEvent {
 #[serde(rename_all = "camelCase")]
 pub struct StoredAnalysis<T = ExtractionResult> {
     pub schema_version: u32,
-    /// An ordinary candidate's extraction awaiting intelligent coverage confirmation.
+    /// An ordinary candidate's extraction awaiting automatic coverage confirmation.
     #[serde(default)]
     pub coverage_pending: bool,
     pub format: String,

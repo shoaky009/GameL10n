@@ -472,7 +472,7 @@ fn render_adaptation_resume_bar(ui: &mut Ui<'_>, app: &mut AppState) {
         .bg_muted()
         .rounded_b_md()
         .children(|ui| {
-            if ActionBtn::new("继续智能识别")
+            if ActionBtn::new("继续自动适配")
                 .icon("play")
                 .primary(true)
                 .compact(true)
@@ -486,12 +486,12 @@ fn render_adaptation_resume_bar(ui: &mut Ui<'_>, app: &mut AppState) {
                 .danger(true)
                 .compact(true)
                 .enabled(enabled)
-                .tooltip("停止本次智能适配并结束可续接状态，已保存的工作文件和已有提取结果不会删除")
+                .tooltip("停止本次自动适配并结束可续接状态，已保存的工作文件和已有提取结果不会删除")
                 .show(ui)
             {
                 app.invoke_action("stop-adaptation", "");
             }
-            ui.text("已保存上次智能适配会话，可继续分析或停止本次适配。")
+            ui.text("已保存上次自动适配会话，可继续分析或停止本次适配。")
                 .text_sm()
                 .muted()
                 .w_fill();
@@ -614,7 +614,7 @@ fn render_adaptation_question(ui: &mut Ui<'_>, app: &mut AppState) {
                             .icon("stop")
                             .danger(true)
                             .enabled(enabled)
-                            .tooltip("停止本次智能适配并结束当前等待，已保存的工作文件和已有提取结果不会删除")
+                            .tooltip("停止本次自动适配并结束当前等待，已保存的工作文件和已有提取结果不会删除")
                             .show(ui)
                         {
                             app.invoke_action("stop-adaptation", "");
@@ -832,9 +832,9 @@ pub fn render_recognition(ui: &mut Ui<'_>, app: &mut AppState) {
                 } else if !app.recognition_ready || app.can_resume_adaptation {
                     "适配完成后可总结同类引擎经验"
                 } else if !app.has_review_evidence {
-                    "此项目没有可用于总结的智能适配记录，或相关工作文件已清理"
+                    "此项目没有可用于总结的自动适配记录，或相关工作文件已清理"
                 } else {
-                    "从本次智能适配记录中总结可供同类引擎复用的经验"
+                    "从本次自动适配记录中总结可供同类引擎复用的经验"
                 };
                 if ActionBtn::new("总结经验")
                     .icon("book")
@@ -1141,7 +1141,7 @@ pub fn render_recognition(ui: &mut Ui<'_>, app: &mut AppState) {
                                     ui,
                                     "recognition-empty-help",
                                     "识别与适配",
-                                    "识别时先尝试已有适配器，未匹配时自动进入智能适配。智能适配使用项目或全局设置中的分析 API。",
+                                    "识别时先尝试已有适配器。未匹配时，转入自动适配，使用项目或全局设置中的分析 API。",
                                 );
                             });
                         }

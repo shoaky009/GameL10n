@@ -42,7 +42,7 @@ pub(super) fn agent_tool_names(
     let invalid = || {
         ProviderError::new(
             diagnostic_codes::CONFIGURATION,
-            "智能适配工具需要唯一有效的名称、描述和 JSON 对象参数模式。",
+            "自动适配工具需要唯一有效的名称、描述和 JSON 对象参数模式。",
         )
     };
     if tools.is_empty() || tools.len() > MAX_TOOL_CALLS {
@@ -157,7 +157,7 @@ pub(super) fn validate_agent_messages(
     let invalid = || {
         ProviderError::new(
             diagnostic_codes::CONFIGURATION,
-            "智能适配指令、消息、工具引用或输出预算无效。",
+            "自动适配指令、消息、工具引用或输出预算无效。",
         )
     };
     if output_tokens == 0

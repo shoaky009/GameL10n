@@ -97,7 +97,7 @@ async fn recognition_recreates_missing_project_files_before_scanning() {
 }
 
 #[tokio::test]
-async fn cancelled_recognition_does_not_start_intelligent_adaptation() {
+async fn cancelled_recognition_does_not_start_automatic_adaptation() {
     let root = tempfile::tempdir().unwrap();
     let game = root.path().join("game");
     fs::create_dir(&game).unwrap();
@@ -357,7 +357,7 @@ async fn selected_edit_patch_install_restore_and_restart_preserve_originals() {
     let game = root.path().join("game");
     fs::create_dir(&game).unwrap();
     let script = game.join("script.rpy");
-    // Keep the patch workflow independent of the small-extraction smart check.
+    // Keep the patch workflow independent of the automatic coverage check for small extractions.
     fs::write(
         &script,
         format!(

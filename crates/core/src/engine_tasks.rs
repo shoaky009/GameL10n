@@ -210,18 +210,18 @@ impl ExistingRecognition {
     fn adaptation(&self, instruction: String) -> (String, String, AdaptationObjective) {
         if let Some(warning) = &self.encoding_warning {
             let count = self.extracted.unwrap_or_default();
-            let message = format!("已提取 {count} 条文本。{warning} 正在转入智能适配。");
+            let message = format!("已提取 {count} 条文本。{warning} 正在转入自动适配。");
             let instruction = encoding_repair_instruction(warning, &instruction);
             (message, instruction, AdaptationObjective::Repair)
         } else if let Some(count) = self.extracted {
             let message = format!(
-                "常规适配仅提取 {count} 条文本，已保留结果；正在智能检查文字覆盖，确认是否遗漏主要脚本。"
+                "常规适配仅提取 {count} 条文本，已保留结果。正在转入自动适配，检查是否遗漏主要脚本。"
             );
             let instruction = small_extraction_instruction(count, &instruction);
             (message, instruction, AdaptationObjective::ExpandCoverage)
         } else {
             (
-                "常规适配未找到可用适配器，正在转入智能适配。".into(),
+                "常规适配未找到可用适配器，正在转入自动适配。".into(),
                 instruction,
                 AdaptationObjective::Develop,
             )
@@ -469,7 +469,7 @@ impl Application {
         .await
     }
 
-    /// Resume unfinished adaptation; otherwise try existing adapters before intelligent adaptation.
+    /// Resume unfinished adaptation; otherwise try existing adapters before automatic adaptation.
     pub async fn recognize_with_instruction(
         &self,
         id: &str,
@@ -535,9 +535,9 @@ impl Application {
                 if recover_missing {
                     "正在常规适配：优先找回此游戏已有的适配器并重新提取文本。"
                 } else if continuing {
-                    "正在智能适配：恢复上次中断的会话和已有进度。"
+                    "正在自动适配：恢复上次中断的会话和已有进度。"
                 } else if forced {
-                    "正在智能适配：跳过常规匹配，准备分析游戏资源。"
+                    "正在自动适配：跳过常规匹配，准备分析游戏资源。"
                 } else {
                     "正在常规适配：扫描游戏目录并筛选已有适配器。"
                 },
@@ -582,9 +582,9 @@ impl Application {
                 operation = task_op::ADAPT;
                 if recover_missing {
                     let message = if recognized.encoding_warning.is_some() {
-                        "已恢复原文，发现目标语言编码仍受限制，正在续接智能适配。"
+                        "已恢复原文，发现目标语言编码仍受限制，正在续接自动适配。"
                     } else {
-                        "本地复用未恢复足够的文本，正在续接上次智能适配。"
+                        "本地复用未恢复足够的文本，正在续接上次自动适配。"
                     };
                     self.progress(id, operation, message).await;
                 } else {
@@ -601,7 +601,7 @@ impl Application {
                     self.progress(
                         id,
                         operation,
-                        &format!("{warning} 正在智能适配，复用已有文本和解析器。"),
+                        &format!("{warning} 正在自动适配，复用已有文本和解析器。"),
                     )
                     .await;
                     start.objective = AdaptationObjective::Repair;
@@ -612,7 +612,7 @@ impl Application {
                 }
             } else if forced {
                 instruction = format!(
-                    "本次选择强制智能识别。请核对实际游戏的引擎和主要文本来源；\
+                    "本次已选择“强制自动适配”。请核对实际游戏的引擎和主要文本来源；\
                      已有常规匹配、源码和经验仅作参考，不要仅因解析器能提取部分文本就认定已完成。\
                      复用仍有效的调查与实现，避免重复工作。\n\n{instruction}"
                 );

@@ -324,7 +324,7 @@ pub struct UiInput {
     pub feedback_patch: String,
     pub feedback_manual_latest: bool,
     pub font_feedback_patch: Option<String>,
-    pub force_intelligent: bool,
+    pub force_adaptation: bool,
     pub delete_files: bool,
     pub cleanup_categories: Vec<gamel10n_core::cleanup::CleanupCategory>,
     pub cleanup_patch: Option<PathBuf>,
@@ -478,7 +478,7 @@ impl UiInput {
                     }
                 })
                 .filter(|path| !path.is_empty()),
-            force_intelligent: a.force_intelligent,
+            force_adaptation: a.force_adaptation,
             delete_files: a.delete_files,
             cleanup_categories: a
                 .cleanup_items

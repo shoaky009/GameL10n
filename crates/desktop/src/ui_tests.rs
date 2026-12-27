@@ -177,7 +177,7 @@ fn recognition_card_shows_live_and_saved_adaptation_usage() {
     state.recognition_running = true;
     state.adaptation_running = true;
     state.task_operation = "adapt".into();
-    state.status = "正在智能适配".into();
+    state.status = "正在自动适配".into();
     state.task_api_summary = "分析 API：测试模型".into();
     state.task_usage = crate::token_ui::analysis_usage(97_835, 573, 91_616, Some(4), false);
     state.adaptation_usage = crate::token_ui::saved_analysis(&serde_json::json!({
@@ -222,10 +222,10 @@ fn recognition_resume_bar_and_adaptation_question_interactions() {
     let mut h = harness_with(state, 1420.0, 900.0);
 
     // Pinned resume bar appears above previous result when paused without an active question.
-    assert!(h.find(Role::Button, "继续智能识别").is_some());
+    assert!(h.find(Role::Button, "继续自动适配").is_some());
     assert!(h.find(Role::Button, "停止适配").is_some());
     assert!(h.find(Role::Label, "上次适配结果").is_some());
-    h.click(Role::Button, "继续智能识别");
+    h.click(Role::Button, "继续自动适配");
     assert_eq!(
         h.app.take_actions(),
         vec![("resume-adaptation".into(), String::new())]
@@ -248,7 +248,7 @@ fn recognition_resume_bar_and_adaptation_question_interactions() {
         },
     ];
     h.frame();
-    assert!(h.find(Role::Button, "继续智能识别").is_none());
+    assert!(h.find(Role::Button, "继续自动适配").is_none());
 
     // Submit button is disabled while another task is busy, and enabled once idle.
     h.app.state.busy = true;
@@ -966,7 +966,7 @@ fn confirmed_adaptation_rechecks_source_on_a_small_worker_stack() {
         ready: true,
         page: page::PROJECT,
         project_id: project.id,
-        force_intelligent: true,
+        force_adaptation: true,
         budget: "300000".into(),
         ..AppState::default()
     };

@@ -1,4 +1,4 @@
-//! Deterministic intelligent-adaptation replay regression tests executed through
+//! Deterministic automatic-adaptation replay regression tests executed through
 //! the real `gamel10n_core::Application` recognition, resume, and repair entrypoints.
 //!
 //! Boundary:
@@ -203,7 +203,7 @@ async fn replay_xp3_hnfn_first_recognition_uses_auto_diagnosis_and_reuses_withou
 
     let adapted = match recognition {
         RecognitionResult::Adapted(result) => result,
-        other => panic!("expected intelligent adaptation activation, got {other:?}"),
+        other => panic!("expected automatic adaptation activation, got {other:?}"),
     };
     assert_eq!(adapted.status, AdaptationStatus::Activated);
     assert!(adapted.adapter.is_some());
@@ -781,7 +781,7 @@ async fn replay_parallel_scn_auto_recommend_validation_context_and_probe_reads()
 
     let adapted = match recognition {
         RecognitionResult::Adapted(result) => result,
-        other => panic!("expected intelligent adaptation activation, got {other:?}"),
+        other => panic!("expected automatic adaptation activation, got {other:?}"),
     };
     assert_eq!(adapted.status, AdaptationStatus::Activated);
     assert_eq!(

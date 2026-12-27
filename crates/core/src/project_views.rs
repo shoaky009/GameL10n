@@ -290,7 +290,7 @@ impl Application {
                 match crate::engine_tasks::resumable_adaptation(&directory, task.as_ref()) {
                     Ok(saved) => saved,
                     Err(error) => {
-                        warnings.push(format!("无法读取智能识别会话：{error}"));
+                        warnings.push(format!("无法读取自动适配会话：{error}"));
                         None
                     }
                 }

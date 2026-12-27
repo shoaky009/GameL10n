@@ -1605,7 +1605,7 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
                 ));
                 return Ok(Some((
                     AdaptationStatus::Failed,
-                    "智能适配已停止：模型连续多轮未调用工具，当前源码和调查记录已保留。".into(),
+                    "自动适配已停止：模型连续多轮未调用工具，当前源码和调查记录已保留。".into(),
                     None,
                 )));
             }
@@ -1638,7 +1638,7 @@ impl<T: Fn(Value) -> Result<(), EngineError>> AdaptationRun<'_, '_, T> {
         if let Some(progress) = self.progress {
             progress(EngineProgress {
                 translation_preview: None,
-                stage: "智能适配".into(),
+                stage: "自动适配".into(),
                 message: match &retry {
                     Some((_, reason, _)) => {
                         format!("{reason}，正在重试（{turn_retries}/{MAX_TURN_RETRIES}）。")

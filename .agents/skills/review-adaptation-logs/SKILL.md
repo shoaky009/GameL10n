@@ -1,9 +1,9 @@
 ---
 name: review-adaptation-logs
-description: 诊断 GameL10n 智能适配耗时、Token 消耗或补丁效果未改善的原因。用于分析识别与修复过程、区分项目流程和模型能力的影响、验证优化效果。
+description: 诊断 GameL10n 自动适配耗时、Token 消耗或补丁效果未改善的原因。用于分析识别与修复过程、区分项目流程和模型能力的影响、验证优化效果。
 ---
 
-# 智能适配日志诊断
+# 自动适配日志诊断
 
 命令在仓库根目录执行，复用 `scripts/analyze-adaptation-log.ps1`。本技能供开发维护按需调用，游戏分析模型的运行时提示词独立维护。
 

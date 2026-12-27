@@ -103,7 +103,7 @@ pub(super) fn save_lifecycle(
 }
 
 impl EngineCatalog {
-    /// Locally verified trial packages can supply code to intelligent adaptation.
+    /// Locally verified trial packages can supply code to automatic adaptation.
     /// Their runtime feedback still governs automatic cross-game matching.
     pub(crate) fn adaptation_reference_directories(&self) -> Result<Vec<PathBuf>, CoreError> {
         let cached = self.lock()?;

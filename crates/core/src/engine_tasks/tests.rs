@@ -1737,7 +1737,7 @@ async fn regular_recognition_skips_incompatible_candidates_and_records_each_fail
 }
 
 #[tokio::test]
-async fn rejected_extraction_without_other_candidates_enters_smart_adaptation() {
+async fn rejected_extraction_without_other_candidates_enters_automatic_adaptation() {
     let tools = crate::ToolPaths::development();
     if !tools.python().is_file() {
         return;
@@ -1771,7 +1771,7 @@ async fn rejected_extraction_without_other_candidates_enters_smart_adaptation() 
 }
 
 #[tokio::test]
-async fn unclassified_roundtrip_build_failure_enters_smart_adaptation() {
+async fn unclassified_roundtrip_build_failure_enters_automatic_adaptation() {
     let tools = crate::ToolPaths::development();
     if !tools.python().is_file() {
         return;
@@ -2224,7 +2224,7 @@ async fn manual_adapter_reextracts_only_the_selected_version_and_retains_reviewe
 }
 
 #[tokio::test]
-async fn regular_recognition_routes_incompatible_output_encoding_to_smart_repair() {
+async fn regular_recognition_routes_incompatible_output_encoding_to_automatic_repair() {
     let tools = crate::ToolPaths::development();
     if !tools.python().is_file() {
         return;
@@ -2364,7 +2364,7 @@ async fn regular_recognition_accepts_compatible_or_unknown_output_encoding() {
 }
 
 #[tokio::test]
-async fn small_extraction_enters_smart_check_and_retains_text_when_api_is_missing() {
+async fn small_extraction_triggers_automatic_coverage_check_and_retains_text_when_api_is_missing() {
     let tools = crate::ToolPaths::development();
     if !tools.python().is_file() {
         return;
@@ -2865,7 +2865,7 @@ fn regular_extraction_supersedes_only_the_session_it_recovered() {
 }
 
 #[tokio::test]
-async fn forced_smart_recognition_does_not_execute_the_regular_parser() {
+async fn forced_automatic_adaptation_skips_the_regular_parser() {
     let root = tempfile::tempdir().unwrap();
     let game = root.path().join("game");
     fs::create_dir(&game).unwrap();

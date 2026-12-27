@@ -36,11 +36,11 @@
 
 从 `tools.gamel10n_host` 导入 `parser`、`component`，以 JSON 请求调用固定宿主。例 `parser(request, "Renpy")`。解析失败时，`parser` 在异常中保留工具报告的脚本路径、文件偏移和底层原因。若原生调用栈包含 VNTextPatch 方法，异常也会指出出错的解析函数。脚本路径对应传给解析器的输入文件。[宿主接口](../../adapters/components/gamel10n_host.py)
 
-大型资源适配器可复制 `validation-units`，通过 `run_with_validation_context(request, dispatch)` 接入外层入口。完整验收失败且实测文本提取较慢时，智能适配会向尚未接入的适配器提示一次这一选项。宿主已独立复提时，`dispatch(request, context)` 的校验分支可直接比较 `outputUnits`、`originalUnits` 与 `translations`。普通补丁构建或旧宿主传入 `None` 时，按需读取原文或成品。两条路径都执行适配器的结构、编码和字体校验。手动接线也可在提取响应声明 `validationContextVersion: 1` 并调用 `validation_context(request)`。[适配器协议](protocol.md#构建与校验)
+大型资源适配器可复制 `validation-units`，通过 `run_with_validation_context(request, dispatch)` 接入外层入口。完整验收失败且实测文本提取较慢时，自动适配会向尚未接入的适配器提示一次这一选项。宿主已独立复提时，`dispatch(request, context)` 的校验分支可直接比较 `outputUnits`、`originalUnits` 与 `translations`。普通补丁构建或旧宿主传入 `None` 时，按需读取原文或成品。两条路径都执行适配器的结构、编码和字体校验。手动接线也可在提取响应声明 `validationContextVersion: 1` 并调用 `validation_context(request)`。[适配器协议](protocol.md#构建与校验)
 
 适配器接入局部回填时，可在入口调用 `run_with_patch_locations(request, adapter, partial=..., full=...)`。它在探测成功时登记位置能力，并给 `adapter(request, write_resources)` 提供一个供构建和校验共用的写入函数。位置齐全时尝试局部处理，位置缺失或组件返回 `False` 时执行完整处理。校验报错会向上传递。伴随文件继续由适配器负责。[局部回填接口](../../adapters/components/patch_locations.py)
 
-提供局部回填函数的组件可登记 `partialBuildCall`。当提取和局部构建均较慢时，智能适配按发布包中的路径与源码摘要推荐写入器。组件也可用 `partialBuildMatch` 登记适用的引擎变体和已使用的读取组件，在适配器尚未接入写入器时提示一次。[组件目录](../../crates/engines/prompts/adapter-components.json)
+提供局部回填函数的组件可登记 `partialBuildCall`。当提取和局部构建均较慢时，自动适配按发布包中的路径与源码摘要推荐写入器。组件也可用 `partialBuildMatch` 登记适用的引擎变体和已使用的读取组件，在适配器尚未接入写入器时提示一次。[组件目录](../../crates/engines/prompts/adapter-components.json)
 
 全量校验需要重复构建脚本的适配器可选用 `member-readback`。构建器核对译文、保留字段和全部选中 ID 后，将各输出卷中已修改成员的明文摘要随构建结果返回。校验器按实际加载顺序从最终封包读回记录中的每个成员，并核对索引、未改数据和伴随文件。Yuz CX 的 `write_scene_volumes` 已提供这条路径。其他格式可复用同一组件，提供自己的成员定位与完整性检查。[成员回读接口](../../adapters/components/member_readback.py)
 
@@ -127,7 +127,7 @@ if fit["style"] is not None:
 
 写回验证时，另取几个未参与校准的原字，在内存或临时副本上用实际补字流程重绘。从原资源和写回资源解出同一个字，按游戏的绘制原点放到等大的字格，保留留白和字形偏移。正式补字保留原字形，用原字与补字混排的试译句做实机确认。
 
-适配器可在 `src/bitmap_font_samples.py` 提供 `sample_cells(request)`。宿主在智能适配完整验收通过后独立调用，按样式接收最多四组样本。`request` 包含只读资源 `resourcePaths`（相对文件名到 Python `Path`）、适配器目录 `adapterDirectory`（`Path`）、`buildHints`、`targetLanguage` 和 `toolPaths`。每组返回样式名、字格宽高及 4–16 个共同字的前景字节对，格式与校准时相同。
+适配器可在 `src/bitmap_font_samples.py` 提供 `sample_cells(request)`。宿主在自动适配完整验收通过后独立调用，按样式接收最多四组样本。`request` 包含只读资源 `resourcePaths`（相对文件名到 Python `Path`）、适配器目录 `adapterDirectory`（`Path`）、`buildHints`、`targetLanguage` 和 `toolPaths`。每组返回样式名、字格宽高及 4–16 个共同字的前景字节对，格式与校准时相同。
 
 ```python
 def sample_cells(request):

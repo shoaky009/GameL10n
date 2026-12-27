@@ -1,6 +1,6 @@
 # NekoSDK NEKOPACK4A 与 ADVSCRIPT2
 
-`NEKOPACK4A` 标识封包，`NEKOSDK_ADVSCRIPT2` 标识解出的二进制脚本。脚本通常使用 `.txt` 后缀。`archive.nekopack4a` 先读索引，提取时按成员读取和解压。首次智能适配会自动试用被选中的完整 ADVSCRIPT2 成员。
+`NEKOPACK4A` 标识封包，`NEKOSDK_ADVSCRIPT2` 标识解出的二进制脚本。脚本通常使用 `.txt` 后缀。`archive.nekopack4a` 先读索引，提取时按成员读取和解压。首次自动适配时会试用被选中的完整 ADVSCRIPT2 成员。
 
 `nekosdk-script` 按记录读取显示指令及姓名、正文等长度前缀字段。显示指令可以附带参数。回填按原记录和字段定位，保留命令参数、语音引用、控制记录和未修改字节。固定工具的其他格式可从[封包组件](../templates.md#封包组件)进入。
 

@@ -2,7 +2,7 @@
 
 ## 优先减少模型往返
 
-常规识别命中已有适配器时可以零模型调用完成。智能适配也已有自动样本试验、组合模板及小样通过后自动完整验收。下一步最有机会同时缩短耗时和减少 Token 的，是把**工具和参数已经能由资源证据确定**的工作接到已有流程里。每省去一轮，都同时省去一次请求、该轮输入和等待模型回答的时间。[常规识别](../crates/core/src/engine_tasks.rs) · [自动样本与模板](../crates/engines/src/adaptation_automatic.rs) · [宿主验收](../crates/engines/src/adaptation_workflow.rs)
+常规识别命中已有适配器时可以零模型调用完成。自动适配已支持样本试验、模板组合及小样通过后的完整验收。下一步最有机会同时缩短耗时和减少 Token 的，是把**工具和参数已经能由资源证据确定**的工作接到已有流程里。每省去一轮，都同时省去一次请求、该轮输入和等待模型回答的时间。[常规识别](../crates/core/src/engine_tasks.rs) · [自动样本与模板](../crates/engines/src/adaptation_automatic.rs) · [宿主验收](../crates/engines/src/adaptation_workflow.rs)
 
 首次模型请求前，宿主用固定库选择少量脚本与必要伴随文件。首轮的 `automaticArchiveTrials` 给出成员来源、工作样本与各阶段结果。符合条件的 QLIE 和 NekoSDK 小样还可触发模板组装与整卷原文验收。已有原文往返证据时，后续调查可从译文编码、覆盖和运行条件开始。[自动试用](../crates/engines/src/adaptation_automatic.rs) · [封包组件与模板](../docs/adapters/templates.md)
 
@@ -11,7 +11,7 @@
 | 开销 | 当前实现与基线 | 可比较的改动 |
 | --- | --- | --- |
 | 本地探测 | 宿主按格式从同一份目录清单选择脚本和同目录伴随文件。含 1 个普通 `story.txt` 和 10,000 个 `.ogg` 的合成目录触发 5 个候选，均未命中时累计传入 5 个路径，旧清单为 50,005 个。 | 比较同一份目录的原生探测耗时及识别总耗时。核对无扩展名脚本、Softpal 的 `TEXT.DAT` 和 `POINT.DAT`，并比较最终资源和文本 ID。[候选清单](../crates/engines/src/discovery.rs) · [调用方](../crates/engines/src/service.rs) · [原生工具](../tools/GameL10n.VnTextPatch/Worker.cs) |
-| 模型输入 | 智能适配每轮发送 45 个工具定义。按宿主紧凑 JSON 计，定义占 45,462 字节，固定指令占 29,864 字节。首轮还附按路径排序的前 100 个文件，上述目录中这 100 项全是音频。 | 首轮优先给出候选脚本、封包和失败样本，同类媒体只报数量。固定指令里的专项操作说明可随相应工具结果提供，保持工具次序稳定。对比整次任务的请求数、未缓存输入和输出 Token，避免精简前缀后反而多花一轮查询。[请求构造](../crates/engines/src/adaptation_flow.rs) · [指令](../crates/engines/prompts/adaptation.md) |
+| 模型输入 | 自动适配每轮发送 45 个工具定义。按宿主紧凑 JSON 计，定义占 45,462 字节，固定指令占 29,864 字节。首轮还附按路径排序的前 100 个文件，上述目录中这 100 项全是音频。 | 首轮优先给出候选脚本、封包和失败样本，同类媒体只报数量。固定指令里的专项操作说明可随相应工具结果提供，保持工具次序稳定。对比整次任务的请求数、未缓存输入和输出 Token，避免精简前缀后反而多花一轮查询。[请求构造](../crates/engines/src/adaptation_flow.rs) · [指令](../crates/engines/prompts/adaptation.md) |
 
 路径数和字节数描述工作量。磁盘缓存、模型的分词方式及供应商前缀缓存都会影响实际收益，不能直接换算成秒数、Token 或费用。
 

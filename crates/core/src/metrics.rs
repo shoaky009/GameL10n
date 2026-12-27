@@ -109,7 +109,7 @@ pub fn task_label(task: &str) -> &str {
         task_op::CANDIDATE => "候选译文",
         task_op::TERMINOLOGY => "术语提取",
         task_op::RECOGNIZE => "常规识别",
-        task_op::ADAPT => "智能适配",
+        task_op::ADAPT => "自动适配",
         task_op::REPAIR => "修复适配",
         task_op::EXPAND => "扩展覆盖",
         task_op::REVIEW => "经验总结",

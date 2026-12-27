@@ -128,7 +128,7 @@ impl ApiProfile {
         Ok(limit)
     }
 
-    /// Maximum output tokens for each intelligent adaptation request.
+    /// Maximum output tokens for each automatic adaptation request.
     pub fn analysis_output_limit(&self) -> Result<u32, CoreError> {
         let limit = self
             .analysis_max_output_tokens

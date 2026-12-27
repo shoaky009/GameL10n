@@ -52,7 +52,7 @@ its public ID as unitId=<JSON string> in error (e.g. unitId="script:record:42"),
 For a rejected glyph or unencodable character, report its Unicode code point (U+XXXX). For a whole-resource failure,
 identify the resource and reason. Only attach a unit ID that the failing operation actually identified.
 Resource operations may return errorKind:"incompatible" when the current implementation cannot handle the resources.
-During regular recognition, failed extraction, original rebuild or readback allows other candidates and then intelligent
+During regular recognition, failed extraction, original rebuild or readback allows other candidates and then automatic
 adaptation; legacy failures without errorKind use this fallback too. Report I/O or missing dependencies explicitly as
 errorKind:"io" or "dependency" to stop instead. Do not classify cancellation or infrastructure failures as incompatibility.
 Probe: {engineId,adapterId,adapterVersion,description,requiredFiles:[relativePath],warnings:[],originalExecutable:null,buildHints:{}}.

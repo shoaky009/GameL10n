@@ -1021,7 +1021,7 @@ mod tests {
             .await
             .unwrap();
 
-        let _task = app.begin(&id, "adapt", "正在智能识别。").await.unwrap();
+        let _task = app.begin(&id, "adapt", "正在自动适配。").await.unwrap();
         // Before any extracted text is published, terminology extraction is rejected.
         let error = app
             .extract_project_terminology(&id, &CancellationToken::new())

@@ -80,7 +80,7 @@ pub(super) async fn adapt(ctx: &Context, input: &UiInput) -> Result<bool, CoreEr
         return Err(error);
     }
     if objective == AdaptationObjective::Develop {
-        let mode = if input.force_intelligent {
+        let mode = if input.force_adaptation {
             RecognitionMode::Intelligent
         } else {
             RecognitionMode::Automatic
@@ -248,7 +248,7 @@ pub(super) async fn show_adaptation_dialog(
         if app.page != page::PROJECT || app.project_id != id || !context.is_requested_project(&id) {
             return;
         }
-        app.force_intelligent = false;
+        app.force_adaptation = false;
         app.crash_stage = 0;
         app.repair_launch_app_label = launch_defaults.app_launch_label;
         app.repair_launch_choice = repair_launch_choice_code(launch_defaults.default_choice);

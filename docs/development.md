@@ -64,7 +64,7 @@ python scripts/sync_engine_references.py --apply siglus-ssu
 python scripts/sync_engine_references.py --verify
 ```
 
-发行包统一使用当前版本的 GalTransl、Siglus 和 VNTextPatch，更新共享库时替换旧归档。`--verify` 离线核对当前引用、wheel 和归档的摘要，CI 同样执行此检查。已有适配器和智能识别会话自动使用当前安装的共享工具，记录实际运行版本。升级后继续识别时重新验收受影响的结果。遇到不兼容的游戏，可使用智能修复或重新识别。完成依赖更新后运行相关解析器及参考资料查询测试，再通过正式打包生成可运行的发行产物。
+发行包统一使用当前版本的 GalTransl、Siglus 和 VNTextPatch，更新共享库时替换旧归档。`--verify` 离线核对当前引用、wheel 和归档的摘要，CI 同样执行此检查。已有适配器和自动适配会话使用当前安装的共享工具，记录实际运行版本。升级后继续识别时重新验收受影响的结果。遇到不兼容的游戏，可使用“修复现有问题”或“重新识别”。完成依赖更新后运行相关解析器及参考资料查询测试，再通过正式打包生成可运行的发行产物。
 
 ## 检查
 
@@ -92,7 +92,7 @@ cargo run -p gamel10n-core -- --data-directory 'D:\GameL10n Data' audit
 
 `tool` 执行适配器协议请求，`audit` 只读核对已有项目与提取缓存。更多命令见 `cargo run -p gamel10n-core -- --help`。
 
-### 智能适配回放回归
+### 自动适配回放回归
 
 ```powershell
 cargo test -p gamel10n-core --test adaptation_replay --locked

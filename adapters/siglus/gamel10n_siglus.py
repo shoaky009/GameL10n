@@ -43,7 +43,7 @@ def resources(root, request):
     elif len(exes) == 1:
         exe = exes[0]
     else:
-        raise ValueError('Siglus 启动程序不明确，请通过智能适配确认所用 EXE。')
+        raise ValueError('Siglus 启动程序不明确，请通过自动适配确认所用 EXE。')
     selected = [by_name['scene.pck'], by_name['gameexe.dat'], exe]
     profile = by_name.get((exe+'.le.config').lower())
     if profile: selected.append(profile)
@@ -72,12 +72,12 @@ def load(root, selected, rules, disassemble=True, strict=True, inputs=None):
     header = package_header(package)
     key = common.read_siglus_engine_exe_el(str(input_path(root,selected['exe'],inputs)))
     if header['scn_data_exe_angou_mod'] and len(key) != 16:
-        raise ValueError('未能从当前 EXE 获取 Siglus 资源密钥，需要智能适配。')
+        raise ValueError('未能从当前 EXE 获取 Siglus 资源密钥，需要自动适配。')
     sources = read_sources(package)
     fkds = fkds_template(sources)
     limitations = []
     if any('$fkds_sys_text' in s for s in sources.values()) and not fkds:
-        limitations.append('发现 FKDS 自定义字库，但其显示规则不符合内置模板；请继续智能适配。')
+        limitations.append('发现 FKDS 自定义字库，但其显示规则不符合内置模板；请继续自动适配。')
     custom = [{'command':'$fkds_sys_text','argument':1,'kind':'dialogue'}] if fkds else []
     custom += rules.get('commandRules', [])
     for rule in custom:
@@ -137,14 +137,14 @@ def load(root, selected, rules, disassemble=True, strict=True, inputs=None):
         item['strings'] = strings; item['kinds'] = kinds
         result['scenes'].append(item)
     if result['unresolved'] and strict:
-        raise ValueError('%s 个显示调用使用动态字符串，当前规则无法保证覆盖；请继续智能适配。'%result['unresolved'])
+        raise ValueError('%s 个显示调用使用动态字符串，当前规则无法保证覆盖；请继续自动适配。'%result['unresolved'])
     if result['calls']['$fkds_sys_text'] and not fkds:
-        message='字节码包含 FKDS 显示调用，但缺少可核对的字库源码模板；请继续智能适配。'
+        message='字节码包含 FKDS 显示调用，但缺少可核对的字库源码模板；请继续自动适配。'
         if strict: raise ValueError(message)
         result['limitations'].append(message)
     if len(result['scenes']) != header['scn_data_cnt']:
         raise ValueError('场景数量与资源索引不一致。')
-    if not result['units'] and strict: raise ValueError('尚未识别出可翻译文本，请用智能适配补充显示调用规则。')
+    if not result['units'] and strict: raise ValueError('尚未识别出可翻译文本，请用自动适配补充显示调用规则。')
     return result
 
 

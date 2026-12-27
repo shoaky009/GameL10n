@@ -265,7 +265,7 @@ pub fn task_status(
     let operation_name = match operation {
         task_op::RECOGNIZE => "常规适配",
         task_op::EXTRACT => "提取文本",
-        task_op::ADAPT => "智能适配",
+        task_op::ADAPT => "自动适配",
         task_op::REVIEW => "总结经验",
         task_op::TRANSLATE => "翻译",
         task_op::RETRANSLATE => "重新翻译",
@@ -341,7 +341,7 @@ fn adaptation_stage(status: Option<&str>, partial: bool) -> &'static str {
         }
         Some(adaptation_status::FAILED | adaptation_status::UNAVAILABLE) => "适配遇到错误",
         Some(adaptation_status::INCOMPLETE) => "适配尚未完成，可继续",
-        _ => "智能适配完成",
+        _ => "自动适配完成",
     }
 }
 
@@ -519,7 +519,7 @@ impl RecognitionFailure {
                 message = text(result, "summary").to_owned();
             }
             if message.is_empty() {
-                message = "本次智能适配未能完成。".into();
+                message = "本次自动适配未能完成。".into();
             }
             let title = match text(failure, "category") {
                 "api" => "API 调用失败",
@@ -528,12 +528,12 @@ impl RecognitionFailure {
                 "adapter" => "适配器错误",
                 "data" => "数据处理失败",
                 "research" => "资料查询失败",
-                _ => "智能适配失败",
+                _ => "自动适配失败",
             };
             let next_action = [text(failure, "nextAction"), text(result, "nextAction")]
                 .into_iter()
                 .find(|action| !action.is_empty())
-                .unwrap_or("处理上述问题后，重新运行智能识别与适配。");
+                .unwrap_or("处理上述问题后，重新运行自动适配。");
             // A new attempt can fail before replacing the previous result file.
             let matches_current_task = state.is_none_or(|state| {
                 state.succeeded != Some(false)
@@ -924,7 +924,7 @@ mod tests {
             "taskSummary".into(),
             json!({"operation":"adapt","succeeded":false}),
         );
-        assert_eq!(project_status(None, &listed), "智能适配失败 · 覆盖待确认");
+        assert_eq!(project_status(None, &listed), "自动适配失败 · 覆盖待确认");
         for status in ["Activated", "Reused"] {
             let view = RecognitionView::new(
                 &extra,
@@ -1125,7 +1125,7 @@ mod tests {
                 view.summary.as_str(),
                 view.running
             ),
-            ("正在智能适配", "上次适配结果", "上次完整结果", true)
+            ("正在自动适配", "上次适配结果", "上次完整结果", true)
         );
         assert!(
             view.progress.contains("test_adapter")
@@ -1171,9 +1171,9 @@ mod tests {
                 ),
                 (
                     if succeeded == Some(false) {
-                        "智能适配失败"
+                        "自动适配失败"
                     } else {
-                        "智能适配已暂停"
+                        "自动适配已暂停"
                     },
                     "上次适配结果",
                     "上次成功结果"
@@ -1197,7 +1197,7 @@ mod tests {
             succeeded: Some(false),
         };
         let result = json!({
-            "status":"Failed", "summary":"本次智能适配失败", "nextAction":"请稍后重试",
+            "status":"Failed", "summary":"本次自动适配失败", "nextAction":"请稍后重试",
             "failure":{"category":"api", "code":"http_error", "httpStatus":502,
                 "message":"分析 API 请求失败：服务商异常（HTTP 502）。", "nextAction":"确认服务恢复后重试"},
             "diagnostics":["工具返回了额外输出"],
@@ -1238,7 +1238,7 @@ mod tests {
             message: "适配结束".into(),
             succeeded: Some(true),
         };
-        let result = json!({"status":"Failed", "summary":"智能适配失败",
+        let result = json!({"status":"Failed", "summary":"自动适配失败",
             "diagnostics":["模型调用失败：API 请求失败（HTTP 502）。"],
             "nextAction":"检查分析 API 后重试"});
         for state in [None, Some(&state)] {
@@ -1305,7 +1305,7 @@ mod tests {
                 view.result_title.as_str(),
             ),
             (
-                "智能适配失败",
+                "自动适配失败",
                 "读取项目配置失败：文件被占用。",
                 "上次适配结果",
             )
@@ -1469,7 +1469,7 @@ mod tests {
             "status": "Cancelled",
             "stoppedByUser": true,
             "summary": "尚未生成或验证适配器。",
-            "nextAction": "已手动停止本次智能适配。",
+            "nextAction": "已手动停止本次自动适配。",
             "blocker": {
                 "kind": "stopped",
                 "reason": "现有 XP3 适配器读取脚本时过滤器校验失败。"

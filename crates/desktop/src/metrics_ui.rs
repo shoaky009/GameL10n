@@ -1037,7 +1037,7 @@ pub async fn handle(ctx: &Context, action: &str, input: &UiInput) -> Result<bool
         app.metrics_output_exact = summary.output_exact;
         app.metrics_notice = build_notice(&totals, history.unreadable_lines);
         app.metrics_empty = if !any_api_record {
-            "暂无模型消耗记录。运行文本翻译、术语提取、智能适配或经验总结后，这里会汇总 Token 用量。"
+            "暂无模型消耗记录。运行文本翻译、术语提取、自动适配或经验总结后，这里会汇总 Token 用量。"
         } else {
             "没有符合当前筛选条件的消耗记录。"
         }

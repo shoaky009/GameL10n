@@ -22,7 +22,7 @@
 
 | 场景 | 推荐落点 | 主要入口 |
 | --- | --- | --- |
-| 仅针对当前游戏快速交付 | 外置 Python 适配器包（Manifest v4 / CLI v1） | `extensions/packages/`（由智能适配或本地发布生成），遵循 [CLI 协议](protocol.md) 与 [包识别声明](recognition.md) |
+| 仅针对当前游戏快速交付 | 外置 Python 适配器包（Manifest v4 / CLI v1） | `extensions/packages/`（由自动适配或本地发布生成），遵循 [CLI 协议](protocol.md) 与 [包识别声明](recognition.md) |
 | 单个可复用解析、编码、字体或启动能力 | 独立组件 | 引擎专属实现放在 `adapters/<家族>/`，跨引擎共享实现放在 `adapters/components/`。在[组件注册表](../../crates/engines/prompts/adapter-components.json)及 `crates/engines/src/adaptation_components.rs` 登记。 |
 | 新的封包索引/解包/重建能力 | 封包组件 | 在 `adapters/components/engine_archive.py` 的 `ARCHIVE_COMPONENTS` 登记读写能力及限制，在 `adapters/components/archive_samples.py` 的 `FORMAT_HANDLERS` 登记首轮小样。 |
 | “封包 + 脚本”已稳定串联、可跨游戏复用 | 组合模板 | `adapters/<家族>/` 下的 `*_adapter.py` + `crates/engines/src/adaptation_assets.rs`（`ARCHIVE_TEMPLATES`） |
@@ -30,7 +30,7 @@
 
 `adapters/` 下的目录按源码归属组织。以 KiriKiri 为例，SMIL 内置入口、XP3 封包读写、SCN 文本处理和专用字体脚本都在 `adapters/kirikiri/`。宿主协议、字体渲染、通用编码等跨引擎能力直接放在 `adapters/components/`。
 
-智能适配通过注册表中的组件 ID 查找能力。复制到游戏适配器后，模块按注册的目标路径从包内 `tools/` 导入。移动仓库源码时应保留这些接口。
+自动适配通过注册表中的组件 ID 查找能力。复制到游戏适配器后，模块按注册的目标路径从包内 `tools/` 导入。移动仓库源码时应保留这些接口。
 
 封包首轮试用按脚本格式登记采样入口。可索引的普通封包复用封包读写器的索引和有界成员读取；特殊布局、素材伴随文件或诊断可由专属采样函数处理。Rust 侧在 `adaptation_assets.rs` 的 `ARCHIVE_SAMPLE_SPECS` 声明试用所需的伴随资源和后续处理提示。自动试用通过发现结果与注册项执行。
 
@@ -87,7 +87,7 @@ cargo run -p gamel10n-core -- tool ./request.json --package ./extensions/package
 ### 桌面端验收与识别收益核对
 
 - **静态与打包验收**：在桌面端“识别与适配 → 手动执行适配器…”或“全局引擎库 → 验证发布包…”用真实游戏目录做无模型验收，并核对试译补丁生成、安装、游戏内显示和“恢复原版”。
-- **智能识别收益核对**：改动接入自动试用、模板或提示词后，用 `./scripts/analyze-adaptation-log.ps1` 对比改动前后的请求轮数、Token 用量与耗时，确认真实缩短了调查路径且没有拖慢无关游戏的常规识别。[诊断入口](automatic-adaptation.md#诊断)
+- **自动适配收益核对**：改动接入自动试用、模板或提示词后，用 `./scripts/analyze-adaptation-log.ps1` 对比改动前后的请求轮数、Token 用量与耗时，确认真实缩短了调查路径且没有拖慢无关游戏的常规识别。[诊断入口](automatic-adaptation.md#诊断)
 
 ## 4. 宿主兼容性与破坏性变更
 
@@ -97,7 +97,7 @@ cargo run -p gamel10n-core -- tool ./request.json --package ./extensions/package
 
 因此：
 - 已发布的适配器携带自己的模板和组件副本。更新 `adapters/` 下的模板或组件后，新发布的适配器使用更新后的副本。
-- 完整导入适配器或继续智能适配时，宿主按 SHA-256 识别旧版官方 `tools/gamel10n_host.py`，只在适配工作区更新协议助手。更新后须重新验收。自定义助手保持原样，依赖冲突仍会提示。按文件复制参考资料时保留原内容。
+- 完整导入适配器或继续自动适配时，宿主按 SHA-256 识别旧版官方 `tools/gamel10n_host.py`，只在适配工作区更新协议助手。更新后须重新验收。自定义助手保持原样，依赖冲突仍会提示。按文件复制参考资料时保留原内容。
 - 修改**宿主侧契约**（CLI v1 请求/响应格式、宿主注入的 `toolPaths` 结构、原生工具子进程协议、共享库/便携 Python 路径布局、隔离权限模型），则可能直接导致所有历史已发布包失效。
 
 ### 版本字段与演进规则

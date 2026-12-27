@@ -17,7 +17,7 @@ internal static class Worker
     {
         Console.Error.WriteLine(error);
         string message = error is EncoderFallbackException || error.InnerException is EncoderFallbackException
-            ? "该脚本的原始编码无法保存部分中文字符。请使用智能适配配置并验证游戏运行时的中文编码与字体支持；已有译文可继续复用。"
+            ? "该脚本的原始编码无法保存部分中文字符。请使用自动适配配置并验证游戏运行时的中文编码与字体支持；已有译文可继续复用。"
             : error is ScriptException ? error.Message
             : "内置脚本工具未能完成操作：" + error.Message;
         return new Response(Success: false, Error: message, Diagnostic: Describe(error));
@@ -90,7 +90,7 @@ internal static class Worker
         }
         if (!foundText) return new Response();
         var warnings = Warnings(format).ToList();
-        if (rejected > 0) warnings.Add($"有 {rejected} 个候选文件未通过该格式解析，未纳入补丁；如缺少剧情，请使用智能适配检查资源版本。" );
+        if (rejected > 0) warnings.Add($"有 {rejected} 个候选文件未通过该格式解析，未纳入补丁；如缺少剧情，请使用自动适配检查资源版本。" );
         string id = "vntextpatch-" + format.Key.ToLowerInvariant();
         return new Response(Probe: new Probe(id, id, "1.0.1", $"VNTextPatch · {format.Key}", selected.Order(StringComparer.Ordinal).ToArray(), warnings));
     }
@@ -180,7 +180,7 @@ internal static class Worker
             }
             catch (Exception error)
             {
-                throw new ScriptException($"无法写回脚本 {script}。请使用智能适配检查该引擎的编码和脚本版本。", error, script);
+                throw new ScriptException($"无法写回脚本 {script}。请使用自动适配检查该引擎的编码和脚本版本。", error, script);
             }
         }
         if (unseen.Count != 0) throw new InvalidDataException("部分译文无法对应当前脚本，请重新提取后再构建补丁。");

@@ -153,7 +153,7 @@ impl Application {
             let mut tasks = self.tasks.lock().await;
             let Some(entry) = tasks.get_mut(id) else {
                 return Err(CoreError::InvalidData(
-                    "当前没有正在进行的智能适配任务。".into(),
+                    "当前没有正在进行的自动适配任务。".into(),
                 ));
             };
             if !entry.state.running

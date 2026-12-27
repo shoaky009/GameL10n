@@ -105,7 +105,7 @@ pub fn render_api_test_controls(ui: &mut Ui<'_>, app: &mut AppState) {
 fn render_api_selection(ui: &mut Ui<'_>, app: &mut AppState, project_context: bool) {
     ui.column().w_fill().gap(10).children(|ui| {
         if !app.apis.is_empty() {
-            ui.text("智能识别与适配 API").font_semibold();
+            ui.text("自动适配 API").font_semibold();
             if select_index_strings(
                 ui,
                 &mut app.analysis_index,
@@ -122,7 +122,7 @@ fn render_api_selection(ui: &mut Ui<'_>, app: &mut AppState, project_context: bo
                     ui,
                     "repair-api-help",
                     "问题修复 API",
-                    "用于游戏崩溃、字体显示异常等问题的智能修复。",
+                    "用于修复游戏崩溃、字体显示异常等问题。",
                 );
             });
             if select_index_strings(
@@ -352,12 +352,12 @@ fn render_api_selection(ui: &mut Ui<'_>, app: &mut AppState, project_context: bo
 
         // Adaptation token budget
         ui.row().gap(6).items_center().children(|ui| {
-            ui.text("智能适配预算").font_semibold();
+            ui.text("自动适配预算").font_semibold();
             help_button(
                 ui,
                 "budget-help",
-                "智能适配预算",
-                "每次智能适配运行的 Token 预算上限（1,000–20,000,000）。预算用尽时暂停并保存进度。",
+                "自动适配预算",
+                "每次自动适配的 Token 预算上限（1,000–20,000,000）。预算用尽时暂停并保存进度。",
             );
         });
         ui.row().w_fill().gap(10).items_center().children(|ui| {

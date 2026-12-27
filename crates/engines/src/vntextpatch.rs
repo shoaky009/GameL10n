@@ -125,7 +125,7 @@ const EXCLUDE_TYRANO_DATA: ResourceExclusion = ResourceExclusion {
     },
 };
 
-// Shared format metadata for native discovery and intelligent adaptation.
+// Shared format metadata for native discovery and automatic adaptation.
 pub(crate) const BUILTIN_FORMATS: &[BuiltinFormat] = &[
     BuiltinFormat {
         key: "AdvHd",

@@ -278,7 +278,7 @@ pub fn build_snapshot(
         if project_id.is_some() {
             "使用全局配置"
         } else {
-            "跟随识别 API"
+            "跟随自动适配 API"
         }
         .into(),
     );

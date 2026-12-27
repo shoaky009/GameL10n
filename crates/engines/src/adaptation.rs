@@ -176,7 +176,7 @@ impl Default for AdaptationLimits {
     }
 }
 impl AdaptationLimits {
-    /// Default total token budget for intelligent adaptation.
+    /// Default total token budget for automatic adaptation.
     pub const DEFAULT_TOKEN_BUDGET: u64 = 1_000_000;
     /// Smallest configurable total token budget.
     pub const MIN_TOKEN_BUDGET: u64 = 1_000;
@@ -184,7 +184,7 @@ impl AdaptationLimits {
     pub const MAX_TOKEN_BUDGET: u64 = 20_000_000;
     /// Smallest configurable single-turn response budget.
     pub const MIN_OUTPUT_TOKENS: u32 = 128;
-    /// Default response budget for intelligent adaptation.
+    /// Default response budget for automatic adaptation.
     pub const DEFAULT_OUTPUT_TOKENS: u32 = 64_000;
     /// Largest configurable response budget.
     pub const MAX_OUTPUT_TOKENS: u32 = 128_000;
@@ -194,7 +194,7 @@ impl AdaptationLimits {
             || !(Self::MIN_OUTPUT_TOKENS..=Self::MAX_OUTPUT_TOKENS)
                 .contains(&self.maximum_output_tokens)
         {
-            return Err(EngineError::Protocol("智能适配预算无效。".into()));
+            return Err(EngineError::Protocol("自动适配预算无效。".into()));
         }
         Ok(())
     }
@@ -808,7 +808,7 @@ impl EngineService {
         let path = workspace.join("session.json");
         let continuing = path.is_file();
         if request.resume_session && !continuing {
-            return Err(EngineError::Rejected("找不到要继续的智能识别会话。".into()));
+            return Err(EngineError::Rejected("找不到要继续的自动适配会话。".into()));
         }
         let mut state: Session = if continuing {
             // Read errors must not be mistaken for corrupt JSON and overwrite a valid session.
@@ -1124,7 +1124,7 @@ impl EngineService {
                 state.extra.remove("resourceChanges");
             }
             if reused_preparation {
-                Self::report(progress, "继续智能识别", "正在沿用已保存的模型会话和工作文件。");
+                Self::report(progress, "继续自动适配", "正在沿用已保存的模型会话和工作文件。");
                 return Ok(None);
             }
             state.extra.remove("gdiStartupAdvice");
@@ -1245,7 +1245,7 @@ impl EngineService {
                 let completed = failed_result(
                     &mut state,
                     &error,
-                    "智能适配准备未完成，现有源码和进度已保留。",
+                    "自动适配准备未完成，现有源码和进度已保留。",
                     diagnostics,
                 );
                 save_session(&path, &mut state).await?;
@@ -1307,7 +1307,7 @@ impl EngineService {
             Err(error) => failed_result(
                 &mut state,
                 &error,
-                "智能适配尚未完成，当前源码、调查记录和最近失败已保存。",
+                "自动适配尚未完成，当前源码、调查记录和最近失败已保存。",
                 diagnostics,
             ),
         };
@@ -1371,15 +1371,12 @@ fn result(
             (state.next_action.as_str(), true)
         }
         AdaptationStatus::Unavailable => ("使用带工具链的完整发行包，再继续适配。", false),
-        AdaptationStatus::Incomplete => ("点击“继续智能识别”沿用现有源码和调查结果。", false),
+        AdaptationStatus::Incomplete => ("点击“继续自动适配”沿用现有源码和调查结果。", false),
         AdaptationStatus::Failed => (
-            "根据错误信息处理问题，再点击“继续智能识别”；已有代码和已提交步骤会继续使用。",
+            "根据错误信息处理问题，再点击“继续自动适配”；已有代码和已提交步骤会继续使用。",
             false,
         ),
-        _ => (
-            "点击“继续智能识别”，按项目当前的分析预算继续处理已保存的进度。",
-            false,
-        ),
+        _ => ("点击“继续自动适配”，按项目当前的预算接续上次进度。", false),
     };
     state.next_action = next_action.into();
     AdaptationResult {

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "purpose": "Verify Core regular-recognition -> intelligent-adaptation handoff for an auxiliary hnfn XP3 archive: automatic index diagnostics reach turn 1, xp3-hnfn component executes and rebuilds via append, full host verification passes, and subsequent recognition reuses the activated package with zero model calls.",
+  "purpose": "Verify Core regular-recognition -> automatic-adaptation handoff for an auxiliary hnfn XP3 archive: automatic index diagnostics reach turn 1, xp3-hnfn component executes and rebuilds via append, full host verification passes, and subsequent recognition reuses the activated package with zero model calls.",
   "protocol": "Responses",
   "turns": [
     {

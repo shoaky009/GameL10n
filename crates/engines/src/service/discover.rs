@@ -44,7 +44,7 @@ struct PackageCandidate {
 impl EngineService {
     #[expect(
         clippy::too_many_arguments,
-        reason = "Discovery separates probe-only recognition from complete intelligent reuse checks."
+        reason = "Discovery separates probe-only recognition from full reuse checks during automatic adaptation."
     )]
     pub(super) async fn discover_with_inventory_and_failures(
         &self,
@@ -301,7 +301,7 @@ impl Discovery<'_> {
                 }
                 Err(EngineError::Timeout) if phase == STAGE_PROBE => {
                     let message = format!(
-                        "适配器 {} {} 在资源探测阶段超时，可使用智能适配继续分析。",
+                        "适配器 {} {} 在资源探测阶段超时，可使用自动适配继续分析。",
                         manifest.id, manifest.version
                     );
                     if candidate.evidence > 0 && self.reuse_failures.len() < MAX_REUSE_FAILURES {

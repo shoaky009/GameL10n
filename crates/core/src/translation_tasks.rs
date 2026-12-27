@@ -626,7 +626,7 @@ impl Application {
         let (ids, primary_count) = configuration.project_translation_groups(&project.settings);
         let translation = format_translation_groups(&ids, primary_count, |id| label(id));
         Ok(format!(
-            "分析 API：{analysis}\n用途：智能识别、适配和总结\n修复 API：{repair}\n用途：崩溃、字体及补丁问题修复\n翻译 API：{translation}\n用途：文本翻译、重译和候选译文\n当前适配 API：{current}"
+            "分析 API：{analysis}\n用途：自动适配和经验总结\n修复 API：{repair}\n用途：崩溃、字体及补丁问题修复\n翻译 API：{translation}\n用途：文本翻译、重译和候选译文\n当前适配 API：{current}"
         ))
     }
 }

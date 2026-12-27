@@ -464,7 +464,7 @@ pub struct AppState {
     pub feedback_built_path: String,
     pub feedback_installed_path: String,
     pub feedback_build_choice: i32,
-    pub force_intelligent: bool,
+    pub force_adaptation: bool,
     pub adaptation_usage: TokenDisplay,
 
     // Review
@@ -825,7 +825,7 @@ impl Default for AppState {
             feedback_built_path: String::new(),
             feedback_installed_path: String::new(),
             feedback_build_choice: 0,
-            force_intelligent: false,
+            force_adaptation: false,
             adaptation_usage: TokenDisplay::default(),
 
             review_summary: String::new(),

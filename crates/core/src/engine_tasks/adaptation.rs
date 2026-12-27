@@ -282,7 +282,7 @@ impl Application {
         let saved =
             tokio::task::spawn_blocking(move || resumable_adaptation(&directory, task.as_ref()))
                 .await??
-                .ok_or_else(|| CoreError::InvalidData("此项目没有可继续的智能识别会话。".into()))?;
+                .ok_or_else(|| CoreError::InvalidData("此项目没有可继续的自动适配会话。".into()))?;
         let objective = match saved.objective()? {
             Some(objective) => objective,
             None => saved_adaptation_objective(&project, &self.project_directory(id)?)?
@@ -373,7 +373,7 @@ impl Application {
                 let next_action = if has_ready_extraction {
                     ""
                 } else {
-                    "已手动停止本次智能适配。如需再次尝试，可点击上方“识别与适配”。"
+                    "已手动停止本次自动适配。如需再次尝试，可点击上方“识别与适配”。"
                 };
                 report.insert("nextAction".into(), json!(next_action));
                 write_json(&result_path, &result)?;
@@ -385,9 +385,9 @@ impl Application {
             return Ok(false);
         };
         let message = if was_waiting {
-            "已手动停止本次智能适配，等待中的补充信息已取消。"
+            "已手动停止本次自动适配，等待中的补充信息已取消。"
         } else {
-            "已手动停止本次智能适配，可恢复会话已结束。"
+            "已手动停止本次自动适配，可恢复会话已结束。"
         };
         self.commit_stopped_adaptation_state(id, message).await?;
         drop(_lifecycle);
@@ -403,9 +403,9 @@ impl Application {
         mut start: AdaptationStart,
     ) -> Result<AdaptationResult, CoreError> {
         let message = if start.resume.is_some() {
-            "正在恢复智能识别会话。"
+            "正在恢复自动适配会话。"
         } else {
-            "正在智能适配：准备分析环境和已有进度。"
+            "正在自动适配：准备分析环境和已有进度。"
         };
         let mut cancellation = self.begin(id, task_op::ADAPT, message).await?;
         if start.objective == AdaptationObjective::Repair {
@@ -676,7 +676,7 @@ impl Application {
             self.log_task_message(
                 id,
                 &format!(
-                    "本次智能修复将复测上次构建失败时的 {} 条译文。",
+                    "本次修复将复测上次构建失败时的 {} 条译文。",
                     failed.translations.len()
                 ),
             )

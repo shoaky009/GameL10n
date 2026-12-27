@@ -49,7 +49,7 @@ distinct family names and include the upstream copyright notices and licenses.
 
 ## Engine research toolkit
 
-The intelligent adaptation tools can query documentation and source links from
+The automatic adaptation tools can query documentation and source links from
 https://github.com/GalTransl/GalTransl-GalGameReverse-Skill.
 The localization library includes the upstream Python package and its data,
 catalogs, engine and workflow guides, template, license and provenance notices.

@@ -447,9 +447,9 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState) {
                             }
 
                             let label = if app.engine_enabled {
-                                "用于后续智能识别与适配"
+                                "用于后续自动适配"
                             } else {
-                                "启用所属引擎后用于智能识别与适配"
+                                "启用所属引擎后用于自动适配"
                             };
                             if ui
                                 .checkbox(&mut app.knowledge_enabled, label)

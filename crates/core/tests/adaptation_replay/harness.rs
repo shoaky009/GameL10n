@@ -1,5 +1,5 @@
 //! Deterministic local HTTP SSE mock server and semantic assertion harness for
-//! Core intelligent-adaptation replay tests.
+//! Core automatic-adaptation replay tests.
 //!
 //! Boundary: this harness replays fixed model responses to verify host tool contracts,
 //! context/evidence retention, scheduling, recovery, and text-identity invariants without

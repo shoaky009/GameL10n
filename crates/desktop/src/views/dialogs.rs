@@ -105,7 +105,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState, ctx: Op
             "仅使用所选版本提取文本，全程在本地执行。成功后更新项目原文，匹配的译文和校对记录可继续使用。"
         }
         modal::ADAPT => {
-            "优先复用已有适配器，必要时继续智能适配。也可选择修复现有问题或补全遗漏文字。"
+            "优先复用已有适配器，必要时转入自动适配。也可选择修复现有问题或补全遗漏文字。"
         }
         modal::RENAME_PROJECT => "仅修改项目列表中的显示名称，不会更改游戏目录或项目数据。",
         modal::PATCH => "使用已保存的有效译文。未包含的文本保留原文，不调用翻译 API。",
@@ -511,7 +511,7 @@ fn render_api_body(ui: &mut Ui<'_>, app: &mut AppState, win_h: f32) {
                     ui,
                     "api-output-help",
                     "分析输出上限",
-                    "仅用于智能识别与适配。默认 64000，可设置 128–128000，需在接口支持范围内。",
+                    "仅用于自动适配。默认 64000，可设置 128–128000，需在接口支持范围内。",
                 );
             });
             if ui
@@ -529,7 +529,7 @@ fn render_api_body(ui: &mut Ui<'_>, app: &mut AppState, win_h: f32) {
                     ui,
                     "api-reasoning-help",
                     "分析思考等级",
-                    "仅用于智能识别与适配；选“自定义”时可填写服务商支持的等级值，留空使用接口默认。",
+                    "仅用于自动适配；选“自定义”时可填写服务商支持的等级值，留空使用接口默认。",
                 );
             });
             if select_index_strs(
@@ -664,9 +664,9 @@ fn render_adapt_or_repair_body(
                     ui.row().gap(4).items_center().children(|ui| {
                         caption(ui, "本次目标");
                         let desc = match app.adaptation_objective {
-                            2 => "使用智能适配调查并补齐对白、菜单、界面等遗漏文字。请在下方说明尚未翻译的文本或其出现位置。",
+                            2 => "使用自动适配调查并补齐对白、菜单、界面等遗漏文字。请在下方说明尚未翻译的文本或其出现位置。",
                             1 => "根据反馈的问题现象定位并修复适配器或字体配置，已有译文与校对记录会保留。",
-                            _ => "先进行常规适配；未找到可用适配器或提取不足 1,000 条文本时，自动继续智能检查。已有结果保留，缺少分析 API 配置时会提示错误。",
+                            _ => "先尝试已有适配器。未匹配或提取不足 1,000 条文本时，保留已有结果并转入自动适配。缺少分析 API 配置时会提示错误。",
                         };
                         help_button(ui, "adapt-objective-help", "本次目标", desc);
                     });
@@ -794,11 +794,11 @@ fn render_adapt_or_repair_body(
 
             if app.adaptation_objective == 0 {
                 ui.row().gap(6).items_center().children(|ui| {
-                    ui.checkbox(&mut app.force_intelligent, "强制智能识别");
+                    ui.checkbox(&mut app.force_adaptation, "强制自动适配");
                     help_button(
                         ui,
-                        "force-intelligent-help",
-                        "强制智能识别",
+                        "force-adaptation-help",
+                        "强制自动适配",
                         "跳过常规适配器匹配，直接调用分析 API 检查游戏资源，复用已有源码和引擎经验；不会因常规解析器匹配成功而提前结束。",
                     );
                 });
@@ -822,11 +822,11 @@ fn render_adapt_or_repair_body(
             ui.textarea(&mut app.instruction).w_fill().h(inst_h);
 
             ui.row().gap(6).items_center().children(|ui| {
-                caption(ui, "本次智能适配 Token 预算");
+                caption(ui, "本次自动适配 Token 预算");
                 help_button(
                     ui,
                     "adapt-budget-help",
-                    "智能适配 Token 预算",
+                    "自动适配 Token 预算",
                     "范围 1,000–20,000,000。预算不足时自动暂停并保存进度；未单独配置时使用全局预算，修改后保存为当前项目预算。",
                 );
             });
