@@ -1,5 +1,7 @@
 //! Translation and proofreading workbench.
 
+use std::time::Duration;
+
 use cpui::{CursorIcon, Key, Shortcut, Sizing, Ui};
 
 use crate::{
@@ -28,6 +30,56 @@ const STATUS_LABELS: [&str; 11] = [
     "人工译文",
     "历史来源未记录",
 ];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectionControls {
+    Ready,
+    Loading,
+    Pending,
+    ShowingProgress,
+}
+
+impl SelectionControls {
+    fn current(ui: &mut Ui<'_>, app: &AppState) -> Self {
+        if app.loading {
+            return Self::Loading;
+        }
+        if !app.selection_busy {
+            return Self::Ready;
+        }
+        let now = ui.elapsed();
+        let deadline = ui.local(("selection-notice", &app.project_id), || {
+            now + Duration::from_millis(150)
+        });
+        if now < deadline {
+            ui.request_repaint_after(deadline - now);
+            Self::Pending
+        } else {
+            Self::ShowingProgress
+        }
+    }
+
+    // Block actions on stale selections immediately. Brief saves should not flash
+    // all the checkboxes and buttons or brighten controls that were already disabled.
+    fn show(
+        self,
+        ui: &mut Ui<'_>,
+        enabled: bool,
+        draw: impl FnOnce(&mut Ui<'_>, bool) -> bool,
+    ) -> bool {
+        if self == Self::Pending && enabled {
+            let mut theme = ui.theme();
+            theme.disabled_opacity = 1.0;
+            ui.with_theme(theme, |ui| draw(ui, false))
+        } else {
+            draw(ui, self == Self::Ready && enabled)
+        }
+    }
+
+    fn button(self, ui: &mut Ui<'_>, enabled: bool, button: ActionBtn<'_>) -> bool {
+        self.show(ui, enabled, |ui, enabled| button.enabled(enabled).show(ui))
+    }
+}
 
 fn context_locate_button(ui: &mut Ui<'_>, tooltip: &str, enabled: bool) -> bool {
     let t = ui.theme();
@@ -87,14 +139,14 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState) {
         }
     }
 
-    let selection_enabled = !app.loading && !app.selection_busy;
+    let selection = SelectionControls::current(ui, app);
     let has_active_filters = !app.text_query.is_empty()
         || app.resource_filter > 0
         || app.kind_filter > 0
         || app.status_filter > 0
         || app.only_selected
         || app.only_patch_failure;
-    let editor_ready = !app.editor_id.is_empty() && selection_enabled;
+    let editor_ready = !app.editor_id.is_empty() && !app.loading;
 
     // Keyboard shortcuts (only when no modal is open).
     if app.modal.is_empty() {
@@ -154,12 +206,13 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState) {
                 app.invoke_action("translate", "all");
             }
 
-            if ActionBtn::new("生成补丁")
-                .icon("package")
-                .enabled(app.selected_texts > 0 && selection_enabled && !app.busy)
-                .tooltip("使用所选文本生成补丁，缺少的译文会先自动翻译。")
-                .show(ui)
-            {
+            if selection.button(
+                ui,
+                app.selected_texts > 0 && !app.busy,
+                ActionBtn::new("生成补丁")
+                    .icon("package")
+                    .tooltip("使用所选文本生成补丁，缺少的译文会先自动翻译。"),
+            ) {
                 app.invoke_action("translate", "trial");
             }
 
@@ -332,60 +385,63 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState) {
 
                 if app.selected_texts == 0 {
                     ui.row().gap(12).items_center().children(|ui| {
-                        if link_button(ui, "选本页", selection_enabled && !app.texts.is_empty(), "")
-                        {
+                        if selection.show(ui, !app.texts.is_empty(), |ui, enabled| {
+                            link_button(ui, "选本页", enabled, "")
+                        }) {
                             app.invoke_action("select-page", "");
                         }
-                        if link_button(ui, "全选匹配", selection_enabled && app.text_total > 0, "")
-                        {
+                        if selection.show(ui, app.text_total > 0, |ui, enabled| {
+                            link_button(ui, "全选匹配", enabled, "")
+                        }) {
                             app.invoke_action("select-matching", "");
                         }
                     });
                 } else {
-                    if ActionBtn::new("翻译所选")
-                        .icon("languages")
-                        .primary(true)
-                        .compact(true)
-                        .enabled(
-                            selection_enabled
-                                && app.can_start_translation()
-                                && (!app.busy || app.translation_preview),
-                        )
-                        .show(ui)
-                    {
+                    if selection.button(
+                        ui,
+                        app.can_start_translation() && (!app.busy || app.translation_preview),
+                        ActionBtn::new("翻译所选")
+                            .icon("languages")
+                            .primary(true)
+                            .compact(true),
+                    ) {
                         app.invoke_action("translate", "selected");
                     }
-                    if ActionBtn::new("重新翻译")
-                        .icon("refresh")
-                        .compact(true)
-                        .tooltip("重新翻译所选文本")
-                        .enabled(selection_enabled && !app.busy)
-                        .show(ui)
-                    {
+                    if selection.button(
+                        ui,
+                        !app.busy,
+                        ActionBtn::new("重新翻译")
+                            .icon("refresh")
+                            .compact(true)
+                            .tooltip("重新翻译所选文本"),
+                    ) {
                         app.invoke_action("retranslate-dialog", "");
                     }
-                    if ActionBtn::new("批量确认校对")
-                        .icon("check-square")
-                        .compact(true)
-                        .enabled(selection_enabled && app.editor_editable)
-                        .show(ui)
-                    {
+                    if selection.button(
+                        ui,
+                        app.editor_editable,
+                        ActionBtn::new("批量确认校对")
+                            .icon("check-square")
+                            .compact(true),
+                    ) {
                         app.invoke_action("bulk-review", "");
                     }
-                    if ActionBtn::new("取消选择")
-                        .icon("close")
-                        .subtle(true)
-                        .compact(true)
-                        .tooltip("取消全部选择")
-                        .enabled(selection_enabled)
-                        .show(ui)
-                    {
+                    if selection.button(
+                        ui,
+                        true,
+                        ActionBtn::new("取消选择")
+                            .icon("close")
+                            .subtle(true)
+                            .compact(true)
+                            .tooltip("取消全部选择"),
+                    ) {
                         app.invoke_action("select-clear", "");
                     }
                 }
 
-                if app.selected_texts > 0 || app.selection_busy {
-                    let msg = if app.selection_busy {
+                let show_progress = selection == SelectionControls::ShowingProgress;
+                if app.selected_texts > 0 || show_progress {
+                    let msg = if show_progress {
                         "更新中…".to_owned()
                     } else {
                         format!("已选 {} 条", app.selected_texts)
@@ -433,17 +489,19 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState) {
                     };
                     ui.text(msg).text_sm().w_fill();
                     if !has_invalid
-                        && ActionBtn::new("更新并安装补丁")
-                            .icon("refresh")
-                            .primary(true)
-                            .compact(true)
-                            .enabled(app.can_rebuild_install_patch() && selection_enabled)
-                            .tooltip(if app.source_materials_cleared {
-                                "原文工作资源已清理，重新生成补丁需要先重新识别"
-                            } else {
-                                "使用最新译文重新生成补丁并直接安装到游戏目录（安装前请关闭游戏）"
-                            })
-                            .show(ui)
+                        && selection.button(
+                            ui,
+                            app.can_rebuild_install_patch(),
+                            ActionBtn::new("更新并安装补丁")
+                                .icon("refresh")
+                                .primary(true)
+                                .compact(true)
+                                .tooltip(if app.source_materials_cleared {
+                                    "原文工作资源已清理，重新生成补丁需要先重新识别"
+                                } else {
+                                    "使用最新译文重新生成补丁并直接安装到游戏目录（安装前请关闭游戏）"
+                                }),
+                        )
                     {
                         app.invoke_action("rebuild-install-patch", "");
                     }
@@ -476,12 +534,11 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState) {
                     ))
                     .text_sm()
                     .w_fill();
-                    if ActionBtn::new("选中受影响文本")
-                        .icon("check-square")
-                        .compact(true)
-                        .enabled(selection_enabled)
-                        .show(ui)
-                    {
+                    if selection.button(
+                        ui,
+                        true,
+                        ActionBtn::new("选中受影响文本").icon("check-square").compact(true),
+                    ) {
                         app.invoke_action("terminology-select-affected", "");
                     }
                     if icon_button(ui, "close", "关闭提示", true, false, false, false) {
@@ -492,7 +549,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState) {
 
         // Main split: left text list + right proofread editor
         ui.row().fill().gap(12).children(|ui| {
-            render_text_list(ui, app, selection_enabled, has_active_filters);
+            render_text_list(ui, app, selection, has_active_filters);
             if !app.editor_id.is_empty() {
                 render_editor_pane(ui, app, view, editor_ready, has_active_filters);
             }
@@ -503,7 +560,7 @@ pub fn render(ui: &mut Ui<'_>, app: &mut AppState, view: &mut ViewState) {
 fn render_text_list(
     ui: &mut Ui<'_>,
     app: &mut AppState,
-    selection_enabled: bool,
+    selection: SelectionControls,
     has_active_filters: bool,
 ) {
     let t = ui.theme();
@@ -577,12 +634,12 @@ fn render_text_list(
                                         .items_start()
                                         .children(|ui| {
                                             let mut sel = row.selected;
-                                            if ui
-                                                .checkbox(&mut sel, "")
-                                                .aria_label(format!("选择原文 {}", row.source))
-                                                .disabled(!selection_enabled)
-                                                .changed()
-                                            {
+                                            if selection.show(ui, true, |ui, enabled| {
+                                                ui.checkbox(&mut sel, "")
+                                                    .aria_label(format!("选择原文 {}", row.source))
+                                                    .disabled(!enabled)
+                                                    .changed()
+                                            }) {
                                                 toggle_select = Some((row.id.clone(), sel));
                                             }
 
@@ -657,7 +714,7 @@ fn render_text_list(
                                                             && context_locate_button(
                                                                 ui,
                                                                 "清空搜索与筛选，跳到该条所在页查看相邻文本",
-                                                                selection_enabled,
+                                                                !loading,
                                                             )
                                                         {
                                                             locate_row = Some(row.id.clone());
@@ -802,26 +859,14 @@ fn render_text_list(
                     .bg_muted()
                     .children(|ui| {
                         if multiple_pages {
-                            if icon_button(
-                                ui,
-                                "chevron-left",
-                                "上一页",
-                                app.offset > 0 && selection_enabled,
-                                false,
-                                false,
-                                false,
-                            ) {
+                            if selection.show(ui, app.offset > 0, |ui, enabled| {
+                                icon_button(ui, "chevron-left", "上一页", enabled, false, false, false)
+                            }) {
                                 app.invoke_action("texts", page_arg::PREVIOUS);
                             }
-                            if icon_button(
-                                ui,
-                                "chevron-right",
-                                "下一页",
-                                app.offset + app.shown < app.text_total && selection_enabled,
-                                false,
-                                false,
-                                false,
-                            ) {
+                            if selection.show(ui, app.offset + app.shown < app.text_total, |ui, enabled| {
+                                icon_button(ui, "chevron-right", "下一页", enabled, false, false, false)
+                            }) {
                                 app.invoke_action("texts", page_arg::NEXT);
                             }
                         }
@@ -953,9 +998,6 @@ fn render_editor_pane(
                 .min_h(44)
                 .children_with_response(|ui| {
                     ui.column().w_fill().gap(8).pr(4).children(|ui| {
-                        if !editor_ready {
-                            caption(ui, "选择一条文本开始校对");
-                        }
                         report_text(ui, &app.editor_source);
 
                         if view.editor_details_open {
