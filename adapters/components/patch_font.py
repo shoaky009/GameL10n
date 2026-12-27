@@ -3,7 +3,7 @@ import hashlib
 import io
 import struct
 
-from .sfnt import _cmap_contains, _font_table, read_tables, write_tables
+from .sfnt import _font_coverage, read_tables, write_tables
 
 
 def _instance_names(fvar):
@@ -109,7 +109,7 @@ def coverage(font, texts, *, face_index=0):
 
 
 def coverage_stream(stream, texts, *, face_index=0):
-    """Read the selected face's cmap from an open SFNT/TTC stream."""
+    """Check the selected SFNT/TTC face, including empty TrueType glyphs."""
     chars = set()
     for line in (texts,) if isinstance(texts, str) else texts:
         chars.update(line)
@@ -117,9 +117,11 @@ def coverage_stream(stream, texts, *, face_index=0):
     contextual = {cp for cp in points if cp in (0x200c, 0x200d) or
                   0xfe00 <= cp <= 0xfe0f or 0xe0100 <= cp <= 0xe01ef}
     points -= contextual
-    cmap = _font_table(stream, face_index, b"cmap")
-    if not cmap:
+    covered, empty = _font_coverage(stream, face_index, points)
+    if covered is None:
         raise ValueError("font has no cmap")
-    covered = _cmap_contains(cmap, points)
-    return dict(tested=len(points), missing=[chr(cp) for cp in sorted(points - covered)],
-                sequenceDependent=[chr(cp) for cp in sorted(contextual)])
+    result = dict(tested=len(points), missing=[chr(cp) for cp in sorted(points - covered)],
+                  sequenceDependent=[chr(cp) for cp in sorted(contextual)])
+    if empty:
+        result["emptyGlyphs"] = [chr(cp) for cp in sorted(empty)]
+    return result

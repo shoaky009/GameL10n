@@ -39,13 +39,17 @@ The optional Windows x86 addFont plugin by わたなべごう is distributed und
 the original KiriKiri 2 license. Its manual and license accompany the DLL in
 `tools/adapter-components`. [Upstream plugin](https://github.com/krkrz/krkr2/tree/dec49af97e174d31059c3ccd7efc700ba3c6b788/kirikiri2/trunk/kirikiri2/src/plugins/win32/addFont)
 
-## Noto Sans SC and Noto Serif SC
+## Noto Sans SC, Noto Serif SC and Noto Sans CJK SC
 
 Unix host tools include Noto Serif SC and its OFL notice for bitmap generation.
 The QLIE system-font recipe obtains pinned TrueType fonts and their notices on
 demand under the SIL Open Font License 1.1. The generated QLIE fonts have
 distinct family names and include the upstream copyright notices and licenses.
 [Sources and hashes](third_party/qlie-fonts/sources.json)
+
+The patch font component also offers the static Noto Sans CJK SC Regular and
+Medium OpenType fonts on demand with their SIL Open Font License 1.1 notice.
+[Sources and hashes](third_party/noto-cjk/sources.json)
 
 ## Engine research toolkit
 

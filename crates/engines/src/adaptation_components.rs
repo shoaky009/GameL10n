@@ -16,7 +16,7 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "2.34.0";
+const VERSION: &str = "2.35.0";
 pub(super) const HOST_HELPER_PATH: &str = "tools/gamel10n_host.py";
 pub(super) static HOST_HELPER: &[u8] = crate::adaptation_assets::ADAPTER_HOST_SOURCE.as_bytes();
 

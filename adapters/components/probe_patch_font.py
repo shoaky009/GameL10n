@@ -1,15 +1,17 @@
 """Build a trial font and compare its selected GDI face with the game's font request."""
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
 
 from tools.patch_font import coverage, derive
+from tools.sfnt import font_weight
 from work.windows_font_metrics import execute as measure
 
 
 def probe(request):
-    source = Path(request["input"]).resolve(strict=True)
+    source = Path(request["input"]).resolve()
     reference = request["reference"]
     if not isinstance(reference, dict) or not {"face", "height", "weight"} <= reference.keys():
         raise ValueError("reference needs the engine's face, signed height and weight")
@@ -30,6 +32,7 @@ def probe(request):
         raise ValueError("rasterMode must be gray8 or mono")
     font = derive(source.read_bytes(), family, request.get("lineMetrics"))
     checked = coverage(font, text)
+    candidate_weight = font_weight(io.BytesIO(font))
     sample = "".join(ch for ch in dict.fromkeys(text) if ord(ch) >= 32 and not 0x7f <= ord(ch) <= 0x9f
                      and ch not in checked["sequenceDependent"])
     if not sample:
@@ -38,9 +41,14 @@ def probe(request):
     with tempfile.TemporaryDirectory(dir=output.parent) as folder:
         staged = Path(folder, output.name)
         staged.write_bytes(font)
-        candidate = dict(reference, face=family, file=str(staged))
+        candidate = dict(reference, face=family, file=str(staged), faceIndex=0)
         measurements = measure(dict(fonts=[reference, candidate], text=sample, rasterMode=raster_mode,
                                     renderer=request.get("renderer", "gdi"), toolPaths=request.get("toolPaths")))
+        reference_weight = {}
+        if reference.get("file"):
+            with Path(reference["file"]).open("rb") as stream:
+                if stream.read(4) != b"ttcf" or "faceIndex" in reference:
+                    reference_weight = font_weight(stream, reference.get("faceIndex", 0))
         selected = measurements["fonts"][1]
         # Supplementary characters have cmap evidence only. The original may lack translated glyphs.
         wrong_face = (selected["fileFace"].casefold() != family.casefold() if "fileFace" in selected
@@ -48,9 +56,12 @@ def probe(request):
         written = not (checked["missing"] or wrong_face or selected["missingCount"])
         if written:
             staged.replace(output)
-    fields = ("fileFace", "windowsSelection", "requestedFace", "selectedFace", "faceNameDiffers", "missingCount", "missingCharacters",
+    fields = ("fileFace", "windowsSelection", "requestedFace", "selectedFace", "faceNameDiffers", "requestedWeight",
+              "missingCount", "missingCharacters",
               "unsupportedCount", "unsupportedCodepoints", "textMetrics", "gdiplus")
     faces = [{key: font[key] for key in fields if key in font} for font in measurements["fonts"]]
+    faces[0].update(reference_weight)
+    faces[1].update(candidate_weight)
     return dict(written=written, output=request["output"] if written else None, coverage=checked,
                 fonts=faces, comparison=next(iter(measurements["comparisons"]), None),
                 renderer=measurements.get("renderer", "gdi"),

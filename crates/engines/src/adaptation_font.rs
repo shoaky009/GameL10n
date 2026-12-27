@@ -1,4 +1,4 @@
-//! Bounded font/corpus experiments. Cmap coverage is independent of game rendering acceptance.
+//! Bounded font/corpus experiments. File coverage is independent of game rendering acceptance.
 use super::*;
 use std::io::Read;
 
@@ -195,11 +195,11 @@ pub(super) fn file_advice(
             let Ok(face) = unicode_face(&data, index) else {
                 continue;
             };
-            let mut result = coverage(&face, &points, cancellation).ok()?;
-            if let Some(missing) = result["missing"].as_array_mut() {
-                missing.truncate(8);
-            }
-            faces.push(json!({"path":name,"faceIndex":index,"faceCount":count,"coverage":result}));
+            let mut result = json!({"path":name,"faceIndex":index,"faceCount":count,
+                "coverage":coverage(&face, &points, cancellation).ok()?});
+            add_weight_info(&face, &mut result);
+            limit_samples(&mut result["coverage"]);
+            faces.push(result);
         }
     }
     (!faces.is_empty()).then(|| json!({"fontFiles":faces, "sampleLanguage":"zh-Hans",
@@ -355,8 +355,75 @@ fn unicode_face(data: &[u8], index: u32) -> Result<ttf_parser::Face<'_>, Value> 
     Ok(face)
 }
 
-fn covers(face: &ttf_parser::Face<'_>, ch: char) -> bool {
-    face.glyph_index(ch).is_some_and(|glyph| glyph.0 != 0)
+fn add_weight_info(face: &ttf_parser::Face<'_>, report: &mut Value) {
+    report["variable"] = json!(face.is_variable());
+    if let Some(axis) = face
+        .variation_axes()
+        .into_iter()
+        .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght"))
+    {
+        report["defaultWeight"] = json!(axis.def_value);
+        report["weightRange"] = json!([axis.min_value, axis.max_value]);
+    } else if let Some(os2) = face.tables().os2 {
+        let weight = os2.weight().to_number();
+        if (1..=1000).contains(&weight) {
+            report["defaultWeight"] = json!(weight);
+        }
+    }
+}
+
+enum GlyphCoverage {
+    Unmapped,
+    Empty,
+    Covered,
+}
+
+fn needs_ink(ch: char) -> bool {
+    // Spaces, format controls and fillers can intentionally have no outline.
+    !ch.is_whitespace()
+        && !matches!(u32::from(ch),
+            0xad | 0x34f | 0x61c | 0x115f..=0x1160 | 0x17b4..=0x17b5 | 0x180b..=0x180f
+            | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x206f | 0x2800 | 0x3164
+            | 0xfeff | 0xffa0 | 0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a | 0xe0000..=0xe0fff)
+}
+
+fn glyph_lookup(face: &ttf_parser::Face<'_>) -> impl Fn(char) -> GlyphCoverage {
+    let raw = face.raw_face();
+    let offsets = raw
+        .table(ttf_parser::Tag::from_bytes(b"loca"))
+        .and_then(|data| {
+            ttf_parser::loca::Table::parse(
+                face.tables().maxp.number_of_glyphs,
+                face.tables().head.index_to_location_format,
+                data,
+            )
+        });
+    let outlines = offsets.zip(raw.table(ttf_parser::Tag::from_bytes(b"glyf")));
+    move |ch| {
+        let Some(glyph) = face.glyph_index(ch).filter(|glyph| glyph.0 != 0) else {
+            return GlyphCoverage::Unmapped;
+        };
+        let Some((offsets, data)) = outlines else {
+            return GlyphCoverage::Covered;
+        };
+        // A TrueType subset can drop the record or keep a zero-contour header.
+        // A missing range is meaningful only when both loca offsets are present.
+        let empty = match offsets.glyph_range(glyph) {
+            Some(range) => data
+                .get(range)
+                .is_some_and(|record| record.starts_with(&[0, 0])),
+            None => glyph.0 < offsets.len().saturating_sub(1),
+        };
+        if empty
+            && needs_ink(ch)
+            && !face.is_color_glyph(glyph)
+            && face.glyph_svg_image(glyph).is_none()
+            && face.glyph_raster_image(glyph, u16::MAX).is_none()
+        {
+            return GlyphCoverage::Empty;
+        }
+        GlyphCoverage::Covered
+    }
 }
 
 fn coverage(
@@ -364,7 +431,9 @@ fn coverage(
     characters: &BTreeSet<char>,
     cancellation: &CancellationToken,
 ) -> Result<Value, EngineError> {
+    let lookup = glyph_lookup(face);
     let mut missing = Vec::new();
+    let mut empty = Vec::new();
     let mut contextual = Vec::new();
     for (position, &ch) in characters.iter().enumerate() {
         if position % 1024 == 0 && cancellation.is_cancelled() {
@@ -372,14 +441,29 @@ fn coverage(
         }
         if sequence_dependent(ch) {
             contextual.push(codepoint(ch));
-        } else if !covers(face, ch) {
-            missing.push(codepoint(ch));
+            continue;
         }
+        match lookup(ch) {
+            GlyphCoverage::Covered => continue,
+            GlyphCoverage::Empty => empty.push(codepoint(ch)),
+            GlyphCoverage::Unmapped => {}
+        }
+        missing.push(codepoint(ch));
     }
     let tested = characters.len() - contextual.len();
-    Ok(
-        json!({"tested":tested,"covered":tested-missing.len(),"missingCount":missing.len(),"missing":missing,"sequenceDependent":contextual}),
-    )
+    Ok(json!({
+        "tested":tested, "covered":tested-missing.len(), "missingCount":missing.len(),
+        "missing":missing, "emptyGlyphCount":empty.len(), "emptyGlyphs":empty,
+        "sequenceDependent":contextual,
+    }))
+}
+
+fn limit_samples(coverage: &mut Value) {
+    for key in ["missing", "emptyGlyphs", "sequenceDependent"] {
+        if let Some(items) = coverage.get_mut(key).and_then(Value::as_array_mut) {
+            items.truncate(8);
+        }
+    }
 }
 
 fn face_index(font: &Value) -> Result<u32, EngineError> {
@@ -486,11 +570,17 @@ fn preserved_source(
             reason["status"]
         ))
     })?;
-    source.retain(|&ch| sequence_dependent(ch) || covers(&face, ch));
+    let lookup = glyph_lookup(&face);
+    source.retain(|&ch| sequence_dependent(ch) || matches!(lookup(ch), GlyphCoverage::Covered));
+    let mut info = json!({
+        "scope": scope, "sourceUnits": unit_count,
+        "sha256": gamel10n_translation::files::hash_bytes(&data),
+    });
+    add_weight_info(&face, &mut info);
     Ok(PreservedSource {
         characters: source,
         scoped_translations,
-        info: json!({"scope":scope,"sourceUnits":unit_count,"sha256":gamel10n_translation::files::hash_bytes(&data)}),
+        info,
     })
 }
 
@@ -622,6 +712,7 @@ pub(super) fn run(
             gamel10n_translation::files::hash_bytes(&corpus),
         )
     };
+    let queried = query.map(|text| text.chars().map(codepoint).collect::<BTreeSet<_>>());
     let mut results = Vec::new();
     for font in fonts {
         if cancellation.is_cancelled() {
@@ -636,7 +727,7 @@ pub(super) fn run(
                 result["status"] = json!("inspected");
                 result["glyphCount"] = json!(face.number_of_glyphs());
                 result["unitsPerEm"] = json!(face.units_per_em());
-                result["variable"] = json!(face.is_variable());
+                add_weight_info(&face, &mut result);
                 if let Some(source) = &preserved {
                     result["preservedSource"] = coverage(&face, &source.characters, cancellation)?;
                 }
@@ -644,15 +735,21 @@ pub(super) fn run(
             }
             Err(status) => status,
         };
-        if let (Some(query), Some(missing)) = (query, result["missing"].as_array()) {
-            let queried: BTreeSet<_> = query.chars().map(codepoint).collect();
-            result["missingInQuery"] = json!(
-                missing
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|code| queried.contains(*code))
-                    .collect::<Vec<_>>()
-            );
+        if let Some(queried) = &queried {
+            for (key, output) in [
+                ("missing", "missingInQuery"),
+                ("emptyGlyphs", "emptyGlyphsInQuery"),
+            ] {
+                if let Some(items) = result[key].as_array() {
+                    result[output] = json!(
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter(|code| queried.contains(*code))
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
         }
         result["path"] = json!(path);
         result["faceIndex"] = json!(index);
@@ -679,18 +776,9 @@ pub(super) fn run(
     let mut summary = full;
     if let Some(fonts) = summary["fonts"].as_array_mut() {
         for font in fonts {
-            for key in ["missing", "sequenceDependent"] {
-                if let Some(items) = font[key].as_array_mut() {
-                    items.truncate(8);
-                }
-            }
+            limit_samples(font);
             if let Some(source) = font.get_mut("preservedSource") {
-                if let Some(missing) = source["missing"].as_array_mut() {
-                    missing.truncate(8);
-                }
-                if let Some(contextual) = source["sequenceDependent"].as_array_mut() {
-                    contextual.truncate(8);
-                }
+                limit_samples(source);
             }
         }
     }

@@ -1458,12 +1458,12 @@
       "type": "function",
       "function": {
         "name": "inspect_font_coverage",
-        "description": "Batch-check all Unicode characters from a local translation corpus against 1..4 SFNT/TTC fonts. Rust reads cmap, including supplementary characters, and saves full missing-codepoint results in work/. Returns bounded findings and hashes. Does not install/convert fonts, change translations or prove engine fallback, atlas or rendering. Unreadable formats remain unknown. Use windows-font-metrics for actual GDI/GDI+ requests.",
+        "description": "Check a corpus or sample against 1..4 SFNT/TTC faces. missing includes unmapped characters and detected empty TrueType glyphs (emptyGlyphs). Reports file defaultWeight and variable wght range when available. Returns bounded samples and hashes, saves full codepoints in work/. Unreadable formats remain unknown. Check runtime selection, fallback and rendering separately. Use windows-font-metrics for GDI/GDI+ requests.",
         "parameters": {
           "type": "object",
           "properties": {
             "translationsFile": {"type": "string", "description": "Workspace UTF-8 JSON: array of strings or ID-to-translation strings, up to 64 MiB."},
-            "patchTextQuery": {"type": "string", "minLength": 1, "maxLength": 80, "description": "During repair, check up to three complete translations containing this literal in the reported patch. Returns IDs, excerpts, available baseline locations and missingInQuery per inspected face."},
+            "patchTextQuery": {"type": "string", "minLength": 1, "maxLength": 80, "description": "During repair, check up to three complete translations containing this literal in the reported patch. Returns IDs, excerpts, available baseline locations, missingInQuery and its subset emptyGlyphsInQuery per inspected face."},
             "sampleText": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Target-language sample before translations exist. Omit all text inputs during initial Simplified Chinese recognition to use the built-in sample. Use translationsFile or patchTextQuery for actual translations."},
             "preserveSource": {
               "type": "object",

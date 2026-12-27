@@ -16,8 +16,7 @@ def _u32(data, offset):
     return struct.unpack_from(">I", data, offset)[0]
 
 
-def _font_table(stream, face_index, tag):
-    """Read one SFNT table without loading the glyph outlines at game startup."""
+def _font_directory(stream, face_index):
     stream.seek(0, 2)
     size = stream.tell()
     stream.seek(0)
@@ -37,26 +36,39 @@ def _font_table(stream, face_index, tag):
     directory = stream.read(length)
     if len(directory) != length:
         raise ValueError("SFNT table directory truncated")
+    tables = {}
     for at in range(0, length, 16):
-        if directory[at:at + 4] == tag:
-            offset, count = struct.unpack_from(">II", directory, at + 8)
-            if offset + count > size or count > 64 << 20:
-                raise ValueError("SFNT table exceeds bounds")
-            stream.seek(offset)
-            data = stream.read(count)
-            if len(data) != count:
-                raise ValueError("SFNT table truncated")
-            return data
-    return None
+        tag, _, offset, count = struct.unpack_from(">4sIII", directory, at)
+        if offset + count > size:
+            raise ValueError("SFNT table exceeds bounds")
+        tables[tag] = (offset, count)
+    return tables
 
 
-def _cmap_contains(cmap_data, codepoints):
+def _read_table(stream, tables, tag):
+    if tag not in tables:
+        return None
+    offset, count = tables[tag]
+    if count > 64 << 20:
+        raise ValueError("SFNT table exceeds bounds")
+    stream.seek(offset)
+    data = stream.read(count)
+    if len(data) != count:
+        raise ValueError("SFNT table truncated")
+    return data
+
+
+def _font_table(stream, face_index, tag):
+    return _read_table(stream, _font_directory(stream, face_index), tag)
+
+
+def _cmap_glyphs(cmap_data, codepoints):
     if len(cmap_data) < 4:
-        return set()
+        return {}
     num_subtables = _u16(cmap_data, 2)
     if 4 + num_subtables * 8 > len(cmap_data):
-        return set()
-    covered = set()
+        return {}
+    glyphs = {}
     seen = set()
     targets = sorted(set(codepoints))
     for index in range(num_subtables):
@@ -76,8 +88,9 @@ def _cmap_contains(cmap_data, codepoints):
                 if start > end:
                     continue
                 for cp in targets[bisect_left(targets, start):bisect_right(targets, end)]:
-                    if first + (cp - start) > 0:
-                        covered.add(cp)
+                    glyph = first + (cp - start)
+                    if glyph:
+                        glyphs.setdefault(cp, glyph)
         elif fmt == 4 and offset + 14 <= len(cmap_data):
             seg_count = _u16(cmap_data, offset + 6) // 2
             ends = offset + 14
@@ -103,10 +116,76 @@ def _cmap_contains(cmap_data, codepoints):
                     else:
                         glyph = (cp + delta) & 0xFFFF
                     if glyph:
-                        covered.add(cp)
-        if len(covered) == len(targets):
+                        glyphs.setdefault(cp, glyph)
+        if len(glyphs) == len(targets):
             break
-    return covered
+    return glyphs
+
+
+def _needs_ink(cp):
+    # The standalone Ren'Py overlay can run where chr() accepts only 8-bit values.
+    # Spaces, format controls and fillers can intentionally have no outline.
+    return not (cp in (0x20, 0xa0, 0xad, 0x34f, 0x61c, 0x1680, 0x2800, 0x3000, 0x3164, 0xfeff, 0xffa0)
+                or 0x115f <= cp <= 0x1160 or 0x17b4 <= cp <= 0x17b5 or 0x180b <= cp <= 0x180f
+                or 0x2000 <= cp <= 0x200f or 0x2028 <= cp <= 0x202f or 0x205f <= cp <= 0x206f
+                or 0xfe00 <= cp <= 0xfe0f or 0x1bca0 <= cp <= 0x1bca3
+                or 0x1d173 <= cp <= 0x1d17a or 0xe0000 <= cp <= 0xe0fff)
+
+
+def _font_coverage(stream, face_index, codepoints):
+    """Check cmap and TrueType record headers without loading the outline table."""
+    tables = _font_directory(stream, face_index)
+    cmap = _read_table(stream, tables, b"cmap")
+    if not cmap:
+        return None, set()
+    glyphs = _cmap_glyphs(cmap, codepoints)
+    empty = set()
+    # A color or bitmap strike can supply a glyph with no TrueType outline.
+    if b"glyf" not in tables or any(tag in tables for tag in (b"COLR", b"SVG ", b"sbix", b"CBDT", b"EBDT", b"bdat")):
+        return set(glyphs), empty
+    head = _read_table(stream, tables, b"head")
+    loca = _read_table(stream, tables, b"loca")
+    if not head or len(head) < 52 or not loca or _u16(head, 50) not in (0, 1):
+        return set(glyphs), empty
+    # Short loca entries count two-byte units. Read in glyph order for file streams.
+    base, length = tables[b"glyf"]
+    offsets, scale = (struct.Struct(">II"), 1) if _u16(head, 50) else (struct.Struct(">HH"), 2)
+    for cp, glyph in sorted(glyphs.items(), key=lambda item: item[1]):
+        at = glyph * (offsets.size // 2)
+        if at + offsets.size > len(loca):
+            continue
+        start, end = offsets.unpack_from(loca, at)
+        if start > end or end * scale > length:
+            continue
+        if start < end:
+            if (end - start) * scale < 2:
+                continue
+            stream.seek(base + start * scale)
+            # Zero contours can still have instructions. Negative counts are composites.
+            if stream.read(2) != b"\x00\x00":
+                continue
+        if _needs_ink(cp):
+            empty.add(cp)
+    return set(glyphs) - empty, empty
+
+
+def font_weight(stream, face_index=0):
+    """Report the file default used when the renderer does not select a weight."""
+    tables = _font_directory(stream, face_index)
+    fvar = _read_table(stream, tables, b"fvar")
+    result = dict(variable=bool(fvar))
+    if fvar and len(fvar) >= 16:
+        start, _, count, stride = struct.unpack_from(">4H", fvar, 4)
+        if stride >= 20 and start + count * stride <= len(fvar):
+            for at in range(start, start + count * stride, stride):
+                tag, minimum, default, maximum = struct.unpack_from(">4siii", fvar, at)
+                if tag == b"wght":
+                    return dict(variable=True, defaultWeight=default / 65536,
+                                weightRange=[minimum / 65536, maximum / 65536])
+    os2 = _read_table(stream, tables, b"OS/2")
+    if os2 and len(os2) >= 6 and 1 <= _u16(os2, 4) <= 1000:
+        result["defaultWeight"] = _u16(os2, 4)
+    return result
 
 
 def checksum(data):

@@ -252,6 +252,8 @@ Fix demonstrated encoding errors and unreachable glyphs before trial. When a foc
 or selection, shaping, effects or wrapping can only be judged in game, record the style, a recognizable line and what to look for in runtimeChecks.
 Proceed to trial after normal resource verification. Repeat a probe or full build only when the inputs or implementation warrant it.
 For a confirmed embedded font slot, sfnt-patch-font can supply a pinned sourceBundle and license in one copy_adapter_components call.
+If the engine uses file defaults, compare defaultWeight with the original. Renaming preserves the wght axis default.
+requestedWeight applies to the GDI probe. For compatible OTF slots consider static Regular (400) or Medium (500).
 Wire the covered face into the slot and the dialogue selector on the translated build path. Preserve original-byte roundtrips.
 When comparing a standalone patch font's appearance, use sfnt-patch-font's probeCall with the actual signed height,
 weight and one real translated line, including shared Han when comparing Han strokes. It prepares a privately named TTF/OTF, checks coverage and compares the

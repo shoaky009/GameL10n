@@ -28,31 +28,28 @@ pub(crate) struct PublicSource {
 pub(crate) fn sources(
     catalog: &str,
 ) -> Result<Option<BTreeMap<String, PublicSource>>, EngineError> {
-    let manifest = match catalog {
-        "qlie-systemfont-assets" | "sfnt-patch-font" => {
-            include_str!("../../../third_party/qlie-fonts/sources.json")
-        }
+    const NOTO_SC: &str = include_str!("../../../third_party/qlie-fonts/sources.json");
+    const NOTO_CJK: &str = include_str!("../../../third_party/noto-cjk/sources.json");
+    let manifests: &[&str] = match catalog {
+        "qlie-systemfont-assets" => &[NOTO_SC],
+        "sfnt-patch-font" => &[NOTO_SC, NOTO_CJK],
         _ => return Ok(None),
     };
-    let manifest: Manifest = serde_json::from_str(manifest)?;
-    Ok(Some(
-        manifest
-            .files
-            .into_iter()
-            .map(|(name, file)| {
-                (
-                    name,
-                    PublicSource {
-                        url: format!(
-                            "{}/{}/{}",
-                            manifest.raw_base_url, manifest.revision, file.path
-                        ),
-                        sha256: file.sha256,
-                    },
-                )
-            })
-            .collect(),
-    ))
+    let mut sources = BTreeMap::new();
+    for manifest in manifests {
+        let manifest: Manifest = serde_json::from_str(manifest)?;
+        let base = format!("{}/{}", manifest.raw_base_url, manifest.revision);
+        for (name, file) in manifest.files {
+            sources.insert(
+                name,
+                PublicSource {
+                    url: format!("{base}/{}", file.path),
+                    sha256: file.sha256,
+                },
+            );
+        }
+    }
+    Ok(Some(sources))
 }
 
 pub(crate) async fn resolve(

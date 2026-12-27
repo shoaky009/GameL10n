@@ -20,7 +20,9 @@
 
 查询和复制组件时使用完整 ID。只给出 ID 前缀时，工具会列出匹配的完整 ID，供下次调用选择。
 
-整套替换已确定用途的 SFNT/TTC 字体时，`inspect_font_coverage` 的可选参数 `preserveSource` 可以用原字体和真实文本筛选候选。指定资源与文本类型后，工具按文本 ID 读取该范围的补丁译文，同时检查原字体能显示的原文字符。首次提取或同一资源内存在多套样式时，可提供该字体对应的原文和译文文件。每个候选分别返回译文缺字和原文字形损失的数量与示例，完整码位保存在本地报告中。
+`inspect_font_coverage` 按字体面检查 Unicode 映射。TrueType 子集字体可能保留字符映射却删掉字形数据。检测到的空字形计入 `missing`，也单列在 `emptyGlyphs` 中。用 `patchTextQuery` 查询反馈原句时，`missingInQuery` 和 `emptyGlyphsInQuery` 只列出查询文字中的问题码位。空格等允许留白的字符保留原有映射判断。其他轮廓格式、引擎回退和实际绘制效果需要结合渲染结果判断。
+
+整套替换已确定用途的 SFNT/TTC 字体时，`preserveSource` 可以用原字体和真实文本筛选候选。指定资源与文本类型后，工具按文本 ID 读取该范围的补丁译文，同时检查原字体能显示的原文字符。首次提取或同一资源内存在多套样式时，可提供该字体对应的原文和译文文件。每个候选分别返回译文缺字和原文字形损失的数量与示例，完整码位保存在本地报告中。
 
 ## 接入与版本管理
 
@@ -102,7 +104,7 @@ CP932 码位映射以十进制码位为键、Unicode 字符为值。调用 `glyp
 
 定宽全角字格可用 `bitmap-font` 按原版样式补字。每种受影响的样式从当前游戏的原字库取一组共同汉字，兼顾疏密不同的笔画。用字符作键，保留原字格的留白，按行存放宽 × 高个前景覆盖字节（0–255，0 为背景）。有效样本超过 32 个时，组件按墨量分布选取 32 个字。同组在一次构建里只需校准一次。复用适配器时重新读取当前原字格，避免沿用其他游戏的字号或字重。
 
-候选字体使用已获许可的文件。也可以在 `copy_adapter_components(ids=["bitmap-font"])` 中指定 `sourceBundle="NotoSansSC"` 或 `"NotoSerifSC"`，每次复制一套固定字体及对应的 OFL 许可。只准备与原版风格相符的候选。下面的示例假设已复制两套字体。
+候选字体使用已获许可的文件。也可以在 `copy_adapter_components(ids=["bitmap-font"])` 中指定与 `sfnt-patch-font` 相同的 `sourceBundle`，每次复制一套固定字体及对应的 OFL 许可。只准备与原版风格相符的候选。下面的示例假设已复制 `NotoSansSC` 和 `NotoSerifSC`。
 
 ```python
 from tools.bitmap_font import calibrate, render_cells
@@ -145,7 +147,9 @@ def sample_cells(request):
 
 对白、姓名和菜单可以分别选字。向 `windows-font-metrics` 传入实际字号和字重，在 `text` 开头放入“日月中田木山川口”等共同汉字。`rasterMode` 可选 `gray8`（灰度）或 `mono`（黑白）。组件比较墨量、横竖笔宽、视觉重心和字宽，对覆盖样本且有足够共同汉字的候选排序。Windows 上两种模式都测量 GDI 生成的字形。Linux 和 macOS 记录显式字体文件、缺字和负 LOGFONT 高度对应的 em 像素度量；没有字体文件的 Windows 字体请求会标记为待验证。使用内置点阵或图集的游戏还需对照原字形。试译与全量沿用同一字体策略，各自核对实际译文覆盖。游戏内可用原字与缺字混排的短句检查笔画，用接近框宽的长句检查换行。
 
-需要随补丁分发独立 TTF/OTF 时，`sfnt-patch-font` 可选用现有字体，也可在复制组件时指定 `sourceBundle` 为 `NotoSansSC` 或 `NotoSerifSC`。宿主按固定哈希取用字体和对应的 OFL 许可，将两者登记为构建输入。适配器负责将字体用于游戏实际选择的样式，并在补丁中附上许可。
+需要随补丁分发独立 TTF/OTF 时，`sfnt-patch-font` 可选用现有字体，也可通过 `sourceBundle` 按需取得可变 TTF（`NotoSansSC`、`NotoSerifSC`）或静态简体黑体 OTF（`NotoSansCJKsc-Regular` 为 400，`NotoSansCJKsc-Medium` 为 500）。宿主按固定哈希校验字体和对应的 OFL 许可，将两者登记为构建输入。适配器负责将字体用于游戏实际选择的样式，并在补丁中附上许可。
+
+`inspect_font_coverage` 和补丁字体探针的 `defaultWeight` 优先取文件的 `wght` 轴默认值，同时给出 `weightRange`。没有该轴时使用字体声明的静态字重。直接嵌入字体、引擎沿用文件默认值时，按原字体的默认字重挑选兼容的候选。探针的 `requestedWeight` 只表示 GDI 测量时请求的字重，`derive` 重命名时保留文件的默认字重。
 
 比较外观时，用组件的 `probeCall` 传入候选字体、独立家族名、原版字号和字重，以及包含共同汉字和真实译文的样本。`written` 表示通过样本覆盖和 GDI 名称检查后写入了工作副本。用 `comparison.ink` 核对笔画和墨量，基线、字宽另见 `comparison`。正式构建可复用相同参数，用 `coverage(font, texts)` 对该样式的全部最终文本按字符去重查缺字。[补丁字体接口](../../adapters/components/patch_font.py)
 

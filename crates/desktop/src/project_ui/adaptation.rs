@@ -239,7 +239,8 @@ pub(super) async fn show_adaptation_dialog(
     let issue = project
         .extra
         .get("repairIssue")
-        .and_then(|v| serde_json::from_value::<RepairIssue>(v.clone()).ok());
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or(RepairIssue::Font);
     let launch_defaults = host.repair_launch_defaults(&input.project_id, None).await;
     let id = input.project_id.clone();
     let context = ctx.clone();
@@ -253,10 +254,10 @@ pub(super) async fn show_adaptation_dialog(
         app.repair_launch_app_label = launch_defaults.app_launch_label;
         app.repair_launch_choice = repair_launch_choice_code(launch_defaults.default_choice);
         app.repair_issue = match issue {
-            Some(RepairIssue::Crash) => REPAIR_ISSUE_CRASH,
-            Some(RepairIssue::Font) => REPAIR_ISSUE_FONT,
-            Some(RepairIssue::PatchNotApplied) => REPAIR_ISSUE_PATCH_NOT_APPLIED,
-            _ => REPAIR_ISSUE_OTHER,
+            RepairIssue::Crash => REPAIR_ISSUE_CRASH,
+            RepairIssue::Font => REPAIR_ISSUE_FONT,
+            RepairIssue::PatchNotApplied => REPAIR_ISSUE_PATCH_NOT_APPLIED,
+            RepairIssue::Other => REPAIR_ISSUE_OTHER,
         };
         crate::font_feedback_ui::apply_reset_view(app, &font_reset);
         app.select_adaptation_objective(goal);
@@ -264,7 +265,7 @@ pub(super) async fn show_adaptation_dialog(
         app.modal_message.clear();
         app.modal = modal::ADAPT.into();
     });
-    if goal == OBJECTIVE_REPAIR && issue == Some(RepairIssue::Font) {
+    if goal == OBJECTIVE_REPAIR && issue == RepairIssue::Font {
         crate::font_feedback_ui::load_samples(
             ctx,
             &input.project_id,

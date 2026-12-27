@@ -10,8 +10,10 @@ import json
 from math import log
 import os
 from pathlib import Path
+import shutil
 from statistics import median
 import sys
+import tempfile
 
 
 class LOGFONT(c.Structure):
@@ -229,6 +231,8 @@ def glyph_bitmap(gdi, dc, glyph_index, transform, mode):
     args = (dc, glyph_index, flags, c.byref(metrics))
     size = gdi.GetGlyphOutlineW(*args, 0, None, c.byref(transform))
     width, height = metrics.blackBoxX, metrics.blackBoxY
+    if size == 0:
+        return dict(inkMass=0)
     if not width or not height or not 0 < size <= 1 << 20:
         return {}
     row_bytes = width if mode == "gray8" else (width + 7) // 8
@@ -242,7 +246,7 @@ def glyph_bitmap(gdi, dc, glyph_index, transform, mode):
     rows = [raw[start:start + row_bytes] for start in range(0, size, stride)]
     if mode == "mono":
         rows = [bytes(64 if row[x // 8] & (128 >> (x % 8)) else 0 for x in range(width)) for row in rows]
-    return bitmap_metrics(rows, -metrics.origin.y)
+    return bitmap_metrics(rows, -metrics.origin.y) or dict(inkMass=0)
 
 
 def inspect_font(gdi, spec, characters, gdip=None, raster_mode=None, raster_chars=()):
@@ -261,15 +265,24 @@ def inspect_font(gdi, spec, characters, gdip=None, raster_mode=None, raster_char
     lf.pitchAndFamily = integer(spec, "pitchAndFamily", 0, 0, 255)
     lf.italic = int(bool(spec.get("italic", False)))
     font_path = spec.get("file")
+    private_copy = None
     registered = False
     dc = font = previous = None
     try:
         if font_path:
-            font_path = str(Path(font_path).resolve(strict=True))
-            if Path(font_path).suffix.lower() not in (".ttf", ".ttc", ".otf"):
+            path = Path(font_path)
+            if path.suffix.lower() not in (".ttf", ".ttc", ".otf"):
                 raise ValueError("file must be a staged TTF/TTC/OTF font")
-            if Path(font_path).stat().st_size > 64 << 20:
+            if path.stat().st_size > 64 << 20:
                 raise ValueError("font file exceeds 64 MiB")
+            try:
+                font_path = str(path.resolve(strict=True))
+            except PermissionError:
+                # AppContainer can read staged resources through host handles. GDI needs a local path.
+                private_copy = tempfile.TemporaryDirectory()
+                font_path = str(Path(private_copy.name, "reference" + path.suffix))
+                with path.open("rb") as source, open(font_path, "wb") as target:
+                    shutil.copyfileobj(source, target)
             # FR_PRIVATE | FR_NOT_ENUM: this child process only, never the installed-font list.
             if not gdi.AddFontResourceExW(font_path, 0x30, None):
                 raise OSError("GDI could not load the font file")
@@ -317,15 +330,19 @@ def inspect_font(gdi, spec, characters, gdip=None, raster_mode=None, raster_char
                                 rightOverhang=max(0, metrics.origin.x + metrics.blackBoxX - size.cx))
                 if ch in raster_chars:
                     item.update(glyph_bitmap(gdi, dc, glyph.value, transform, raster_mode))
+                    # Mapped Han glyphs can have a 1x1 GDI black box but no bitmap.
+                    if item.get("inkMass") == 0:
+                        item["present"] = False
+                        missing.append(ch)
             glyphs.append(item)
         overhangs = [g for g in glyphs if g.get("rightOverhang", 0) > 0]
         mismatches = [g for g in glyphs if "glyphAdvance" in g and g["glyphAdvance"] != g["measuredAdvance"]]
         covered = [g["measuredAdvance"] for g in glyphs if g["present"]]
         ink_heights = [g["inkHeight"] for g in glyphs
-                       if not g["character"].isspace() and g.get("inkHeight", 0) > 0]
+                       if g["present"] and not g["character"].isspace() and g.get("inkHeight", 0) > 0]
         result = dict(requestedFace=face, selectedFace=selected.value,
                       faceNameDiffers=selected.value.casefold() != face.casefold(),
-                      height=lf.height, width=lf.width, charset=lf.charSet,
+                      height=lf.height, width=lf.width, requestedWeight=lf.weight, charset=lf.charSet,
                       characterCount=len(characters), missingCount=len(missing),
                       missingCharacters="".join(missing[:32]), unsupportedCount=len(unsupported),
                       unsupportedCodepoints=unsupported[:16],
@@ -356,6 +373,8 @@ def inspect_font(gdi, spec, characters, gdip=None, raster_mode=None, raster_char
             gdi.DeleteDC(dc)
         if registered:
             gdi.RemoveFontResourceExW(font_path, 0x30, None)
+        if private_copy:
+            private_copy.cleanup()
 
 
 def compare_fonts(reference, candidate, index):

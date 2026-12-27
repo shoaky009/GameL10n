@@ -1,0 +1,20 @@
+{
+  "repository": "https://github.com/notofonts/noto-cjk",
+  "rawBaseUrl": "https://raw.githubusercontent.com/notofonts/noto-cjk",
+  "revision": "523d033d6cb47f4a80c58a35753646f5c3608a78",
+  "license": "OFL-1.1",
+  "files": {
+    "NotoSansCJKsc-Regular.otf": {
+      "path": "Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf",
+      "sha256": "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b"
+    },
+    "NotoSansCJKsc-Medium.otf": {
+      "path": "Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Medium.otf",
+      "sha256": "ca094f6b0001fb048ca39ddd797a0cdb0179e1e55c6561e111c49c3e6a61d7b7"
+    },
+    "NotoSansCJK-OFL.txt": {
+      "path": "LICENSE",
+      "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
+    }
+  }
+}
