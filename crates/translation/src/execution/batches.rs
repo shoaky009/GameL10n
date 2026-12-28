@@ -76,6 +76,7 @@ struct InFlightBatch<'a> {
     groups: Batch<'a>,
     feedback: BTreeMap<String, Vec<String>>,
     provider_index: usize,
+    checking_size: bool,
     remaining_providers: Vec<usize>,
     intent: TranslationIntent,
     retries: usize,
@@ -128,8 +129,105 @@ enum Slot {
     Exhausted,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProviderFailure {
+    RejectedRequest,
+    InvalidResponse,
+    RetriesExhausted,
+}
+
+// Shared by the initial pass and recovery passes, never by separate runs.
+pub(super) struct ProviderBatching {
+    limit: usize,
+    previous: Option<(ProviderFailure, usize)>,
+    trial_limit: Option<usize>,
+}
+
+impl ProviderBatching {
+    pub(super) fn new(provider: &OpenAiProvider) -> Self {
+        Self {
+            limit: provider.maximum_batch_size(),
+            previous: None,
+            trial_limit: None,
+        }
+    }
+
+    fn batch_size(&self, pass_limit: usize) -> usize {
+        self.trial_limit.unwrap_or(self.limit).min(pass_limit)
+    }
+
+    fn reset(&mut self) {
+        self.previous = None;
+        self.trial_limit = None;
+    }
+
+    fn succeeded(&mut self, keep_trial_limit: bool) {
+        if keep_trial_limit && let Some(limit) = self.trial_limit {
+            self.limit = limit;
+        }
+        self.reset();
+    }
+
+    fn disable_reason(
+        &mut self,
+        error: &ProviderError,
+        task: &InFlightBatch<'_>,
+        retryable: bool,
+    ) -> Option<&'static str> {
+        let failure = if retryable {
+            if task.retries < MAX_BATCH_RETRIES {
+                return None;
+            }
+            ProviderFailure::RetriesExhausted
+        } else if error.is_refusal() {
+            // Content filters may also return HTTP 400, 403 or 422.
+            self.reset();
+            return None;
+        } else if matches!(error.status_code, Some(401 | 403 | 404))
+            || error.diagnostic.code == diagnostic_codes::CONFIGURATION
+        {
+            return Some("接口不可用");
+        } else if matches!(error.status_code, Some(400 | 422)) {
+            ProviderFailure::RejectedRequest
+        } else if error.is_response_format_error()
+            || matches!(
+                error.diagnostic.code.as_str(),
+                diagnostic_codes::EMPTY_CONTENT | diagnostic_codes::TOOL_CALL
+            )
+        {
+            ProviderFailure::InvalidResponse
+        } else {
+            // Size limits and truncation still use normal content recovery.
+            self.reset();
+            return None;
+        };
+        let size = task.groups.len();
+        let previous = self.previous.replace((failure, size));
+        let Some((_, first_size)) = previous.filter(|(kind, _)| *kind == failure) else {
+            self.trial_limit = None;
+            return None;
+        };
+        if failure == ProviderFailure::RetriesExhausted {
+            return Some("连续两批用尽重试次数");
+        }
+        if task.checking_size {
+            return Some("连续多批失败，使用小批次仍未恢复");
+        }
+        // Outstanding full batches may still fail. Only a request sent with the
+        // reduced limit can confirm that shrinking the batch didn't help.
+        self.trial_limit
+            .get_or_insert(shrink_batch_size(first_size.max(size)));
+        None
+    }
+}
+
 impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
     fn select_slot(&self, route: &[usize]) -> Slot {
+        let available = |index: usize| {
+            let state = &self.provider_states[index];
+            state.in_flight < state.max_concurrency
+                && (self.batching[index].trial_limit.is_none() || state.in_flight == 0)
+        };
         let mut eligible = route
             .iter()
             .copied()
@@ -140,8 +238,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         };
         if first >= self.options.primary_provider_count {
             // The first available backup remains the batch's next choice until it responds.
-            let state = &self.provider_states[first];
-            return if state.in_flight < state.max_concurrency {
+            return if available(first) {
                 Slot::Available(first)
             } else {
                 Slot::Busy
@@ -149,10 +246,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
         }
         eligible
             .take_while(|&index| index < self.options.primary_provider_count)
-            .filter(|&index| {
-                let state = &self.provider_states[index];
-                state.in_flight < state.max_concurrency
-            })
+            .filter(|&index| available(index))
             .min_by_key(|&index| self.provider_states[index].in_flight)
             .map_or(Slot::Busy, Slot::Available)
     }
@@ -199,9 +293,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                 } else {
                     match self.select_slot(&route) {
                         Slot::Available(index) => {
-                            let batch_size = self.providers[index]
-                                .maximum_batch_size()
-                                .min(batch_limit);
+                            let batch_size = self.batching[index].batch_size(batch_limit);
                             let batch: Batch = groups.by_ref().take(batch_size).collect();
                             (!batch.is_empty()).then(|| ReadyBatch {
                                 providers: route.clone(),
@@ -286,7 +378,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         continue;
                     }
                 }
-                let batch_size = provider.maximum_batch_size().min(batch_limit);
+                let batch_size = self.batching[index].batch_size(batch_limit);
                 if current.len() > batch_size {
                     ready.push_front(ReadyBatch {
                         providers: next.providers,
@@ -387,6 +479,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         groups: current,
                         feedback,
                         provider_index: index,
+                        checking_size: self.batching[index].trial_limit.is_some(),
                         remaining_providers,
                         intent,
                         retries: 0,
@@ -455,6 +548,8 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                     }
                 }
                 BatchOutcome::Response(response) => {
+                    self.batching[task.provider_index]
+                        .succeeded(task.checking_size && !response.translations.is_empty());
                     let share_write = task.can_share_memory_write(&response);
                     let message = format!(
                         "{}（{}）已返回 {} 条译文，{} 条拒译。",
@@ -527,10 +622,36 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                         run_cancel.cancel();
                         continue;
                     }
-                    let reason = error.failure_summary();
+                    let mut reason = error.failure_summary();
                     let key = &task.intent.request_key;
                     let sent_len = task.groups.len();
-                    if error.is_refusal() || provider.unusable_batch_output(&error) {
+                    let index = task.provider_index;
+                    let unusable = provider.unusable_batch_output(&error);
+                    let fallback = error.is_refusal()
+                        || unusable
+                        || error.is_non_retryable_client_error()
+                        || matches!(
+                            error.diagnostic.code.as_str(),
+                            diagnostic_codes::CONFIGURATION | diagnostic_codes::REQUEST_SIZE_LIMIT
+                        );
+                    if !self.provider_states[index].disabled
+                        && let Some(detail) =
+                            self.batching[index].disable_reason(&error, &task, !fallback)
+                    {
+                        self.provider_states[index].disabled = true;
+                        disabled_signals[index].cancel();
+                        reason = format!("{detail}，本次运行已停用该接口。{reason}");
+                        last_disabled_reason = Some(reason.clone());
+                        self.emit(
+                            "停用翻译 API",
+                            format!(
+                                "翻译 API「{}」（{}）{reason}。",
+                                provider.display_name(),
+                                provider.model()
+                            ),
+                        );
+                    }
+                    if fallback {
                         let (next_failure, next_recovery) = if error.is_refusal() {
                             if !self.options.candidate_only {
                                 self.journal.refusals.insert(
@@ -557,7 +678,7 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                                 task.recovery_kind
                             };
                             (task.failure, kind)
-                        } else {
+                        } else if unusable {
                             (
                                 ExecutionError::Invalid(format!(
                                     "翻译 API 未返回有效结果。{reason}。"
@@ -566,6 +687,15 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                                     batch_size: sent_len,
                                 },
                             )
+                        } else {
+                            let kind = if !self.provider_states[index].disabled && sent_len > 1 {
+                                BatchFailureKind::Content {
+                                    batch_size: sent_len,
+                                }
+                            } else {
+                                task.recovery_kind
+                            };
+                            (ExecutionError::Invalid(reason.clone()), kind)
                         };
                         if !task.outcome_unknown {
                             self.journal.pending.remove(key);
@@ -575,13 +705,15 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                             run_cancel.cancel();
                             continue;
                         }
-                        self.emit(
-                            "切换翻译 API",
-                            format!(
-                                "第 {} 个翻译 API 未返回译文。{reason}。",
-                                task.provider_index + 1
-                            ),
-                        );
+                        if !self.provider_states[index].disabled {
+                            self.emit(
+                                "切换翻译 API",
+                                format!(
+                                    "翻译 API「{}」未返回译文。{reason}。",
+                                    provider.display_name()
+                                ),
+                            );
+                        }
                         if task.outcome_unknown {
                             if let Err(err) = self.fail_batch(
                                 task.groups,
@@ -597,56 +729,6 @@ impl<F: FnMut(TranslationProgress)> TranslationRun<'_, F> {
                                 providers: task.remaining_providers,
                                 groups: task.groups,
                                 failure: next_failure,
-                                recovery_kind: next_recovery,
-                            });
-                        }
-                    } else if error.is_non_retryable_client_error()
-                        || matches!(
-                            error.diagnostic.code.as_str(),
-                            diagnostic_codes::CONFIGURATION | diagnostic_codes::REQUEST_SIZE_LIMIT
-                        )
-                    {
-                        let disable = matches!(error.status_code, Some(401 | 403 | 404))
-                            || error.diagnostic.code == diagnostic_codes::CONFIGURATION;
-                        if disable {
-                            self.provider_states[task.provider_index].disabled = true;
-                            disabled_signals[task.provider_index].cancel();
-                            last_disabled_reason = Some(reason.clone());
-                        }
-                        let next_recovery = if !disable && sent_len > 1 {
-                            BatchFailureKind::Content {
-                                batch_size: sent_len,
-                            }
-                        } else {
-                            task.recovery_kind
-                        };
-                        if !task.outcome_unknown {
-                            self.journal.pending.remove(key);
-                        }
-                        if let Err(err) = self.save_journal() {
-                            stopping_error.get_or_insert(err);
-                            run_cancel.cancel();
-                            continue;
-                        }
-                        self.emit(
-                            "切换翻译 API",
-                            format!("{} 请求失败。{reason}。", provider.display_name()),
-                        );
-                        if task.outcome_unknown {
-                            if let Err(err) = self.fail_batch(
-                                task.groups,
-                                ExecutionError::Uncertain,
-                                BatchFailureKind::Uncertain,
-                                &mut state.issues,
-                            ) {
-                                stopping_error = Some(err);
-                                run_cancel.cancel();
-                            }
-                        } else if stopping_error.is_none() && !run_cancel.is_cancelled() {
-                            ready.push_front(ReadyBatch {
-                                providers: task.remaining_providers,
-                                groups: task.groups,
-                                failure: ExecutionError::Invalid(reason),
                                 recovery_kind: next_recovery,
                             });
                         }

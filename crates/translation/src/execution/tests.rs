@@ -2572,6 +2572,193 @@ where
     (format!("http://{address}/v1"), receiver, handle)
 }
 
+fn batch_items(request: &Value) -> Value {
+    let mut payload: Value =
+        serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+    payload["items"].take()
+}
+
+fn batch_units(count: usize) -> Vec<TranslationUnit> {
+    (0..count)
+        .map(|i| unit(&format!("u{i}"), &format!("line-{i}")))
+        .collect()
+}
+
+fn batch_sizes(requests: &std::sync::mpsc::Receiver<Value>) -> Vec<usize> {
+    requests
+        .try_iter()
+        .map(|req| batch_items(&req).as_object().unwrap().len())
+        .collect()
+}
+
+#[tokio::test]
+async fn persistent_batch_errors_stop_after_one_smaller_request() {
+    for response in [
+        (400, json!({"error":{"message":"Unsupported parameter"}})),
+        (422, json!({"error":"Invalid model"})),
+        (200, chat_reply("not JSON")),
+    ] {
+        let (endpoint, requests, _) = mock_dynamic(move |_, _| Some(response.clone()));
+        let provider =
+            local_provider_with_concurrency(endpoint, TranslationFormat::JsonBatch, Some(1));
+        let directory = tempfile::tempdir().unwrap();
+        let mut disabled = false;
+        let result = TranslationEngine::new(directory.path().into(), None)
+            .run(
+                &batch_units(100),
+                &[provider],
+                &TranslationPolicy::default(),
+                &TranslationOptions::default(),
+                &CancellationToken::new(),
+                |progress| disabled = progress.provider_states[0].disabled,
+            )
+            .await
+            .unwrap();
+        assert_eq!(batch_sizes(&requests), [50, 50, 12]);
+        assert!(disabled);
+        assert_eq!((result.completed, result.failed), (0, 100));
+    }
+}
+
+#[tokio::test]
+async fn successful_smaller_batches_limit_new_work_and_recover_the_failed_rows() {
+    let (endpoint, requests, _) = mock_dynamic(|index, req| {
+        let items = batch_items(req);
+        // The successful second batch breaks the streak. Only batches 3 and 4
+        // should trigger the reduction for subsequent work.
+        if index != 1 && items.as_object().unwrap().len() > 12 {
+            Some((200, chat_reply("not JSON")))
+        } else {
+            Some((200, chat_reply(&items.to_string())))
+        }
+    });
+    let provider = local_provider_with_concurrency(endpoint, TranslationFormat::JsonBatch, Some(1));
+    let directory = tempfile::tempdir().unwrap();
+    let result = TranslationEngine::new(directory.path().into(), None)
+        .run(
+            &batch_units(250),
+            &[provider],
+            &TranslationPolicy::default(),
+            &TranslationOptions::default(),
+            &CancellationToken::new(),
+            |progress| assert!(!progress.provider_states[0].disabled),
+        )
+        .await
+        .unwrap();
+    assert_eq!((result.completed, result.failed), (250, 0));
+    let sizes = batch_sizes(&requests);
+    assert_eq!(&sizes[..5], [50, 50, 50, 50, 12]);
+    assert!(sizes[4..].iter().all(|size| *size <= 12));
+}
+
+#[tokio::test]
+async fn concurrent_failures_wait_for_a_small_batch_before_switching_to_backup() {
+    let (primary, requests, _) = mock_dynamic(|_, _| Some((200, chat_reply("not JSON"))));
+    let (backup, _backup_requests, _) =
+        mock_dynamic(|_, req| Some((200, chat_reply(&batch_items(req).to_string()))));
+    let providers = [
+        local_provider_with_concurrency(primary, TranslationFormat::JsonBatch, Some(3)),
+        local_provider(backup),
+    ];
+    let directory = tempfile::tempdir().unwrap();
+    let mut disabled = Vec::new();
+    let result = TranslationEngine::new(directory.path().into(), None)
+        .run(
+            &batch_units(64),
+            &providers,
+            &TranslationPolicy::default(),
+            &TranslationOptions {
+                batch_size: 8,
+                ..Default::default()
+            },
+            &CancellationToken::new(),
+            |progress| {
+                if progress.stage == "停用翻译 API" {
+                    disabled.push(progress.provider_states);
+                }
+            },
+        )
+        .await
+        .unwrap();
+    let mut sizes = batch_sizes(&requests);
+    assert_eq!(sizes.pop(), Some(2));
+    assert!((3..=4).contains(&sizes.len()));
+    assert!(sizes.iter().all(|&size| size == 8));
+    assert_eq!(disabled.len(), 1);
+    assert!(disabled[0][0].disabled && !disabled[0][1].disabled);
+    assert_eq!((result.completed, result.failed), (64, 0));
+}
+
+#[tokio::test]
+async fn content_filters_and_output_limits_still_recover_without_disabling_the_provider() {
+    for response in [
+        (400, json!({"error":{"code":"content_filter"}})),
+        (
+            200,
+            json!({"choices":[{"finish_reason":"length","message":{"content":"{"}}]}),
+        ),
+    ] {
+        let (endpoint, _requests, _) = mock_dynamic(move |_, req| {
+            let items = batch_items(req);
+            if items.as_object().unwrap().len() > 1 {
+                Some(response.clone())
+            } else {
+                Some((200, chat_reply(&items.to_string())))
+            }
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let result = TranslationEngine::new(directory.path().into(), None)
+            .run(
+                &batch_units(16),
+                &[local_provider(endpoint)],
+                &TranslationPolicy::default(),
+                &TranslationOptions {
+                    batch_size: 4,
+                    ..Default::default()
+                },
+                &CancellationToken::new(),
+                |progress| assert!(!progress.provider_states[0].disabled),
+            )
+            .await
+            .unwrap();
+        assert_eq!((result.completed, result.failed), (16, 0));
+    }
+}
+
+#[tokio::test]
+async fn persistent_rate_limits_stop_after_two_exhausted_batches_and_reset_on_resume() {
+    let (endpoint, _requests, _) = mock_dynamic(|index, req| {
+        if index < 12 {
+            Some((429, json!({"error":"rate limited"})))
+        } else {
+            Some((200, chat_reply(&batch_items(req).to_string())))
+        }
+    });
+    let provider = local_provider_with_concurrency(endpoint, TranslationFormat::JsonBatch, Some(1));
+    let directory = tempfile::tempdir().unwrap();
+    let engine = TranslationEngine::new(directory.path().into(), None)
+        .with_test_delays(Duration::from_millis(1), Duration::from_millis(1));
+    let task = TranslationTask {
+        id: Some(uuid::Uuid::new_v4()),
+        options: &TranslationOptions::default(),
+    };
+    for (completed, failed, count) in [(0, 150, 12), (150, 0, 15)] {
+        let result = engine
+            .run_task(
+                &batch_units(150),
+                std::slice::from_ref(&provider),
+                &TranslationPolicy::default(),
+                task,
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(provider.request_count(), count);
+        assert_eq!((result.completed, result.failed), (completed, failed));
+    }
+}
+
 #[tokio::test]
 async fn auto_recovery_shrinks_whole_batch_refusal_to_rescue_clean_rows_and_stops_at_single_refusal() {
     let refusal =

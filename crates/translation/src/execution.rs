@@ -345,6 +345,7 @@ struct TranslationRun<'a, F> {
     total: usize,
     rate_tracker: Option<RateTracker>,
     provider_states: Vec<TranslationProviderProgress>,
+    batching: Vec<batches::ProviderBatching>,
     report: F,
 }
 
@@ -590,6 +591,10 @@ impl TranslationEngine {
             usage: TokenUsage::default(),
             total: units.len(),
             rate_tracker: None,
+            batching: providers
+                .iter()
+                .map(batches::ProviderBatching::new)
+                .collect(),
             provider_states: providers
                 .iter()
                 .enumerate()
